@@ -63,7 +63,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('App enrollment
             try {
                 expect(await client.$transaction(tx => readCurrentDeploymentAppTerminalCredentialInTx(tx,
                     { session: child.signInId }, account.id))).toEqual({ signInId: child.signInId,
-                        pendingDeploymentAppEnrollment: false });
+                        machineId: child.id, pendingDeploymentAppEnrollment: false });
                 expect(requests).toEqual([expect.objectContaining({ model: 'Machine', action: 'findUnique',
                     args: expect.objectContaining({ where: { signInId: child.signInId } }) })]);
                 requests.length = 0;

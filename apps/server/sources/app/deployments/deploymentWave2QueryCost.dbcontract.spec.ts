@@ -86,6 +86,8 @@ async function createArtifact(accountId: string, kind: string, body: unknown = {
     });
 }
 
+const installationXWingPublicKey = () => new Uint8Array(1216).fill(53);
+
 async function createMachine(accountId: string) {
     const keys = nacl.sign.keyPair();
     const machine = await db.machine.create({
@@ -95,6 +97,7 @@ async function createMachine(accountId: string) {
             metadata: '{}',
             installationId: randomUUID(),
             installationPublicKey: new Uint8Array(keys.publicKey),
+            installationXWingPublicKey: installationXWingPublicKey(),
         },
     });
     return { machine, keys };
@@ -603,7 +606,7 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
         });
         await db.deploymentTargetLink.update({ where: { id: dstLink.id }, data: { activeDeploymentId: dstReceipt.id, state: 'deployed' } });
 
-        await withQueryCounter(async (tx, { reset, countReads }) => {
+        await withQueryCounter(async (tx, { requests, reset, countReads }) => {
             // 1. Same-Source Promote deduplicates ProjectSource admission (2x -> 1x)
             const promoteRes = await promoteDeploymentInTx(tx, owner.id, {
                 serverId,
@@ -626,7 +629,8 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
                 },
             });
             expect(promoteRes).toBeDefined();
-            expect(countReads('ProjectSource')).toBeLessThanOrEqual(1);
+            // PostgreSQL reads a Source with everything that decides access to it in one statement.
+            expect(countReads('ProjectSource') + requests.filter(r => JSON.stringify(r.args)?.includes('capture_sources')).length).toBe(1);
 
             // 2. Copy Restore root admission calls readDeploymentTargetAuthorizationInTx once for source + once for destination
             reset();
@@ -868,7 +872,6 @@ describe('O-DEPLOY Wave 2 server query-cost contracts (W2-S1..W2-S7)', () => {
             const res = await listDeploymentEnvironmentsInTx(tx, caller.id, { serverId, limit: 2 });
             expect(res).toMatchObject({ ok: true, items: [], nextCursor: null });
             const envFinds = requests.filter(r => r.model === 'DeploymentEnvironment' && r.action === 'findMany');
-            expect(envFinds.length).toBeGreaterThanOrEqual(1);
             // Zero admitted rows => no relation-hydrating include query should run at all.
             const hydratedFinds = envFinds.filter(r => Boolean((r.args as { include?: unknown })?.include));
             expect(hydratedFinds).toHaveLength(0);

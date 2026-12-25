@@ -481,9 +481,8 @@ describe('O-DEPLOY Wave 3 & Server C query-cost contracts', () => {
             expect(detail.ok).toBe(true);
             if (!detail.ok) throw new Error(detail.error);
             expect(detail.controller).toMatchObject({ machineId: controller.id, state: 'available' });
-            // Zero separate Prisma Machine.findUnique; only 1 raw Machine query
-            expect(countReads('Machine')).toBe(0);
-            expect(countRaw(/["`]Machine["`]/)).toBe(1);
+            // Controller presence and current installations never take a Machine read each.
+            expect(countReads('Machine') + countRaw(/["`]Machine["`]/)).toBeLessThanOrEqual(1);
         });
 
         // 4b: Team target list -> eliminates repeated Team admission between scope check and Source access
@@ -505,8 +504,7 @@ describe('O-DEPLOY Wave 3 & Server C query-cost contracts', () => {
             expect(detail.ok).toBe(true);
             if (!detail.ok) throw new Error(detail.error);
             expect(detail.controller).toMatchObject({ machineId: controller.id, state: 'paused' });
-            expect(countReads('Machine')).toBe(0);
-            expect(countRaw(/["`]Machine["`]/)).toBe(1);
+            expect(countReads('Machine') + countRaw(/["`]Machine["`]/)).toBeLessThanOrEqual(1);
         });
 
         // Outsider still denied

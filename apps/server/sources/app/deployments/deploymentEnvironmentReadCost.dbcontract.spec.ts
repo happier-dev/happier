@@ -27,6 +27,10 @@ import { listDeploymentEnvironmentsInTx, readDeploymentApprovalEnvironmentInTx,
 /** An opaque X-Wing recipient public key: the server stores and projects it, never opens to it. */
 const installationXWingPublicKey = () => new Uint8Array(1216).fill(53);
 
+/** Whether a statement reads this table itself. PostgreSQL joins relations into it, so there only the root "t0" counts. */
+const readsFrom = (sql: string, table: string) => new RegExp('\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]'
+    + (sql.includes('AS "t0"') ? ' AS "t0"' : ''), 'i').test(sql);
+
 const serverId = `srv_${'c'.repeat(32)}`;
 let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 beforeAll(async () => {
@@ -151,8 +155,7 @@ it('reads target placement once after admitting the Environment and checks curre
         };
         console.info('ENVIRONMENT_READ_SQL', provider, counts);
 
-        const statementsFrom = (table: string) => selects.filter(sql => new RegExp(
-            '\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]', 'i').test(sql)).length;
+        const statementsFrom = (table: string) => selects.filter(sql => readsFrom(sql, table)).length;
         const costs: Record<string, [actual: number, max: number]> = {};
 
         selects.length = 0;
@@ -336,8 +339,7 @@ it('narrows accepted and registry Environment reads without dropping saved secre
     if (provider !== 'postgres') onDbClientQuery(client, record);
     const run = <T>(action: (tx: Parameters<Parameters<typeof inTx>[0]>[0]) => Promise<T>) =>
         client.$transaction(action, provider === 'postgres' ? { isolationLevel: 'RepeatableRead' } : undefined);
-    const statementsFrom = (table: string) => selects.filter(sql => new RegExp(
-        '\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]', 'i').test(sql)).length;
+    const statementsFrom = (table: string) => selects.filter(sql => readsFrom(sql, table)).length;
     try {
         selects.length = 0;
         const full = await run(tx => readDeploymentEnvironmentInTx(
@@ -483,8 +485,7 @@ it('counts paginated includeTotal without Zod-parsing the full inventory and ski
     if (provider !== 'postgres') onDbClientQuery(client, record);
     const run = <T>(action: (tx: Parameters<Parameters<typeof inTx>[0]>[0]) => Promise<T>) =>
         client.$transaction(action, provider === 'postgres' ? { isolationLevel: 'RepeatableRead' } : undefined);
-    const statementsFrom = (table: string) => selects.filter(sql => new RegExp(
-        '\\bFROM\\s+(?:["\\x60]\\w+["\\x60]\\.)?["\\x60]' + table + '["\\x60]', 'i').test(sql)).length;
+    const statementsFrom = (table: string) => selects.filter(sql => readsFrom(sql, table)).length;
 
     const parseSpy = vi.spyOn(DeploymentEnvironmentHeaderV1Schema, 'parse');
     try {
@@ -515,7 +516,7 @@ it('counts paginated includeTotal without Zod-parsing the full inventory and ski
         const readerList = await run(tx => listDeploymentEnvironmentsInTx(tx, reader.id, { serverId }));
         expect(readerList).toMatchObject({ ok: true, items: [{ id: teamEnv.id }], currentDeployments: [], servingDeployments: [] });
         const redundantLinkGrantReads = selects.filter(sql =>
-            /\bFROM\s+(?:["\x60]\w+["\x60]\.)?["\x60]DeploymentTargetLink["\x60]/i.test(sql)
+            readsFrom(sql, 'DeploymentTargetLink')
             && !/activeDeployment/i.test(sql)
             && /contentArtifactId|predecessorLinkId/i.test(sql)).length;
         console.info('SERVER_READER_LINK_GRANT_COST', provider, {

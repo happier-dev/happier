@@ -88,8 +88,6 @@ it.each(['create', 're-enable'] as const)('serializes preview-role %s with Sourc
         if (typeof callback !== 'function' || !scope) return Reflect.apply(target, receiver, args);
         return Reflect.apply(target, receiver, [async (tx: Tx) => callback(new Proxy(tx, {
             get(inner, property, innerReceiver) {
-                const observedModel = scope === 'source' ? 'deploymentEnvironment' : 'projectSource';
-                const observedMethod = scope === 'source' ? 'findMany' : 'findUnique';
                 if (scope === 'source' && property === '$queryRawUnsafe') {
                     return (...values: Parameters<Tx['$queryRawUnsafe']>) => observeLazyPrismaQuery(
                         inner.$queryRawUnsafe(...values), () => ({
@@ -100,6 +98,22 @@ it.each(['create', 're-enable'] as const)('serializes preview-role %s with Sourc
                             },
                             settled() {},
                         }),
+                    );
+                }
+                if (scope === 'role' && property === '$queryRaw') {
+                    // One raw statement reads the Source with everything that decides access to it.
+                    return (...values: unknown[]) => observeLazyPrismaQuery(
+                        Reflect.apply(Reflect.get(inner, property, innerReceiver), inner, values),
+                        () => ({ started() {}, settled() {} }), undefined, async consume => {
+                            const rows = await consume();
+                            JSON.stringify(rows, (_key, value: unknown) => {
+                                if (typeof value === 'bigint') return String(value);
+                                if (value && typeof value === 'object' && Reflect.get(value, 'id') === source.source.id
+                                    && Reflect.has(value, 'revision')) roleSourceRevisions.push(Number(Reflect.get(value, 'revision')));
+                                return value;
+                            });
+                            return rows;
+                        },
                     );
                 }
                 if (scope === 'role' && property === 'automation') {
@@ -120,21 +134,18 @@ it.each(['create', 're-enable'] as const)('serializes preview-role %s with Sourc
                         );
                     } });
                 }
-                if (property !== observedModel) return Reflect.get(inner, property, innerReceiver);
+                if (scope !== 'source' || property !== 'deploymentEnvironment') return Reflect.get(inner, property, innerReceiver);
                 return new Proxy(Reflect.get(inner, property, innerReceiver), { get(model, method, modelReceiver) {
-                    if (method !== observedMethod) return Reflect.get(model, method, modelReceiver);
+                    if (method !== 'findMany') return Reflect.get(model, method, modelReceiver);
                     return (...queryArgs: unknown[]) => observeLazyPrismaQuery(
                         Reflect.apply(Reflect.get(model, method), model, queryArgs),
                         () => ({ started() {}, settled() {} }), undefined, async consume => {
                             const row = await consume();
-                            if (scope === 'source' && !heldCensus) {
+                            if (!heldCensus) {
                                 heldCensus = true;
                                 captured.resolve();
                                 await releaseSource.promise;
                             }
-                            if (scope === 'role' && row && typeof row === 'object'
-                                && 'id' in row && row.id === source.source.id && 'revision' in row
-                                && typeof row.revision === 'number') roleSourceRevisions.push(row.revision);
                             return row;
                         },
                     );

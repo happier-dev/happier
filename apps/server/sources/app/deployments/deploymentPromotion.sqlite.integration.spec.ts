@@ -287,7 +287,10 @@ describe('stored promotion storage composition', () => {
                 { ...root.binding, installationId: randomUUID() }))).toMatchObject({ ok: false, error: 'machine_unavailable', role: 'controller' });
             expect(await db.deployment.count({ where: { environmentId: to.environmentId, operation: 'promote' } })).toBe(0);
             const queries: string[] = [];
-            const stop = observePrismaRequests(db, { before: request => { queries.push(`${request.model}.${request.action}`); } });
+            const stop = observePrismaRequests(db, { before: request => {
+                // PostgreSQL reads a Source with everything that decides access to it in one raw statement.
+                queries.push(request.rawSql?.includes('capture_sources') ? 'ProjectSource.findMany' : `${request.model}.${request.action}`);
+            } });
             try {
                 const result = await inTx(tx => promoteDeploymentInTx(tx, owner.id, DeploymentPromoteAdmissionInputV1Schema.parse(input), {}, root.binding));
                 expect(result).toMatchObject({ ok: true, state: 'queued' });
