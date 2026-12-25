@@ -45,6 +45,7 @@ import type {
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -1088,12 +1089,14 @@ export function createPluginInvocationActionsService(params: Readonly<{
         const confirmedHostEffect = confirmedTaskDelete
             ? reviewedDelete?.success === true && sameStrictJsonValue(parsedPluginInput.data, reviewedDelete.data)
             : confirmedParent !== undefined && actionId !== ACTION_INVOKE_ACTION_ID_V1;
-        // The press answers the default questions of the Action's own host steps, never an "Ask first" that the person,
+        // The press or typed command answers the default questions of the Action's own host steps, never an "Ask first" that the person,
         // their Team or the profile saved for such a step.
         const savedAsk = !confirmedHostEffect && params.seed.reviewedParentByPress === true && hasSavedAsk(spec.id, source);
         const reviewedParent = confirmedHostEffect
             ? confirmedParent
-            : savedAsk ? undefined : (!(params.seed.reviewedParentByPress && actionId === ACTION_INVOKE_ACTION_ID_V1) || isDeploymentRepositoryLookup)
+            : savedAsk ? undefined : (!(params.seed.reviewedParentByPress && (actionId === ACTION_INVOKE_ACTION_ID_V1
+                // Typed itself, this step would still ask; so it does here.
+                || source?.surface === 'cli' && asksAfterTypedCommandV1(spec))) || isDeploymentRepositoryLookup)
                 ? params.seed.reviewedParent : undefined;
         // An exact service read on the Action's installed Machine uses its captured
         // service owner. Relaying it would spend the root proof on a different RPC effect.

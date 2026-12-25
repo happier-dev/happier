@@ -3239,7 +3239,9 @@ an advance enumeration of nested effects. The plugin caller keeps its Account
 automation authority. For example, Triage's
 Save defaults click admits its Profile and Prompt writes without a second Apply
 dialog. Explicit per-Action Ask settings still require their normal consent;
-automated callers do not inherit this direct UI intent.
+automated callers do not inherit this direct UI intent. A command that the person typed
+at their own command line admits the same children, except those that still ask after a
+typed command.
 
 Raw host repair controls retain their already-confirmed target occurrence through
 the same Account carrier. The canonical `action.invoke` operand carries optional

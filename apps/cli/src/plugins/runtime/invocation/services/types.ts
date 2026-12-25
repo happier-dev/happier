@@ -136,7 +136,7 @@ export type PluginInvocationServicesSeed = Readonly<{
     resolveAccountSourceMachine?(signal?: AbortSignal): ReturnType<typeof import('../actions/accountMachineActionTransport').resolveAccountMachineSourceActionMachine>;
     /** Existing issuer's admitted whole-operation parent; never public plugin input. */
     reviewedParent?: import('@happier-dev/protocol/actions/actionExecutor').HostReviewedParentV1;
-    /** The reviewed parent is the person's bare own-UI press, not a completed review: it admits the
+    /** The reviewed parent is the person's bare own-UI press or typed command, not a completed review: it admits the
      * pressed Action's own host effects, never another contributed Action's policy. */
     reviewedParentByPress?: true;
     /** Exact parent operands a person confirmed while this invocation waited. */

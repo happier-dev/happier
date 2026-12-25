@@ -23,7 +23,7 @@ import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happi
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
-import { consumeApprovedEnvironmentApprovalScopeV1,
+import { consumeApprovedEnvironmentApprovalScopeV1, readPersonsYesV1,
     type ActionApprovalRoutingDecision, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -777,9 +777,11 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         { action: { pluginId: registration.pluginId, localId: registration.localId }, input })
                     ? null : carriedReviewParent;
                 // A bare press admits only the pressed Action (owner 2026-11-15, option A).
-                const reviewedParentByPress = !completedReviewParent && ownUiPress;
+                // A command the person typed is their yes in the same way (owner 2026-12-24).
+                const ownPress = ownUiPress || readPersonsYesV1(context, 'action.invoke', input) === 'typed_command';
+                const reviewedParentByPress = !completedReviewParent && ownPress;
                 const reviewedParent = completedReviewParent
-                    ?? (ownUiPress ? createHostReviewedChildPortV1({
+                    ?? (ownPress && context ? createHostReviewedChildPortV1({
                         actionId: 'action.invoke',
                         input: { action: { pluginId: registration.pluginId, localId: registration.localId }, input },
                         context, reviewAdmitted: true,
