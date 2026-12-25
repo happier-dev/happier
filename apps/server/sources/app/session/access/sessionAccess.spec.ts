@@ -170,6 +170,18 @@ describe("Session effective capability projection", () => {
         });
         expect(projectEffectiveSessionAccess(row, "reader")).toBeNull();
     });
+    it("tells the owner which Team their Session is shared with, on the list and on every single read alike", async () => {
+        const authentication: SessionAccessAuthentication = { env: {}, authority: "present_user", authenticationEvidence: undefined };
+        const shared = (authenticationPolicy: unknown) => session({ grants: [{ id: 'team-grant', principalKind: 'team', accountId: null, teamGroupId: null, account: null, teamGroup: null,
+            teamId: "team", effectiveAt: new Date(1), accessLevel: "edit", canApprovePermissions: false, requiredByTeamPolicy: false,
+            team: { authenticationPolicy, memberships: [{ accountId: "owner", role: "owner", sessionAccessStartsAt: null }] } }] });
+        const audienceContext = { kind: "team", teamId: "team" };
+        for (const row of [shared(null), shared({ kind: "method", methodId: "unqualified" })]) {
+            expect(projectEffectiveSessionAccess(row, "owner")).toMatchObject({ level: "owner", sources: [{ kind: "owner" }], audienceContext });
+            expect(await resolveSessionAccessForOperation({} as Tx, { accountId: "owner", sessionId: "session", authentication, row }))
+                .toMatchObject({ status: "allowed", access: { level: "owner", sources: [{ kind: "owner" }], relationshipKinds: [], audienceContext } });
+        }
+    });
     it("projects safe authored Team context to an authorized direct recipient without exposing grants", () => {
         const access = projectEffectiveSessionAccess(session({
             primaryTeamId: "context-team",

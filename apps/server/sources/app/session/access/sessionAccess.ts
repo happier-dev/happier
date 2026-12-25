@@ -619,6 +619,27 @@ function getOwnerOnlyCapabilities(): Readonly<Record<SessionCapability, boolean>
     return cachedOwnerOnlyCapabilities;
 }
 
+/**
+ * Whom a Session is shared with, as its rows name it. Independent of strongest-level explanations: exact
+ * Group wins over Team, with immutable ids deciding presentation ties only (07.3 §9).
+ */
+function projectSessionAudienceContext(grants: readonly ApplicableSessionGrant[]): EffectiveSessionAccess['audienceContext'] {
+    const audienceSource = grants.map(grant => grant.source)
+        .filter(source => source.kind === "group" || source.kind === "team")
+        .sort((left, right) => sourceKey(left).localeCompare(sourceKey(right)))[0];
+    return audienceSource?.kind === "group"
+        ? { kind: "group", teamId: audienceSource.teamId, groupId: audienceSource.groupId }
+        : audienceSource?.kind === "team" ? { kind: "team", teamId: audienceSource.teamId } : null;
+}
+
+/**
+ * The owner's own answer to "whom have I shared this with". Display only: it decides no access, so it doesn't
+ * depend on the owner's sign-in for that Team, and every read of the owner's Session names the same audience.
+ */
+function projectOwnerAudienceContext(row: SessionAccessProjectionRow, accountId: string): EffectiveSessionAccess['audienceContext'] {
+    return projectSessionAudienceContext(matchSessionGrantContributions(row, accountId, true).map(({ grant }) => grant));
+}
+
 /** Same-grant capability rules prevent combining Admin and delegated Edit into escalation. */
 function projectApplicableSessionGrants(accountId: string, sessionId: string, owner: boolean, grants: readonly ApplicableSessionGrant[]): EffectiveSessionAccess | null {
     if (!owner && grants.length === 0) return null;
@@ -646,15 +667,7 @@ function projectApplicableSessionGrants(accountId: string, sessionId: string, ow
         addSource(ordered.find(grant => grant.source.kind === "team" && grant.source.requiredByTeamPolicy));
     }
     const relationshipKinds = (["direct", "team", "group"] as const).filter(kind => grants.some(grant => grant.source.kind === kind));
-    // Context is independent of strongest-level explanations. Exact Group wins
-    // over Team, with immutable ids deciding presentation ties only (07.3 §9).
-    const audienceSource = grants.map(grant => grant.source)
-        .filter(source => source.kind === "group" || source.kind === "team")
-        .sort((left, right) => sourceKey(left).localeCompare(sourceKey(right)))[0];
-    const audienceContext = audienceSource?.kind === "group"
-        ? { kind: "group" as const, teamId: audienceSource.teamId, groupId: audienceSource.groupId }
-        : audienceSource?.kind === "team" ? { kind: "team" as const, teamId: audienceSource.teamId } : null;
-    return { accountId, sessionId, level, relationshipKinds, audienceContext, sources: owner ? [{ kind: "owner" }] : [...sources.values()], capabilities };
+    return { accountId, sessionId, level, relationshipKinds, audienceContext: projectSessionAudienceContext(grants), sources: owner ? [{ kind: "owner" }] : [...sources.values()], capabilities };
 }
 
 /** Project only applicable current grants; keys and activity are not access facts. */
@@ -680,7 +693,8 @@ export function projectEffectiveSessionAccess(
     const access = projectApplicableSessionGrants(accountId, row.id, owner, grants);
     // Authored context is safe display context for every authorized reader. It is
     // not audience authority and may name a Team unrelated to the decisive grant.
-    return access ? { ...access, primaryTeamId: row.primaryTeamId ?? null } : null;
+    return access ? { ...access, primaryTeamId: row.primaryTeamId ?? null,
+        ...(owner && options.mode !== 'legacy_owner_or_direct' ? { audienceContext: projectOwnerAudienceContext(row, accountId) } : {}) } : null;
 }
 
 interface SessionGrantContribution {
@@ -906,7 +920,10 @@ async function resolveSessionAccessCapabilityDecisionsFromRow(reader: Tx, actor:
     }
     const independent = runtimeAccess ?? ((owner && isActiveHomeAccountStatus(row.account.status)) || (!owner && shareable)
         ? projectApplicableSessionGrants(actor.accountId, row.id, owner, independentGrants) : null);
-    const independentAccess = independent ? { ...independent, primaryTeamId: row.primaryTeamId ?? null } : null;
+    const namesOwnerAudience = owner && !runtimePrincipal && row.grants.length > 0
+        && requests.some(request => request.accessMode !== 'legacy_owner_or_direct');
+    const independentAccess = independent ? { ...independent, primaryTeamId: row.primaryTeamId ?? null,
+        ...(namesOwnerAudience ? { audienceContext: projectOwnerAudienceContext(row, actor.accountId) } : {}) } : null;
     let qualificationTeams: Array<Readonly<{ id: string; authenticationPolicy: unknown }>> | null = null;
     if (teamQualifications === undefined && contributions.length > 0) {
         for (let i = 0; i < contributions.length; i += 1) {
@@ -1214,7 +1231,8 @@ export async function assertSessionTeamReadableGrantInTx(input: {
  * The one deliberate difference is explanatory, not decisive: the per-operation
  * path answers an owner from an entitlement projection with Team and Group
  * grants stripped, so an owner who also holds a Team grant on their own Session
- * is described here with that Team in `relationshipKinds`/`audienceContext`.
+ * is described here with that Team in `relationshipKinds`. `audienceContext`
+ * names it for the owner on both paths.
  * Ownership already carries every capability, so the admission is identical.
  *
  * A Session runtime principal authorizes one exact Session for one exact
