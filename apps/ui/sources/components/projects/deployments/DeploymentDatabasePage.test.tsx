@@ -1,8 +1,9 @@
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import type { SelectionListSectionDescriptor } from '@/components/ui/selectionList';
 import * as React from 'react';
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
+import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -269,7 +270,8 @@ async function renderDatabase(
     executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0',
   });
   installBundledPluginUiDeclarationsForTest([{ pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version,
-    packageName: '@happier-dev/plugins-database-workbench', displayName: normalizedManifest.displayName,
+    packageName: '@happier-dev/plugins-database-workbench', displayName: typeof normalizedManifest.displayName === 'string'
+      ? normalizedManifest.displayName : normalizedManifest.displayName.fallback,
     normalizedManifest, artifactGraphs: [artifactGraph],
     entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest, [artifactGraph]) }]);
   const availability = PluginAvailabilityActionHttpPathsV1;
@@ -459,9 +461,10 @@ async function renderDatabase(
         profiles: [], services: [engine], primaryService: engine },
         template: { ...moved.content.template!, services: [engine], data: engine === 'postgres'
           ? moved.content.template!.data! : [{ engine, service: engine }] } },
-      targetLinks: [...moved.targetLinks.filter(row => row.targetLink.role === 'runtime').map(row => ({ ...row, targetLink: { ...row.targetLink,
-        id: `target-${id}`, environmentId: id, machines: [targetMachineId],
-        members: [{ machineId: targetMachineId, installationId: 'installation-a', state: 'active' }] } })),
+      targetLinks: [...moved.targetLinks.filter(row => row.targetLink.role === 'runtime').map(row => ({ ...row, targetLink: createDeploymentTargetLinkHeaderV1({
+        ...row.targetLink, id: `target-${id}`, environmentId: id, machines: [targetMachineId],
+        members: [{ machineId: targetMachineId, installationId: 'installation-a', state: 'active' }],
+      }) })),
       ...(hiddenDataLink ? [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: `data-${id}`, environmentId: id, role: 'data',
         targetKind: 'neon', machines: [], members: [], contentArtifactId: `artifact-data-${id}`,
         source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } } }) }] : [])],
@@ -940,7 +943,8 @@ async function renderDatabase(
       listDataServicePage: async (_scope, query) => {
         const data = detail.content.template?.data?.find(service => service.service === query.database);
         return { ok: true, value: { items: [{ environment: detail.environment, content: detail.content, title: detail.content.name,
-          selected: { detail: { ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail) },
+          selected: { detail: { ...detail, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(detail),
+            builtInUrls: null, memberVersions: {}, secretRevisions: [] },
             address: data ? { kind: 'selfHosted', data } : null },
         }], nextCursor: null, coverage: 'partial' as const } };
       },
@@ -1209,7 +1213,7 @@ describe('Environment → Database → Workbench', () => {
       expect(await view.settle('subject-triggers-link')).not.toBeNull();
       await view.screen.pressByTestIdAsync('subject-triggers-link');
       const picker = () => view.screen.findAllByType(SelectionList).find(list => list.props.testID === 'resource-link-pick');
-      await waitForHomeGovernance(() => expect(picker()?.props.rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []))
+      await waitForHomeGovernance(() => expect(picker()?.props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) => section.kind === 'static' ? section.options : []))
         .toEqual(expect.arrayContaining([expect.objectContaining({ id: workflowId })])));
       await act(async () => picker()!.props.onSelect(workflowId));
       const when = () => view.screen.findAllByType(ValueFieldSelect).find(select => select.props.testID === 'resource-link-when');
@@ -2012,7 +2016,7 @@ describe('Environment → Data → Add (P10)', () => {
     const link = createDeploymentTargetLinkHeaderV1();
     if (link.targetKind !== 'ownServer') throw new Error('Expected own server');
     const member = link.members[0]!;
-    const detail = { ...base, environment: { ...base.environment, controllerMachineId: member.machineId }, runtimeTargetLink: link, memberVersions: {}, secretRevisions: [],
+    const detail = { ...base, environment: { ...base.environment, controllerMachineId: member.machineId }, runtimeTargetLink: link, builtInUrls: null, memberVersions: {}, secretRevisions: [],
       content: { ...base.content, definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
         document: 'services:\n  app:\n    image: app:1\n', profiles: [], services: ['app'], primaryService: 'app' } } };
     const pluginId = 'happier.deployment-templates';
@@ -2140,7 +2144,7 @@ describe('Environment → Data → Add (P10)', () => {
     const backup = { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'nightly',
       config: {}, credentialBindings: [], ownership: { environmentId: base.environment.id, prefix: '' }, retention: { kind: 'keepEverything' as const },
       sources: [{ kind: 'volume' as const, sourceId: 'files', service: 'app', volume: 'files', consistency: 'stopDuringCopy' as const }] };
-    const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), memberVersions: {}, secretRevisions: [],
+    const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), builtInUrls: null, memberVersions: {}, secretRevisions: [],
       content: { ...base.content, bindings: existingBindings, ...(backups ? { backup } : {}), definition: repository ? { kind: 'repository' as const, ref: 'main', compose: { path: 'deploy/compose.yaml', profiles: [], services: ['app'] } } : { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
         document: 'services:\n  app:\n    image: app:1\n', profiles: [], services: ['app'], primaryService: 'app' } } };
     const link = detail.runtimeTargetLink;
@@ -2425,7 +2429,7 @@ describe('Environment → Data → Add (P10)', () => {
     const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const base = createDeploymentEnvironmentDetailV1();
-    const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), memberVersions: {}, secretRevisions: [],
+    const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), builtInUrls: null, memberVersions: {}, secretRevisions: [],
       content: { ...base.content, definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
         document: 'services:\n  app:\n    image: app:1\n', profiles: [], services: ['app'], primaryService: 'app' } } };
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
@@ -2449,7 +2453,7 @@ describe('Environment → Data → Add (P10)', () => {
       serverIdentityId: 'srv_managed_add', accountId: 'owner', currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
-    const detail = { ...base, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [],
+    const detail = { ...base, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [],
       content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } } };
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
@@ -2470,8 +2474,8 @@ describe('Environment → Data → Add (P10)', () => {
     const account = await captureLazyActionAccountContext(serverId);
     const { showDeploymentAddSheet } = await import('./DeploymentDatabasePage');
     const base = createDeploymentEnvironmentDetailV1();
-    const detail = { ...base, runtimeTargetLink: null, memberVersions: {}, secretRevisions: [],
-      content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main', compose: { path: 'compose.yaml' } } } };
+    const detail = { ...base, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [],
+      content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } } } };
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
       await act(async () => {
@@ -2497,7 +2501,8 @@ describe('Environment → Data → Add (P10)', () => {
     const { StoreRegistryItemPicker } = await import('@/components/store/StoreKindPage');
     const { NewAppDeploySteps } = await import('../starters/NewAppDeploySteps');
     const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId }) });
-    const detail = { ...base, content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } } };
+    const detail = { ...base, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [],
+      content: { ...base.content, definition: { kind: 'repository' as const, ref: 'main' } } };
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     try {
       await act(async () => {
@@ -3197,6 +3202,8 @@ describe('Environment → Data → Database page (P9)', () => {
         },
       },
     });
+    const sourceReadDetail: DeploymentEnvironmentReadDetailV1 = { ...source,
+      runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
     const data = source.content.template!.data![0]!;
     const controller = createDeploymentReadControllerV1({
       scope: { serverId, accountId: 'account-owner', projectSourceId: source.environment.projectSourceId },
@@ -3232,7 +3239,7 @@ describe('Environment → Data → Database page (P9)', () => {
         {(setChrome) => (
           <DeploymentDatabaseConnectSheet
             controller={controller}
-            source={source}
+            source={sourceReadDetail}
             data={data}
             lifetime={account.accountLifetime}
             onOpenMachineSettings={() => {}}

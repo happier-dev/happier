@@ -711,7 +711,7 @@ it('shows both labelled Project page counts before opening the page, sharing bod
     const page = pages.at(-1)!;
     const descriptor = { tab: { placement, plugin: { pluginId, descriptorId: 'builds' }, counts: page.pluginPage!.counts },
         runtime: { pluginUiProjection: projection, machineId: 'machine-1', serverId: account.lifetime.scope.serverId,
-            accountLifetime: account.lifetime, interactionEnabled: true }, target: context.target! };
+            accountLifetime: account.lifetime, interactionEnabled: true }, target: readPluginProjectTarget(context.target!) };
     let shown: readonly import('@/components/projects/navigation/ProjectPageChromeCounts').ProjectPageChromeDescriptor[] = [];
     const view = (hidden: boolean, body: boolean) => <PluginContextualResourceStoreProvider>
         <ProjectPageChromeCounts pages={pages} context={context} projection={projection} authority={account.lifetime}
@@ -961,9 +961,9 @@ it('reads unopened Project and unioned App surface counts using the pane context
     const pluginId = 'acme.composer';
     const executionOrigin = widgetExecutionOrigin(pluginId, 'machine-1');
     const snapshot = { hostingProvider: null, branch: { head: 'feature/ci', upstream: null, ahead: 0, behind: 0, detached: false } };
-    const project = readProjectWidgetAreaContextV1({ serverId: account.lifetime.scope.serverId, activeCheckout: {
+    const project = readPluginProjectTarget(readProjectWidgetAreaContextV1({ serverId: account.lifetime.scope.serverId, activeCheckout: {
         id: 'checkout-a', projectKey: 'project-a', serverId: account.lifetime.scope.serverId, machineId: 'machine-1', rootPath: '/repo', createdAtMs: 1,
-    }, snapshot, authority: account.lifetime }).target!;
+    }, snapshot, authority: account.lifetime }).target!);
     for (const [targetKind, scope] of [['project', 'surface'], ['app', 'surface'], ['session', 'global']] as const) {
         installLiveResourceRpc({ read: () => ({ ...resourceResponse('a'), result: { ...resourceResponse('a').result,
             bytesBase64: Buffer.from('{"count":1}').toString('base64') } }) });
@@ -1998,7 +1998,7 @@ it.each(['session', 'project'] as const)('shares labelled %s count chrome with t
         projectRef: { id: 'checkout-a', projectKey: 'project-a', serverId: harness.account.lifetime.scope.serverId,
             machineId: 'unselected-machine', rootPath: '/repo', createdAtMs: 1 }, activeCheckout: null, authority: harness.account.lifetime });
     const target = kind === 'session' ? { kind: 'session' as const, sessionId: harness.input.sessionId, branch: 'feature/ci', headOid: 'abc123' }
-        : context.target!;
+        : readPluginProjectTarget(context.target!);
     const destination = normalizePluginUiDestinationBindingV1({ pluginId: harness.pluginId, destinationId: 'builds', rendererId: 'native',
         container: kind === 'session' ? 'rightSidebarTab' : 'appPage', target: { kind } })!;
     const placement: PluginUiPhysicalSurfacePlacementProjection = {
