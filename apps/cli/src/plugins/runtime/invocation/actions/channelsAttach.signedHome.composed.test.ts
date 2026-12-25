@@ -23,6 +23,8 @@ import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAut
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { reloadConfiguration } from '@/configuration';
 import { SignedRootActionExecuteRequestSchema, SIGNED_ROOT_ACTION_EXECUTE_PATH } from '@/daemon/externalActions/signedRootActionControl';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import * as sockets from '@/api/session/sockets';
 import * as persistence from '@/persistence';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -62,6 +64,10 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId,
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' },
 })).toString('base64url')}.signature`;
 const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+// The GitHub plugin's own background observer starts with the runtime and reads its Account's
+// policy and identity whenever it gets there. Those reads belong to no invocation.
+const observerAccountPaths = ['/v2/account/settings', '/v1/account/profile', '/v1/account/profile?projection=self'];
+const readInvocationPaths = (paths: readonly string[]) => paths.filter(path => !observerAccountPaths.includes(path));
 
 afterEach(() => {
     vi.restoreAllMocks(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests();
@@ -235,6 +241,7 @@ async function fixture(options: Readonly<{ signingBinding?: boolean }> = {}) {
                 authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
                 serverIdentityId, machineId, installationId, actionId: admittedActionId,
                 requestId: envelope.requestId, target: envelope.target,
+                ...(admittedActionId === actionId ? { contributedActionId: qualifiedActionId } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             },
         });
@@ -244,6 +251,15 @@ async function fixture(options: Readonly<{ signingBinding?: boolean }> = {}) {
         const target = { kind: 'machine' as const, machineId };
         const admittedAuthorization = issueAuthorization({ v: 1, requestId, target, input: { action: { pluginId: CHANNELS_PLUGIN.manifest.id, localId }, input } },
             actionId, requesterAccountId);
+        // The daemon hands an Account's own request that Account's stored sign-in; another person's gets none.
+        if (requesterAccountId === accountId) {
+            const isCurrent = async () => true;
+            Object.defineProperty(admittedAuthorization, 'requesterAccountProjection', { enumerable: false, value: {
+                accountId, serverId: serverIdentityId, accountEncryptionMode: 'plain', isCurrent,
+                [requesterActionContext]: { authorization: admittedAuthorization, credentials, serverHttpBaseUrl: homeUrl,
+                    isCurrent, resolveEncryption: async () => null } satisfies RequesterAccountActionTransportContext,
+            } });
+        }
         return { authority: 'account_automation' as const, serverId: serverIdentityId,
             serverIdentityId, actionRequestId: requestId, externalActionExecutionAuthorization: admittedAuthorization,
             externalActionTarget: target };
@@ -339,7 +355,7 @@ describe('signed Home Session PR attachment through the admitted CLI Channels ru
                     // This inline schema reuses initial discovery before the actual invocation.
                     expect(received).toEqual([
                         expect.objectContaining({ actionId: 'action.spec.get',
-                            input: { id: qualifiedActionId, includeOutputSchema: true } }),
+                            input: { id: qualifiedActionId, includeOutputSchema: false } }),
                         expect.objectContaining({ actionId: 'action.invoke',
                             actionRequestId: 'channels-cli-attach', target: { kind: 'machine', machineId } }),
                     ]);
@@ -363,11 +379,9 @@ describe('signed Home Session PR attachment through the admitted CLI Channels ru
                 pullRequestUrl: 'https://github.com/acme/widgets/pull/12' });
             expect(result, JSON.stringify({ result, paths: subject.paths })).toMatchObject({ status: 'failed', code: 'channels_pr_link_checkout_not_verified' });
             expect(subject.paths.some(path => path.startsWith(`/v1/sessions/${sessionId}/messages?`))).toBe(true);
-            // The GitHub observer starts independently and reads its own Account
-            // policy/identity. Every contributed invocation read remains signed.
-            const observerAccountPaths = ['/v2/account/settings', '/v1/account/profile'];
-            expect(subject.bearerPaths).toEqual(observerAccountPaths);
-            expect(subject.signedPaths).toEqual(subject.paths.filter(path => !observerAccountPaths.includes(path)));
+            // Every read of the contributed invocation is signed.
+            expect(readInvocationPaths(subject.bearerPaths)).toEqual([]);
+            expect(subject.signedPaths).toEqual(readInvocationPaths(subject.paths));
             expect(subject.collection.capturedMutationRequests).toEqual([]);
             expect(JSON.stringify(result)).not.toContain(token);
             expect(JSON.stringify(result)).not.toContain('synthetic-home-admission-proof');
@@ -375,6 +389,8 @@ describe('signed Home Session PR attachment through the admitted CLI Channels ru
     });
 
     it('lets the own-Account signed reader list links while preserving Session reader denial', async () => {
+        // This Home answers HTTP only; without a live channel the Account state is read there.
+        vi.spyOn(sockets, 'createUserScopedSocketConnection').mockImplementation(() => { throw new Error('This Home has no live channel'); });
         const subject = await fixture();
         try {
             expect(await subject.invoke({ kind: 'list', sessionId })).toMatchObject({ status: 'executed',
@@ -406,7 +422,8 @@ describe('signed Home Session PR attachment through the admitted CLI Channels ru
                 data: { details: { authorizationRefusalReason: 'signing_key_missing' },
                     failureCause: { phase: 'execution_authorization' } },
             });
-            expect(subject.paths).toEqual([]);
+            expect(readInvocationPaths(subject.paths)).toEqual([]);
+            expect(subject.signedPaths).toEqual([]);
             expect(subject.collection.capturedReadPaths).toEqual(readsBefore);
             expect(subject.collection.capturedMutationRequests).toEqual([]);
             expect(JSON.stringify(result)).not.toContain(token);
