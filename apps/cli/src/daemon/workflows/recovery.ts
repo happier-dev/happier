@@ -12,7 +12,6 @@ import type { WorkflowRunEncryptionV1, JsonValue, WorkflowAcceptedSnapshotV1, Wo
 import { getRandomBytes } from '@/api/encryption';
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import { isWorkflowJsonObject } from './input';
-import { createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { DurableWorkflowCoordinatorStore, projectWorkflowRuntimeIssueFact } from './production';
 import { logger } from '@/ui/logger';
 import { decodeWorkflowStepResultObservation, readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
@@ -1064,7 +1063,6 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
   const completionWaits = new Set<string>();
-  const onReviewEntered = params.onReviewEntered ?? createWorkflowRunReviewEntryNotificationHandler();
   const recoverCandidate = async (
     candidate: RecoveryCandidate,
     trigger: WorkflowRecoveryTrigger,
@@ -1100,7 +1098,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       reconcileInvocation: params.reconcileInvocation, ...(signal ? { signal } : {}),
       ...(params.paidWorkActionExecutor ? { paidWorkActionExecutor: params.paidWorkActionExecutor } : {}),
       resolveReviewServices: params.resolveReviewServices, requesterWorkAttributionV1: params.requesterWorkAttributionV1,
-      onReviewEntered,
+      ...(params.onReviewEntered ? { onReviewEntered: params.onReviewEntered } : {}),
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),
       onCompletionPending: (index, wait) => {
         const key = JSON.stringify([run.id, candidate.parentAttempt, index.id, index.attempt]);

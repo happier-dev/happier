@@ -101,7 +101,6 @@ import { PushNotificationClient } from '@/api/pushNotifications';
 import { redactDoctorDiagnosticText } from '@/ui/doctorRedaction';
 import { logger } from '@/ui/logger';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
-import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -2088,7 +2087,6 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
 export type WorkflowProductionExecutionDeps = Readonly<{
   credentials: StoredCredentials;
-  secretSources?: NonNullable<Parameters<typeof createWorkflowRunCommittedNotificationHandler>[0]>['secretSources'];
   sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
   /** Stable Home identity used by Account-scoped domain rows. */
   serverIdentityId?: string;
@@ -2254,10 +2252,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     readCredentials: async () => params.execution.credentials,
     // This coordinator captures one admitted Account credential; it never follows ambient Account changes.
     isCurrent: () => params.execution.credentials.token === params.token,
-  });
-  const onReviewEntered = params.onReviewEntered ?? createWorkflowRunReviewEntryNotificationHandler({
-    secretSources: params.execution.secretSources,
-    expoPushSender: createWorkflowRunPushNotificationClient({ token: params.token, encryption: params.execution.credentials.encryption }),
   });
   // A Restricted computer takes no Continue, not even from its own person (`matchesInstalledRestrictedActionScope`).
   const cannotBeContinued = readRestrictedMachineCredentialScope(params.token) !== undefined;
@@ -2622,7 +2616,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             }, options));
             admissionRevision = WorkflowRunSummaryV1Schema.shape.revision.parse(held.revision);
             if (park) {
-              try { await onReviewEntered({ runId: claim.runId }); }
+              try { await params.onReviewEntered?.({ runId: claim.runId }); }
               catch (error) { logger.warnLocalFile('[WORKFLOW] Admission review notification failed', { runId: claim.runId, error }); }
               return { state: 'waiting_for_review', parkRevision: admissionRevision };
             }
@@ -3737,7 +3731,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       } : {}),
       codeModePlacement: placement?.kind === 'in_place' ? 'sandbox' : 'machine',
       ...(workspaceSource ? { codeModeWorkspaceSource: workspaceSource } : {}),
-      onReviewEntered: async ({ runId }) => await onReviewEntered({ runId }),
+      onReviewEntered: async ({ runId }) => await params.onReviewEntered?.({ runId }),
       ...(accepted.resultDelivery?.kind === 'originating_discussion' ? { resolveDiscussionReplyParent: async ({ runId, invocation }) => {
         const destination = accepted.resultDelivery!;
         if (destination.kind !== 'originating_discussion') throw new WorkflowDiscussionPublicationUnavailable();

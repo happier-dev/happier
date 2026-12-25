@@ -54,7 +54,8 @@ function updateKindForResult(
 export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
   getSettingsSnapshot?: () => SettingsSnapshot | null;
   secretSources?: TargetSecretSourcesV1;
-  operationContext?: Parameters<typeof dispatchActivityNotificationAsync>[0]['operationContext'];
+  /** The person the Run belongs to, when that isn't this computer's Account; null when they can't be read here. */
+  operationContext?: Parameters<typeof dispatchActivityNotificationAsync>[0]['operationContext'] | null;
   expoPushSender?: ExpoPushActivityNotificationSender | null;
   dispatch?: typeof dispatchActivityNotificationAsync;
   /** The source Account's captured Home; explicit Run Follow owns its personal terminal delivery. */
@@ -66,6 +67,11 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
   return async ({ run, result, reviewEntry }) => {
     const updateKind = reviewEntry === true ? 'review_required' : updateKindForResult(result);
     if (!updateKind) return;
+    const { operationContext } = params;
+    if (operationContext === null || operationContext?.settingsWithheld) {
+      logger.debug("[workflowRunNotifications] Not sent: the settings of the person this Run belongs to can't be read here", { runId: run.id });
+      return;
+    }
     const event = { topic: 'workflow_run_update', runId: run.id, updateKind } as const;
     const prepareEventContent = followSource
       && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')
@@ -83,14 +89,14 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
       }
       : undefined;
     try {
-      const snapshot = getSettingsSnapshot();
+      const snapshot = operationContext ? null : getSettingsSnapshot();
       const active = getActiveAccountSettingsSnapshot();
       const incumbent = snapshot === active && active?.scopeKey
         ? { scopeKey: active.scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken() } : null;
       await dispatch({
         settings: snapshot?.settings,
         secretSources: params.secretSources,
-        operationContext: params.operationContext,
+        operationContext,
         notificationChannelCatalog: snapshot?.notificationChannelCatalog,
         savedSecretMaterializer: snapshot?.savedSecretMaterializer,
         isCurrent: snapshot?.isCurrent ?? (incumbent ? () => isActiveAccountSettingsSnapshotLifetimeCurrent(incumbent) : undefined),

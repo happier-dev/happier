@@ -79,6 +79,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -2754,6 +2755,8 @@ describe('production daemon scheduled service command operation', () => {
         data: ListAccountSessionFollowsResponseV1Schema.parse({ follows: [] }) };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
         content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }] } };
+      // The finished Run's notice asks for the channels of the person it belongs to.
+      if (path === NOTIFICATION_CHANNELS_ROUTE_V1) return { status: 200, data: { status: 'absent' } };
       unhandledHttp.push(`GET ${path}`);
       throw new Error(`Unexpected scheduled service HTTP read ${path}`);
     });

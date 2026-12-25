@@ -301,7 +301,7 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
 /** Production composition; the Automation worker remains the claim owner. */
 export function createProductionDaemonWorkflowRuntime(params: Readonly<{
   admissionDrain?: DaemonAdmissionDrain;
-  secretSources?: import('./production').WorkflowProductionExecutionDeps['secretSources'];
+  secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
   credentials: StoredCredentials;
   accountId: string;
   serverId?: string;
@@ -345,6 +345,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     });
   };
   const isAcceptedAuthorizationCurrent = createCredentialedWorkflowAcceptedAuthorizationCurrentness(params);
+  /** A Run's notices go to the person it belongs to, by their settings; never by those of the computer's Account instead. */
+  const runNotices = (requester: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1 | null | undefined) => ({
+    secretSources: params.secretSources,
+    expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
+    ...(params.machineOwnRuntime ? {} : { operationContext: requester ?? null }),
+  });
   return {
     isAcceptedAuthorizationCurrent,
     createCoordinatorForMachine(input: Readonly<{
@@ -512,9 +518,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const openTarget = input.openManagedProjectWorkspace;
       const startHost = { machineId: input.machineId, installation: input.installationIdentity,
         credentials: params.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
+      const notices = runNotices(savedSecretOperationContext);
       const notifyCommittedTransition = createWorkflowRunCommittedNotificationHandler({
-        secretSources: params.secretSources,
-        expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
+        ...notices,
         followSource: { token: params.credentials.token, serverHttpBaseUrl: resolveServerHttpBaseUrl() },
       });
       return createProductionWorkflowRunCoordinator({
@@ -527,6 +533,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           await input.onCommittedTransition?.(transition);
           await notifyCommittedTransition(transition);
         },
+        onReviewEntered: createWorkflowRunReviewEntryNotificationHandler(notices),
         resolveAccountEncryption: async (signal) => await resolveAvailableEncryption(params.credentials, signal),
         isAcceptedAuthorizationCurrent,
         ...(admissionDrain ? { waitForNewWorkAdmission: (signal?: AbortSignal) =>
@@ -719,7 +726,6 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             },
           },
           credentials: params.credentials,
-          secretSources: params.secretSources,
           serverId,
           ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}),
           ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
@@ -752,6 +758,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
+      /** The settings of the person the recovered Run belongs to, read only when a notice is due. */
+      resolveSavedSecretOperationContext?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['resolveSavedSecretOperationContext'];
       installationIdentity?: import('./production').WorkflowProductionExecutionDeps['installationIdentity'];
       /** Home identity for recorded-approval observation; absent fails that observation closed. */
       serverIdentityId?: string;
@@ -809,10 +817,8 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           return await actionExecutor.resolveReviewServices?.(context) ?? {};
         },
         requesterWorkAttributionV1,
-        onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
-          secretSources: params.secretSources,
-          expoPushSender: createWorkflowRunPushNotificationClient(params.credentials),
-        }),
+        onReviewEntered: async entry => await createWorkflowRunReviewEntryNotificationHandler(runNotices(params.machineOwnRuntime
+          ? undefined : await input.resolveSavedSecretOperationContext?.().catch(() => null)))(entry),
         resolveAccountEncryption: async (signal) => await resolveAvailableEncryption(params.credentials, signal),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {
           if (accepted.resultDelivery?.kind !== 'originating_discussion') return;

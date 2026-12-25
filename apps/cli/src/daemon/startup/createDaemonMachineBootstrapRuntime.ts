@@ -371,6 +371,7 @@ export function createDaemonMachineBootstrapRuntime(
       serverIdentityId?: string;
       machineAdmissionTransport: NonNullable<Parameters<typeof startAutomationWorker>[0]['machineAdmissionTransport']>;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
+      resolveSavedSecretOperationContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveSavedSecretOperationContext'];
     }>) => WorkflowRecovery | Promise<WorkflowRecovery>;
     /** Starts the provider-broker application against the authoritative
      * registered Machine identity. A successful installation — never a
@@ -1109,7 +1110,8 @@ export function createDaemonMachineBootstrapRuntime(
               requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
               ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
-              machineActionDirectTargetTransport: transport.transport });
+              machineActionDirectTargetTransport: transport.transport,
+              resolveSavedSecretOperationContext: transport.resolveSavedSecretOperationContext });
             await recover('control', signal
               ? AbortSignal.any([workflowRecoveryCancellation.signal, signal]) : workflowRecoveryCancellation.signal, runId);
           } finally { await transport.dispose(); }

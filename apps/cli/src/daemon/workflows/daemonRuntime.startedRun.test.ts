@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import fastify from 'fastify';
 import { afterAll, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,6 +11,7 @@ import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerpr
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { prepareActionCompletionV1 } from '@happier-dev/protocol/actions/actionCompletion';
+import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 
@@ -16,9 +19,11 @@ import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
-import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createNotificationAccountSnapshotFixture } from '@/testkit/notificationAccountSnapshot';
 import { createProductionDaemonWorkflowRuntime } from './daemonRuntime';
 import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit,
   type WorkflowRunStorageTestkitOperation } from './workflowRunStorage.testkit';
@@ -33,7 +38,8 @@ const secret = new Uint8Array(32).fill(7);
 const randomBytes = (length: number) => new Uint8Array(length).fill(5);
 
 /** Home stores opaque bytes and knows the Account's public key; each content and key codec stays real. */
-async function startedRunFixture(started: 'by this Account' | 'replaced by Home' | "by a guest's plain Account") {
+async function startedRunFixture(started: 'by this Account' | 'replaced by Home' | "by a guest's plain Account",
+  ends: 'at a wait' | 'when the review is done' | 'at a review of the result' = 'at a wait') {
   const plain = started === "by a guest's plain Account";
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } });
@@ -76,10 +82,11 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
   const declaration = getActionSpec('review.start').completion!;
   const completion = freezeActionCompletionContractV1(declaration);
   const parent = await createRun(parentId, false, { version: 1, inputs: [], defaults: {}, blocks: [
-    { kind: 'action', id: 'review', actionId: 'review.start', input: {} }, wait] }, [
+    { kind: 'action', id: 'review', actionId: 'review.start', input: {}, ...(ends === 'at a review of the result' ? { pauseForReview: true } : {}) },
+    ...(ends === 'at a wait' ? [wait] : [])] }, [
     { sourceKey: '$root', blockId: 'review', kind: 'action', actionId: 'review.start', selection: {}, executionTarget: { kind: 'session' },
       authoredWorkspace: { kind: 'inherit' }, actionInput: {}, actionContract: { inputSchema: {}, outputSchema: completion.terminalOutputSchema, completion } },
-    { sourceKey: '$root', blockId: 'next', kind: 'wait', selection: {}, executionTarget: { kind: 'session' }, authoredWorkspace: { kind: 'inherit' } }]);
+    ...(ends === 'at a wait' ? [{ sourceKey: '$root', blockId: 'next', kind: 'wait', selection: {}, executionTarget: { kind: 'session' }, authoredWorkspace: { kind: 'inherit' } }] : [])]);
   const launched = prepareActionCompletionV1(declaration, { ok: true, result: { run: { ...child.storage.run(), state: 'running' }, admission: 'created' } });
   if (launched.kind !== 'awaiting') throw new Error('Review did not keep the Run it started');
   const { checkpointEnvelope } = parent;
@@ -104,6 +111,8 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
     if (operation.operation === 'recovery.list') return { candidates: [{ run: parent.storage.run(), parentAttempt: 0 }] };
     return await (operation.runId === childId ? child : parent).storage.execute(operation);
   });
+  app.get(resolveSessionFollowActionRequest('follow.get', { receiver: { kind: 'account' }, source: { kind: 'workflow_run', runId: parentId } }).path.split('?')[0]!,
+    async () => ({ follow: null }));
   await app.ready();
   const restoreHttp = installAxiosFastifyAdapter({ app, origin: home });
   const releaseHome = publishServerHttpRuntimeOrigin(home, 'https');
@@ -115,7 +124,8 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
   });
   const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
     encryption: plain ? null : { type: 'legacy' as const, secret }, credentialProvenance: 'stored_session' as const };
-  const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId, serverId });
+  const runtime = createProductionDaemonWorkflowRuntime({ credentials, accountId, serverId,
+    ...(started === 'by this Account' ? { machineOwnRuntime: true } : {}) });
   const unavailable = async (): Promise<never> => { throw new Error('Observing a started Run dispatches nothing'); };
   const transport = { machineAdmissionTransport: unavailable, machineActionDirectTargetTransport: { machineId, invoke: unavailable } };
   const outcome = () => {
@@ -127,19 +137,25 @@ async function startedRunFixture(started: 'by this Account' | 'replaced by Home'
     return { review: review.index.lifecycle, result: opened.content.result,
       nextStep: parent.storage.rows().some(row => row.index.memberOrdinal === '1') };
   };
-  return { outcome,
-    wait: async () => await runWithServerHttpBaseUrl(home, async () => {
-      const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
-      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: home,
-        isCurrent: async () => true, ...(plain ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner',
+  type Guest = Readonly<{ channels: readonly unknown[]; settingsWithheld?: true }>;
+  const createContext = async (guest?: Guest) => {
+      const snapshot = guest ? createNotificationAccountSnapshotFixture({ scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token), channels: guest.channels })
+        : await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
+      return createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: home,
+        ...(guest?.settingsWithheld ? { settingsWithheld: true } : {}), isCurrent: async () => true, ...(plain ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: 'computer-owner',
           role: 'use' as const } } : {}) });
+  };
+  return { outcome,
+    wait: async (guest?: Guest) => await runWithServerHttpBaseUrl(home, async () => {
+      const savedSecretOperationContext = await createContext(guest);
       return await runtime.createCoordinatorForMachine({ machineId, serverIdentityId: serverId, savedSecretOperationContext, ...transport })({
         runId: parentId, attempt: 0, expectedRevision: parent.storage.run().revision, acceptedEnvelope: parent.acceptedEnvelope,
         accountCurrentness: encryption.witness, signal: new AbortController().signal });
     }),
-    recover: async () => await runWithServerHttpBaseUrl(home, async () => {
+    recover: async (guest?: Guest) => await runWithServerHttpBaseUrl(home, async () => {
       const controller = new AbortController();
-      try { await runtime.createRecoveryForMachine({ machineId, serverIdentityId: serverId, ...transport })('startup', controller.signal); }
+      try { await runtime.createRecoveryForMachine({ machineId, serverIdentityId: serverId, ...transport,
+        ...(guest ? { resolveSavedSecretOperationContext: () => createContext(guest) } : {}) })('startup', controller.signal); }
       finally { controller.abort(); }
     }),
   };
@@ -162,4 +178,37 @@ it.each([
   const fixture = await startedRunFixture('replaced by Home');
   await fixture[read]();
   expect(fixture.outcome()).toEqual({ review, result: undefined, nextStep: false });
+});
+
+it.each([
+  ['Workflow completed', 'wait', 'when the review is done', 'completed'],
+  ['Review needed', 'wait', 'at a review of the result', 'review_required'],
+  ['Review needed after a restart', 'recover', 'at a review of the result', 'review_required'],
+] as const)("sends a guest's %s to the guest, never to the computer's owner", async (_notice, read, ends, updateKind) => {
+  const received: { to: string | undefined; body: string }[] = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => { body += String(chunk); }).on('end', () => { received.push({ to: request.url, body }); response.end(); });
+  });
+  await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); }));
+  const channel = (id: string) => ({ v: 1, id, kind: 'webhook', enabled: true, topics: {}, signingSecretRef: null,
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/${id}` });
+  const run = async (guest?: Readonly<{ channels: readonly unknown[]; settingsWithheld?: true }>,
+    started: 'by this Account' | "by a guest's plain Account" = "by a guest's plain Account") => {
+    received.length = 0;
+    const fixture = await startedRunFixture(started, ends);
+    setActiveAccountSettingsSnapshot(createNotificationAccountSnapshotFixture({ channels: [channel('owner')] }));
+    await fixture[read](guest);
+    expect(fixture.outcome().review).toBe(ends === 'when the review is done' ? 'completed' : 'waiting_for_review');
+    return received;
+  };
+  const sent = await run({ channels: [channel('guest')] });
+  expect(sent.map(({ to }) => to)).toEqual(['/guest']);
+  expect(sent[0]!.body).toContain(updateKind);
+  // This computer can't read an encrypted guest's Settings: nobody else gets the notice instead.
+  expect(await run({ channels: [channel('guest')], settingsWithheld: true })).toEqual([]);
+  if (read === 'recover') expect(await run()).toEqual([]);
+  // The computer's own Runs keep following its own current Settings.
+  if (read === 'wait') expect((await run({ channels: [] }, 'by this Account')).map(({ to }) => to)).toEqual(['/owner']);
 });
