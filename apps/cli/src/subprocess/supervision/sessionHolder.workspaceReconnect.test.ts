@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/node';
 
 import { openSessionHolderWorkspaceChannel, openSessionHolderWorkspaceClient, spawnSessionHolderChild, type SessionHolderChild, type SessionHolderTarget } from './sessionHolder';
+import { executeWorkspaceShell } from '@/workspaces/source/executeWorkspaceShell';
+import { createHolderWorkspaceSource } from '@/workspaces/source/holderWorkspaceSource';
+import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 const holderExecutable = process.env.HAPPIER_SESSION_HOLDER_TEST_EXECUTABLE ?? resolveSessionHolderExecutablePath();
 
@@ -32,6 +35,22 @@ describe('a workspace on a server that cannot be reached', () => {
         await expect(command).rejects.toMatchObject({ rpcErrorCode: 'provider_unavailable',
             message: 'The server this folder is on can’t be reached' });
     });
+
+    it.each([['its own reason', 'managed_power_required'], ['no reason', undefined]])(
+        'refuses a listing and a shell command with that, not as refused access (%s)', async (_label, rpcErrorCode) => {
+            const run = async (use: (source: WorkspaceSource) => Promise<unknown>) => {
+                const channel = new PassThrough();
+                const source = createHolderWorkspaceSource({ id: 'server', rootPath: '/home/dev/notes',
+                    holder: openSessionHolderWorkspaceChannel(channel), helperPath: '/home/dev/.happier/helper' });
+                const answer = use(source);
+                channel.destroy(Object.assign(new Error('fetch failed'), rpcErrorCode ? { rpcErrorCode } : {}));
+                return await answer;
+            };
+            const refused = { code: rpcErrorCode ?? 'workspace_target_unavailable', message: 'The server this folder is on can’t be reached' };
+            await expect(run(source => source.readdir('/home/dev/notes'))).rejects.toMatchObject(refused);
+            await expect(run(source => executeWorkspaceShell({ source, rootPath: '/home/dev/notes', command: 'hostname',
+                signal: new AbortController().signal }))).rejects.toMatchObject(refused);
+        });
 });
 
 /** The Session's Git and file commands run beside its Agent, over a connection of their own (`<socket>.ops`). */

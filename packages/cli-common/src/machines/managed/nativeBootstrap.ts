@@ -154,6 +154,19 @@ export async function resolveManagedNativeGuestStartup(carrier: NativeCarrier, e
 
 export const MANAGED_NATIVE_GUEST_PLATFORM_COMMAND = 'uname -s; uname -m; printf "%s\\n" "$HOME"';
 
+function sessionHolderPlacementFailure(result: Readonly<{ status: number | null; stderr?: string }>) {
+    return createActionExecuteFailureError({
+        ok: false,
+        // SSH answers 255 when it got no connection, so no command ran there.
+        ...(result.status === 255
+            ? { errorCode: 'workspace_target_unavailable', error: 'The server this folder is on can’t be reached' }
+            : { errorCode: 'remote_command_failed', error: 'Session holder placement command failed in the guest.' }),
+        details: { kind: 'managedNative', nativeCause: projectMachineProvisionerGuestCommandFailure({
+            command: 'run', exitCode: result.status, stderr: result.stderr,
+        }) },
+    });
+}
+
 /** The one guest platform probe (enrollment and Session holder bootstrap). */
 export async function probeManagedNativeGuestPlatform(
     exec: ManagedNativeBootstrapIO['exec'],
@@ -161,7 +174,8 @@ export async function probeManagedNativeGuestPlatform(
     forSessionHolder?: 'session-holder',
 ): Promise<ManagedGuestPlatform> {
     const platform = await exec({ command: MANAGED_NATIVE_GUEST_PLATFORM_COMMAND, signal });
-    if (platform.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', 'Native guest platform could not be observed.');
+    if (platform.status !== 0) throw forSessionHolder ? sessionHolderPlacementFailure(platform)
+        : new SystemTaskExecutionError('remote_command_failed', 'Native guest platform could not be observed.');
     const [os, arch, home] = platform.stdout.trim().split(/\r?\n/u);
     let platformIdentity: Omit<ManagedGuestPlatform, 'home'>;
     try {
@@ -282,12 +296,7 @@ export async function ensureManagedGuestSessionHolder(input: Readonly<{
     if (!/^[A-Za-z0-9._+-]+$/u.test(input.version)) throw new SystemTaskExecutionError('invalid_request', 'Session holder version is not a plain name.');
     const run = async (command: string) => {
         const result = await input.io.exec({ command, signal: input.signal });
-        if (result.status !== 0) throw createActionExecuteFailureError({
-            ok: false, errorCode: 'remote_command_failed', error: 'Session holder placement command failed in the guest.',
-            details: { kind: 'managedNative', nativeCause: projectMachineProvisionerGuestCommandFailure({
-                command: 'run', exitCode: result.status, stderr: result.stderr,
-            }) },
-        });
+        if (result.status !== 0) throw sessionHolderPlacementFailure(result);
         return result.stdout;
     };
     const previous = input.previous;

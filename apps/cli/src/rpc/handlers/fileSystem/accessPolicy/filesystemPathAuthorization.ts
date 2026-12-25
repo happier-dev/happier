@@ -150,7 +150,13 @@ export async function confineWorkspaceTargetPath(input: Readonly<{
     : await Promise.all([
       resolveRealPathForAuthorizationAsync(resolved.resolvedPath, input.platform, input.facts),
       resolveRealPathForAuthorizationAsync(input.rootPath, input.platform, input.facts),
-    ]).catch(() => null);
+    ]).catch((error: unknown) => {
+      // The target answered about the path (an errno, or its own unsafe-root refusal). Anything else,
+      // like a server that can't be reached, says nothing about access and keeps its own cause.
+      const code = pathErrorCode(error);
+      if (code === undefined || /^E[A-Z]+$/.test(code) || code === 'workspace_root_unsafe') return null;
+      throw error;
+    });
   if (!paths) return { valid: false, error: 'Access denied: Path could not be resolved', errorCode: 'access_denied' };
   const [target, root] = paths;
   if (isWithinResolvedRoot(filesystemPathComparisonKey(target, input.platform),

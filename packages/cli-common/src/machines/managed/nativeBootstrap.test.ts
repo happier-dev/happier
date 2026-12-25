@@ -161,6 +161,15 @@ describe('Session holder bootstrap in a managed guest', () => {
         await expect(placement).rejects.not.toMatchObject({ details: { nativeCause: { stderr: expect.stringContaining(secret) } } });
     });
 
+    it('says that the server cannot be reached when SSH got no connection, not that a command failed there', async () => {
+        await expect(ensureManagedGuestSessionHolder({ version: 'test',
+            io: { exec: async () => ({ status: 255, stdout: '', stderr: 'ssh: connect to host 192.0.2.1 port 22: Connection refused' }),
+                putFile: async () => { throw new Error('must not upload'); } },
+            resolveArtifacts: async () => { throw new Error('must not resolve artifacts'); },
+        })).rejects.toMatchObject({ code: 'workspace_target_unavailable', message: 'The server this folder is on can’t be reached',
+            details: { nativeCause: { exitCode: 255, stderr: expect.stringContaining('Connection refused') } } });
+    });
+
     it('retains a platform probe refusal before artifact resolution', async () => {
         await expect(ensureManagedGuestSessionHolder({ version: 'test',
             io: { exec: async () => ({ status: 127, stdout: '', stderr: '' }),

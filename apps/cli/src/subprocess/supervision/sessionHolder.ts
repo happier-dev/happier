@@ -762,6 +762,8 @@ export class SessionHolderChild extends HolderProcess {
     readonly target: SessionHolderTarget | undefined;
     /** Set when this client could not reach its holder (a later request opens a new client). */
     holderConnectionFailed = false;
+    /** Why the server of a finite workspace channel went away, when its channel said so. */
+    holderFailureCode: string | undefined;
     /** The Agent's pid in the target (a held target Agent has no local `pid`). */
     remoteAgentPid: number | undefined;
     holderPid: number | undefined;
@@ -1069,6 +1071,7 @@ export class SessionHolderChild extends HolderProcess {
             if (this.finiteWorkspaceChannel) {
                 this.closed = true;
                 this.holderConnectionFailed = true;
+                this.holderFailureCode = failure.rpcErrorCode;
                 for (const stream of this.streams.values()) stream.observeExit(null, null);
                 this.emit('holderDisconnected');
                 return;

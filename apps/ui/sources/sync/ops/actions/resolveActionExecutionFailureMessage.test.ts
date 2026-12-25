@@ -61,6 +61,11 @@ describe('Action failure presentation', () => {
         'Fallback', { closedCodesOnly: true })).toBe(t('errors.daemonUnavailableBody'));
     });
 
+    it('says that the server of a folder is out of reach, not an internal sentence', () => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'workspace_target_unavailable',
+            error: 'The server this folder is on can’t be reached' }, 'Fallback', { closedCodesOnly: true })).toBe(t('files.pane.workspaceUnavailableReason'));
+    });
+
     it('says to take over a conversation begun outside first, not that it is gone', () => {
         const said = resolveActionExecutionFailureMessage({ ok: false, errorCode: 'session_input_target_unavailable', error: 'x',
             failureCause: { phase: 'session.message.target_takeover', errorClass: 'Error', errorCode: 'takeover_required', httpStatus: null } }, 'fallback');

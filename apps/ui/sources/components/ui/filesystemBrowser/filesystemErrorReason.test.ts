@@ -17,4 +17,8 @@ describe('resolveFilesystemErrorReason', () => {
     // Updating the Machine and retrying is the recovery, so Retry stays offered.
     expect(isFilesystemErrorRetryable('unsupported_action')).toBe(true);
   });
+
+  it('says that the server of a folder is out of reach', () => {
+    expect(resolveFilesystemErrorReason('workspace_target_unavailable')).toBe(t('files.pane.workspaceUnavailableReason'));
+  });
 });

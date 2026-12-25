@@ -18,6 +18,7 @@ export function resolveFilesystemErrorReason(error: string | null | undefined): 
     if (error === 'EACCES' || error === 'EPERM' || error === RPC_ERROR_CODES.FORBIDDEN) return t('errors.permissionDenied');
     if (error === MACHINE_RPC_TIMEOUT_ERROR_CODE) return t('errors.connectionTimeout');
     if (error === MACHINE_RPC_UNREACHABLE_ERROR_CODE) return t('errors.networkError');
+    if (error === 'workspace_target_unavailable') return t('files.pane.workspaceUnavailableReason');
     if (error === 'not_authenticated' || error === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED) return t('errors.authenticationFailed');
     if (error === 'agent_isolation_unavailable') return t('errors.agentIsolationUnavailable');
     if (error === 'MACHINE_RPC_INVALID_RESPONSE') return t('errors.invalidFormat');

@@ -111,6 +111,12 @@ function ioFailed(message: string): NodeJS.ErrnoException {
   return Object.assign(new Error(message), { code: 'io_failed' });
 }
 
+/** The connection to the workspace's own computer is gone: nothing is wrong with the folder or the file. */
+function holderGone(holder: SessionHolderChild): PluginError {
+  return new PluginError({ code: holder.holderFailureCode ?? 'workspace_target_unavailable', retryable: false,
+    message: 'The server this folder is on can’t be reached' });
+}
+
 function abortError(reason?: unknown): Error {
   if (reason instanceof Error) return reason;
   return Object.assign(new Error(typeof reason === 'string' && reason ? reason : 'The operation was aborted'), {
@@ -306,7 +312,7 @@ class LiveWorkerProcess {
       argv: [helperPath, 'workspace-confined-serve', '--root', guestRoot],
     });
     this.onHolderGone = () => {
-      this.failAll(ioFailed('Holder channel closed while confined worker was active'));
+      this.failAll(holderGone(holder));
       if (!this.stream.stdin.writableEnded) {
         this.stream.stdin.end();
       }
@@ -486,7 +492,7 @@ export class ConfinedWorkerClient {
   private async ensureWorker(): Promise<LiveWorkerProcess> {
     if (this.unsupported) throw new ConfinedWorkerUnsupportedError();
     if (this.holder.holderConnectionFailed) {
-      throw ioFailed('Holder channel is disconnected');
+      throw holderGone(this.holder);
     }
     let worker = this.active;
     if (!worker || worker.isClosed) {
