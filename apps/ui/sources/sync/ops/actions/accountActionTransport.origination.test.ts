@@ -443,9 +443,9 @@ describe('private Account Action origination', () => {
         expect(await frontDoorCall()).toEqual({ ok: true, result: nativeResult });
         responseKind = 'misbound';
         expect(await frontDoorCall()).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-        // A refused bearer retires the Account's sign-in, so the call ends as an Account change and sends nothing.
+        // A refused bearer retires the Account's sign-in, so the call says the sign-in ended and sends nothing.
         responseKind = 'unauthenticated';
-        await expect(call()).rejects.toMatchObject({ code: 'action_account_scope_changed' });
+        await expect(call()).rejects.toMatchObject({ code: 'not_authenticated' });
         expect(actionRequests).toBe(2);
     });
 

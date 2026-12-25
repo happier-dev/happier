@@ -49,8 +49,8 @@ describe('private catalog Account admission', () => {
         expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'unreachable' });
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: 'unreachable' } });
         home.answer(serverId, 'GET /v1/account/encryption/currentness', { status, body: { error: 'denied' } });
-        // A refused sign-in ends the Account scope the first read held; the next read finds nobody signed in.
-        expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason: status === 401 ? 'scope-retired' : 'forbidden' });
+        // A refused sign-in ends the Account scope; both readers say so.
+        expect(await readMcpServerCatalog(scope)).toMatchObject({ status: 'unavailable', reason: status === 401 ? 'unauthorized' : 'forbidden' });
         expect(await readAcpCatalog(scope)).toMatchObject({ catalog: { status: 'unavailable', reason: status === 401 ? 'unauthorized' : 'forbidden' } });
     });
 

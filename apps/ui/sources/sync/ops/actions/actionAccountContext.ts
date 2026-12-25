@@ -1,4 +1,5 @@
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
@@ -385,9 +386,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
     };
     // A finished context holds no watch: an Account departure on its Home since admission retires it.
     let admittedDepartures: number | null = null;
+    // The Home refused this sign-in: its Account left for that reason, not because the person changed Account.
+    let signInRefused = false;
+    const onAuthenticationRefusal = async (): Promise<void> => { signInRefused = true; };
     const assertAccountCurrent = () => {
         if (admittedDepartures !== null && readHomeAccountDepartures(serverId) !== admittedDepartures) abort();
         if (controller.signal.aborted) {
+            if (signInRefused) throw createNotAuthenticatedError(401);
             throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
         }
     };
@@ -544,7 +549,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
         };
         const bindReadTransport = () => kind === 'transport' || credentialAuthorityKind === 'api_token' ? undefined
             : createCapturedServerReadTransport({ serverId, profile, credentials: currentCredentials, accountEncryptionObservation,
-                inheritedCredentialToken, ...(requestAuthorization ? { prepareRequest } : {}) });
+                inheritedCredentialToken, onAuthenticationRefusal, ...(requestAuthorization ? { prepareRequest } : {}) });
         let readTransport = bindReadTransport();
         const updateCurrentCredentials = (next: AuthCredentials): void => {
             if (areCredentialsEqual(currentCredentials, next)) return;
@@ -620,6 +625,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         ...(!options?.retainCapturedCredential ? credentialBinding : {}),
                         accountEncryptionObservation: currentObservation,
                         recoverStoredCredentials: !options?.retainCapturedCredential,
+                        onAuthenticationRefusal,
                         onRecoveredCredentials: options?.retainCapturedCredential ? undefined
                             : (recovered, issuedToken) => adoptRecoveredCredentials(recovered, issuedToken, requestProfile, cancellation.signal),
                         signal: issuedAnswer?.signal ?? (effectReceipt ? controller.signal : cancellation.signal),
@@ -681,6 +687,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     accountEncryptionObservation: currentObservation,
                     recoverStoredCredentials: true,
                     onRecoveredCredentials: (recovered, issuedToken) => adoptRecoveredCredentials(recovered, issuedToken, profile, cancellation.signal),
+                    onAuthenticationRefusal,
                     // Mounted readiness retries this read until it succeeds. While the
                     // Home is unreachable it waits on the canonical reachability owner
                     // instead of re-requesting at the retry cadence.

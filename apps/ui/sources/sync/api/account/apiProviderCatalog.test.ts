@@ -296,7 +296,7 @@ describe('Provider catalog captured Account HTTP', () => {
         expect(rowWrites).toBe(2);
         expect(await readProviderCatalog(scope)).toMatchObject({ status: 'ready', revision: 2 });
         readStatus = 401;
-        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'scope-retired' });
+        expect(await readProviderCatalog(scope)).toMatchObject({ status: 'unavailable', reason: 'unauthorized' });
         expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id })).toBeNull();
     });
     // HTTP alone is substituted; Sync's settings owner, admission, lifetime and the catalog owner stay real.

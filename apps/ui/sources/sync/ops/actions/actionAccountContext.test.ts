@@ -857,6 +857,17 @@ describe('captureActionAccountContext transport authority', () => {
             await expect(context.request('/v1/artifacts', { method: 'POST', body: '{}' })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
         } finally { context.dispose(); }
     });
+    it.each(['resolveAccountMode', 'request'] as const)('says that a refused sign-in ended while %s reads', async read => {
+        network.mockImplementation(async (url, init) => url.pathname.startsWith('/v1/account/encryption')
+            || url.pathname.startsWith('/v1/artifacts') || url.pathname.startsWith('/v1/auth')
+            ? Response.json({ error: 'invalid_token' }, { status: 401 }) : homes.fetch(url, init));
+        const context = await captureLazyActionAccountContext(homes.homes.a!.id);
+        try {
+            await expect(read === 'request' ? context.request('/v1/artifacts/1') : context.resolveAccountMode())
+                .rejects.toMatchObject({ kind: 'auth', code: 'not_authenticated' });
+            expect(context.accountLifetime.isCurrent()).toBe(false);
+        } finally { context.dispose(); }
+    });
     it('does not return read content when its Account retires while awaiting the response', async () => {
         const path = '/v1/artifacts/11111111-1111-4111-8111-111111111111';
         network.mockImplementation(async (url, init) => {

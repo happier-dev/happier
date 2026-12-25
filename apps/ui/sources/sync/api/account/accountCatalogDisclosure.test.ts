@@ -228,8 +228,8 @@ it.each([401, 403])('retains typed RemoteHost publication refusal without an ext
         return home.request(rawUrl, init);
     });
     await expect(readRemoteHostCatalogProjection({ serverId, accountId }, undefined, { hasPendingCleanup: () => true }))
-        // A 401 ends this sign-in on the Home, so the read reports its retired Account; a 403 leaves it signed in.
-        .resolves.toEqual({ status: 'unavailable', reason: status === 401 ? 'scope-retired' : 'forbidden' });
+        // A 401 ends this sign-in on the Home, so the read says it is refused; a 403 leaves it signed in.
+        .resolves.toEqual({ status: 'unavailable', reason: status === 401 ? 'unauthorized' : 'forbidden' });
     // The retired sign-in asks the Home nothing more.
     expect(refusedReads).toBe(status === 401 ? 0 : 1);
 });
