@@ -4,14 +4,14 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { DaemonFilesystemListDirectoryResponseSchema, DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
 import { createFilesystemEffectAdmission } from '../fileSystem/accessPolicy/filesystemEffectAdmission';
 
 import { registerMachineFileBrowserHandlers } from './registerMachineFileBrowserHandlers';
 
-type Handler = (data: unknown) => Promise<unknown> | unknown;
+type Handler = (data: unknown, context?: RpcHandlerContext) => Promise<unknown> | unknown;
 
 const tempDirectories: string[] = [];
 
@@ -43,6 +43,26 @@ afterEach(() => {
 });
 
 describe('registerMachineFileBrowserHandlers', () => {
+  it('lists a folder for an Action addressed to this Machine, by its admission or as its isolated reader', async () => {
+    const root = createTempDirectory();
+    mkdirSync(join(root, 'child'));
+    const addressed = (machineId: string) => ({ v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId },
+      input: { machineId, path: root, includeFiles: false } });
+    const admitted: RpcHandlerContext = { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'account',
+      custodianAccountId: 'account', machineId: 'machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
+      verifyMachineAdmissionCurrent: async () => true };
+    const receiver = createRegistrar();
+    registerMachineFileBrowserHandlers({ rpcHandlerManager: receiver.registrar, workingDirectory: root });
+    const list = receiver.handlers.get(RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY)!;
+    expect(await list(addressed('machine'), admitted)).toMatchObject({ ok: true, entries: [{ name: 'child' }] });
+    expect(await list(addressed('another'), admitted)).toMatchObject({ errorCode: 'invalid_action_transport_input' });
+    // The isolated reader answers one request the Machine already admitted, and holds no admission of its own.
+    const isolated = createRegistrar();
+    registerMachineFileBrowserHandlers({ rpcHandlerManager: isolated.registrar, workingDirectory: root, machineId: 'machine' });
+    expect(await isolated.handlers.get(RPC_METHODS.DAEMON_FILESYSTEM_LIST_DIRECTORY)!(addressed('machine')))
+      .toMatchObject({ ok: true, entries: [{ name: 'child' }] });
+  });
+
   it.each(['~', '~/projects', '~\\projects'])('browses home intent %s inside the selected native identity', async (intent) => {
     const root = createTempDirectory();
     const memberHome = join(root, 'member-home');

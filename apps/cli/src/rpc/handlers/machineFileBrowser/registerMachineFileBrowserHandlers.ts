@@ -10,6 +10,8 @@ type RegisterMachineFileBrowserHandlersParams = MachineFileBrowserExecutionParam
   rpcHandlerManager: RpcHandlerRegistrar
   actionExecutor?: RpcActionExecutor
   effectAdmission?: FilesystemEffectAdmission
+  /** The Machine an isolated reader works for; the daemon's own requests carry it in their admission. */
+  machineId?: string
 }>
 
 export function registerMachineFileBrowserHandlers(params: RegisterMachineFileBrowserHandlersParams): void {
@@ -21,5 +23,6 @@ export function registerMachineFileBrowserHandlers(params: RegisterMachineFileBr
       : params.rpcHandlerManager,
     actionExecutor,
     scopes: MACHINE_FILE_BROWSER_RPC_SCOPES,
+    ...(params.machineId ? { targetMachineId: params.machineId } : {}),
   })
 }

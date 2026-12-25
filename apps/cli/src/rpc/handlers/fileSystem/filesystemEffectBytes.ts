@@ -171,6 +171,7 @@ export function createFilesystemEffectByteOwner(configuration: FilesystemEffectC
         rpcHandlerManager: registrar,
         workingDirectory: configuration.workingDirectory,
         accessPolicy: configuration.accessPolicy,
+        ...(configuration.machineId ? { machineId: configuration.machineId } : {}),
         startAtUserDirectories: configuration.capabilityAgentInstallExecutionScope === 'member',
       });
     });

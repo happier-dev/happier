@@ -319,6 +319,7 @@ export function registerSessionHandlers(
             resolveActionExecutor: () => resolveWorkspaceFileActionExecutor() ?? unavailableWorkspaceFileActionExecutor,
             mapRequestForMethod: ({ input }) => {
                 if (!input || typeof input !== 'object' || Array.isArray(input)) return { accepted: true, input };
+                if ('kind' in input && input.kind === 'targeted_action_rpc') return { accepted: true, input };
                 return { accepted: true, input: { ...input, machineId: opts.workspaceFileReplaceMachineId } };
             },
         });

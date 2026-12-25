@@ -93,6 +93,14 @@ describe('registered workspace replace transport', () => {
   const preview = async (extra = {}) => DaemonWorkspaceFileReplacePreviewResponseSchema.parse(await handlers.get(RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW)!({ rootPath: root, ...matcher, ...extra }, personContext()));
   const apply = async (operation: unknown, signal?: AbortSignal) => DaemonWorkspaceFileReplaceApplyResponseSchema.parse(await applyWorkspaceFileReplace({ rootPath: root, operation }, root, { kind: 'osUser' }, signal ? { signal } : undefined));
 
+  it('previews a replacement for an Action another Machine addressed to this one', async () => {
+    await writeFile(join(root, 'note.txt'), 'old words');
+    expect(await handlers.get(RPC_METHODS.DAEMON_WORKSPACE_FILES_REPLACE_PREVIEW)!({ v: 1, kind: 'targeted_action_rpc',
+      target: { kind: 'machine', machineId: 'machine' },
+      input: { machineId: 'machine', rootPath: root, ...matcher } }, personContext()))
+      .toMatchObject({ ok: true, files: [{ path: 'note.txt' }] });
+  });
+
   it('retains a 300 KiB matching preview and its reversible receipt within the socket boundary', async () => {
     const text = `old ${'é😀'.repeat(55_000)}`;
     const replacement = `new ${'é😀'.repeat(55_000)}`;

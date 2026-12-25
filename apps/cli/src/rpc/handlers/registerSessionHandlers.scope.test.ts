@@ -36,6 +36,25 @@ describe('shared RPC registration scope', () => {
         }
     });
 
+    it('runs a command for an Action another Machine addressed to this one', async () => {
+        const handlers = new Map<string, RpcHandler>();
+        const received: unknown[] = [];
+        const registration = registerSessionHandlers({
+            registerHandler(method, handler) { handlers.set(method, handler); },
+        }, process.cwd(), { workspaceFileReplaceMachineId: 'machine', resolveWorkspaceFileReplaceActionExecutor: () => ({
+            execute: async (actionId, input) => { received.push([actionId, input]); return { ok: false, errorCode: 'stopped_here', error: 'stopped_here' }; },
+        }) });
+        try {
+            const input = { machineId: 'machine', rootPath: '/project', command: 'pwd' };
+            expect(await handlers.get(RPC_METHODS.DAEMON_WORKSPACE_FILES_EXEC)!({ v: 1, kind: 'targeted_action_rpc',
+                target: { kind: 'machine', machineId: 'machine' }, input }, { signal: new AbortController().signal }))
+                .toMatchObject({ errorCode: 'stopped_here' });
+            expect(received).toEqual([['workspace.files.exec', input]]);
+        } finally {
+            await registration.dispose();
+        }
+    });
+
     it('registers Session-only methods only with a bound Session, preserving common machine methods', async () => {
         const machine = new Map<string, RpcHandler>();
         const session = new Map<string, RpcHandler>();

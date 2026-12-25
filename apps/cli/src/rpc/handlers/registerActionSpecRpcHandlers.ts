@@ -86,7 +86,7 @@ type ActionSpecRpcHandlerParams<TActionId extends ActionId> = Readonly<{
     methods?: readonly string[];
     scopes?: readonly ActionSpecRpcRegistrationScope[];
     /** Authority stamped by the host-owned RPC ingress; never inferred from surface. */
-    /** Exact current daemon Machine; enables strict transport-target request wrappers. */
+    /** Exact current daemon Machine, for request wrappers without a Machine admission and for `defaultMachineTarget`. */
     targetMachineId?: string;
     /** Machine-scoped handlers must not let an input Session selector choose a different ingress. */
     defaultMachineTarget?: true;
@@ -439,7 +439,9 @@ export function registerActionSpecRpcHandlers<TActionId extends ActionId = Actio
                     }
                     transportPluginCaller = { kind: 'plugin', ...envelope.data.pluginCaller };
                     envelopeDefaultSessionId = target.sessionId;
-                } else if (target.kind !== 'machine' || !targetMachineId || target.machineId !== targetMachineId) {
+                } else if (target.kind !== 'machine'
+                    // Home's admission names the receiving Machine for a family registered without it.
+                    || target.machineId !== (targetMachineId ?? context?.machineAdmission?.machineId)) {
                     return unwrapActionResultForRpc(typedActionId, transportFailure(typedActionId, 'invalid_action_transport_input'));
                 } else {
                     envelopeDefaultSessionId = envelope.data.defaultSessionId;

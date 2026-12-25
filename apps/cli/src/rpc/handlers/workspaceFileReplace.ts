@@ -225,6 +225,8 @@ export function registerWorkspaceFileReplaceHandlers(
     resolveActionExecutor: () => opts?.resolveActionExecutor?.() ?? opts?.actionExecutor ?? unavailableWorkspaceFileActionExecutor,
     mapRequestForMethod: ({ input }) => {
       if (!opts?.machineId || !input || typeof input !== 'object' || Array.isArray(input)) return { accepted: true, input };
+      // An Action addressed to this Machine already names it inside.
+      if ('kind' in input && input.kind === 'targeted_action_rpc') return { accepted: true, input };
       return { accepted: true, input: { machineId: opts.machineId, ...input } };
     },
   });
