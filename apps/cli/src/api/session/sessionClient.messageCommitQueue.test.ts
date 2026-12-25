@@ -191,6 +191,8 @@ describe('ApiSessionClient message commit queue', () => {
     const client = trackClient(createTestApiSessionClient(ApiSessionClient, 'tok',
       createPlainSessionFixture({ id: 's1', currentStorageState: 'machine_only' })));
     const options = { provenance: { kind: 'non_dependent', source: 'external' }, awaitDelivery: false } as const;
+    let added = 0;
+    const stop = client.observeOutsideConversationContent(() => { added += 1; });
 
     const results = [
       await client.enqueueAgentMessageCommitted('codex', { type: 'message', message: 'AGENT_WORDS' }, { ...options, localId: 'reply' }),
@@ -205,6 +207,9 @@ describe('ApiSessionClient message commit queue', () => {
       expect(result).not.toHaveProperty('committedSequence');
     }
     expect(client.isTranscriptKeptOutsideHome()).toBe(true);
+    // Whoever looks at the conversation learns of each new part, though the Home doesn't.
+    expect(added).toBeGreaterThan(0);
+    stop();
     expect(sent.filter(({ body }) => /AGENT_WORDS|PERSON_WORDS|ready-event/.test(body))).toEqual([]);
 
     await client.sendAgentMessageEphemeral('codex', { type: 'message', message: 'LIVE_WORDS' }, { localId: 'reply', createdAt: 1 });

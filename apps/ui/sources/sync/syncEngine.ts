@@ -589,6 +589,7 @@ import { readSessionSnapshotForAuthority, readSessionSnapshotsForAuthority, Sess
 import { sessionRpcWithPreferredSessionScope } from '@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSessionScope';
 import { sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
+import { isRunningOutsideHome, waitForRunningSessionContent } from '@/sync/ops/runningSessionFollow';
 import {
     externalSessionTranscriptReadAfterRequiresResyncV1,
     machineExternalSessionLinkEnsure,
@@ -13362,6 +13363,19 @@ class Sync {
           });
           this.deferredForwardLoadingSessions.add(sessionId);
           storage.getState().setSessionTranscriptLoadIssue(sessionId, { kind: 'source_discontinuity' });
+      }
+
+      /** While the person looks at a conversation the Home doesn't keep, the running Session tells the page when its Agent adds something. */
+      async followRunningSessionConversation(sessionId: string, signal: AbortSignal): Promise<void> {
+          if (!isRunningOutsideHome(storage.getState().sessions[sessionId])) return;
+          const leaseId = randomUUID();
+          while (!signal.aborted) {
+              // The first wait answers once it is accepted; from then on the Session keeps what it adds between two waits.
+              await this.withSessionRequestLifetime(signal, requestSignal => waitForRunningSessionContent({
+                  sessionId, serverId: this.getExternalSessionServerScope(sessionId), leaseId, signal: requestSignal ?? signal,
+              }));
+              await this.getOrCreateMessagesSync(sessionId).invalidateAndAwait({ signal });
+          }
       }
 
       getAcceptedExternalSessionTailCursor(sessionId: string): string | null {

@@ -374,7 +374,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
           },
           /** `compose` sends as the app's message field does, with the person's own settings. */
           async withPersonActionClient<T>(run: (execute: ExecuteProjectPersonAction,
-            compose: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['submitSessionMessage']) => Promise<T>,
+            compose: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['submitSessionMessage'],
+            openSession: Awaited<ReturnType<typeof import('@happier-tests/ui-action-client')['connectUiPersonActionClient']>>['openSession']) => Promise<T>,
             options: Readonly<{ presentation?: Readonly<{ action: PluginContributionIdentityV1; machineId: string }>;
               surface?: 'coreAction'; confirmation?: 'presented' }> = {}): Promise<T> {
             const { connectUiPersonActionClient, connectUiSignedInActionClient } = await (personActions ?? loadPersonActions());
@@ -398,7 +399,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
                 ...context, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                 serverId: ui.serverId, serverIdentityId: serverId,
                 actionRequestId: context.actionRequestId ?? randomUUID(),
-              }), ui.submitSessionMessage);
+              }), ui.submitSessionMessage, ui.openSession);
             } finally { await ui.close(); }
           },
           executeAsPerson(actionId: ActionId, input: unknown, context: Partial<ActionExecutorContext> = {},

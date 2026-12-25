@@ -17,6 +17,10 @@ import {
     machineExternalSessionDetach,
     machineExternalSessionStatusGet,
 } from '@/sync/ops/machineExternalSessions';
+import { isRunningOutsideHome } from '@/sync/ops/runningSessionFollow';
+import { apiSocket } from '@/sync/api/session/apiSocket';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import type { StorageState } from '@/sync/store/types';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
@@ -461,6 +465,37 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         };
         return followSignal(activity, (active) => active ? startLease() : undefined);
     }, [activity, externalSessionTarget, normalizedSessionId, runtimeEnabled, sessionServerId]);
+
+    const outsideTurn = useStorage(React.useCallback((state: StorageState) => {
+        const session = state.sessions[normalizedSessionId];
+        return isRunningOutsideHome(session) ? `${session?.latestTurnId ?? ''}:${session?.latestTurnStatus ?? ''}` : null;
+    }, [normalizedSessionId]));
+    const runningOutsideHome = outsideTurn !== null;
+    const followAgainRef = React.useRef<(() => void) | null>(null);
+    React.useEffect(() => {
+        if (!runningOutsideHome || !runtimeEnabled) return;
+        return followSignal(activity, (active) => {
+            if (!active) return undefined;
+            let current: AbortController | null = null;
+            const follow = () => {
+                current?.abort();
+                const own = current = new AbortController();
+                fireAndForget(sync.followRunningSessionConversation(normalizedSessionId, own.signal)
+                    .finally(() => { if (current === own) current = null; }),
+                    { tag: 'externalSession.followRunningSession', logError: false });
+            };
+            const unsubscribe = apiSocket.onReconnected(follow);
+            const followAgain = () => { if (!current) follow(); };
+            followAgainRef.current = followAgain;
+            follow();
+            return () => {
+                unsubscribe(); current?.abort();
+                if (followAgainRef.current === followAgain) followAgainRef.current = null;
+            };
+        });
+    }, [activity, normalizedSessionId, runningOutsideHome, runtimeEnabled]);
+    // A wait breaks off when the Session's host is replaced; the turn that starts or ends next shows it is there again.
+    React.useEffect(() => { if (outsideTurn !== null) followAgainRef.current?.(); }, [outsideTurn]);
 
     return React.useMemo(() => ({
         externalSessionLink,

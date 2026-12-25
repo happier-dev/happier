@@ -646,6 +646,8 @@ export type ApiSessionClientOptions = Readonly<{
     installSessionFollowWakeReceiver?: () => () => void;
 }>;
 
+const OUTSIDE_CONVERSATION_CONTENT_EVENT = 'outside-conversation-content';
+
 /** What an answer of this turn is, as the transcript's structured meta; null leaves it plain text. */
 type DescribeTurnAnswer = (text: string) => Readonly<{ kind: string; payload: unknown }> | null;
 
@@ -1748,7 +1750,7 @@ export class ApiSessionClient extends EventEmitter {
             // The one place that decides whether a message needs a row on the Home. Without one it is settled here:
             // nothing is owed, and it has no position.
             enqueueCommittedTranscriptMessage: (params) => this.transcriptKeptOutsideHome
-                ? Promise.resolve({ persisted: true, delivered: true, localId: params.localId })
+                ? this.settleOutsideMessage(params.localId)
                 : this.durableMutationOutbox.enqueueTranscriptMessage(
                     createTranscriptMessageAppendMutation({
                         sessionId: this.sessionId,
@@ -4627,6 +4629,16 @@ export class ApiSessionClient extends EventEmitter {
     /** The Home keeps no conversation of this Session, so no message of it has a position. */
     isTranscriptKeptOutsideHome(): boolean {
         return this.transcriptKeptOutsideHome;
+    }
+
+    private settleOutsideMessage(localId: string) {
+        this.emit(OUTSIDE_CONVERSATION_CONTENT_EVENT);
+        return Promise.resolve({ persisted: true as const, delivered: true as const, localId });
+    }
+
+    observeOutsideConversationContent(listener: () => void): () => void {
+        this.on(OUTSIDE_CONVERSATION_CONTENT_EVENT, listener);
+        return () => { this.off(OUTSIDE_CONVERSATION_CONTENT_EVENT, listener); };
     }
 
     /** Accepted Home-local Project identity from this Session's server projection. */

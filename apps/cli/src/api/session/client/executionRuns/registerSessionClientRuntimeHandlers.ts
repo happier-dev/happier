@@ -1071,6 +1071,8 @@ export function registerSessionClientRuntimeHandlers(
             token: params.token,
             sessionId: params.sessionId,
             ...transcriptTransportContext,
+            ...(parentSessionForTools?.isTranscriptKeptOutsideHome?.()
+                ? { observeOutsideContent: (listener) => parentSessionForTools.observeOutsideConversationContent(listener) } : {}),
             ...(parentSessionForTools ? { readOpenedSessionState: (versions) => parentSessionForTools.readOpenedSessionStateSnapshot(versions) } : {}),
         }),
         // A.13 watcher bound floor: idle TTL must be >= 600_000 ms (10 min) per packet body section 2.

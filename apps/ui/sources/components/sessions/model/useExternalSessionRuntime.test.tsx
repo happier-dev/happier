@@ -85,6 +85,7 @@ let materializeSession: ReturnType<typeof createSessionFixture> | undefined;
 let linkRequestIssued = createDeferred<void>();
 let linkRequestSignals: AbortSignal[] = [];
 let linkReply: Promise<unknown> = Promise.resolve(null);
+let runningSessionFollows: Array<Readonly<{ params: unknown; answer: () => void; fail: () => void }>> = [];
 let appStateBaseline = new Set<(state: string) => void>();
 let documentBaseline = new Set<() => void>();
 const rpcRequests = installSessionActionRpcBoundary(async (request, { serverUrl, signal }) => {
@@ -126,6 +127,9 @@ const rpcRequests = installSessionActionRpcBoundary(async (request, { serverUrl,
     return { ok: true, items: [], hasMore: false, tailCursor: acceptedTailCursorState.current };
   if (method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)
     return { ok: true, items: [], truncated: false, hasMore: false, nextCursor: acceptedTailCursorState.current };
+  if (method === RPC_METHODS.TRANSCRIPT_FOLLOW) return await new Promise((resolve, reject) => {
+    runningSessionFollows.push({ params: request.params, fail: () => reject(new Error('host replaced')), answer: () => resolve({ ok: true, leaseId: 'follow-1', items: [], nextCursor: null, truncated: false, changes: [{ kind: 'append' }] }) });
+  });
   throw new Error('Unexpected daemon RPC: ' + method);
 });
 await initializeRealAppRuntimeForTests();
@@ -304,6 +308,7 @@ describe('useExternalSessionRuntime', () => {
     linkRequestIssued = createDeferred<void>();
     linkRequestSignals = [];
     linkReply = Promise.resolve(null);
+    runningSessionFollows = [];
     const http = createHomeHubArtifactHttpBoundary('account-a');
     const sessions = createSessionMetadataHttpBoundary(() => ({}));
     const materializeSessions = createSessionMetadataHttpBoundary(() => materializeSession
@@ -963,6 +968,47 @@ describe('useExternalSessionRuntime', () => {
       sessionId: 'session-1',
       leaseId: 'lease-1',
     }, { serverId: 'srv_server-owned' });
+  });
+
+  it('reads on when the running Session says its Agent added something, and asks a stopped one nothing', async () => {
+    acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
+    const reads = () => rpcRequests.filter(({ method }) => method.endsWith(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE)
+      || method.endsWith(RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER)).length;
+    const setActive = (active: boolean) => act(async () => {
+      const state = storage.getState();
+      storage.setState({ sessions: { ...state.sessions, 'session-1': { ...state.sessions['session-1']!, active } } });
+    });
+    const harness = await renderHarness();
+    await setActive(false);
+    expect(runningSessionFollows).toHaveLength(0);
+
+    await setActive(true);
+    await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(1));
+    expect(runningSessionFollows[0]?.params).toMatchObject({ sessionId: 'session-1', waitForChanges: true });
+    const before = reads();
+    runningSessionFollows[0]!.answer();
+    await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(2));
+    expect(reads()).toBeGreaterThan(before);
+    await harness.unmount();
+  });
+
+  it('follows the running Session again at its next turn when the wait broke off', async () => {
+    acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
+    const setTurn = (latestTurnId: string) => act(async () => {
+      const state = storage.getState();
+      storage.setState({ sessions: { ...state.sessions, 'session-1': { ...state.sessions['session-1']!,
+        active: true, latestTurnId, latestTurnStatus: 'in_progress' } } });
+    });
+    const harness = await renderHarness();
+    await setTurn('turn-1');
+    await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(1));
+    await setTurn('turn-2');
+    expect(runningSessionFollows).toHaveLength(1);
+
+    await act(async () => { runningSessionFollows[0]!.fail(); });
+    await setTurn('turn-3');
+    await vi.waitFor(() => expect(runningSessionFollows).toHaveLength(2));
+    await harness.unmount();
   });
 
   it('starts cold viewer demand before Sync supplies its first applied cursor', async () => {

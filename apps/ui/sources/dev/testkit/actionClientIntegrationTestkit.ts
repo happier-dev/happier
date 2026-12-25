@@ -523,6 +523,47 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     ...await readFileMeta(),
                 });
             },
+            /** The person opens the Session; the App reads its conversation wherever that is kept. */
+            async openSession(sessionId: string) {
+                const sync = getSyncSingleton();
+                const visible = await sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, forceRefresh: true });
+                if (visible.kind !== 'available') throw new Error(`Session could not be opened: ${JSON.stringify(visible)}`);
+                sync.onSessionVisible(sessionId);
+                // As the page does: it follows the Session from the moment it runs.
+                const { isRunningOutsideHome } = await import('@/sync/ops/runningSessionFollow');
+                let looking: AbortController | undefined;
+                let followEnded: string | null = null;
+                const follow = () => {
+                    const running = isRunningOutsideHome(storage.getState().sessions[sessionId]);
+                    if (running === (looking !== undefined)) return;
+                    looking?.abort();
+                    looking = running ? new AbortController() : undefined;
+                    if (looking) sync.followRunningSessionConversation(sessionId, looking.signal).catch((error: unknown) => { followEnded = String(error); });
+                };
+                const stopFollowing = storage.subscribe(follow);
+                follow();
+                return {
+                    close: () => { stopFollowing(); looking?.abort(); },
+                    issue: () => storage.getState().getSessionTranscriptLoadIssue(sessionId),
+                    text: () => JSON.stringify(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {}),
+                    /** What the page says about the Agent's work, and whether it offers Stop. */
+                    status: async () => {
+                        const { getSessionStatus, shouldShowAbortButtonForSessionState } = await import('@/utils/sessions/sessionUtils');
+                        const session = storage.getState().sessions[sessionId];
+                        if (!session) throw new Error('The opened Session left the App');
+                        const { state, actionRequiredReason } = getSessionStatus(session);
+                        const { active, presence, latestTurnStatus } = session;
+                        return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
+                    },
+                    readAgain: async () => { await sync.refreshSessionMessages(sessionId); },
+                    readOlder: async () => { await sync.loadOlderMessages(sessionId); },
+                    /** What this person's own program could ask the running Session, whatever the App would send. */
+                    ask: async (method: string, input: Readonly<Record<string, unknown>>) => {
+                        const { sessionRpcWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc');
+                        return await sessionRpcWithServerScope<unknown, unknown>({ sessionId, serverId, method, payload: { sessionId, ...input } });
+                    },
+                };
+            },
             async createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>) {
                 const [{ createSavedSecretResource }, { runTeamAction }] = await Promise.all([
                     import('@/sync/ops/settings/savedSecretResourceOperations'),

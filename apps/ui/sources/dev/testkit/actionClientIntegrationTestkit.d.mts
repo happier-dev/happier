@@ -295,6 +295,9 @@ export function connectUiActionClient(params: Readonly<{
         usesDefaultExecutor?: true;
     }>;
     submitSessionMessage(sessionId: string, text: string): Promise<Readonly<{ type: string; errorCode?: string; errorMessage?: string }>>;
+    openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
+        status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
+        ask(method: string, input: Readonly<Record<string, unknown>>): Promise<unknown> }>>;
     createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>): Promise<
         Readonly<{ kind: 'secret'; ref: string; resourceRevision: number }>>;
     readDeploymentReceipt(environmentId: string, deploymentId: string): Promise<

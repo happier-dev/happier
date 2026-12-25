@@ -26,6 +26,8 @@ type ServerBackedSessionTranscriptStoreParams = Readonly<{
     token: string;
     sessionId: string;
     readOpenedSessionState?: (versions: OpenedSessionStateVersions) => Promise<OpenedSessionStateSnapshot>;
+    /** Given for a conversation the Home doesn't keep: no message reaches the Home, so the running Session says when one was added. */
+    observeOutsideContent?: (listener: () => void) => () => void;
 }> & SessionStoredContentCryptoContext;
 
 function rowToOpenedMessage(row: RawTranscriptRow, params: ServerBackedSessionTranscriptStoreParams) {
@@ -217,6 +219,12 @@ export function createServerBackedSessionTranscriptStore(
         getTailCursor: () => tailCursor,
         subscribe: (_listener?: FileBackedTranscriptSubscriptionListener<SessionTranscriptActionItem>) => () => undefined,
         observeChanges: (listener, onError) => {
+            if (params.observeOutsideContent) {
+                const changed = () => listener({ kind: 'append' });
+                const stop = params.observeOutsideContent(changed);
+                changed(); // What came before this wait was accepted: its reader looks once more, now that nothing is missed.
+                return { ready: Promise.resolve(), dispose: async () => { stop(); } };
+            }
             // Capture the exact configured Home under the invocation's server scope.
             const serverUrl = resolveServerHttpBaseUrl();
             let connected = false;

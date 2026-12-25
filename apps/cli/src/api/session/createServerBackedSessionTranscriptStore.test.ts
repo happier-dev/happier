@@ -9,6 +9,7 @@ vi.mock('@/session/replay/fetchEncryptedTranscriptMessages', () => ({
 }));
 
 import { createServerBackedSessionTranscriptStore } from './createServerBackedSessionTranscriptStore';
+import { createSessionTranscriptFollowLeaseRegistry, followSessionTranscript } from './followSessionTranscript';
 
 describe('createServerBackedSessionTranscriptStore', () => {
   beforeEach(() => {
@@ -45,6 +46,35 @@ describe('createServerBackedSessionTranscriptStore', () => {
       sessionId: 'session-1',
       limit: 1,
     });
+  });
+
+  it("ends a wait when the running Session adds something to a conversation the Home doesn't keep", async () => {
+    fetchEncryptedTranscriptMessagesPageMock.mockResolvedValue({ messages: [], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+    const listeners = new Set<() => void>();
+    const store = createServerBackedSessionTranscriptStore({ token: 'token', sessionId: 'session-1', mode: 'plain', ctx: null,
+      observeOutsideContent: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; } });
+    const registry = createSessionTranscriptFollowLeaseRegistry({ idleTtlMs: 600_000 });
+    const wait = () => followSessionTranscript({ store, registry, sessionId: 'session-1', input: { cursor: 'tail', leaseId: 'page', waitForChanges: true } });
+    const added = () => { for (const listener of listeners) listener(); };
+
+    // A reader may have looked before this wait was accepted: the first one answers at once, so he looks again.
+    added();
+    await expect(wait()).resolves.toMatchObject({ ok: true, items: [], changes: [{ kind: 'append' }] });
+
+    let ended = false;
+    fetchEncryptedTranscriptMessagesPageMock.mockClear();
+    const next = wait().finally(() => { ended = true; });
+    await vi.waitFor(() => expect(fetchEncryptedTranscriptMessagesPageMock).toHaveBeenCalled());
+    await new Promise(resolve => setImmediate(resolve));
+    expect(ended).toBe(false);
+    added();
+    await expect(next).resolves.toMatchObject({ ok: true, items: [], changes: [{ kind: 'append' }] });
+
+    // What comes while nobody waits is told at the next question.
+    added();
+    await expect(wait()).resolves.toMatchObject({ ok: true, changes: [{ kind: 'append' }] });
+    await registry.dispose();
+    expect(listeners.size).toBe(0);
   });
 
   it('starts an empty tail at zero so a later row can be read after it', async () => {

@@ -12,6 +12,8 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   rateLimitedPrompt?: string;
   /** Answers every message with its own words, streams them, and keeps the conversations in a file across restarts. */
   echo?: boolean;
+  /** With `echo`: a message containing `words` is answered after `ms`. */
+  slowAnswer?: { words: string; ms: number };
 }): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
@@ -50,7 +52,9 @@ const nativeProviderId = declaredModel?.slice(0, nativeModelSeparator);
 const nativeModelId = declaredModel?.slice(nativeModelSeparator + 1);
 const providerCredentialKeys = ${JSON.stringify(OPENCODE_PROVIDER_OWNED_ENV_KEYS.filter(key => key !== OPENCODE_CONFIG_CONTENT_ENV_KEY))};
 const expandEnvironment = value => value?.replace(/\{env:([^}]+)\}/g, (_match, key) => process.env[key] ?? '');
+const slowAnswer = ${JSON.stringify(options?.slowAnswer ?? null)};
 const vendorReply = async (input, requestedModel) => {
+  if (slowAnswer && input.includes(slowAnswer.words)) await new Promise(resolve => setTimeout(resolve, slowAnswer.ms));
   if (echo) return { providerId: 'fixture', model: 'echo', text: 'Answer to ' + input };
   const slash = config.model?.indexOf('/') ?? -1;
   const providerId = requestedModel?.providerID ?? config.model?.slice(0, slash);
