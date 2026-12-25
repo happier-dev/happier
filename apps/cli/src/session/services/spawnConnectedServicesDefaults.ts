@@ -264,6 +264,7 @@ export async function withSessionSpawnConnectedServicesDefaultContext<T>(
 
 type SessionSpawnConnectedServicesDefaultTarget = Readonly<{
   agentId: string;
+  sessionSource?: 'local' | 'cloud';
   contributions?: AgentSpawnPurposeContributions;
   catalogEntry?: AgentCatalogEntry | null;
   explicitBindings?: ConnectedServiceBindingsV2;
@@ -289,7 +290,7 @@ async function applyAdmittedSpawnConnectedServicesDefaults(
   purposeCatalog: SessionSpawnConnectedServicesDefaultContext['purposeCatalog'] | undefined,
   signal?: AbortSignal,
 ) {
-  const purposeDefaults = readAgentPurposeDefaults({ agentId: target.agentId, purposeCatalog,
+  const purposeDefaults = readAgentPurposeDefaults({ agentId: target.agentId, sessionSource: target.sessionSource, purposeCatalog,
     contributions: target.contributions, catalogEntry: target.catalogEntry });
   const declaredServices = new Set(purposeDefaults.map(entry => buildQualifiedPluginContributionKey(entry.service)));
   for (const [serviceId, binding] of target.explicitEntries) {

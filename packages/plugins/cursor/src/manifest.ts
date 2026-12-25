@@ -180,12 +180,12 @@ export const CURSOR_PLUGIN = definePlugin({
           purpose: CURSOR_NATIVE_PURPOSE_ID, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false,
           credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
         }, {
-          purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false, sessionSource: 'cloud',
-          title: { key: 'plugins.cursor.text.cloudHistory', fallback: 'Cursor Cloud history' },
-          credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
-        }, {
           purpose: CURSOR_CLOUD_SESSION_PURPOSE.purpose, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false, sessionSource: 'cloud',
           title: 'Cursor Cloud',
+          credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
+        }, {
+          purpose: CURSOR_CLOUD_HISTORY_PURPOSE_ID, service: CURSOR_CLOUD_ACCOUNT_SERVICE.localId, required: false, sessionSource: 'cloud',
+          title: { key: 'plugins.cursor.text.cloudHistory', fallback: 'Cursor Cloud history' },
           credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
         }],
         catalog: {

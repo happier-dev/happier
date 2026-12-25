@@ -57,8 +57,8 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
      * selection keys are the canonical qualified keys of these declarations.
      */
     connectedAccounts?: ResolvedAgentCatalogEntry['connectedAccounts'];
-    /** The exact declared purpose used by a Home-run cloud Session. */
-    homeCloudPurpose?: string;
+    /** Where the Agent runs, which decides the accounts it can use. */
+    sessionSource?: 'local' | 'cloud';
     /** The selected Agent's contribution identity; it keys the Agent's default authentication. */
     agentIdentity?: ResolvedAgentCatalogEntry['identity'];
     teamCredentialResources?: ConnectedServicesParams['teamCredentialResources'];
@@ -121,10 +121,8 @@ export function useNewSessionConnectedServicesAgentOptions(params: Readonly<{
     }, [params.selectedBackendTargetKey]);
 
     const connectedAccounts = React.useMemo(
-        () => params.homeCloudPurpose === undefined
-            ? selectAgentConnectedAccountPurposesForSessionSource(params.connectedAccounts ?? [], 'local')
-            : (params.connectedAccounts ?? []).filter(declaration => declaration.purpose === params.homeCloudPurpose),
-        [params.connectedAccounts, params.homeCloudPurpose],
+        () => selectAgentConnectedAccountPurposesForSessionSource(params.connectedAccounts ?? [], params.sessionSource ?? 'local'),
+        [params.connectedAccounts, params.sessionSource],
     );
     const { connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady,
         connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip, presentConnectedAccountPoolFailure,

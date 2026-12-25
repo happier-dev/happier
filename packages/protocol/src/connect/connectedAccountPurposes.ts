@@ -123,7 +123,7 @@ export const ConnectedAccountPurposeDeclarationV1Schema = lazyZodSchema(() => z.
   /** Optional human-facing presentation; purpose remains the machine identifier. */
   title: z.optional(PluginLocalizedStringV2Schema),
   required: z.optional(z.boolean()),
-  /** An omitted scope also allows local Sessions and their native sign-in. */
+  /** `cloud` marks an account the Agent's cloud uses. An Agent with one keeps its other purposes for its computer Sessions. */
   sessionSource: z.optional(z.literal('cloud')),
   /**
    * When a live Session takes a pool's early (soft-threshold) switch for this service:
@@ -171,11 +171,12 @@ export function findConflictingConnectedAccountAlternative<T extends Readonly<{ 
   });
 }
 
+/** The accounts an Agent uses at the place where the Session runs. */
 export function selectAgentConnectedAccountPurposesForSessionSource<T extends Pick<ConnectedAccountPurposeDeclarationV1, 'sessionSource'>>(
   declarations: readonly T[], source: 'local' | 'cloud',
 ): readonly T[] {
-  return source === 'cloud' || !declarations.some(declaration => declaration.sessionSource === 'cloud')
-    ? declarations : declarations.filter(declaration => declaration.sessionSource !== 'cloud');
+  return declarations.some(declaration => declaration.sessionSource === 'cloud')
+    ? declarations.filter(declaration => (declaration.sessionSource === 'cloud') === (source === 'cloud')) : declarations;
 }
 
 export const ConnectedAccountPurposeDeclarationsV1Schema = lazyZodSchema(() => z.array(

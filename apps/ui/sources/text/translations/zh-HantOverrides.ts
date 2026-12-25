@@ -8464,6 +8464,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               requester_session_bootstrap_not_current: "你在這台機器上對此工作階段的存取權已失效。請繼續工作階段以更新它。",
               connected_account_not_lent: "此工作階段中的執行只能使用你啟動時選擇的自己的 AI 帳號，不能使用團隊憑證或帳號池。請選擇其中一個帳號，或使用其他帳號啟動新的工作階段。",
               lent_accounts_session_restart_required: "Happier 已在這台電腦上重新啟動。請停止此工作階段，然後傳送一則訊息以繼續。之後其中的執行即可恢復正常。",
+              cloud_account_required: ({ connect }: Readonly<{ connect: string }>) => `尚未為此 Agent 選擇雲端帳戶，為你的電腦選擇的帳戶不會用於雲端。請在設定中開啟該 Agent，在雲端一列使用「${connect}」。可以選擇同一個帳戶。`,
               context_source_unavailable: "主工作階段的上下文無法使用，因此未能啟動新的工作階段。",
               database_transaction_timeout: "伺服器在建立此工作階段時逾時。請嘗試重新啟動工作階段。",
               home_refused_session_request: "你的 Home 未接受建立此工作階段的請求。Home 和這台機器上的 Happier 版本可能不同。請更新兩者，然後重試。",

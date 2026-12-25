@@ -446,6 +446,7 @@ export async function prepareExecuteSpawnSessionRequest(
         try {
             connectedServicesDefaults = await resolveSessionSpawnConnectedServicesDefaultsPayload({
                 agentId: catalogAgentId,
+                sessionSource: runtimeOptions.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
                 teamCredentialModel: readTeamCredentialProviderModelSelection({ modelSelection: authoredModelChoice }),
                 onConnectedServicesDefaultWarning: warning => { connectedServicesDefaultWarning = warning; },
                 credentials: params.request.credentials,

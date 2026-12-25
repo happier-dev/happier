@@ -3,7 +3,8 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
-import { readSessionSetupConnectedResourceIdsV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
+import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
     type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import { readAdmittedConnectedAccountCatalogInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
@@ -22,7 +23,8 @@ export async function readSessionStartConnectedServiceFactsInContext(accountCont
       serverId: accountContext.serverId, signal,
     });
     if (!selection) throw createActionExecuteFailureError({ ok: false, errorCode: 'unknown_agent', error: 'unknown_agent', effectAttempted: false });
-    const defaults = { consumer: target.identity, declarations: selection.projectedConnectedAccounts };
+    const defaults = { consumer: target.identity, declarations: selectAgentConnectedAccountPurposesForSessionSource(
+      selection.projectedConnectedAccounts, readSessionStartSourceV1(overrides)) };
     const declared = resolveAgentConnectedAccountPurposeDefaults(defaults);
     const catalog = usesRequesterSessionSetupConnectedAccountsV1(choices, declared, overrides)
       ? await readAdmittedConnectedAccountCatalogInContext(accountContext, 'purposes', signal) : undefined;

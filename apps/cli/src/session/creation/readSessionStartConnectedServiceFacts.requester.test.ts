@@ -162,7 +162,7 @@ function musePurpose() {
 }
 
 /** Home answers for the computer's own sign-in, and says whether the token is still valid. */
-async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2ee'; revoked?: boolean; settings?: object; purposes?: 'unreadable' }>, use: (reads: string[]) => Promise<void>) {
+async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2ee'; revoked?: boolean; settings?: object; purposes?: 'unreadable'; saved?: readonly object[] }>, use: (reads: string[]) => Promise<void>) {
   const reads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
@@ -174,7 +174,7 @@ async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2
       if (options.purposes) return { status: 503, data: { error: 'unavailable' } };
       const { purpose, service } = musePurpose();
       return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1,
-        bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'default' } } }] } } } } };
+        bindings: options.saved ?? [{ purpose, target: { kind: 'account', account: { service, accountId: 'default' } } }] } } } } };
     }
     if (!path.endsWith('/currentness')) throw new Error(`Unexpected Home request ${String(url)}`);
     return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture(options.mode ? { mode: options.mode } : {}), settingsVersion: 1 } };
@@ -206,6 +206,23 @@ it('lets a full token\'s start name one of its owner\'s own accounts', async () 
   await withOwnersHome({}, async reads => {
     await expect(crewRowFacts(tokenStart(), 'personal', owner)).resolves.toMatchObject({ purposes: expect.any(Array) });
     expect(reads).toEqual([]);
+  });
+});
+
+it('lends a start on somebody else\'s computer the account chosen for the place its Agent runs', async () => {
+  await writeCredentialsTokenOnly(owner);
+  const factory = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' };
+  const consumer = { pluginId: factory.pluginId, localId: 'droid' };
+  const saved = (purpose: string) => ({ purpose: { consumer, purpose }, target: { kind: 'account', account: { service: factory, accountId: purpose } } });
+  const { readAgentSignInDefault } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
+  const lent = async (place: 'local' | 'cloud') => (await readAgentSignInDefault({ credentials: owner, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    isCurrent: async () => true }, { kind: 'agent', identity: consumer }, place))?.bindingsByServiceId['happier.agent.droid/factory-cloud'];
+  await withOwnersHome({ saved: [saved('factory-api-key'), saved('factory-cloud')] }, async () => {
+    await expect(lent('cloud')).resolves.toMatchObject({ profileId: 'factory-cloud' });
+    await expect(lent('local')).resolves.toMatchObject({ profileId: 'factory-api-key' });
+  });
+  await withOwnersHome({ saved: [saved('factory-api-key')] }, async () => {
+    expect((await lent('cloud'))?.source ?? 'native').toBe('native');
   });
 });
 

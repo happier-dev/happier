@@ -121,9 +121,9 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
         snapshot: await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareProviderConnectionsCatalogForCli({
           expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal })) });
     } } : {}),
-    readAgentSignInDefault: async agentTarget => {
+    readAgentSignInDefault: async (agentTarget, sessionSource) => {
       const { readAgentSignInDefault } = await import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts');
-      return await readAgentSignInDefault({ credentials, serverHttpBaseUrl, signal, isCurrent: input.isCurrent }, agentTarget);
+      return await readAgentSignInDefault({ credentials, serverHttpBaseUrl, signal, isCurrent: input.isCurrent }, agentTarget, sessionSource);
     },
     readConnectedAccountModels: async (ref, connectedServices) => {
       const operationContext = await readOperation();

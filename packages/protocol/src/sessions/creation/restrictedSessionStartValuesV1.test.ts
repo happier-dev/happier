@@ -220,7 +220,12 @@ describe('start values for another person\'s Machine', () => {
     const named = { ok: true, connectedServices: { v: 2, bindingsByServiceId: { [service]: single } } };
     const started = prepare({ signInDefault: signInDefault(single), spawnInput: { agentTarget: claude } });
     await expect(started.result).resolves.toEqual(named);
-    expect(started.reads.readAgentSignInDefault).toHaveBeenCalledExactlyOnceWith(claude);
+    expect(started.reads.readAgentSignInDefault).toHaveBeenCalledExactlyOnceWith(claude, 'local');
+    const inCloud = prepare({ signInDefault: signInDefault(single), spawnInput: { agentTarget: claude, configuration: {
+      mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 }, permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+      providerEnvironment: { selection: { savedEnvironmentId: 'environment' } } } } });
+    await expect(inCloud.result).resolves.toMatchObject(named);
+    expect(inCloud.reads.readAgentSignInDefault).toHaveBeenCalledExactlyOnceWith(claude, 'cloud');
     // A Pool goes as the account it uses now, as when the person names it.
     await expect(prepare({ signInDefault: signInDefault({ source: 'connected', selection: 'group', groupId: 'pool' }), poolAccount: 'own-account',
       spawnInput: { agentTarget: claude } }).result).resolves.toEqual(named);

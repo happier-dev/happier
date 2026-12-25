@@ -1,7 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
-import { readSessionSetupConnectedResourceIdsV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
+import { readSessionSetupConnectedResourceIdsV1, readSessionStartSourceV1, usesRequesterSessionSetupConnectedAccountsV1, type SessionSetupConnectedAccountsV1,
   type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { createAccountServerActionDeps, type AccountServerActionFixedHome } from '@/api/accountServerActionDeps';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -44,7 +44,8 @@ export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'exec
 }
 
 export async function readSessionStartConnectedServiceFacts(input: Input): Promise<SessionStartConnectedServiceFactsV1> {
-  const { choices, agentId } = input;
+  const { choices } = input;
+  const agent = { agentId: input.agentId, sessionSource: readSessionStartSourceV1(input.overrides) };
   const signal = input.context.signal;
   // A start from a Session carries its person's own Account transport. The accounts are read as
   // that person, never as the Machine's Account; a start that carries nobody's custody reads nothing.
@@ -54,7 +55,7 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
   const tokenOwner = requester === null ? await readTokenOwnerContext(input) : null;
   // Their own saved default is in their private Settings, which only some Sessions hold.
   if (requester === null && !tokenOwner || requester && !requester.readAccountSettings
-    && usesRequesterSessionSetupConnectedAccountsV1(choices, readAgentPurposeDefaults({ agentId }), input.overrides)) {
+    && usesRequesterSessionSetupConnectedAccountsV1(choices, readAgentPurposeDefaults(agent), input.overrides)) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
       details: { reason: 'requester_account_unavailable' }, effectAttempted: false });
   }
@@ -63,15 +64,15 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
     ? { credentials: requester.credentials, operationContext: undefined, context: ownContext, serverHttpBaseUrl: requester.serverHttpBaseUrl }
     : tokenOwner ? { ...input, context: tokenOwner } : input;
   const purposes = await (async () => {
-    const declared = readAgentPurposeDefaults({ agentId });
+    const declared = readAgentPurposeDefaults(agent);
     if (!usesRequesterSessionSetupConnectedAccountsV1(choices, declared, input.overrides)) return declared;
     const admittedCatalog = input.purposeCatalog;
     if (admittedCatalog?.status === 'ready' && admittedCatalog.record.key === 'purposes') {
-      return readAgentPurposeDefaults({ agentId, purposeCatalog: admittedCatalog });
+      return readAgentPurposeDefaults({ ...agent, purposeCatalog: admittedCatalog });
     }
     try {
       return await withSessionSpawnConnectedServicesDefaultContext({ credentials, operationContext, signal },
-        ({ purposeCatalog }) => readAgentPurposeDefaults({ agentId, purposeCatalog }));
+        ({ purposeCatalog }) => readAgentPurposeDefaults({ ...agent, purposeCatalog }));
     } catch (error) {
       signal?.throwIfAborted();
       if (!(error instanceof ConnectedServicesDefaultUnavailableError)) throw error;

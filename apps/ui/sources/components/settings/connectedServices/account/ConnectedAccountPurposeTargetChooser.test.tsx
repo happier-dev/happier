@@ -330,9 +330,9 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     expect(trigger?.props).toEqual(expect.objectContaining({
       title: 'Use OpenAI upstream account',
-      accessibilityLabel: 'Use OpenAI upstream account · Choose an account or group',
+      accessibilityLabel: 'Use OpenAI upstream account · Choose an account or pool',
       // One message per state: the value says what to do, the row does not repeat it (DESIGN-ACCEPT-OWNED-1202 §3 Vercel a).
-      detail: 'Choose an account or group',
+      detail: 'Choose an account or pool',
       subtitle: undefined,
     }));
     expect(trigger?.props.title).not.toContain('openai-upstream');
@@ -806,7 +806,7 @@ describe('ConnectedAccountPurposeTargetChooser', () => {
 
     expect(trigger?.props).toEqual(expect.objectContaining({
       title: 'Acme Gateway account',
-      accessibilityLabel: 'Acme Gateway account · Choose an account or group',
+      accessibilityLabel: 'Acme Gateway account · Choose an account or pool',
     }));
   });
 

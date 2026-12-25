@@ -10,6 +10,7 @@ import type { ManagedDefaultDecision } from '../../teams/managedDefaults.js';
 import { readTeamCredentialLaunchReadinessRefusal } from '../../teams/credentials/readTeamCredentialLaunchReadinessV1.js';
 import { resolveTeamResourceConnectedServiceSelectionV1, type TeamCredentialResourceCatalogEntryV1 } from '../../teams/credentials/resourceV1.js';
 import type { SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionSetupBodyV1 } from './sessionSetupBodyV1.js';
 
@@ -17,11 +18,17 @@ export type SessionSetupConnectedAccountsV1 = NonNullable<SessionSetupBodyV1['co
 type Choices = SessionSetupConnectedAccountsV1 | undefined;
 type Choice = NonNullable<Choices>[number]['choice'];
 export type TeamRefusal = NonNullable<ReturnType<typeof readTeamCredentialLaunchReadinessRefusal>> | 'resource_unavailable';
-export type SessionStartConnectedServiceOverridesV1 = Pick<SessionSpawnNewSelectionV2, 'teamCredentialBindings'>
+export type SessionStartConnectedServiceOverridesV1 = Pick<SessionSpawnNewSelectionV2, 'teamCredentialBindings' | 'configuration'>
   & Readonly<{ connectedServices?: ConnectedServiceBindingsV2 | null;
     useOwnAccountForPurpose?: QualifiedConnectedAccountPurposeV1;
     connectedServicesAuthIntent?: ConnectedServicesLaunchAuthIntentV1;
   }>;
+
+/** Where a start runs its Agent, which decides the accounts it can use. */
+export function readSessionStartSourceV1(start?: Pick<SessionSpawnNewSelectionV2, 'configuration'>): 'local' | 'cloud' {
+  return readAgentSessionCloudLaunchV1(start?.configuration) ? 'cloud' : 'local';
+}
+
 const USE_OWN_ACCOUNT_RECOVERY = 'use_own_account_for_start';
 
 export function readSessionStartOwnAccountRecoveryV1(details: unknown): QualifiedConnectedAccountPurposeV1 | undefined {

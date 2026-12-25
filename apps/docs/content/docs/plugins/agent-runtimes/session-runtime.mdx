@@ -50,7 +50,10 @@ does not delete host session state, queued input, or transcript state.
 
 An API-native Cloud factory can declare its qualified Connected Account
 purpose as `sessions.cloudCredentialPurpose`. Use the same purpose as the
-Agent's Cloud placement contribution and the runtime's HTTP operations. The
+Agent's Cloud placement contribution and the runtime's HTTP operations, and
+declare it with `sessionSource: 'cloud'`. The Agent's other purposes then
+serve only Sessions on the person's computer: an account chosen there is never
+used for the Cloud. The
 controller uses its ordinary Connected Account admission for the selected
 requester. Native Cloud launches continue to qualify the native Agent.
 

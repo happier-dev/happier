@@ -2409,7 +2409,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         targetServerId,
         selectedBackendTargetKey,
         connectedAccounts: connectedServicesAgent?.connectedAccounts,
-        homeCloudPurpose,
+        sessionSource: cloudSelected ? 'cloud' : 'local',
         agentIdentity: connectedServicesAgent?.identity ?? null,
         teamCredentialResources: teamCredentialCatalog.resources,
         teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
@@ -2428,8 +2428,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const connectedAccountDefaultsStatus = hostBoundMachineId !== null
         ? 'ready' as const
         : discoveredConnectedAccountDefaultsStatus;
-    const cloudAccountDeclaration = homeCloudPurpose === undefined ? undefined
-        : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === homeCloudPurpose);
+    // A computer starts some clouds with the vendor program's own sign-in; the others need an account wherever they start from.
+    const cloudAccountPurpose = homeCloudPurpose
+        ?? (cloudSelected && cloudUi?.readiness.kind === 'credential' ? cloudUi.readiness.purpose.purpose : undefined);
+    const cloudAccountDeclaration = cloudAccountPurpose === undefined ? undefined
+        : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === cloudAccountPurpose);
     const cloudAccountChoice = cloudAccountDeclaration && connectedServicesBindingsPayload?.bindingsByServiceId[
         buildQualifiedPluginContributionKey(cloudAccountDeclaration.service)
     ];
@@ -3803,8 +3806,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
     const cloudUsesHome = cloudHomeSelected && homeCloudStorageAllowed;
-    const cloudAccountMissing = cloudUsesHome && connectedAccountDefaultsStatus === 'ready'
-        && (cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile');
+    const cloudAccountMissing = connectedAccountDefaultsStatus === 'ready' && (cloudUsesHome
+        ? cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile'
+        : cloudAccountDeclaration !== undefined && hostBoundMachineId === null && (cloudAccountChoice ?? { source: 'native' }).source === 'native');
     const cloudHomeName = targetServerId && homeCloudPlacementEligible && homeCloudStorageAllowed && !machinePlacementLocked
         && !remoteWorkspacePlacement.popover && !cloudUsesCheckout ? readHomeSentenceName(targetServerId) : null;
     const cloudControllerName = selectedMachineSentenceName ?? managedPlacementPresetRecord.state.value?.name

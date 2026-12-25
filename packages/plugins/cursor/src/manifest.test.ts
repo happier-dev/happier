@@ -63,11 +63,11 @@ describe('Cursor plugin manifest', () => {
       purpose: 'cursor-native', service: 'cursor-account', required: false,
       credentialKinds: ['token', 'oauth'], materializationKinds: ['environment'],
     }, {
-      purpose: 'cloud-external-history', service: 'cursor-account', required: false, sessionSource: 'cloud',
-      title: { key: 'plugins.cursor.text.cloudHistory', fallback: 'Cursor Cloud history' },
+      purpose: 'cloud-session', service: 'cursor-account', required: false, sessionSource: 'cloud', title: 'Cursor Cloud',
       credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
     }, {
-      purpose: 'cloud-session', service: 'cursor-account', required: false, sessionSource: 'cloud', title: 'Cursor Cloud',
+      purpose: 'cloud-external-history', service: 'cursor-account', required: false, sessionSource: 'cloud',
+      title: { key: 'plugins.cursor.text.cloudHistory', fallback: 'Cursor Cloud history' },
       credentialKinds: ['token'], materializationKinds: ['httpHeaders'],
     }]);
     expect(PLUGIN_MANIFEST.hostAccess.required).toEqual(expect.arrayContaining([

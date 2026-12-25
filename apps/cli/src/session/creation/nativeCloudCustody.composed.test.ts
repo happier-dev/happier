@@ -7,6 +7,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -21,9 +22,14 @@ const cases = [
   { agentId: 'codex', environment: { savedEnvironmentId: 'fixture-environment' }, caller: { kind: 'host' } },
   { agentId: 'kilo', environment: { repository: { repo: 'fixture/repo', branch: 'main' } },
     caller: { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 } },
+  { agentId: 'droid', environment: { savedEnvironmentId: 'environment:fixture' }, caller: { kind: 'host' },
+    account: { service: 'factory-cloud', computer: 'factory-api-key', cloud: 'factory-cloud' } },
+  { agentId: 'cursor', environment: { savedEnvironmentId: 'fixture-environment' }, caller: { kind: 'host' },
+    account: { service: 'cursor-account', computer: 'cursor-native', cloud: 'cloud-session' } },
 ] as const;
 
-it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolled managed Machine controller', async ({ agentId, environment, caller }) => {
+it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolled managed Machine controller', async ({ agentId, environment, caller, ...rest }) => {
+  const account = 'account' in rest ? rest.account : undefined;
   const custodianAccountId = 'installed-owner';
   const serverId = 'srv_native_cloud_fixture';
   // The receiving CLI uses both fetch and the installed Axios HTTP transport.
@@ -75,9 +81,26 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
     local?: boolean;
     useExactTeamModel?: boolean;
     cloudCliNeedsUpdate?: boolean;
+    /** One vendor key service with a purpose for the own computer and one for the cloud. */
+    saved?: Readonly<{ computer?: string; cloud?: string; cloudPool?: string }>;
+    named?: string;
+    throughPreset?: boolean;
   } = {}) => {
+    const { saved, named, throughPreset } = options;
+    let launchedAccount: unknown;
+    const service = { pluginId: `happier.agent.${agentId}`, localId: account?.service ?? 'none' };
+    const serviceKey = buildQualifiedPluginContributionKey(service);
+    const consumer = { pluginId: service.pluginId, localId: agentId };
+    const savedKeys = account ? [
+      ...(saved?.computer ? [{ purpose: { consumer, purpose: account.computer },
+        target: { kind: 'account', account: { service, accountId: saved.computer } } }] : []),
+      ...(saved?.cloud ? [{ purpose: { consumer, purpose: account.cloud },
+        target: { kind: 'account', account: { service, accountId: saved.cloud } } }] : []),
+      ...(saved?.cloudPool ? [{ purpose: { consumer, purpose: account.cloud },
+        target: { kind: 'group', service, groupId: saved.cloudPool } }] : []),
+    ] : [];
     const { useManagedTarget, explicitProfileId, savedProfileId, local, useExactTeamModel, cloudCliNeedsUpdate } = options;
-    const savedCloudProfile = savedProfileId ?? (local ? 'saved-cloud-key' : undefined);
+    const savedCloudProfile = savedProfileId ?? (local && !account ? 'saved-cloud-key' : undefined);
     const expectedCloudProfile = local ? undefined : explicitProfileId ?? savedProfileId;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: actorAccountId })).toString('base64url')}.fixture`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
@@ -95,7 +118,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
                 purpose: { consumer: { pluginId: 'happier.agent.kilo', localId: 'kilo' }, purpose: 'kilo-cloud' },
                 target: { kind: 'account', account: { service: { pluginId: 'happier.agent.kilo', localId: 'kilo-cloud' },
                   accountId: savedCloudProfile } },
-              }] : [] }) },
+              }] : savedKeys }) },
           } } }),
       sessionSpawnDirectTargetTransport: {
         machineId, readMachineMetadataSnapshot: () => ({
@@ -112,6 +135,8 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
           // Substitute the target's native process boundary. The admission owner, receiving
           // catalog and Cloud descriptor resolution run with the actual Agent.
           spawn: async request => {
+            const launched = ConnectedServiceBindingsV2Schema.safeParse(request.connectedServices);
+            launchedAccount = launched.success ? launched.data.bindingsByServiceId[serviceKey] : undefined;
             if (local) {
               expect(request.runtimeDescriptorV1?.agent.source).not.toBe('cloud');
               const bindings = ConnectedServiceBindingsV2Schema.safeParse(request.connectedServices);
@@ -141,7 +166,9 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       initialInput: { text: 'Start only with the admitted native subscription.' },
       agentTarget,
       ...(useExactTeamModel ? { modelSelection: exactTeamModel } : {}),
-      ...(!local ? { connectedServices: { v: 2, bindingsByServiceId: explicitProfileId ? {
+      ...(named ? { connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceKey]: { source: 'connected', selection: 'profile', profileId: named },
+      } } } : !local && !account ? { connectedServices: { v: 2, bindingsByServiceId: explicitProfileId ? {
         [kiloCloudServiceKey]: { source: 'connected', selection: 'profile', profileId: explicitProfileId },
       } : {} } } : {}),
       sessionPlacement: { kind: 'machine', target: executionTarget, projectFiles: { kind: 'none' } },
@@ -157,7 +184,11 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
       machineAdmission: { actorAccountId, custodianAccountId, machineId,
         installationId: 'shared-installation', role: 'use', encryptionMode: 'plain' },
     };
-    const result = await deps.sessionSpawnNew({ ...input, creationKey, context, actionCaller: caller, callerSurface,
+    const prepared = throughPreset && account ? await deps.prepareSessionSpawnNewInput!(input, context, { preset: LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'saved', name: 'Own accounts', createdAt: 1, updatedAt: 1,
+      connectedAccounts: [account.computer, account.cloud].map(purpose => ({ purpose: { consumer, purpose }, choice: { account: 'own' } })),
+    }) }) : undefined;
+    const result = await deps.sessionSpawnNew({ ...input, ...(prepared ? { connectedServices: prepared.input.connectedServices } : {}), creationKey, context, actionCaller: caller, callerSurface,
       sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
       invokeAgentReadinessAction: async (_action, inventory) => {
         effects.readiness++;
@@ -174,7 +205,7 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
         }] } };
       },
     });
-    return { result, effects };
+    return account ? { result, effects, account: launchedAccount } : { result, effects };
   };
 
   await withConfiguredDaemonTestHome({
@@ -184,6 +215,27 @@ it.each(cases)('requires the native Cloud payer to launch $agentId on an enrolle
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, happyHomeDir: homeDir,
       runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
     try {
+      if (account) {
+        const profile = (profileId: string) => ({ source: 'connected', selection: 'profile', profileId });
+        const started = { preparation: 1, vendorStarts: 1 };
+        const launch = async (options: NonNullable<Parameters<typeof run>[1]>) => run(custodianAccountId, options);
+        const both = { computer: 'computer-key', cloud: 'cloud-key' };
+        expect(await launch({ saved: both })).toMatchObject({ effects: started, account: profile('cloud-key') });
+        expect(await launch({ saved: both, throughPreset: true })).toMatchObject({ effects: started, account: profile('cloud-key') });
+        expect(await launch({ saved: { computer: 'computer-key', cloudPool: 'cloud-pool' } })).toMatchObject({
+          effects: started, account: { source: 'connected', selection: 'group', groupId: 'cloud-pool' } });
+        expect(await launch({ saved: both, local: true })).toMatchObject({ effects: started, account: profile('computer-key') });
+        expect(await launch({ saved: { computer: 'computer-key' }, named: 'computer-key' })).toMatchObject({
+          effects: started, account: profile('computer-key') });
+        for (const throughPreset of [false, true]) {
+          expect(await launch({ saved: { computer: 'computer-key' }, throughPreset })).toEqual({
+            result: { type: 'error', code: 'spawn_failed', retryable: false,
+              launchError: { kind: 'launch_error', code: 'cloud_account_required', message: expect.any(String) } },
+            effects: { preparation: 0, readiness: 0, vendorStarts: 0 }, account: undefined });
+        }
+        expect(unexpectedHomeRequests).toEqual([]);
+        return;
+      }
       const denied = await run('requester');
       assert.deepEqual(denied, { result: { type: 'error', code: 'permission_denied', retryable: false },
         effects: { preparation: 0, readiness: 0, vendorStarts: 0 } });

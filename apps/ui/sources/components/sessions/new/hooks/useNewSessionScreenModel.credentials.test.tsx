@@ -347,7 +347,7 @@ describe('New Session selected credential launch gate', () => {
         async function mountHomeCloudComposer(
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
             choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
-                ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean } = {},
+                savedComputerDefault?: string; ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -363,7 +363,8 @@ describe('New Session selected credential launch gate', () => {
             const secret = Buffer.alloc(32, 19);
             const machine = choices.ownOnlineComputer;
             const machineRows = [];
-            if (machine?.metadata) {
+            if (machine && !choices.encrypted) machineRows.push(createPlainMachineRowFixture({ id: machine.id, accountId, machine }));
+            else if (machine?.metadata) {
                 const { Encryption } = await import('@/sync/encryption/encryption');
                 const encryption = await Encryption.create(secret);
                 const dataKey = new Uint8Array(32).fill(2);
@@ -382,10 +383,11 @@ describe('New Session selected credential launch gate', () => {
             features.capabilities.encryption.storagePolicy = choices.requireEncryption ? 'required_e2ee' : 'optional';
             features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
             const acpRecord = { v: 1 as const, definitions: [] };
-            const purposeValue = { v: 1 as const, bindings: choices.savedDefault ? [{
-                purpose: { consumer: agentTarget.identity, purpose: agent.purpose },
-                target: { kind: 'account' as const, account: { service: cloudService, accountId: choices.savedDefault } },
-            }] : [] };
+            const savedDefaults = [[agent.purpose, choices.savedDefault], ['factory-api-key', choices.savedComputerDefault]] as const;
+            const purposeValue = { v: 1 as const, bindings: savedDefaults.flatMap(([purpose, savedAccountId]) => savedAccountId ? [{
+                purpose: { consumer: agentTarget.identity, purpose },
+                target: { kind: 'account' as const, account: { service: cloudService, accountId: savedAccountId } },
+            }] : []) };
             const starts: unknown[] = [];
             const consentReads: unknown[] = [];
             const consentWrites: unknown[] = [];
@@ -527,6 +529,32 @@ describe('New Session selected credential launch gate', () => {
                 await picker?.unmount();
                 await hook.unmount();
             }
+        });
+
+        it.each([
+            { saved: 'only a computer account', savedDefault: undefined, asks: true },
+            { saved: 'an account for each place', savedDefault: 'cloud-key', asks: false },
+        ])('asks for the cloud account of a cloud start on the own computer with $saved', async ({ savedDefault, asks }) => {
+            const machine = createMachineFixture({ id: 'my-online-computer', activeAt: Date.now() });
+            rpc.mockImplementation(async ({ method }: { method: string }) => method === RPC_METHODS.CAPABILITIES_DETECT
+                ? { protocolVersion: 1, results: { 'cli.droid': { ok: true, checkedAt: Date.now(), data: nativeFacts('signedIn') } } }
+                : { jobs: [] });
+            const { hook, composer, starts } = await mountHomeCloudComposer(CLOUD_AGENTS[2], ['computer-key', 'cloud-key'], {
+                savedDefault, savedComputerDefault: 'computer-key', ownOnlineComputer: machine });
+            const choose = { action: { label: t('projects.sources.chooseAccount') } };
+            try {
+                await vi.waitFor(async () => {
+                    await flushHookEffects();
+                    expect(composer().selectedMachineId).toBe(machine.id);
+                    if (asks) expect(composer().connectionStatus).toMatchObject(choose);
+                    else expect(composer().canCreate, composer().connectionStatus?.text).toBe(true);
+                });
+                if (!asks) return expect(composer().connectionStatus ?? {}).not.toMatchObject(choose);
+                expect(composer().canCreate).toBe(false);
+                await act(async () => { composer().handleCreateSession(); });
+                expect(composer().composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: 'new-session-connected-services-auth' });
+                expect(starts).toEqual([]);
+            } finally { await hook.unmount(); }
         });
 
         it.each(CLOUD_AGENTS)('starts $agentId from the Home before its environment is chosen, when there is no computer', async agent => {

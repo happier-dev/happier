@@ -68,6 +68,41 @@ const initialPolicy = configuration.organizationPolicy;
 afterEach(() => { Object.defineProperty(configuration, 'organizationPolicy', { value: initialPolicy, configurable: true }); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('Session spawn defaults at admission', () => {
+  it.each(['account', 'pool', 'team'] as const)('takes the %s chosen for the place the Agent runs', async kind => {
+    const vendor = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' };
+    const consumer = { pluginId: vendor.pluginId, localId: 'droid' };
+    const read = async (place: 'local' | 'cloud', chosenFor: readonly ('factory-api-key' | 'factory-cloud')[]) => {
+      const chosen = chosenFor.map(name => ({ purpose: { consumer, purpose: name }, name }));
+      const value = ConnectedPurposeCatalogV1Schema.parse({ v: 1,
+        bindings: kind === 'team' ? [] : chosen.map(({ purpose, name }) => ({ purpose, target: kind === 'pool'
+          ? { kind: 'group', service: vendor, groupId: name } : { kind: 'account', account: { service: vendor, accountId: name } } })),
+        ...(kind === 'team' ? { teamResourceSelections: chosen.map(({ purpose, name }) => ({ purpose, teamId: 'team',
+          selection: { source: 'team_resource', resourceId: name, deliveryMode: 'brokered' } })) } : {}),
+      });
+      const result = await resolveSessionSpawnManagedDefaults({ executionTarget: { serverId: 'home', machineId: 'machine' },
+        agentTarget: { kind: 'agent', identity: consumer } }, {
+        agentId: 'droid', sessionSource: place, accountSettings: {}, organizationPolicy: { status: 'absent' },
+        capturedContext: buildManagedSessionDefaultsContext({}),
+        purposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes', value } },
+        resolveTeamCredentialResourceCatalog: async () => ({ serverId: 'home', accountId: 'member', resources: chosen.map(({ name }) => ({
+          id: name, teamId: 'team', displayName: { content: { t: 'plain' as const, v: name }, recipientEnvelope: null }, sourceOwnerDisplayName: null,
+          resourceRevision: 1, readiness: { kind: 'available' as const }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+          directMaterialState: 'never_delivered' as const, sessionUsePolicy: 'personal_allowed' as const, providerModels: [],
+          connectedServiceSelections: [{ source: 'team_resource' as const, resourceId: name, deliveryMode: 'brokered' as const }],
+          sourcePresentation: { kind: 'connected_service' as const, service: vendor },
+        })) }),
+      });
+      return result.connectedServices.bindingsByServiceId[buildQualifiedPluginContributionKey(vendor)];
+    };
+    const binding = (name: string) => kind === 'team' ? { source: 'team_resource', resourceId: name, deliveryMode: 'brokered' }
+      : kind === 'pool' ? { source: 'connected', selection: 'group', groupId: name } : { source: 'connected', selection: 'profile', profileId: name };
+    const both = ['factory-api-key', 'factory-cloud'] as const;
+    expect(await read('cloud', both)).toEqual(binding('factory-cloud'));
+    expect(await read('local', both)).toEqual(binding('factory-api-key'));
+    expect(await read('cloud', ['factory-api-key'])).toBeUndefined();
+    expect(await read('local', ['factory-cloud'])).toBeUndefined();
+  });
+
   it('keeps the saved GitHub CLI purpose beside an exact Team model at Session admission', async () => {
     const modelSelection = { v: 2 as const, updatedAt: 1, ref: {
       source: 'team_resource' as const, agentTargetKey: targetKey, modelId: 'team-model',

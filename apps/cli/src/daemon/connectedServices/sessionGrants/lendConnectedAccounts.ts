@@ -49,10 +49,10 @@ export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, acc
 
 /** This person's default accounts for one Agent. */
 export async function readAgentSignInDefault({ credentials, serverHttpBaseUrl, signal, isCurrent }: Pick<Lender, 'credentials' | 'serverHttpBaseUrl' | 'signal'>
-  & Readonly<{ isCurrent(): Promise<boolean> }>, target: AgentExecutionTargetV1): Promise<ConnectedServiceBindingsV2 | null> {
+  & Readonly<{ isCurrent(): Promise<boolean> }>, target: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud' = 'local'): Promise<ConnectedServiceBindingsV2 | null> {
   const resolveTeamCredentialResourceCatalog = createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver(credentials);
   const defaults = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionSpawnConnectedServicesDefaultsPayload({
-    credentials, isCurrent, agentId: resolveExecutionRunRuntimeBackendId(target), ...(signal ? { signal } : {}),
+    credentials, isCurrent, agentId: resolveExecutionRunRuntimeBackendId(target), sessionSource, ...(signal ? { signal } : {}),
     ...(resolveTeamCredentialResourceCatalog ? { resolveTeamCredentialResourceCatalog } : {}) })).catch((error: unknown) => {
     if (!(error instanceof ConnectedServicesDefaultUnavailableError)) throw error;
     throw createActionExecuteFailureError({ ok: false, errorCode: error.code, error: error.reason, effectAttempted: false });

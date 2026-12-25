@@ -1135,6 +1135,19 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { ok: false as const, result: { type: 'error' as const, code: 'permission_denied' as const, retryable: false } };
         }
         const { modelSelection, connectedServices } = defaults;
+        const cloudCredentialPurpose = selectedRuntimeSource?.cloudCredentialPurpose;
+        const cloudAccountService = cloudCredentialPurpose && defaults.selectedPurposes.find(selection =>
+          qualifiedPurposeKey(selection.purpose) === qualifiedPurposeKey(cloudCredentialPurpose))?.service;
+        const cloudAccount = cloudAccountService
+          && connectedServices.bindingsByServiceId[buildQualifiedPluginContributionKey(cloudAccountService)];
+        if (cloudCredentialPurpose && (!cloudAccount || cloudAccount.source === 'native')) {
+          const { resolveAgentDisplayTitle } = await import('@/agent/catalog/agentDisplayTitle');
+          const agent = resolveAgentDisplayTitle(resolvedAgentTarget.agentId) ?? resolvedAgentTarget.agentId;
+          return { ok: false as const, result: { type: 'error' as const, code: 'spawn_failed' as const, retryable: false, launchError: {
+            kind: 'launch_error' as const, code: 'cloud_account_required',
+            message: `No account is chosen for ${agent} in the cloud, and one chosen for your computer isn't used there. In the App, open Settings > Agents > ${agent} and choose an account in the cloud row (the same one works), or name one for this start with --auth.`,
+          } } };
+        }
         const cloudCliCredentialPurpose = selectedRuntimeSource?.cloudCliCredentialPurpose;
         if (cloudCliCredentialPurpose
           && !hasNativeCloudCustody

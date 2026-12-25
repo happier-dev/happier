@@ -9,6 +9,7 @@ import { createExperimentalProviderModelProjectionFixture, createProviderSetting
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
+import { readAgentSignInDefaultsInContext } from './lendConnectedAccounts';
 import { createPickedAccountStartReads } from './pickedAccountStartReads';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -23,6 +24,29 @@ const service = { pluginId: 'happier.agent.muse', localId: 'muse-account' };
 const agentTargetKey = 'agent:happier.agent.codex/codex';
 const ref = { source: 'connected_account' as const, purpose: { consumer: { pluginId: 'happier.provider.gateway', localId: 'gateway' }, purpose: 'inference' },
     endpointTemplateId: 'default', agentTargetKey, modelId: 'muse-1' };
+
+it('lends a start on somebody else\'s computer the account chosen for the place its Agent runs', async () => {
+    const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now() });
+    const { serverId } = await account.restore({ accountId: 'lending-guest', currentAccount: true,
+        serverIdentityId: 'srv_lending_guest', machines: [shared] });
+    const factory = { pluginId: 'happier.agent.droid', localId: 'factory-cloud' };
+    const consumer = { pluginId: factory.pluginId, localId: 'droid' };
+    const saveFor = (purposes: readonly string[]) => account.home.answer(serverId, '/v1/account/entity-rows/connected-accounts/purposes', { body: {
+        status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: purposes.map(purpose => ({
+            purpose: { consumer, purpose }, target: { kind: 'account', account: { service: factory, accountId: purpose } } })) } } } } });
+    const context = await captureLazyActionAccountContext(serverId);
+    const lent = async (place?: 'local' | 'cloud') => Object.values(await readAgentSignInDefaultsInContext(context,
+        [{ kind: 'agent', identity: consumer }], shared.id, undefined, place))[0]?.bindingsByServiceId['happier.agent.droid/factory-cloud'];
+    try {
+        saveFor(['factory-api-key', 'factory-cloud']);
+        await expect(lent('cloud')).resolves.toMatchObject({ profileId: 'factory-cloud' });
+        await expect(lent()).resolves.toMatchObject({ profileId: 'factory-api-key' });
+        saveFor(['factory-api-key']);
+        await expect(lent('cloud')).resolves.toBeUndefined();
+        saveFor(['factory-cloud']);
+        await expect(lent()).resolves.toBeUndefined();
+    } finally { context.dispose(); }
+});
 
 it('prepares a start on somebody else\'s computer with the pool\'s current account and its model from the person\'s own computer', async () => {
     const shared = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true,

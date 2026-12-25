@@ -990,9 +990,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             readLaunchProfile: profileId => readSelectedProfileCatalogProfileInContext(account, profileId, { signal: params.signal }),
             selectProviderConnection: async connectionId => selectProviderConnectionForActionV1({ connectionId,
                 machineId: spawnMachineId, snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) }),
-            readAgentSignInDefault: async agentTarget => {
+            readAgentSignInDefault: async (agentTarget, sessionSource) => {
                 const { readAgentSignInDefaultsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                return Object.values(await readAgentSignInDefaultsInContext(account, [agentTarget], spawnMachineId, params.signal))[0] ?? null;
+                return Object.values(await readAgentSignInDefaultsInContext(account, [agentTarget], spawnMachineId, params.signal, sessionSource))[0] ?? null;
             },
             ...createPickedAccountStartReads(account, spawnMachineId, params.signal),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),

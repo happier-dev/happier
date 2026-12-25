@@ -13,6 +13,7 @@ import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/acco
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -76,7 +77,7 @@ async function readPoolAccountInContext(account: LazyActionAccountContext,
 
 /** This person's default accounts for each Agent, by its target key. */
 export async function readAgentSignInDefaultsInContext(account: LazyActionAccountContext, agentTargets: Iterable<AgentExecutionTargetV1>,
-    machineId: string, signal?: AbortSignal): Promise<Record<string, ConnectedServiceBindingsV2>> {
+    machineId: string, signal?: AbortSignal, sessionSource: 'local' | 'cloud' = 'local'): Promise<Record<string, ConnectedServiceBindingsV2>> {
     const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
     const [{ resolveSpawnConnectedServicesSelectionInContext }, { resolveBundledAgentIdFromContributionIdentity }] = await Promise.all([
         import('@/sync/ops/actions/agentInventoryActionDeps'), import('@/agents/catalog/catalog')]);
@@ -96,7 +97,7 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
             backendTargetKey: key, machineId, serverId: account.serverId, signal });
         if (!agent) continue;
         const { v, bindingsByServiceId } = resolveAgentConnectedServicesDefaultBindings({ consumer: target.identity,
-            declarations: agent.projectedConnectedAccounts, purposeBindings });
+            declarations: selectAgentConnectedAccountPurposesForSessionSource(agent.projectedConnectedAccounts, sessionSource), purposeBindings });
         if (Object.keys(bindingsByServiceId).length > 0) defaultsByAgentTargetKey[key] = { v, bindingsByServiceId };
     }
     return defaultsByAgentTargetKey;

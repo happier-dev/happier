@@ -26,6 +26,7 @@ import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/boot
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { readSessionStartConnectedServiceFacts, readTokenOwnerContext } from './readSessionStartConnectedServiceFacts';
+import { readSessionStartSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
 import { prepareOriginalAccountManagedPresetAcquire } from '@/api/managedPresetOrigination';
@@ -231,7 +232,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const completeContext = buildManagedSessionDefaultsContext({ context: captured.context,
       creationMachineApprovalProfileId: memberSnapshot?.settings.actionsSettingsV1.machineApprovalProfiles?.[executionTarget.machineId],
       ...(memberSnapshot && resolvedAgent ? { memberDefaults: readSessionSpawnMemberDefaults(agentTarget, {
-        agentId: resolvedAgent.agentId, accountSettings: memberSnapshot.settings,
+        agentId: resolvedAgent.agentId, sessionSource: readSessionStartSourceV1(input), accountSettings: memberSnapshot.settings,
         purposeCatalog: memberSnapshot.connectedPurposeCatalog,
       }) } : {}),
     });

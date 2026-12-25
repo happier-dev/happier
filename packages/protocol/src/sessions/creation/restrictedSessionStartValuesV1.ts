@@ -38,6 +38,7 @@ import { isReachPlaceApplicableV1, isReachRuleAgentApplicableV1, type ReachConte
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import type { FeatureId } from '../../features/catalog.js';
 import { ScmGitIdentitySchema, type ScmGitIdentity } from '../../scm/gitIdentity.js';
+import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
@@ -264,7 +265,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** The values of saved secrets that the Agent uses inside a longer value. `sendable`: the secret is this person's own, or that computer is. Unavailable ones are absent. */
   readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
   /** This person's default accounts for the Agent, which that Machine can't read. */
-  readAgentSignInDefault(agentTarget: AgentExecutionTargetV1): Promise<ConnectedServiceBindingsV2 | null>;
+  readAgentSignInDefault(agentTarget: AgentExecutionTargetV1, sessionSource: 'local' | 'cloud'): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
   readPoolAccount(pool: Readonly<{ service: QualifiedConnectedAccountRef['service']; groupId: string }>): Promise<string | null>;
   /** One Skill of this person's own library as it is stored. */
@@ -416,7 +417,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   // A picked Provider or Team model is the Agent's sign-in. A Team's default needs this person's own pick, so it stays behind.
   const defaultAccounts = spawnInput.agentTarget && spawnInput.connectedServices === undefined && !connectionId
     && !spawnInput.teamCredentialBindings?.some(({ slot }) => slot.kind === 'provider_model')
-    ? Object.entries((await input.readAgentSignInDefault(spawnInput.agentTarget))?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source === 'connected')
+    ? Object.entries((await input.readAgentSignInDefault(spawnInput.agentTarget, readSessionStartSourceV1(spawnInput)))?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source === 'connected')
     : [];
   let connectedServices: ConnectedServiceBindingsV2 | undefined = defaultAccounts.length > 0
     ? { v: 2, bindingsByServiceId: Object.fromEntries(defaultAccounts) } : undefined;
