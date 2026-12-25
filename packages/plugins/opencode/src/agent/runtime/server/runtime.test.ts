@@ -1756,6 +1756,47 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
+  it.each([
+    { dialect: 'v2', missed: 'its end', outcome: null, status: 'aborted' },
+    { dialect: 'v1', missed: 'its end', outcome: null, status: 'aborted' },
+    { dialect: 'v1', missed: 'its end', outcome: 'stop', status: 'completed' },
+    { dialect: 'v1', missed: 'nothing, it still runs', outcome: null, status: 'running' },
+    { dialect: 'v1', missed: 'nothing, it goes idle without a result', outcome: null, status: 'aborted' },
+  ] as const)('shows a $dialect background child as $status after a reconnect missed $missed', async ({ dialect, missed, outcome, status }) => {
+    const observations: unknown[] = [];
+    const { ctx, harness } = createContextFixture({ onSubagentObservation: async (value) => { observations.push(value); return value; } });
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness, dialect });
+    const events: AgentSessionRuntimeEvent[] = [];
+    createNativeSessionRuntimeForTest(runtime).watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    const info = { id: 'quiet-child', parentID: 'ses-1' };
+    client.sessionChildInventory.mockResolvedValue(dialect === 'v2' ? [{ info, status: 'running' }] : null);
+    await runtime.handleProviderEvent({ payload: { type: 'session.created', properties: { sessionID: info.id, info } } });
+    runtime.beginTurnLifecycle('parent-turn');
+    await runtime.handleProviderEvent({ payload: { type: 'message.part.updated', properties: { part: {
+      type: 'tool', sessionID: 'ses-1', messageID: 'launch-message', callID: 'quiet-launch', tool: 'task',
+      state: { status: 'completed', input: { prompt: 'Work' }, output: 'launched',
+        metadata: { sessionId: info.id, background: true, status: 'running' } },
+    } } } });
+    if (dialect === 'v2') client.sessionChildInventory.mockResolvedValue([{ info, status: null }]);
+    vi.mocked(client.sessionStatus).mockImplementation(async input => (
+      { type: input.sessionId === info.id && missed.includes('still runs') ? 'busy' : 'idle' }
+    ));
+    client.sessionMessages.mockImplementation(async input => input.sessionId !== info.id ? [] : [{
+      info: { id: 'child-answer', sessionID: info.id, role: 'assistant', time: outcome ? { created: 1, completed: 2 } : { created: 1 }, ...(outcome ? { finish: outcome } : {}) },
+      parts: [{ id: 'child-text', sessionID: info.id, messageID: 'child-answer', type: 'text', text: 'Child words' }],
+    }]);
+    await runtime.handleProviderEvent({ payload: missed.includes('goes idle')
+      ? { type: 'session.idle', properties: { sessionID: info.id } }
+      : { type: 'server.connected', properties: {} } });
+
+    expect(observations.at(-1)).toEqual(expect.objectContaining({ observationId: info.id, status }));
+    const results = events.flatMap(event => event.kind === 'tool-result' && event.toolCallId === 'quiet-launch'
+      && !isAsyncSubAgentLaunchToolResult(event.output) ? [event.output] : []);
+    expect(results).toEqual(status === 'running' ? [] : [expect.objectContaining({ status,
+      output: status === 'completed' ? 'Child words' : expect.stringMatching(/recorded no result[\s\S]*Child words/) })]);
+  });
+
   it.each(['completed', 'error'] as const)('recovers only the exact pending native launch from passive history (%s)', async (status) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();

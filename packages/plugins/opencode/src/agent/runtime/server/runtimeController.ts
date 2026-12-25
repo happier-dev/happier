@@ -1885,6 +1885,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       if (providerNativeChildSessions.get(childSessionId) !== child) return;
       const status = readOpenCodeNativeChildOutcome(messages, dialect);
       if (status) { childTranscriptText.flush(childSessionId, { kind: 'child-end' }); await observeProviderNativeChildSession(child.info, status); }
+      // V2 reports the outcome in its own event; on V1 idle is the last word about this run.
+      else if (dialect === 'v1') await endNativeChildWithoutOutcome(childSessionId, child.info);
       else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
       return;
     }
@@ -1944,10 +1946,17 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
+  /** The child stopped running and its record names no outcome: end it as stopped, never as a success. */
+  const endNativeChildWithoutOutcome = async (childSessionId: string, info: unknown): Promise<void> => {
+    params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
+    childTranscriptText.flush(childSessionId, { kind: 'child-end' });
+    await observeProviderNativeChildSession(info, 'aborted', { outcomeMissing: true });
+  };
+
   const observeProviderNativeChildSession = async (
     rawInfo: unknown,
     status: OpenCodeNativeChildStatus,
-    options?: Readonly<{ resume?: boolean }>,
+    options?: Readonly<{ resume?: boolean; outcomeMissing?: boolean }>,
   ): Promise<void> => {
     const info = asRecord(rawInfo);
     const childSessionId = readNonBlankOpaqueIdentifier(info?.id);
@@ -1984,13 +1993,14 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       },
       detail: { parentProviderSessionId: parentSessionId },
     }, { signal: params.ctx.abort.signal });
-    if (status !== 'running') await publishBackgroundLaunchOutcome(childSessionId, status);
+    if (status !== 'running') await publishBackgroundLaunchOutcome(childSessionId, status, options?.outcomeMissing);
   };
 
   /** The calls that launched or wrote to a background child already completed; its child's record holds their real result. */
   const publishBackgroundLaunchOutcome = async (
     childSessionId: string,
     status: Exclude<OpenCodeNativeChildStatus, 'running'>,
+    outcomeMissing = false,
   ): Promise<void> => {
     const launches = [...nativeToolParts.values()].filter((part) => (
       isOpenCodeBackgroundLaunchAcknowledgement(part) && readOpenCodeNativeChildSessionId(part) === childSessionId
@@ -2004,11 +2014,13 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const error = messages.map(message => asRecord(asRecord(message)?.info)?.error).filter(value => value !== undefined).at(-1);
     const text = messages.filter(message => classifyOpenCodeMessageForProjection(message).kind === 'assistant_transcript')
       .map(readProjectedTranscriptText).filter(value => value.length > 0).at(-1);
+    const output = [outcomeMissing ? 'This Agent is no longer running, and OpenCode recorded no result for it.' : '', text ?? '']
+      .filter(value => value.length > 0).join('\n\n');
     for (const launch of launches) {
       const part: OpenCodeToolPart = { ...launch, state: {
         status: status === 'failed' ? 'error' : status,
         input: launch.state.input,
-        output: { ...(status === 'failed' && error !== undefined ? { error } : { output: text ?? '' }), status },
+        output: { ...(status === 'failed' && error !== undefined ? { error } : { output }), status },
         title: launch.state.title,
       } };
       nativeToolParts.set(readOpenCodeToolCallKey(launch), part);
@@ -2018,6 +2030,16 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       });
     }
   };
+
+  /** V1 has no inventory of children: ask for each one this Session still shows as running. */
+  const readRunningNativeChildren = (children: typeof providerNativeChildSessions) => Promise.all(
+    [...children].filter(([, child]) => child.status === 'running').map(async ([childSessionId, child]) => {
+      const activity = readStatusType(await client.sessionStatus({ sessionId: childSessionId }));
+      return { info: child.info, status: activity === 'busy' || activity === 'retry'
+        ? 'running' as const
+        : readOpenCodeNativeChildOutcome(await client.sessionMessages({ sessionId: childSessionId }), dialect) };
+    }),
+  );
 
   const refreshProviderNativeChildSessions = async (
     expectedChildSessionId?: string,
@@ -2030,7 +2052,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const inventory = await client.sessionChildInventory({
       parentSessionId,
       ...(expectedChildSessionId ? { childSessionId: expectedChildSessionId } : {}),
-    });
+    }) ?? (reconnectChildren ? await readRunningNativeChildren(reconnectChildren) : null);
     if (!inventory) return;
     for (const child of inventory) {
       if (state.disposed || state.providerSessionId !== parentSessionId) return;
@@ -2039,7 +2061,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       const previousChild = expectedChildSessionId ? requestedChild : reconnectChildren?.get(childSessionId);
       if (providerNativeChildSessions.get(childSessionId) !== previousChild) continue;
       const status = child.status ?? expectedStatus;
-      if (status) await observeProviderNativeChildSession(child.info, status);
+      if (status) {
+        if (status !== 'running') childTranscriptText.flush(childSessionId, { kind: 'child-end' });
+        await observeProviderNativeChildSession(child.info, status);
+      } else if (reconnectChildren && previousChild?.status === 'running') await endNativeChildWithoutOutcome(childSessionId, child.info);
       else params.ctx.logger.warn('opencode_child_outcome_unproven', { childSessionId });
     }
   };
