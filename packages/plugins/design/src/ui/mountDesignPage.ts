@@ -865,7 +865,7 @@ export async function mountDesignPage(context: RenderContext) {
         const panelRunId = isRecord(launchInput) && typeof launchInput.panelRunId === 'string' ? launchInput.panelRunId : undefined;
         const dispose = mountDesignPanelWidget({
             ...(panelRunId && typeof hostApi.deviceState === 'function' ? { mixDraft: designPanelMixDraft(hostApi, id, panelRunId, options) } : {}),
-            element: card, signal, session: { serverId, sessionId: id }, launchInput, executeAction,
+            element: card, signal, session: { serverId, sessionId: id }, selfAccountId: accountId, launchInput, executeAction,
             presentFailure: failureWords,
             feedbackPresentation: { hostApi, surface: context.surface },
             readSessionEngine,

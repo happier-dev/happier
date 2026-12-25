@@ -10,7 +10,7 @@ const BROWSER_NETWORK_FAILURE = /^(?:TypeError: )?(?:Failed to fetch|Load failed
 
 /** A message a person can read: never `internal_error` or a bare error code (a PluginError without its own message). */
 export function readableDesignMessage(message: string | undefined) {
-    return message && !BROWSER_NETWORK_FAILURE.test(message) && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)+$/u.test(message) ? message : undefined;
+    return message && !BROWSER_NETWORK_FAILURE.test(message) && !/\binternal_error\b|^[a-z][a-z0-9_]*(?:[_.-][a-z0-9_]+)*$/u.test(message) ? message : undefined;
 }
 
 /** How to ask the host for its words for a refused Action, for the screens that get its error without a host. */

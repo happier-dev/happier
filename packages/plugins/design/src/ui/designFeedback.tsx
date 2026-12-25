@@ -93,6 +93,7 @@ export function DesignFeedbackSheet(props: Readonly<{
   executeAction: ExecuteAction;
   presentFailure?: PresentDesignFailure;
   signal: AbortSignal;
+  onPosted?(): void;
   onClose(): void;
 }>) {
   const { subject, signal } = props;
@@ -127,6 +128,7 @@ export function DesignFeedbackSheet(props: Readonly<{
         return { accepted: false };
       }
       prepared.current = undefined;
+      props.onPosted?.();
       close();
       return { accepted: true, ...(result.kind === 'thread' ? { threadId: result.created.discussion.id } : {}) };
     } catch (error) {

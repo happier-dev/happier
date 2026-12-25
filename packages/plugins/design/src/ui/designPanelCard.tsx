@@ -62,6 +62,8 @@ export type DesignPanelVariant = Readonly<{
   refinement?: Readonly<{ revision: number; changes?: number; showing: 'refined' | 'drawn' }>;
   /** The design review of this design, when one ran. */
   review?: DesignPanelReview;
+  /** What people and their agents wrote on this design: how many, and the newest one. */
+  comments?: Readonly<{ count: number; author: string; text: string }>;
 }> & Partial<DesignPanelPreview>;
 
 /** A note the review left on the design; `anchor` pins it to a part of the frame it judged. */
@@ -826,6 +828,18 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
       );
     }
 
+    const comments = mix || selecting ? undefined : focus.comments;
+    const commentsBlock = comments ? (
+      <div className="dpc-rvw" role="group" aria-label={say('plugins.design.ui.comments', 'Comments')}>
+        <div className="hd">
+          <DesignIcon name="comment" size={13} />
+          <b>{say('plugins.design.ui.comments', 'Comments')}</b>
+          <span className="m">{comments.count}</span>
+        </div>
+        <span className="dpc-note"><span className="n dot" /><span className="x"><b>{comments.author}</b>{comments.text}</span></span>
+      </div>
+    ) : null;
+
     let foot: ReactNode;
     if (mix) {
       foot = (
@@ -1061,6 +1075,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             </div>
           ) : null}
           {reviewBlock}
+          {commentsBlock}
           <div
             className="dpc-live"
             role="tabpanel"

@@ -14,7 +14,7 @@ import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from '
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import {
-    CanvasEditDecisionInputV1Schema, DiscussionCreateResultV1Schema, DocEditDecisionResultV1Schema,
+    CanvasEditDecisionInputV1Schema, DiscussionCreateInputV1Schema, DiscussionCreateResultV1Schema, DocEditDecisionResultV1Schema,
     SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
     WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
@@ -28,6 +28,7 @@ import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
+import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
 import { DESIGN_DETAILS_ID, DESIGN_PANEL_CARD_ID, designPlacements } from './designPage.js';
 import { mountDesignPanelWidget, type DesignPanelVariantRef } from './mountDesignPanelWidget.js';
@@ -361,7 +362,9 @@ describe('mounted Design panel result', () => {
     it('says why a design stopped while its Run waits for the person, and follows it when it goes on', async () => {
         const execute = vi.fn(async (actionId: string) => actionId === WORKFLOW_RUN_GET_ACTION_ID_V1 ? get({ inputs: { engines: [{}] } }) : new Promise<unknown>(() => {}));
         let deliver!: (result: unknown) => void;
-        const panel = await fixture(execute, launchInput, undefined, async (_run, receive) => { deliver = receive; return { dispose() {} }; });
+        const presentFailure = vi.fn(async (error: unknown) => (error as { code?: string }).code === 'server_unreachable'
+            ? 'Your Home did not answer. Check its connection, then try again.' : undefined);
+        const panel = await fixture(execute, launchInput, undefined, async (_run, receive) => { deliver = receive; return { dispose() {} }; }, { presentFailure });
         const show = (lifecycle: string, reason?: object) => act(async () => {
             deliver(WorkflowInvocationListResultV1Schema.parse({ invocations: [], parentRevision: 1, invocationDetails: [{
                 index: { id: 'draft-0', runId, sequence: '1', parentRecordId: null, memberOrdinal: '0', attempt: '0',
@@ -377,6 +380,13 @@ describe('mounted Design panel result', () => {
         expect(panel.button('Try Variant 1 again')).toBeTruthy();
         await show('running');
         expect(live()).toBe('Drawing…');
+        // A code is never shown: the host's words for it, else that the design couldn't be drawn.
+        await show('needs_attention', { code: 'server_unreachable' });
+        await vi.waitFor(() => expect(live()).toContain('Your Home did not answer. Check its connection, then try again.'));
+        await show('running');
+        await show('needs_attention', { code: 'interrupted' });
+        expect(live()).toContain('The variant could not be drawn.');
+        expect(live()).not.toContain('interrupted');
     });
 
     it('observes one terminal result and uses each candidate’s pinned Work in the card and handoffs', async () => {
@@ -388,7 +398,7 @@ describe('mounted Design panel result', () => {
         expect(panel.element.querySelector('[role=status]')?.textContent).toContain('Drawing');
         expect(panel.readCandidate).not.toHaveBeenCalled();
         await act(async () => finish({ observation: 'terminal', matchedCondition: 'terminal', run: run(true), result: summary }));
-        expect(execute.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait']);
+        expect(execute.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1, 'workflow.run.wait', 'discussion.list']);
         expect(panel.readCandidate.mock.calls.map(([ref]) => ref)).toEqual([centered, split, missing]);
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
         expect(panel.tab(1).getAttribute('aria-label')).toContain('Centered headline');
@@ -403,7 +413,7 @@ describe('mounted Design panel result', () => {
         expect(panel.button('Mix').disabled).toBe(true);
         expect(panel.prepareMix).not.toHaveBeenCalled();
         expect(panel.readCandidate).toHaveBeenCalledTimes(3);
-        expect(execute).toHaveBeenCalledTimes(2);
+        expect(execute.mock.calls.filter(([id]) => id !== 'discussion.list')).toHaveLength(2);
     });
 
     it('says why the design review did not run, in the host’s words for its typed cause', async () => {
@@ -451,7 +461,7 @@ describe('mounted Design panel result', () => {
     });
 
     it('opens the same saved revision again after a failed open without starting an engine', async () => {
-        const execute = vi.fn(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }));
+        const execute = vi.fn(async (_actionId: string) => get({ finished: true, output: { variants: [candidate(0, centered)] } }));
         const read = vi.fn<Parameters<typeof mountDesignPanelWidget>[0]['readCandidate']>()
             .mockRejectedValueOnce(new Error('Artifact revision is temporarily unavailable.'))
             .mockResolvedValueOnce({ artifactId: centered.artifactId, revision: centered.revision, title: 'Centered headline',
@@ -461,7 +471,7 @@ describe('mounted Design panel result', () => {
         await act(async () => panel.button('Open Variant 1 again').click());
         expect(panel.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Your agents keep working.');
         expect(read.mock.calls.map(([ref]) => ref)).toEqual([centered, centered]);
-        expect(execute.mock.calls).toHaveLength(1);
+        expect(execute.mock.calls.filter(([id]) => id !== 'discussion.list')).toHaveLength(1);
     });
 
     it('says why Open in Details was refused even while an earlier notice is on the card', async () => {
@@ -591,9 +601,9 @@ describe('mounted Design panel result', () => {
     });
 
     it('opens a settled panel directly and preserves failures without exposing a missing candidate action', async () => {
-        const execute = vi.fn(async () => get({ finished: true, output: summary }));
+        const execute = vi.fn(async (_actionId: string) => get({ finished: true, output: summary }));
         const panel = await fixture(execute);
-        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute.mock.calls.map(([id]) => id)).toEqual([WORKFLOW_RUN_GET_ACTION_ID_V1, 'discussion.list']);
         await act(async () => panel.tab(3).click());
         expect(panel.element.querySelector('[role=alert]')?.textContent).toContain('Artifact revision is unavailable.');
         expect(panel.button('Open in Details').disabled).toBe(true);
@@ -607,7 +617,7 @@ describe('mounted Design panel result', () => {
             [expect.objectContaining({ ref: centered }), expect.objectContaining({ ref: split })],
         );
         expect(panel.button('Select parts')).toBeDefined();
-        expect(execute).toHaveBeenCalledTimes(1);
+        expect(execute.mock.calls.filter(([id]) => id !== 'discussion.list')).toHaveLength(1);
     });
 
     it('boots the installed Session placement and wires the retained candidate to Details, Mix and Implement', async () => {
@@ -929,7 +939,8 @@ describe('mounted Design panel result', () => {
         expect(openSideChat).toHaveBeenLastCalledWith(
             { kind: 'existing', serverId: prior.serverId, sessionId: prior.sessionId, record }, expect.anything());
         expect(executeAction.mock.calls.filter(([id]) => id === 'ui.side_chat.list')).toHaveLength(decision === 'accept' ? 2 : 1);
-        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(decision === 'accept' ? 2 : 1);
+        // Each opening reads the discussions once in the card, for its comments, and once in the editor.
+        expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.list')).toHaveLength(decision === 'accept' ? 4 : 2);
         expect(executeAction.mock.calls.filter(([id]) => id === 'discussion.read')).toHaveLength(0);
         if (decision === 'accept') {
             await act(async () => button('Close refinement')!.click());
@@ -1401,6 +1412,46 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(sent.input).toMatchObject({ attachments: [{ value: { value: { ref: source.ref, expectedRevision: source.revision } } }] });
         expect(page.element.textContent).toContain('Delivered to this session');
         expect(started).toEqual([]);
+    });
+
+    it('shows a posted comment on the card it was written on, and again when the card opens later', async () => {
+        const native = await createDesignMixFixture({ targetSession });
+        onTestFinished(native.dispose);
+        const source = pinned('destination');
+        const variants = [{ index: 0, status: 'completed', results: { variant: {
+            variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+        } } }];
+        const discussions = publishedDiscussions(targetSession.serverId, 'account-1');
+        const open = () => mountJourney(runId, {
+            async readResource() { throw new Error('No resource read in this journey'); },
+            async watchResource() { return { dispose() {} }; },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions.list((input as { anchorCanvasArtifactId: string }).anchorCanvasArtifactId);
+                if (id === 'discussion.create') return discussions.create(DiscussionCreateInputV1Schema.parse(input), null);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        }, undefined, createSurfaceContextFixture({ reducedMotion: true }));
+        const comments = (element: HTMLElement) => element.querySelector('[role="group"][aria-label="Comments"]')?.textContent;
+        const page = await open();
+        expect(comments(page.element)).toBeUndefined();
+        for (const text of ['The plan picker sits too low', 'The price needs more room']) {
+            await page.click('More');
+            await page.click('Feedback');
+            await page.click('Comment on design');
+            const field = page.element.querySelector('textarea');
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, text);
+                field!.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await page.click('Post comment');
+            await vi.waitFor(() => expect(comments(page.element)).toContain(text));
+        }
+        expect(comments(page.element)).toContain('2');
+        page.close();
+        const reopened = await open();
+        await vi.waitFor(() => expect(comments(reopened.element)).toContain('The price needs more room'));
     });
 
     it.each([

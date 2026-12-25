@@ -32,7 +32,7 @@ import { sameDesignRevision, type DesignImprovementRoundIdentity, type DesignRev
 import { designPanelEngineFor } from './designWorkIntents.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
-import { designFailureWords, errorMessage, failureText, type PresentDesignFailure } from './designMessages.js';
+import { designFailureWords, errorMessage, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import type { DesignPanelMixDraft } from './designPanelMixDraft.js';
 import { DesignFeedbackSheet } from './designFeedback.js';
 import type { DesignArtifactEditorOpened } from './mountDesignEditor.js';
@@ -56,6 +56,8 @@ type MountInput = Readonly<{
     element: HTMLElement;
     signal: AbortSignal;
     session: Readonly<{ serverId: string; sessionId: string }>;
+    /** Who is looking, so their own comments read as theirs. */
+    selfAccountId?: string | null;
     launchInput: unknown;
     executeAction: (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
     readCandidate: (ref: DesignPanelVariantRef, options: { signal: AbortSignal }) => Promise<DesignArtifactEditorOpened>;
@@ -136,18 +138,34 @@ function groupJudgeNotes(threads: JudgeThread[]) {
     return notes;
 }
 
-/** Read the active Judge notes on one Work, in publication order and grouped by their canvas revision. */
-async function readJudgeNotes(executeAction: MountInput['executeAction'], runId: string,
-    ref: JudgeThread['canvas']['ref'], signal: AbortSignal) {
+/** The active discussions on one Work: all of them, or the ones one Run wrote. */
+async function readActiveThreads(executeAction: MountInput['executeAction'], ref: JudgeThread['canvas']['ref'],
+    producerRunId: string | undefined, signal: AbortSignal) {
     const threads: JudgeThread[] = [];
     let cursor: string | null = null;
     do {
-        const page = await readDesignCanvasDiscussions(executeAction, ref, { state: 'active', cursor, producerRunId: runId }, signal);
+        const page = await readDesignCanvasDiscussions(executeAction, ref, { state: 'active', cursor, producerRunId }, signal);
         if (!page) throw new PluginError({ code: 'discussion_content_unavailable' });
         threads.push(...page.threads);
         cursor = page.next;
     } while (cursor !== null);
-    return groupJudgeNotes(threads);
+    return threads;
+}
+
+/** Read the active Judge notes on one Work, in publication order and grouped by their canvas revision. */
+async function readJudgeNotes(executeAction: MountInput['executeAction'], runId: string,
+    ref: JudgeThread['canvas']['ref'], signal: AbortSignal) {
+    return groupJudgeNotes(await readActiveThreads(executeAction, ref, runId, signal));
+}
+
+/** What people and their agents wrote on one Work; a design review's notes stand in the review. */
+async function readCardComments(executeAction: MountInput['executeAction'], ref: JudgeThread['canvas']['ref'],
+    selfAccountId: string | null | undefined, signal: AbortSignal): Promise<DesignPanelVariant['comments']> {
+    const written = (await readActiveThreads(executeAction, ref, undefined, signal))
+        .filter(({ first }) => first.producerV1?.kind !== 'workflow')
+        .sort((left, right) => right.first.createdAt - left.first.createdAt)
+        .flatMap(({ first }) => projectDesignDiscussionMessage(first, selfAccountId).comment ?? []);
+    return written[0] && { count: written.length, author: written[0].author.name, text: written[0].text };
 }
 
 function candidatePreview(opened: DesignPanelCandidateSelection['opened']): DesignPanelPreview {
@@ -259,6 +277,18 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     useEffect(() => {
         if (focusedReviewIndex !== undefined) readFocusedReview(focusedReviewIndex);
     }, [focusedReviewIndex, readFocusedReview]);
+    const [comments, setComments] = useState<ReadonlyMap<string, DesignPanelVariant['comments']>>(new Map());
+    const focusedRef = focusedRow?.selection?.ref;
+    // The comments add to the card: when they can't be read, it stays as it is and Details says why.
+    const readComments = useEffectEvent(() => {
+        if (!focusedRef) return;
+        const { serverId, artifactId } = focusedRef;
+        void readCardComments(input.executeAction, { serverId, artifactId }, input.selfAccountId, signal).then(read => {
+            if (!signal.aborted) setComments(known => new Map(known).set(artifactId, read));
+        }, () => undefined);
+    });
+    const [commentsPosted, setCommentsPosted] = useState(0);
+    useEffect(() => { readComments(); }, [focusedRef?.artifactId, commentsPosted]);
     const [mixOpen, setMixOpen] = useState(false);
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
     const latestMixParts = useRef(mixParts);
@@ -281,7 +311,10 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const results = {
         candidates: rows.flatMap(row => row.selection ? [row.selection] : []),
         byId: new Map(rows.map(row => [row.variant.id, row.selection])),
-        variants: rows.map(row => row.variant),
+        variants: rows.map(row => {
+            const written = row.selection && comments.get(row.selection.ref.artifactId);
+            return written ? { ...row.variant, comments: written } : row.variant;
+        }),
     };
     const { onRestoreTurn } = input;
     const find = (id: string) => results.byId.get(id);
@@ -347,6 +380,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         refreshExploreOnMount();
         const cleanup = input.onActivity?.(() => {
             refreshOnActivity();
+            readComments();
             readDraft();
         });
         return () => { retired = true; cleanup?.(); };
@@ -503,7 +537,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         {input.feedbackPresentation && feedbackOn ? <DesignFeedbackSheet presentation={input.feedbackPresentation} sessionId={input.session.sessionId}
             subject={{ ref: { serverId: feedbackOn.ref.serverId, artifactId: feedbackOn.ref.artifactId }, revision: feedbackOn.ref.revision, frameId: feedbackOn.frameId,
                 title: feedbackOn.opened.title, work: feedbackOn.opened.work }}
-            executeAction={input.executeAction} signal={input.signal} onClose={() => setFeedbackOn(undefined)}
+            executeAction={input.executeAction} signal={input.signal} onPosted={() => setCommentsPosted(count => count + 1)} onClose={() => setFeedbackOn(undefined)}
             {...(input.presentFailure ? { presentFailure: input.presentFailure } : {})} /> : null}
     </div>;
 }
@@ -835,6 +869,25 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             return true;
         }
 
+        /** Why each design stopped, once the host has put its code in words. */
+        const stopWords = new Map<string, string>();
+        /** Why a stopped design stopped. A code's words arrive a moment later and then replace the plain sentence. */
+        function readStop(index: number, reason: Readonly<{ code: string; message?: string }> | undefined) {
+            const plain = say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.');
+            if (!reason) return plain;
+            const known = readableDesignMessage(reason.message) ?? stopWords.get(reason.code);
+            if (known) return known;
+            void designFailureWords(reason, input.presentFailure, lifetime.signal).then(words => {
+                const row = rows.get(index);
+                if (!words || lifetime.signal.aborted) return;
+                stopWords.set(reason.code, words);
+                if (outcomes.has(index) || row?.variant.status !== 'failed') return;
+                rows.set(index, { ...row, variant: { ...row.variant, error: words } });
+                render();
+            });
+            return plain;
+        }
+
         async function receive(result: unknown) {
             if (lifetime.signal.aborted) return false;
             const page = WorkflowInvocationListResultV1Schema.safeParse(result);
@@ -858,7 +911,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                     openings.push(observe({ index, status: 'failed', reason: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') }));
                 } else if ((blockId === 'draft' || blockId === 'variant') && ['needs_attention', 'outcome_uncertain'].includes(record.lifecycle)) {
                     // The Run still waits for the person: the design has stopped, and goes on if they resume that step.
-                    reached.set(index, { status: 'failed', error: progress.reason?.message ?? progress.reason?.code ?? say('plugins.design.ui.theVariantCouldNotBe', 'The variant could not be drawn.') });
+                    reached.set(index, { status: 'failed', error: readStop(index, progress.reason) });
                 }
             }
             for (const [index, { status, awaitingApproval, error }] of reached) {
