@@ -7917,10 +7917,12 @@ describe('SessionView (direct sessions)', () => {
         visibility: 'visible' as const,
       }],
     } satisfies SessionModelProjectionGroup;
+    // A direct Session shows its footer notice instead of the status line this case reads.
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
       metadata: {
-        ...storageState.sessions.s1.metadata,
+        ...metadata,
         modelSelectionIntentV1: {
           v: 1,
           updatedAt: 10,
@@ -7948,6 +7950,10 @@ describe('SessionView (direct sessions)', () => {
       await detail.update(findAgentInput(screen).props.modelContentOverride);
       expect(detail.root.findByType(SessionModelPicker).props.providerGroups).toEqual([retainedGroup]);
     });
+    // A new Session has published no launch binding, and a runner on another person's computer never does.
+    // Neither says that the Session's choice changed.
+    expect(findAgentInput(screen).props.connectionStatus?.text).toBeTruthy();
+    expect(findProviderBindingLine(screen)).toBeNull();
     const requestsBeforeDisable = externalRpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION).length;
     featureEnabledState.providers = false;
     await updateSessionViewAndSettle(screen, { jumpToSeq: 1 });

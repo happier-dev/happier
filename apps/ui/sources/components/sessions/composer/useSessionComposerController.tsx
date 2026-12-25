@@ -1083,14 +1083,6 @@ export function useSessionComposerController({
             } : {}),
         })
         : null, [providerBindingStatus.error, providerBindingStatus.status, providerLaunchBinding, selectedProviderProjectionGroup]);
-    const pendingProviderSwitchBanner = !providerLaunchBinding && selectedProviderProjectionGroup
-        ? {
-            kind: 'changed' as const,
-            action: 'restart' as const,
-            providerName: selectedProviderProjectionGroup.providerName,
-            connectionName: selectedProviderProjectionGroup.connectionName,
-        }
-        : null;
     const providerBindingLaunchLabel = React.useMemo(() => {
         const snapshot = providerLaunchBinding?.displaySnapshot;
         if (!snapshot) return null;
@@ -6158,8 +6150,7 @@ export function useSessionComposerController({
                 // Only a running Session is still on the old connection; a stopped one starts on the changed one.
                 // A created computer that sleeps, starts or stops can't answer: that is its own line, not a Provider problem.
                 ?? (bindingBanner?.kind === 'changed' && session.active !== true
-                    || bindingBanner?.kind === 'status-error' && machinePower ? null : bindingBanner)
-                ?? (requestedRouteSelection && session.active === true ? null : pendingProviderSwitchBanner);
+                    || bindingBanner?.kind === 'status-error' && machinePower ? null : bindingBanner);
             if (!banner) return null;
             const params = { provider: banner.providerName, connection: banner.connectionName };
             switch (banner.kind) {
@@ -6206,12 +6197,10 @@ export function useSessionComposerController({
             exactConnectedAccountRestart,
             machinePower,
             modelPublicationRequiresRestart,
-            pendingProviderSwitchBanner,
             providerBindingPresentation?.banner,
             providerLaunchBinding?.displaySnapshot.connectionName,
             providerLaunchBinding?.displaySnapshot.providerName,
             providerModelProjection.data?.groups,
-            requestedRouteSelection,
             session.active,
             sessionRuntimeStatusSource.lastRuntimeIssue,
             sessionRuntimeStatusSource.latestTurnStatus,
