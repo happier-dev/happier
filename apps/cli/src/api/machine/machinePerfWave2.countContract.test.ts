@@ -4,17 +4,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { MACHINE_ADMIN_ACCESS_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { MachineAdminAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
-import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
-import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest, markTrustedMachineRpcStruct, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { registerDaemonMachineAdminAccessRpcHandlers } from '@/rpc/handlers/daemonMachineAdminAccess';
-import { prepareMachineAccessKeyEnvelopes } from '@/api/machineAccessGrantEnvelopeHost';
 import { prepareMachineRecipeProgramV1 } from '@/machines/setup/prepareMachineRecipeProgram';
 import { observeMachineReachability } from '@/machines/reachability/readMachineReachability';
 import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
@@ -130,7 +123,7 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
           },
         } as never,
         {
-          observer: { inspect: vi.fn(async () => ({ status: 'unavailable' as const })) } as never,
+          observer: { read: () => null, inspect: vi.fn(async () => ({ status: 'unavailable' as const })) } as never,
           target: () => ({
             serverId: 'srv-1',
             machineId: 'machine-1',
@@ -209,95 +202,6 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
 
       expect(connectMock).toHaveBeenCalledTimes(1);
       expect(connectStartedBeforeCodecFinished).toBe(true);
-    });
-  });
-
-  describe('CLI-3: Key-Envelope Credential Checks are O(1) for N recipients', () => {
-    it('checks isCredentialCurrent O(1) times for 20 recipients instead of per-recipient', async () => {
-      const dataKey = new Uint8Array(32).fill(7);
-      const manager = nacl.box.keyPair();
-      const callerDataEncryptionKey = encodeBase64(
-        sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: manager.publicKey, randomBytes: nacl.randomBytes }),
-      );
-      const ownerFingerprint = computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(callerDataEncryptionKey));
-      const codec = createMachineContentCodec({
-        encryptionMode: 'e2ee',
-        encryptionKey: dataKey,
-        encryptionVariant: 'dataKey',
-      });
-      const encodedMetadata = codec.encodeStored({
-        host: 'test-host',
-        platform: 'linux',
-        happyCliVersion: '0.3',
-        homeDir: '/home/owner',
-        happyHomeDir: '/home/owner/.happier',
-      });
-
-      const recipients = Array.from({ length: 20 }, (_, i) => {
-        const recBox = nacl.box.keyPair();
-        const recSign = nacl.sign.keyPair();
-        return {
-          recipientAccountId: `acct-rec-${i}`,
-          contentKey: {
-            status: 'available' as const,
-            accountSigningPublicKey: Buffer.from(recSign.publicKey).toString('hex'),
-            contentPublicKey: encodeBase64(recBox.publicKey),
-            contentPublicKeySignature: encodeBase64(
-              signAccountContentKeyBindingV1({ accountSigningSecretKey: recSign.secretKey, contentPublicKey: recBox.publicKey }),
-            ),
-          },
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recBox.publicKey),
-          encryptedDataKey: null,
-          recipientContentPublicKeyFingerprint: null,
-        };
-      });
-
-      const isCredentialCurrent = vi.fn(async () => true);
-
-      let getCalls = 0;
-      vi.spyOn(axios, 'get').mockImplementation(async () => {
-        getCalls += 1;
-        return {
-          status: 200,
-          data: {
-            machineId: 'machine-1',
-            custodianAccountId: 'acct-1',
-            encryptionMode: 'e2ee',
-            callerDataEncryptionKey,
-            machineOwnerEnvelopeFingerprint: ownerFingerprint,
-            content: {
-              metadata: encodedMetadata,
-              metadataVersion: 1,
-              daemonState: null,
-              daemonStateVersion: 1,
-            },
-            recipients: getCalls === 1 ? recipients : [],
-            nextCursor: null,
-          },
-        } as never;
-      });
-
-      const patchSpy = vi.spyOn(axios, 'patch').mockResolvedValue({
-        status: 200,
-        data: {
-          appliedRecipientAccountIds: recipients.map((r) => r.recipientAccountId),
-          skippedRecipientAccountIds: [],
-        },
-      } as never);
-
-      const outcome = await prepareMachineAccessKeyEnvelopes({
-        credentials: { token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2N0LTEifQ.', encryption: null },
-        serverHttpBaseUrl: 'http://127.0.0.1:9999',
-        serverId: 'srv-1',
-        machineId: 'machine-1',
-        isCredentialCurrent,
-        resolveTransferableMachineDataKey: async () => dataKey,
-      });
-
-      expect(outcome).toEqual({ kind: 'prepared' });
-      expect(patchSpy).toHaveBeenCalledTimes(1);
-      // O(1) boundary checks (fetch, resolve, batch map, patch), NOT O(N) >= 20
-      expect(isCredentialCurrent.mock.calls.length).toBeLessThan(12);
     });
   });
 

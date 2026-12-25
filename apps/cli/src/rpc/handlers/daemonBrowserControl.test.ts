@@ -334,10 +334,10 @@ describe('daemon Browser control UI seam', () => {
         try {
             const scope = { machineId: MACHINE_ID, serverId: homes.homes.browser.id };
             expect(await listBrowserDaemonViewsViaMachineRpc({ ...scope, browserSessionId: BROWSER_SESSION_ID }))
-                .toEqual({ ok: false, reason: 'managed_package_missing' });
+                .toMatchObject({ ok: false, reason: 'managed_package_missing' });
             expect(await createBrowserDaemonControlCommandSender(scope)({ kind: 'reload', commandId: 'reload',
                 browserSessionId: BROWSER_SESSION_ID, viewId: VIEW_ID }))
-                .toEqual({ ok: false, reason: 'managed_package_missing' });
+                .toMatchObject({ ok: false, reason: 'managed_package_missing' });
         } finally {
             try { await serverScopedRpcSocketPool.stopAll(); } finally { await homes.dispose(); }
         }

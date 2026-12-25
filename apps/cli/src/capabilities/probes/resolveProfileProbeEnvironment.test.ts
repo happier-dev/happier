@@ -128,7 +128,8 @@ describe('resolveProfileProbeEnvironment', () => {
           compatibilityByTargetKey: { 'agent:opencode': true }, defaultEnabled: true, isBuiltIn: false }] },
         credentials: { token: 'token', encryption: null }, processEnv: {},
         secretReferenceOverlay: { v: 1 as const, bindings: { PROFILE_KEY: { ref, revision: 1 } } }, secretSources: fixture.registry.secretSources,
-        machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', role },
+        // The computer's own person: anybody else needs a vault sign-in of their own.
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: role === 'manage' ? 'requester' : 'custodian', role },
       };
       publishAccountSnapshot(request);
       if (probe !== 'materialize') {

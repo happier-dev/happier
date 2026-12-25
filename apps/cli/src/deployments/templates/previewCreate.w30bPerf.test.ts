@@ -66,7 +66,10 @@ describe('W30-B Preview Environment template creation Pass 3 cost contracts', ()
             let promptLibraryGets = 0;
             let catalogFetches = 0;
             const originalGet = axios.get.bind(axios);
-            vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+                if (new URL(url instanceof Request ? url.url : String(url)).pathname.startsWith('/v1/features')) {
+                    return Response.json({ features: {}, capabilities: {} });
+                }
                 catalogFetches += 1;
                 return Response.json(catalog);
             });

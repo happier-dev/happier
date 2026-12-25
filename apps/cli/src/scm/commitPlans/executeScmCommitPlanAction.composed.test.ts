@@ -2,8 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { aroundEach, describe, expect, it, vi } from 'vitest';
 import { ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryResultResponseSchema, ScmCommitResolveOutcomeResponseSchema, type ScmDiffSummaryResultResponse } from '@happier-dev/protocol';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison } from '../comparisons/captureScmComparison';
 import { createScmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { createTestGitScmBackendRegistry, runGit as git } from '../rpc/__tests__/testRpcHarness';
@@ -46,6 +47,8 @@ async function setup(detached = false) {
 }
 
 describe('accepted commit plan through registered canonical writer', () => {
+  // Saved comparisons and plans belong to the Account that asked.
+  aroundEach(async runTest => runWithScmAccountScope('scm-commit-plan-test', runTest));
   it('returns a complete application that can settle its approval as strict JSON', async () => {
     const { cwd, accept, store } = await setup();
     // Observe the real persistence API; the Git writer and store remain real.
@@ -185,7 +188,7 @@ describe('accepted commit plan through registered canonical writer', () => {
   it.skipIf(process.platform === 'win32').each(['stop', 'cancel'] as const)('handles %s after an active atomic commit and admits no next group', async (control) => {
     const { cwd, accept, store, saved, registry, result } = await setup();
     const hook = join(cwd, '.git', 'hooks', 'pre-commit');
-    writeFileSync(hook, '#!/bin/sh\ntouch entered-hook\nwhile [ ! -f release-hook ]; do sleep 0.01; done\n'); chmodSync(hook, 0o755);
+    writeFileSync(hook, '#!/bin/sh\n: > entered-hook\nwhile [ ! -f release-hook ]; do sleep 0.01 2>/dev/null || :; done\n'); chmodSync(hook, 0o755);
     const applying = accept();
     await vi.waitFor(() => expect(existsSync(join(cwd, 'entered-hook'))).toBe(true), { timeout: 15000 });
     const current = result(await store.read({ cwd, resultId: saved.resultId }));
@@ -201,7 +204,7 @@ describe('accepted commit plan through registered canonical writer', () => {
   it.skipIf(process.platform === 'win32')('recovery during an unresolved active call never admits a later group automatically', async () => {
     const { cwd, accept, store, saved, registry, result } = await setup();
     const hook = join(cwd, '.git', 'hooks', 'pre-commit');
-    writeFileSync(hook, '#!/bin/sh\ntouch entered-hook\nwhile [ ! -f release-hook ]; do sleep 0.01; done\n'); chmodSync(hook, 0o755);
+    writeFileSync(hook, '#!/bin/sh\n: > entered-hook\nwhile [ ! -f release-hook ]; do sleep 0.01 2>/dev/null || :; done\n'); chmodSync(hook, 0o755);
     const applying = accept();
     await vi.waitFor(() => expect(existsSync(join(cwd, 'entered-hook'))).toBe(true), { timeout: 15000 });
     const current = result(await store.read({ cwd, resultId: saved.resultId }));

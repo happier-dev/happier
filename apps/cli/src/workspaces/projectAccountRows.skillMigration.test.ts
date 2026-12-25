@@ -83,7 +83,7 @@ for (const failure of ['ready', 'preserved', 'shared', 'first-launch', 'first-sh
       else if (url.pathname === '/v1/projects/sources/shared-source') {
         expect(request.method).toBe('GET');
         result = { ok: true, canManage: false, source: { id: 'shared-source', revision: 1, name: 'Shared',
-          createdByAccountId: 'owner', audience: [], attachments,
+          owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [], attachments,
           repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
             repository: { nameWithOwner: 'owner/repo', cloneUrl: 'https://github.com/owner/repo.git', visibility: 'public' }, protocol: 'https' } } };
       }

@@ -26,9 +26,11 @@ describe('current Domain edge through the installed Action and Resource watch', 
                 targetLinkId: targetLink.id, revision: 1, state: 'active', contentArtifactId: 'artifact-domain',
                 contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account-owner',
                 createdAtMs: 1000, updatedAtMs: 1000 });
+            const domainBinding = { kind: 'domain' as const, domainId: domain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' as const };
+            // Only the Environment's own health check speaks for its availability; a check on a Domain stays the Domain's.
             const check = HealthCheckDefinitionV1Schema.parse({ checkId: 'http',
                 kind: { pluginId: 'happier.machine.services', localId: 'http' },
-                binding: { kind: 'domain', domainId: domain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' },
+                binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id },
                 config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
             const proof = mounted.registry.currentDomainEdgeObservation;
             if (!proof) throw new Error('The installed registry did not own current Domain observation');
@@ -39,7 +41,7 @@ describe('current Domain edge through the installed Action and Resource watch', 
             publish();
             const publishCertificate = () => proof.publish({ sourceInstanceId: 'saved', sourceRevision: '1', checkId: 'certificate', kind: 'certificate',
                 caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
-                occurrenceId: 'occurrence', check: HealthCheckDefinitionV1Schema.parse({ ...check, checkId: 'certificate',
+                occurrenceId: 'occurrence', check: HealthCheckDefinitionV1Schema.parse({ ...check, checkId: 'certificate', binding: domainBinding,
                     kind: { pluginId: 'happier.machine.services', localId: 'certificate' } }),
                 environment, targetLink, domain, observer, tlsKind: 'custom',
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'certificate', 2000, 1995, 'up',
@@ -135,7 +137,7 @@ describe('current Domain edge through the installed Action and Resource watch', 
                 createdAtMs: 1000, updatedAtMs: 1000 });
             const offPageCheck = HealthCheckDefinitionV1Schema.parse({ checkId: 'http-off-page',
                 kind: { pluginId: 'happier.machine.services', localId: 'http' },
-                binding: { kind: 'domain', domainId: offPageDomain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' },
+                binding: { kind: 'environmentHealth', domainId: offPageDomain.id, targetLinkId: targetLink.id },
                 config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
             const selectedCertCheck = HealthCheckDefinitionV1Schema.parse({ checkId: 'cert-selected',
                 kind: { pluginId: 'happier.machine.services', localId: 'certificate' },

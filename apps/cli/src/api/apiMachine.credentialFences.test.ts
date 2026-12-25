@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { readFile, unlink } from 'node:fs/promises';
+import { open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -12,11 +12,12 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { ApiMachineClient } from './apiMachine';
 
 const fileBoundary = vi.hoisted(() => ({ afterCredentialRead: undefined as (() => void | Promise<void>) | undefined }));
-// Count actual credential-file I/O, retaining the real storage parser and identity checks.
+// Count actual credential-file opens (an unchanged file is opened but not parsed again),
+// retaining the real storage parser and identity checks.
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...actual, readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
-    const result = await actual.readFile(...args);
+  return { ...actual, open: vi.fn(async (...args: Parameters<typeof actual.open>) => {
+    const result = await actual.open(...args);
     if (String(args[0]).endsWith('access.key')) await fileBoundary.afterCredentialRead?.();
     return result;
   }) };
@@ -61,9 +62,9 @@ async function withInstalledAccount(run: (input: Readonly<{
       // Await the registered owner before measuring the operation under test.
       await client.getMachineRoleRpcHandlerManager().invokeLocal(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
       startupPost.mockRestore();
-      vi.mocked(readFile).mockClear();
+      vi.mocked(open).mockClear();
       await run({ client, credentials, credentialPath, installationId: installation.installationId,
-        reads: () => vi.mocked(readFile).mock.calls.filter(([path]) => path === credentialPath).length });
+        reads: () => vi.mocked(open).mock.calls.filter(([path]) => path === credentialPath).length });
     } finally {
       await client.shutdown();
     }

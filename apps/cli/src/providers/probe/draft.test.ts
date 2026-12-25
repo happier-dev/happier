@@ -5,7 +5,6 @@ import {
   DEFAULT_PROVIDER_SETTINGS_V1,
   FeaturesResponseSchema,
   createProviderProbeRequestFingerprintV1,
-  encryptSecretStringV1,
   sealSavedSecretResourceStoredContentV1,
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
@@ -14,6 +13,7 @@ import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { resolveProviderAddresses } from '../registry/dnsEvidence';
 import { createProviderProbeHttpClient, ProviderProbeCancelledError } from './client';
@@ -34,7 +34,8 @@ afterEach(() => {
   resetServerFeaturesClientForTests();
 });
 
-const key = new Uint8Array(32).fill(7);
+/** The person's own key, as the Home delivers it. */
+const ownSecret = (value: string) => homeSavedSecretFixture({ resourceId: 'saved-secret-a', name: 'Draft probe secret', value });
 
 function template(withCredential = false) {
   return {
@@ -73,16 +74,10 @@ function template(withCredential = false) {
 }
 
 function snapshot(secretValue = 'secret-a') {
-  const encryptedValue = encryptSecretStringV1(secretValue, key, (length) => new Uint8Array(length).fill(3));
   return {
     source: 'cache' as const,
-    settings: AccountSettingsSchema.parse({
-      secrets: [{
-        id: 'saved-secret-a',
-        name: 'Draft probe secret',
-        encryptedValue: { _isSecretValue: true, encryptedValue },
-      }],
-    }),
+    settings: AccountSettingsSchema.parse({}),
+    savedSecretResources: [ownSecret(secretValue).resource],
     settingsVersion: 1,
     providerConnectionsCatalog: {
       status: 'ready' as const,
@@ -90,14 +85,14 @@ function snapshot(secretValue = 'secret-a') {
       catalog: splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
     },
     loadedAtMs: 1,
-    settingsSecretsReadKeys: [key],
+    settingsSecretsReadKeys: [],
   };
 }
 
 function snapshotWithoutSecrets() {
   return {
     ...snapshot(),
-    settings: AccountSettingsSchema.parse({ secrets: [] }),
+    savedSecretResources: [],
   };
 }
 
@@ -109,7 +104,6 @@ function snapshotReader() {
 function sharedSecretSnapshot() {
   return {
     ...snapshot(),
-    settings: AccountSettingsSchema.parse({ secrets: [] }),
     savedSecretResources: [{
       resourceId: 'resource-draft-probe',
       ownerAccountId: 'owner-account',
@@ -133,7 +127,7 @@ function request(withCredential = false) {
     draftConnectionId: 'pc_draft_1',
     machineId: 'machine-a',
     template: template(withCredential),
-    savedSecretId: withCredential ? 'saved-secret-a' : null,
+    savedSecretId: withCredential ? ownSecret('secret-a').ref : null,
   };
 }
 
@@ -379,24 +373,21 @@ describe('draft provider probe service', () => {
 
   it('refuses an unsafe endpoint before looking up the selected SavedSecret', async () => {
     const base = snapshot();
-    const persistedSecrets = base.settings.secrets;
+    const savedSecrets = base.savedSecretResources;
     let secretLookups = 0;
-    const settings = { ...base.settings };
-    Object.defineProperty(settings, 'secrets', {
+    const observed = { ...base };
+    Object.defineProperty(observed, 'savedSecretResources', {
       configurable: true,
       enumerable: true,
       get: () => {
         secretLookups += 1;
-        return persistedSecrets;
+        return savedSecrets;
       },
     });
     const transport = vi.fn();
     const service = createProviderDraftProbeService({
       machineId: 'machine-a',
-      getAccountSettingsSnapshot: (() => {
-        const current = { ...base, settings };
-        return () => current;
-      })(),
+      getAccountSettingsSnapshot: () => observed,
       resolveAddresses: async () => ['169.254.169.254'],
       client: createProviderProbeHttpClient({
         resolveAddresses: async () => ['169.254.169.254'],

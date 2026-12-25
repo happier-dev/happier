@@ -138,7 +138,8 @@ describe('installed own Machine isolation status admission', () => {
       : { protection: 'trusted_administrator', status: observedStatus };
     // A waiting Before automation needs an approval the CLI client cannot create: its typed cause passes through.
     const expectedResponse = actionId === 'machines.command.run'
-      ? { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported', requestId: expect.any(String) }
+      ? { ok: false, errorCode: 'approvals_not_supported', error: 'approvals_not_supported', requestId: expect.any(String),
+        failureCause: expect.objectContaining({ nativeErrorReason: 'request_creation_unavailable' }) }
       : { ok: true, result: expected };
     const beforeAutomation = actionId === 'machines.command.run' ? {
       automationId: 'automation-before', triggerId: 'before', triggerRevision: 1,

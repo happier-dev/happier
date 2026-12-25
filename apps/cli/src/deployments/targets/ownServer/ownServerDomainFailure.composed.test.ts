@@ -5,6 +5,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ActionExecutorDeps, FeaturesResponseSchema, DeploymentActionInputSchemasV1, DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
 import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -208,7 +209,9 @@ it.each(['service', 'missing_artifact', 'root_verify'] as const)('preserves nati
                     return { ok: true };
                 },
             });
+            // The CLI adds a Domain directly by default; this person chose to be asked.
             const context = { authority: 'present_user' as const, runtimeAccountId: 'owner', serverId,
+                actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
                 serverIdentityId: serverId, defaultSessionMachineId: machineId,
                 externalActionTarget: { kind: 'machine' as const, machineId }, actionCaller: { kind: 'host' as const } };
             await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), '--yes', '--json'], {

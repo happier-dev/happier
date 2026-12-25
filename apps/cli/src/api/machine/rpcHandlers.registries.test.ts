@@ -45,8 +45,8 @@ describe('registry RPC production registration',()=>{
         storedContent:sealSavedSecretResourceStoredContentV1({resourceId:'origin-secret',mode:'plain',content:{v:1,name:'Origin',kind:'token',value:'origin-private-value'}})}]}};
     });
     vi.stubGlobal('fetch',async(url:unknown,init?:RequestInit)=>{
+      if([base+'/v1/features',base+'/v1/features/authenticated'].includes(String(url)))return Response.json(FeaturesResponseSchema.parse({features:{teams:{enabled:true}},capabilities:{}}));
       boundary.push({url:String(url),authorization:new Headers(init?.headers).get('authorization')});
-      if(String(url)===base+'/v1/features/authenticated')return Response.json(FeaturesResponseSchema.parse({features:{teams:{enabled:true}},capabilities:{}}));
       expect(String(url)).toBe(source.url);expect(new Headers(init?.headers).get('authorization')).toBe('Bearer origin-private-value');
       return Response.json({source:{id:source.id,title:source.title,sourceUrl:source.url,kind:'user'},freshness:{state:'fresh',fetchedAtMs:1},entries:[],diagnostics:[]});
     });
@@ -109,7 +109,7 @@ describe('registry RPC production registration',()=>{
         entry:{ref,source:'shared_resource',relationship:'owner',name:'Daemon token',kind:'token',encryptionMode:'e2ee',revision:2,ownerAccountId:'daemon-primary',materialStatus:'ready',capabilities:{use:true,rename:true,rotate:true,manageAccess:true,delete:true}}}]}};
     });
     vi.stubGlobal('fetch',async(url:unknown,init?:RequestInit)=>{
-      if(new URL(String(url)).pathname==='/v1/features/authenticated')return Response.json(FeaturesResponseSchema.parse({features:{teams:{enabled:true}},capabilities:{}}));
+      if(['/v1/features','/v1/features/authenticated'].includes(new URL(String(url)).pathname))return Response.json(FeaturesResponseSchema.parse({features:{teams:{enabled:true}},capabilities:{}}));
       observations.push({url:String(url),authorization:new Headers(init?.headers).get('authorization')});
       if(String(url).startsWith('https://raw.githubusercontent.com/'))return new Response(skillBytes);
       return Response.json(String(url).includes('/commits/')?{sha:'1'.repeat(40)}:{sha:treeSha,tree:[{path:'SKILL.md',mode:'100644',type:'blob',sha:computeGitBlobShaV1(skillBytes),size:skillBytes.length}]});

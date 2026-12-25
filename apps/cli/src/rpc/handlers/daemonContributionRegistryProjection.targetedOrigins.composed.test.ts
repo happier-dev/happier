@@ -111,7 +111,7 @@ describe('targeted detail execution origins through admitted runtime publication
             const mountedReply = await describe({ machineId: 'machine-targeted-cost', selection: 'mountedActions', callers, actions, locale: 'en' });
             const mounted = DaemonContributionRegistryProjectionDescribeResponseSchema.parse(mountedReply).projection;
             expect(Object.keys(mounted.actionsById).sort()).toEqual(actions.map(buildQualifiedPluginContributionKey).sort());
-            expect(Object.keys(mounted.familiesById)).toEqual(['pluginUi']);
+            expect(Object.keys(mounted.familiesById)).toEqual(['pluginUi', 'composerAttachments']);
             expect(JSON.stringify(mountedReply)).not.toContain('happier.voice.local');
             const actionFields: Record<string, number> = {};
             for (const action of Object.values(mounted.actionsById)) {

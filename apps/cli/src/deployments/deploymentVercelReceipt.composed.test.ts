@@ -65,8 +65,7 @@ const receiptCases = [
     { scenario: 'status access revoked', title: 'stops following a Vercel receipt when the provider refuses its status read' },
     { scenario: 'rollback queued status access revoked', title: 'settles a queued Vercel rollback receipt to outcome_unknown when the provider refuses its status read' },
     { scenario: 'rollback running status access revoked', title: 'settles a running Vercel rollback receipt to outcome_unknown when the provider refuses its status read' },
-    { scenario: 'scope refusal', title: 'returns the Vercel re-consent action from Deploy' },
-    { scenario: 'team mismatch', title: 'refuses a Vercel Deploy outside the connection Team' },
+    { scenario: 'scope refusal', title: 'says that the Vercel key has no access to the Team when Deploy is refused' },
     { scenario: 'status unavailable', title: 'retains an in-progress Vercel receipt when the provider status service is unavailable' },
     { scenario: 'host read unavailable', title: 'retains an in-progress Vercel receipt when host admission environment read is unavailable' },
     { scenario: 'cancelled while provider finished', title: 'settles a late Stop from the exact provider receipt after the Link revision advances' },
@@ -79,13 +78,10 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
     const providerStop = scenario === 'provider stopped' || scenario === 'provider already live';
     const sessionHead = scenario === 'Session GitHub HEAD';
     const scopeRefusal = scenario === 'scope refusal';
-    const teamMismatch = scenario === 'team mismatch';
-    const invokesDeploy = scopeRefusal || teamMismatch;
     const stopped = scenario === 'cancelled while provider finished';
     const readyState = scenario === 'exact SHA' || sessionHead || stopped || scenario === 'concurrent observer' ? 'READY' : scenario;
     const accountId = 'owner', origin = 'https://platform-home.test', serverId = 'srv_vercel_receipt_home';
     const providerAccountId = 'team_reviewed', projectId = 'prj_reviewed', sha = 'f'.repeat(40);
-    const configuredTeamId = teamMismatch ? 'team_configured' : providerAccountId;
     const app = fastify();
     const homeFeatures = registerAccountHomeHttp(app, { accountId, serverId });
     // The containing runtime admits the portable Home from its authenticated
@@ -152,8 +148,8 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         materializeAccount: async request => { materializations.push(request.account);
             request.credentialRevisionBasis?.captureCredentialRevision(credentialRevision);
             if (request.request.kind === 'environment') {
-                request.observeMaterializationPublicValues?.([configuredTeamId]);
-                return { kind: 'environment', env: { VERCEL_TEAM_ID: configuredTeamId } };
+                request.observeMaterializationPublicValues?.([providerAccountId]);
+                return { kind: 'environment', env: { VERCEL_TEAM_ID: providerAccountId } };
             }
             return { kind: 'httpHeaders', headers: { authorization: 'Bearer preview-fixture-secret' } }; },
         projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => undefined,
@@ -227,9 +223,9 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
     });
     app.get('/v1/deployments/receipts/:deploymentId', async () => ({ ok: true, deployment: receipt }));
     app.get('/v1/deployments/environments/:environmentId/deployments', async request => ({ ok: true,
-        items: (invokesDeploy && !deployAdmitted) || ((request.query as { inProgressOnly?: string }).inProgressOnly === 'true'
+        items: (scopeRefusal && !deployAdmitted) || ((request.query as { inProgressOnly?: string }).inProgressOnly === 'true'
             && (receipt.state === 'failed' || receipt.state === 'succeeded')) ? [] : [receipt], nextCursor: null }));
-    if (invokesDeploy) app.post('/v1/deployments/environments/:environmentId/deploy', async request => {
+    if (scopeRefusal) app.post('/v1/deployments/environments/:environmentId/deploy', async request => {
         const body = request.body as { contentArtifactId: string; requestKey: string; actionOperationId: string };
         deployAdmitted = true;
         receipt = createDeploymentReceiptHeaderV1({ ...receipt, actionOperationId: body.actionOperationId,
@@ -353,16 +349,13 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
             listContributedActionDefinitions: list, readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
             invokeContributedAction: invoke });
-        if (invokesDeploy) {
+        if (scopeRefusal) {
             const result = await executor.execute('deployments.deploy', candidate.input, context);
-            expect(result, JSON.stringify(result)).toMatchObject(teamMismatch
-                ? { ok: false, errorCode: 'vercel_scope_mismatch', effectAttempted: false, error: expect.stringContaining(configuredTeamId) }
-                : { ok: false, errorCode: 'vercel_permissions_update_required', effectAttempted: false,
-                    failureCause: { errorCode: 'vercel_permissions_update_required', nativeErrorCode: 'forbidden', httpStatus: 403 },
-                    details: { remediation: { kind: 'selectAccount', service }, reconnect: { accountId, connection: credentialRef },
-                        failure: { remedy: 'Vercel needs updated permissions. Reconnect to review them.' } } });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'vercel_permissions_update_required',
+                failureCause: { errorCode: 'forbidden', httpStatus: 403 },
+                details: { failure: { remedy: 'Your connected Vercel key has no access to this Team. Reconnect Vercel and include this Team.' } } });
             expect(receipt.state).toBe('failed');
-            expect(providerRequests).toEqual(teamMismatch ? [] : [{ method: 'POST', path: '/v13/deployments', body: null }]);
+            expect(providerRequests).toEqual([{ method: 'POST', path: '/v13/deployments', body: null }]);
             return;
         }
         receipt = { ...receipt, contentArtifactId: candidate.input.contentArtifactId };

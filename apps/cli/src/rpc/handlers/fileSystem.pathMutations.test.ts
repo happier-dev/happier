@@ -28,6 +28,11 @@ afterEach(() => {
   vi.resetModules();
 });
 
+/** An Action settles a refusal as `ok: false`; a direct call and the older RPCs keep the `success: false` receipt. */
+const refused = (errorCode?: string) => (value: unknown) => value !== null && typeof value === 'object'
+  && (Reflect.get(value, 'ok') === false || Reflect.get(value, 'success') === false)
+  && (errorCode === undefined || Reflect.get(value, 'errorCode') === errorCode);
+
 function createRpcHandlerManager(): { handlers: Map<string, Handler>; registerHandler: (method: string, handler: Handler) => void } {
   const handlers = new Map<string, Handler>();
   return {
@@ -134,7 +139,7 @@ describe('qualified checkout filesystem admission', () => {
         await expect(mgr.invokeLocal(method, { rootPath, path: 'README' }))
           .resolves.toEqual({ success: true, content: bytes.toString('base64') });
         await expect(mgr.invokeLocal(method, { rootPath, path: join(workspace, 'outside') }))
-          .resolves.toMatchObject({ success: false });
+          .resolves.toSatisfy(refused());
       }
       await expect(mgr.invokeLocal('daemon.filesystem.writeFile', { rootPath, path: 'notes', content: bytes.toString('base64'), expectedHash: null }))
         .resolves.toMatchObject({ success: true });
@@ -150,23 +155,23 @@ describe('qualified checkout filesystem admission', () => {
       expect(existsSync(join(rootPath, 'folder'))).toBe(false);
       for (const method of ['daemon.filesystem.writeFile', RPC_METHODS.WRITE_FILE]) {
         await expect(mgr.invokeLocal(method, { rootPath, path: '../escaped', content: bytes.toString('base64') }))
-          .resolves.toMatchObject({ success: false });
+          .resolves.toSatisfy(refused());
       }
-      await expect(mgr.invokeLocal(RPC_METHODS.LIST_DIRECTORY, { rootPath, path: '..' })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.getDirectoryTree', { rootPath, path: '..', maxDepth: 0 })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.createDirectory', { rootPath, path: '../escaped' })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.rename', { rootPath, from: 'README', to: '../escaped', overwrite: false })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.delete', { rootPath, path: join(workspace, 'outside'), recursive: false })).resolves.toMatchObject({ success: false });
-      await expect(mgr.invokeLocal('daemon.filesystem.readFile', { rootPath, path: 'outside-link' })).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
-      await expect(mgr.invokeLocal('daemon.filesystem.writeFile', { rootPath, path: 'outside-link', content: bytes.toString('base64') })).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+      await expect(mgr.invokeLocal(RPC_METHODS.LIST_DIRECTORY, { rootPath, path: '..' })).resolves.toSatisfy(refused());
+      await expect(mgr.invokeLocal('daemon.filesystem.getDirectoryTree', { rootPath, path: '..', maxDepth: 0 })).resolves.toSatisfy(refused());
+      await expect(mgr.invokeLocal('daemon.filesystem.createDirectory', { rootPath, path: '../escaped' })).resolves.toSatisfy(refused());
+      await expect(mgr.invokeLocal('daemon.filesystem.rename', { rootPath, from: 'README', to: '../escaped', overwrite: false })).resolves.toSatisfy(refused());
+      await expect(mgr.invokeLocal('daemon.filesystem.delete', { rootPath, path: join(workspace, 'outside'), recursive: false })).resolves.toSatisfy(refused());
+      await expect(mgr.invokeLocal('daemon.filesystem.readFile', { rootPath, path: 'outside-link' })).resolves.toSatisfy(refused('access_denied'));
+      await expect(mgr.invokeLocal('daemon.filesystem.writeFile', { rootPath, path: 'outside-link', content: bytes.toString('base64') })).resolves.toSatisfy(refused('access_denied'));
       await expect(mgr.invokeLocal('daemon.filesystem.copy', { rootPath, from: 'README', to: 'copied', recursive: false, overwrite: false })).resolves.toEqual({ success: true });
       expect(readFileSync(join(rootPath, 'copied'))).toEqual(bytes);
-      await expect(mgr.invokeLocal('daemon.filesystem.copy', { rootPath, from: 'README', to: '../escaped', recursive: false, overwrite: false })).resolves.toMatchObject({ success: false });
+      await expect(mgr.invokeLocal('daemon.filesystem.copy', { rootPath, from: 'README', to: '../escaped', recursive: false, overwrite: false })).resolves.toSatisfy(refused());
       expect(readFileSync(join(workspace, 'outside'), 'utf8')).toBe('outside');
       // A supplied root cannot widen the host's restricted-root policy.
       const restricted = { ...deps, accessPolicy: { kind: 'restrictedRoots', roots: [rootPath] } as const };
       await expect(writeFileForRpc({ rootPath: workspace, path: 'outside', content: bytes.toString('base64') }, restricted))
-        .resolves.toMatchObject({ success: false });
+        .resolves.toSatisfy(refused());
     } finally {
       await registration.dispose();
       rmSync(workspace, { recursive: true, force: true });
@@ -203,7 +208,7 @@ describe('filesystem path mutations', () => {
         expect(readFileSync(join(workspace, 'destination', name, 'binary-child'))).toEqual(bytes);
       }
       expect(readlinkSync(join(workspace, 'destination', 'literal-link'))).toBe('~/binary');
-      await expect(copy('source/deep')).resolves.toMatchObject({ success: false });
+      await expect(copy('source/deep')).resolves.toSatisfy(refused());
       expect(readFileSync(join(workspace, 'destination', 'binary'))).toEqual(bytes);
       expect(readFileSync(join(workspace, 'destination', 'literal-link'))).toEqual(bytes);
       expect(readFileSync(join(workspace, 'source', 'binary'))).toEqual(bytes);
@@ -223,7 +228,7 @@ describe('filesystem path mutations', () => {
       await expect(executeFilesystemMutationAction({ ...mutationDeps(workspace),
         actionId: 'daemon.filesystem.copy', input: { rootPath: workspace,
           from: 'source/deep/escaping-after-copy', to: 'copied-link', overwrite: false, recursive: false },
-      })).resolves.toMatchObject({ success: false });
+      })).resolves.toSatisfy(refused());
       expect(existsSync(join(workspace, 'copied-link'))).toBe(false);
       await expect(executeFilesystemMutationAction({ ...mutationDeps(workspace),
         actionId: 'daemon.filesystem.copy', input: { rootPath: workspace,
@@ -318,7 +323,7 @@ describe('filesystem path mutations', () => {
       for (const [method, input] of requests) {
         const handler = mgr.handlers.get(method);
         if (!handler) throw new Error(`expected ${method} Action handler`);
-        await expect(handler(input)).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+        await expect(handler(input)).resolves.toSatisfy(refused('access_denied'));
       }
       expect(readFileSync(join(workspace, 'source'), 'utf8')).toBe('retain');
       expect(existsSync(join(workspace, 'denied'))).toBe(false);
@@ -350,32 +355,32 @@ describe('filesystem path mutations', () => {
       writeFileSync(join(workspace, 'destination.bin'), 'retain');
       await expect(invoke('daemon.filesystem.rename', {
         rootPath: workspace, from: 'source.bin', to: 'destination.bin', overwrite: false,
-      })).resolves.toMatchObject({ success: false });
+      })).resolves.toSatisfy(refused());
       expect(readFileSync(join(workspace, 'destination.bin'), 'utf8')).toBe('retain');
       await expect(invoke('daemon.filesystem.copy', {
         rootPath: workspace, from: 'source.bin', to: 'nested/copy.bin', overwrite: false, recursive: false,
       })).resolves.toEqual({ success: true });
       expect(readFileSync(join(workspace, 'nested/copy.bin'))).toEqual(bytes);
-      await expect(invoke('daemon.filesystem.delete', { rootPath: workspace, path: 'nested', recursive: false })).resolves.toMatchObject({ success: false });
+      await expect(invoke('daemon.filesystem.delete', { rootPath: workspace, path: 'nested', recursive: false })).resolves.toSatisfy(refused());
       await expect(invoke('daemon.filesystem.delete', { rootPath: workspace, path: 'nested', recursive: true })).resolves.toEqual({ success: true });
       expect(existsSync(join(workspace, 'nested'))).toBe(false);
       await expect(invoke('daemon.filesystem.copy', {
         rootPath: workspace, from: 'source.bin', to: join(outside, 'leak.bin'), overwrite: false, recursive: false,
-      })).resolves.toMatchObject({ success: false });
+      })).resolves.toSatisfy(refused());
       await expect(invoke('daemon.filesystem.copy', {
         rootPath: workspace, from: '.', to: 'root-copy', overwrite: false, recursive: true,
-      })).resolves.toMatchObject({ success: false });
-      await expect(invoke('daemon.filesystem.delete', { rootPath: workspace, path: '.', recursive: true })).resolves.toMatchObject({ success: false });
+      })).resolves.toSatisfy(refused());
+      await expect(invoke('daemon.filesystem.delete', { rootPath: workspace, path: '.', recursive: true })).resolves.toSatisfy(refused());
       expect(existsSync(join(outside, 'leak.bin'))).toBe(false);
       await expect(invoke('daemon.filesystem.createDirectory', {
         rootPath: workspace, path: 'invalid', unauthorized: true,
-      })).resolves.toMatchObject({ success: false });
+      })).resolves.toSatisfy(refused());
       await expect(invoke('daemon.filesystem.rename', {
         rootPath: workspace, from: 'source.bin', to: 'missing-flag.bin',
-      })).resolves.toMatchObject({ success: false });
+      })).resolves.toSatisfy(refused());
       await expect(invoke('copyPath', {
         from: 'source.bin', to: 'missing-root.bin', overwrite: false, recursive: false,
-      })).resolves.toMatchObject({ success: false, errorCode: 'invalid_input' });
+      })).resolves.toSatisfy(refused('invalid_input'));
       expect(existsSync(join(workspace, 'missing-root.bin'))).toBe(false);
       expect(existsSync(join(workspace, 'invalid'))).toBe(false);
       expect(existsSync(join(workspace, 'source.bin'))).toBe(true);
@@ -386,7 +391,7 @@ describe('filesystem path mutations', () => {
         ['daemon.filesystem.copy', { from: 'source.bin', to: 'implicit-copy.bin', overwrite: false, recursive: false }],
       ] as const;
       for (const [method, input] of unrootedRequests) {
-        await expect(invoke(method, input)).resolves.toMatchObject({ success: false, errorCode: 'invalid_input' });
+        await expect(invoke(method, input)).resolves.toSatisfy(refused('invalid_input'));
       }
       expect(existsSync(join(workspace, 'implicit-root'))).toBe(false);
       expect(existsSync(join(workspace, 'implicit-root.bin'))).toBe(false);
@@ -415,9 +420,9 @@ describe('filesystem path mutations', () => {
       writeFileSync(join(workspace, 'parent/source.bin'), 'retain');
       const rename = mgr.handlers.get(RPC_METHODS.RENAME_PATH);
       if (!rename) throw new Error('expected rename handler');
-      await expect(rename({ from: 'missing', to: 'parent', overwrite: true })).resolves.toMatchObject({ success: false });
+      await expect(rename({ from: 'missing', to: 'parent', overwrite: true })).resolves.toSatisfy(refused());
       expect(readFileSync(join(workspace, 'parent/source.bin'), 'utf8')).toBe('retain');
-      await expect(rename({ from: 'parent/source.bin', to: 'parent', overwrite: true })).resolves.toMatchObject({ success: false });
+      await expect(rename({ from: 'parent/source.bin', to: 'parent', overwrite: true })).resolves.toSatisfy(refused());
       expect(readFileSync(join(workspace, 'parent/source.bin'), 'utf8')).toBe('retain');
     } finally {
       await registration.dispose();
@@ -437,10 +442,10 @@ describe('filesystem path mutations', () => {
     const invoke = (method: string, input: unknown) => mgr.invokeLocal(method, input);
     try {
       const nested = join(outside, 'nested');
-      await expect(invoke('daemon.filesystem.createDirectory', { rootPath: workspace, path: nested })).resolves.toMatchObject({ success: false });
+      await expect(invoke('daemon.filesystem.createDirectory', { rootPath: workspace, path: nested })).resolves.toSatisfy(refused());
       await expect(invoke(RPC_METHODS.CREATE_DIRECTORY, { path: nested })).resolves.toEqual({ success: true });
-      await expect(invoke(RPC_METHODS.CREATE_DIRECTORY, { rootPath: workspace, path: join(outside, 'rooted-alias') })).resolves.toMatchObject({ success: false });
-      await expect(invoke(RPC_METHODS.CREATE_DIRECTORY, { path: join(outside, 'spoofed-scope'), incumbentPolicyScope: true })).resolves.toMatchObject({ success: false, errorCode: 'invalid_input' });
+      await expect(invoke(RPC_METHODS.CREATE_DIRECTORY, { rootPath: workspace, path: join(outside, 'rooted-alias') })).resolves.toSatisfy(refused());
+      await expect(invoke(RPC_METHODS.CREATE_DIRECTORY, { path: join(outside, 'spoofed-scope'), incumbentPolicyScope: true })).resolves.toSatisfy(refused('invalid_input'));
       expect(existsSync(join(outside, 'rooted-alias'))).toBe(false);
       expect(existsSync(join(outside, 'spoofed-scope'))).toBe(false);
       const bytes = Buffer.from([255, 0, 128]);
@@ -449,17 +454,17 @@ describe('filesystem path mutations', () => {
       writeFileSync(source, bytes);
       if (kind === 'restrictedRoots') {
         const unauthorized = join(tmpdir(), `happier-files-unadmitted-${basename(workspace)}`, 'denied.bin');
-        await expect(invoke(RPC_METHODS.RENAME_PATH, { from: source, to: unauthorized })).resolves.toMatchObject({ success: false, errorCode: 'access_denied' });
+        await expect(invoke(RPC_METHODS.RENAME_PATH, { from: source, to: unauthorized })).resolves.toSatisfy(refused('access_denied'));
         expect(readFileSync(source)).toEqual(bytes);
         expect(existsSync(unauthorized)).toBe(false);
       }
-      await expect(invoke('daemon.filesystem.rename', { rootPath: workspace, from: source, to: destination, overwrite: false })).resolves.toMatchObject({ success: false });
+      await expect(invoke('daemon.filesystem.rename', { rootPath: workspace, from: source, to: destination, overwrite: false })).resolves.toSatisfy(refused());
       await expect(invoke(RPC_METHODS.RENAME_PATH, { from: source, to: destination })).resolves.toEqual({ success: true });
       expect(readFileSync(destination)).toEqual(bytes);
       await expect(invoke(RPC_METHODS.DELETE_PATH, { path: nested, recursive: true })).resolves.toEqual({ success: true });
       expect(existsSync(nested)).toBe(false);
       if (kind === 'restrictedRoots') {
-        await expect(invoke(RPC_METHODS.DELETE_PATH, { path: outside, recursive: true })).resolves.toMatchObject({ success: false, errorCode: 'root_refused' });
+        await expect(invoke(RPC_METHODS.DELETE_PATH, { path: outside, recursive: true })).resolves.toSatisfy(refused('root_refused'));
       }
     } finally {
       await registration.dispose();
@@ -482,8 +487,8 @@ describe('filesystem path mutations', () => {
       symlinkSync(outside, join(workspace, 'source/outside'), 'junction');
       const copy = mgr.handlers.get('copyPath');
       if (!copy) throw new Error('expected copy Action handler');
-      await expect(copy({ rootPath: workspace, from: 'source', to: 'copy', overwrite: false, recursive: false })).resolves.toMatchObject({ success: false });
-      await expect(copy({ rootPath: workspace, from: 'source', to: 'copy', overwrite: false, recursive: true })).resolves.toMatchObject({ success: false });
+      await expect(copy({ rootPath: workspace, from: 'source', to: 'copy', overwrite: false, recursive: false })).resolves.toSatisfy(refused());
+      await expect(copy({ rootPath: workspace, from: 'source', to: 'copy', overwrite: false, recursive: true })).resolves.toSatisfy(refused());
       expect(existsSync(join(workspace, 'copy/outside'))).toBe(false);
     } finally {
       await registration.dispose();
@@ -508,7 +513,7 @@ describe('filesystem path mutations', () => {
       await expect(copy(input)).resolves.toEqual({ success: true });
       expect(readFileSync(join(workspace, 'copy/nested/binary'))).toEqual(bytes);
       writeFileSync(join(workspace, 'copy/nested/binary'), 'retain');
-      await expect(copy(input)).resolves.toMatchObject({ success: false });
+      await expect(copy(input)).resolves.toSatisfy(refused());
       expect(readFileSync(join(workspace, 'copy/nested/binary'), 'utf8')).toBe('retain');
       await expect(copy({ ...input, overwrite: true })).resolves.toEqual({ success: true });
       expect(readFileSync(join(workspace, 'copy/nested/binary'))).toEqual(bytes);
@@ -533,11 +538,11 @@ describe('filesystem path mutations', () => {
       const copy = mgr.handlers.get('copyPath');
       const remove = mgr.handlers.get(RPC_METHODS.DELETE_PATH);
       if (!copy || !remove) throw new Error('expected mutation Action handlers');
-      await expect(copy({ rootPath: readOnly, from: 'source', to: 'copy', overwrite: false, recursive: false })).resolves.toMatchObject({ success: false });
+      await expect(copy({ rootPath: readOnly, from: 'source', to: 'copy', overwrite: false, recursive: false })).resolves.toSatisfy(refused());
       expect(existsSync(join(readOnly, 'copy'))).toBe(false);
-      await expect(copy({ rootPath: workspace, from: join(readOnly, 'source'), to: 'copy', overwrite: false, recursive: false })).resolves.toMatchObject({ success: false });
+      await expect(copy({ rootPath: workspace, from: join(readOnly, 'source'), to: 'copy', overwrite: false, recursive: false })).resolves.toSatisfy(refused());
       expect(existsSync(join(workspace, 'copy'))).toBe(false);
-      await expect(remove({ rootPath: workspace, path: '.', recursive: true })).resolves.toMatchObject({ success: false, errorCode: 'root_refused' });
+      await expect(remove({ rootPath: workspace, path: '.', recursive: true })).resolves.toSatisfy(refused('root_refused'));
       expect(readFileSync(join(readOnly, 'source'), 'utf8')).toBe('private');
     } finally {
       await registration.dispose();

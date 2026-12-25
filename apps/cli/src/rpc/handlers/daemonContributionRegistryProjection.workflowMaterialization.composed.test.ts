@@ -149,7 +149,8 @@ describe('external Settings declarations and Workflow materialization', () => {
             callers: [{ pluginId, occurrenceId, sourceCustody }],
             actions: [{ pluginId, localId: 'read' }],
         }));
-        expect(Object.keys(response.projection.actionsById)).toEqual([actionId]);
+        // The mounted page also gets the other Action of the plugin it belongs to.
+        expect(Object.keys(response.projection.actionsById)).toEqual([actionId, reviewActionId]);
         expect(response.projection.actionsById[actionId]).toMatchObject({ pluginId, occurrenceId,
             available: true, execution: { target: 'daemon' }, executionOrigin: { serverIdentityId: 'srv_workflow_home' } });
         expect(Object.keys(response.projection.installedPackagesById)).toEqual([pluginId]);
@@ -158,7 +159,7 @@ describe('external Settings declarations and Workflow materialization', () => {
         expect(response.projection.familiesById).toEqual({});
         const client = parseDaemonContributionRegistryProjectionDescribeResponse(response)!;
         const facts = adaptDaemonContributionRegistryProjectionToMergedProjectionInputs(client.projection);
-        expect(facts.pluginProjectionById[pluginId]?.actions).toHaveLength(1);
+        expect(facts.pluginProjectionById[pluginId]?.actions).toHaveLength(2);
     });
 
     it('sends a mounted page its Actions\' listed secret paths only when it asks', async () => {
@@ -259,6 +260,7 @@ describe('external Settings declarations and Workflow materialization', () => {
                 return response;
             },
         });
+        const rootRef = '11111111-1111-4111-8111-111111111111';
         const childRef = '22222222-2222-4222-8222-222222222222';
         const rootWithPrompt = (text: string) => WorkflowDefinitionV1Schema.parse({ version: 1,
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -276,7 +278,7 @@ describe('external Settings declarations and Workflow materialization', () => {
             randomBytes: length => new Uint8Array(length), newId: kind => `${kind}-actor`,
             resolveWorkflow: async ref => {
                 workflowReads.push(ref);
-                return { definition: ref === childRef ? child : root, revision: { headerVersion: 1, bodyVersion: ref === childRef ? 1 : revision } };
+                return { definition: ref === childRef ? child : root, owner: { kind: 'account', accountId: 'author' }, revision: { headerVersion: 1, bodyVersion: ref === childRef ? 1 : revision } };
             },
             openContext: async row => row.executionRecipe?.v === 2 && row.executionRecipe.workflow.t === 'plain' ? row.executionRecipe.workflow.v : null,
             sealContext: async ({ templateVersion, context }) => ({ v: 2, templateVersion,
@@ -306,9 +308,9 @@ describe('external Settings declarations and Workflow materialization', () => {
             },
         });
         const subject = { kind: 'machine' as const, machineId, serverId: 'home' };
-        const source = { automationId: 'source', triggerId: 'source-trigger', triggerRevision: 1, workflowId: 'root', workflowRevision: 1,
+        const source = { automationId: 'source', triggerId: 'source-trigger', triggerRevision: 1, workflowId: rootRef, workflowRevision: 1,
             ownerAccountId: 'author', actionIds: ['machines.command.run'], phase: 'before' as const, mode: 'wait' as const,
-            reachesOthers: true, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, 'root') };
+            reachesOthers: true, subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, rootRef) };
         const caller = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const },
             runtimeAccountId: 'actor', serverId: 'home', actionRequestId: 'initial' };
         const admit = { ...caller, authority: 'account_automation' as const, externalActionTarget: subject };
@@ -347,7 +349,7 @@ describe('external Settings declarations and Workflow materialization', () => {
         expect(next).toMatchObject({ phase: 'consent', consents: [{ ...consentTarget, decision: 'pending', review: {
             reason: 'steps', changedSteps: [{ sourceKey: childRef, blockId: 'plugin-review' }, { sourceKey: '$root', blockId: 'review' }],
         } }] });
-        expect(workflowReads).toEqual(['root', childRef]);
+        expect(workflowReads).toEqual([rootRef, childRef]);
         expect(occurrenceId).toEqual(expect.any(String));
         expect(schemaReads).toEqual([{ machineId, qualifiedActionId: reviewActionId, expectedOccurrenceId: occurrenceId }]);
 

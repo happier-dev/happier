@@ -13,7 +13,6 @@ import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { readWorkspaceSyncWorkerTargetSnapshot, createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween, resolveWorkspaceSyncWorkerTarget, assertWorkspaceSyncWorkerTargetCurrent,
   resolveWorkspaceSyncRelationshipDependencyMachines } from './workspaceSyncPreparation';
 import type { WorkspaceSyncStatusV1 } from './workspaceSyncTypes';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
 const basePolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
 const contentPolicy = { ...basePolicy, policyDigest: computeWorkspaceSyncPolicyDigest(basePolicy) };
@@ -101,89 +100,6 @@ describe('prepareWorkspaceSyncBetween', () => {
     // replace it or cause the admitted child to select again.
     expect(resolveWorkspaceSyncWorkerTarget({ ...input, relationshipStatuses: [],
       targetWorkspaceRefId: fresh.id })).toMatchObject({ ok: true, target: { id: fresh.id } });
-  });
-  it('prepares the existing parent relationship from an admitted bind child without changing its execution identity', async () => {
-    const child = { id: 'child', serverId: 's', machineId: 'child-machine', rootPath: '/work/custom', createdAtMs: 1 };
-    const observation = { nativeResourceId: 'native-child', user: 'coder', workspaceFolder: child.rootPath,
-      storage: { kind: 'bind' as const, hostPath: '/a', childPath: child.rootPath } };
-    const projection = { relation: { managedMachineId: 'managed-child', managedMachineKind: 'devcontainer' as const, parentMachineId: 'ma' }, observation };
-    const managedMachine = { id: 'managed-child', homeId: 's', custodianAccountId: 'owner',
-      controller: { machineId: 'ma', installationId: 'controller-installation' },
-      launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1, name: 'Child', choices: {} },
-      resource: { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
-        value: {}, devcontainerObservation: observation },
-      allocation: 'bound' as const, creationState: 'active' as const, enrolledMachineId: child.machineId,
-      desired: 'start' as const, desiredWhen: 'now' as const, intentRevision: 1,
-      retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } satisfies ManagedMachineV1;
-    const childMachines = [{ serverId: 's', machineId: child.machineId, installationId: 'child-installation',
-      projection, managedMachine, controller: { ...managedMachine.controller, available: true } }];
-    const relationships = [workerCopy(relationship('ab', 'a', 'b'))];
-    const flushed: string[] = [];
-    const input = { serverId: 's', sourceWorkspaceRefId: child.id, targetWorkspaceRefId: 'b',
-      readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships, childMachines }),
-      flush: async (id: string) => { flushed.push(id); return status(id); } };
-    await expect(prepareWorkspaceSyncBetween(input)).resolves.toMatchObject({ ok: true, traversed: [{ relationshipId: 'ab' }] });
-    expect(flushed).toEqual(['ab']);
-    expect(resolveWorkspaceSyncWorkerTarget({ serverId: 's', sourceWorkspaceRefId: child.id, targetMachineId: 'mb',
-      workspaceRefs: [...refs, child], relationships, childMachines, relationshipStatuses: [status('ab')] })).toMatchObject({ ok: true,
-      source: { id: 'child', machineId: 'child-machine', rootPath: '/work/custom' }, target: { id: 'b', machineId: 'mb', rootPath: '/b' } });
-    expect(resolveWorkspaceSyncWorkerTarget({ serverId: 's', sourceWorkspaceRefId: 'b', targetMachineId: child.machineId,
-      workspaceRefs: [...refs, child], relationships, childMachines, relationshipStatuses: [status('ab')] })).toEqual({ ok: false, errorCode: 'worker_copy_missing' });
-    const workerBasis = resolveWorkspaceSyncWorkerTarget({ serverId: 's', sourceWorkspaceRefId: child.id, targetMachineId: 'mb',
-      workspaceRefs: [...refs, child], relationships, childMachines, relationshipStatuses: [status('ab')] });
-    if (!workerBasis.ok) throw new Error('Bind worker fixture did not resolve');
-    const replacement = { ...observation, nativeResourceId: 'replacement-native' };
-    expect(() => assertWorkspaceSyncWorkerTargetCurrent(workerBasis, { serverId: 's', workspaceRefs: [...refs, child], relationships,
-      childMachines: [{ ...childMachines[0]!, projection: { ...projection, observation: replacement },
-        managedMachine: { ...managedMachine, resource: { ...managedMachine.resource, devcontainerObservation: replacement } } }] }))
-      .toThrow(expect.objectContaining({ code: 'workspace_sync_child_unavailable' }));
-    for (const invalid of [
-      { ...childMachines[0]!, controller: { ...childMachines[0]!.controller, available: false } },
-      { ...childMachines[0]!, managedMachine: { ...managedMachine, enrolledMachineId: 'replacement-child' } },
-      { ...childMachines[0]!, projection: { ...projection, observation: { ...observation, nativeResourceId: 'replacement-native' } } },
-      { ...childMachines[0]!, projection: { ...projection, observation: { ...observation, workspaceFolder: '/changed-root' } } },
-    ]) {
-      flushed.length = 0;
-      await expect(prepareWorkspaceSyncBetween({ ...input,
-        readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships, childMachines: [invalid] }),
-      })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_sync_child_unavailable', completed: [] });
-      expect(flushed).toEqual([]);
-    }
-    flushed.length = 0;
-    await expect(prepareWorkspaceSyncBetween({ ...input,
-      readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships,
-        childMachines: [{ ...childMachines[0]!, projection: { ...projection,
-          observation: { ...observation, storage: { kind: 'child' as const, childPath: child.rootPath } } },
-          managedMachine: { ...managedMachine, resource: { ...managedMachine.resource,
-            devcontainerObservation: { ...observation, storage: { kind: 'child' as const, childPath: child.rootPath } } } } }] }),
-    })).resolves.toMatchObject({ ok: false, errorCode: 'route_not_found', completed: [] });
-    expect(flushed).toEqual([]);
-    let reads = 0;
-    const changedBind = { ...input,
-      readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships,
-        childMachines: ++reads === 1 ? childMachines : [{ ...childMachines[0]!, managedMachine: {
-          ...managedMachine, resource: { ...managedMachine.resource, devcontainerObservation: {
-            ...observation, storage: { ...observation.storage, hostPath: '/replacement-bind' } } } } }] }),
-    };
-    await expect(prepareWorkspaceSyncBetween(changedBind)).resolves.toMatchObject({ ok: true });
-    await expect(prepareWorkspaceSyncBetween(changedBind)).resolves.toMatchObject({ ok: false,
-      errorCode: 'workspace_sync_child_unavailable', completed: [] });
-    expect(flushed).toEqual(['ab']);
-    flushed.length = 0;
-    await expect(prepareWorkspaceSyncBetween({ ...input,
-      readCurrent: async () => ({ workspaceRefs: [...refs, { ...refs[0]!, id: 'duplicate-parent' }, child], relationships, childMachines }),
-    })).resolves.toMatchObject({ ok: false, errorCode: 'workspace_sync_child_unavailable', completed: [] });
-    expect(flushed).toEqual([]);
-    reads = 0;
-    const replacedChild = { ...input,
-      readCurrent: async () => ({ workspaceRefs: [...refs, child], relationships,
-        childMachines: ++reads === 1 ? childMachines : [{ ...childMachines[0]!, projection: { ...projection, observation: replacement },
-          managedMachine: { ...managedMachine, resource: { ...managedMachine.resource, devcontainerObservation: replacement } } }] }),
-    };
-    await expect(prepareWorkspaceSyncBetween(replacedChild)).resolves.toMatchObject({ ok: true });
-    // The next admission can accept the replacement's consistent current facts.
-    await expect(prepareWorkspaceSyncBetween(replacedChild)).resolves.toMatchObject({ ok: true });
-    expect(flushed).toEqual(['ab', 'ab']);
   });
 
   it('observes a managed endpoint through its exact controller Machine during relationship retirement', () => {

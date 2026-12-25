@@ -88,7 +88,7 @@ it.each(['pullRequest', 'bindings'] as const)('retains the repository owner and 
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => url.includes('/v1/account/project-rows/')
             ? projectAccountRowsReadHttpResponse(rows, url, body) : originalPost(url, body, config));
         vi.spyOn(axios, 'request').mockImplementation(async request => request.method === 'GET' && new URL(String(request.url)).pathname === '/v1/projects/sources/project'
-            ? { status: 200, data: { ok: true, canManage: true, source: { id: 'project', revision: 1, name: 'App', createdByAccountId: 'account-cli-fixture', audience: [],
+            ? { status: 200, data: { ok: true, canManage: true, source: { id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account-cli-fixture' }, createdByAccountId: 'account-cli-fixture', audience: [],
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'example/app', cloneUrl: 'https://github.com/example/app.git' }, protocol: 'https' } } } }
             : failurePhase === 'bindings' && request.method === 'GET'

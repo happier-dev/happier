@@ -429,6 +429,7 @@ describe('bundled daemon contribution describe cost', () => {
                 connectedAccounts: full.projection.familiesById.connectedAccounts,
                 machineProvisioners: full.projection.familiesById.machineProvisioners,
                 accessProviders: full.projection.familiesById.accessProviders,
+                scmHostingProviders: full.projection.familiesById.scmHostingProviders,
             });
             // A fresh build must agree with the retained descriptive response.
             invalidateDaemonContributionRegistryProjectionCache();

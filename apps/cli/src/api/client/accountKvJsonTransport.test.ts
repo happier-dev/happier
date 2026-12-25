@@ -120,7 +120,7 @@ it('classifies a recognized network outage during the Account KV read', async ()
     await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_unavailable' });
 });
 
-it.each(['fresh-authority', 'identity'] as const)('admits %s storage using in-hand requester custody rather than same-token disk keys', async usage => {
+it.each(['fresh-authority', 'identity'] as const)('lets the keys saved on this computer decide a plain Home report for %s storage', async usage => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
     try {
         await withTempDir('storage-requester-custody-', async home => {
@@ -138,8 +138,10 @@ it.each(['fresh-authority', 'identity'] as const)('admits %s storage using in-ha
             const plain: StoredCredentials = { token, encryption: null };
             await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, active);
             await expect(resolveStorage({ credentials: plain, serverBaseUrl: 'https://requester-storage.test', usage }))
-                .resolves.toMatchObject({ mode: 'plain', material: null });
+                .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified', canTryAgain: false });
             await persistence.writeStoredCredentialsForServerId(configuration.activeServerId, plain);
+            await expect(resolveStorage({ credentials: plain, serverBaseUrl: 'https://requester-storage.test', usage }))
+                .resolves.toMatchObject({ mode: 'plain', material: null });
             await expect(resolveStorage({ credentials: active, serverBaseUrl: 'https://requester-storage.test', usage }))
                 .rejects.toMatchObject({ code: 'account_mode_downgrade_unverified', canTryAgain: false });
         });

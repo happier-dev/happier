@@ -529,7 +529,7 @@ describe('Machine vitals Machine admission', () => {
             const admitted = context('recipient', 'use');
             const overview = MachineVitalsSnapshotV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!({ machineId: 'm', view: 'overview' }, admitted));
             expect(overview.sample).toMatchObject({ gpu: [{ name: 'gpu' }], battery: { pct: 80 }, thermal: { state: 'nominal' },
-                sharedMemory: { totalBytes: 500 }, memory: { composition: [{ kind: 'apps' }] }, limits: { inotify: { used: 2 } } });
+                sharedMemory: { totalBytes: 500 }, memory: { composition: [{ kind: 'apps' }] }, limits: { files: { used: 1 } } });
             const summary = MachineVitalsSnapshotV1Schema.parse(await handlers.get(RPC_METHODS.MACHINES_VITALS_GET)!({ machineId: 'm', view: 'summary' }, admitted));
             const pending = handlers.get(RPC_METHODS.DAEMON_VITALS_WATCH)!({ machineId: 'm', view: 'summary', sinceSampledAt: initialTime }, admitted);
             await advance(sampler, 16_000);

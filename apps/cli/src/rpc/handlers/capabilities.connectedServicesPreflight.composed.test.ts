@@ -195,8 +195,8 @@ describe('capabilities.invoke connected-service preflight', () => {
       await call(RPC_METHODS.CAPABILITIES_DESCRIBE, {});
       readStoredCredentials.mockClear();
       const agentId = selection.deliveryMode === 'brokered' ? 'pi' : 'codex';
-      const serviceKey = selection.deliveryMode === 'brokered'
-        ? 'happier.agent.muse/muse-account' : 'happier.agent.codex/openai-codex';
+      // Both Agents declare this service; a selection for one an Agent never uses is dropped before any preparation.
+      const serviceKey = 'happier.agent.codex/openai-codex';
       const connectedServices = { v: 2, bindingsByServiceId: { [serviceKey]: selection } };
       const failureCause = { actionCause: { nativeErrorReason: 'team_credential_session_admission_required' } };
       for (const method of ['probeModels', 'probeConfigOptions', 'probeModes', 'probeCatalogs']) {

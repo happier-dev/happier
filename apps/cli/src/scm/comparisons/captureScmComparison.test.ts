@@ -74,8 +74,11 @@ describe('captured SCM comparison storage', () => {
     let lockPath: string | undefined;
     const source = { ...localWorkspaceSource, spawn: (request: Parameters<typeof localWorkspaceSource.spawn>[0]) => {
       const args = request.args.filter(arg => arg !== '--no-optional-locks');
-      if (args[0] === 'update-ref' && args[1]?.startsWith('refs/happier/checkpoints/')) temporaryRef = args[1];
-      if (args[0] === 'update-ref' && args[1] === '--stdin' && temporaryRef && !lockPath) {
+      if (args[0] === 'update-ref' && args[1] === '--stdin' && !lockPath) {
+        // The checkpoint ref is written to disk directly, so the repository names it.
+        temporaryRef = execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/happier/checkpoints/'],
+          { cwd: fixture.rootPath, encoding: 'utf8' }).trim().split('\n')[0];
+        if (!temporaryRef) throw new Error('Expected the temporary checkpoint of this capture');
         lockPath = join(fixture.rootPath, '.git', `${temporaryRef}.lock`);
         writeFileSync(lockPath, 'owned fixture lock');
       }

@@ -27,8 +27,8 @@ it('discloses native Environment processes only through current Machine and capt
     const id = 'f'.repeat(64);
     const procfs = localServiceProcfsFixture([{ pid: 20, uid: '0' }, { pid: 21, ppid: 20, uid: '0' }]);
     const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: '123456789abc',
-        censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs, readFile: async path =>
-            /^\/proc\/(20|21)\/cgroup$/u.test(path) ? `0::/system.slice/docker-${id}.scope` : procfs.readFile(path) } },
+        censusDependencies: { platform: 'linux', linuxBoundary: { ...procfs, readFileSync: path =>
+            /^\/proc\/(20|21)\/cgroup$/u.test(path) ? `0::/system.slice/docker-${id}.scope` : procfs.readFileSync(path) } },
         listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', nativeContainers: [{ pid: 20,
             owner: { kind: 'container', serverId: 'home', machineId: 'm', serviceId: 'production/web', containerId: id,
                 composeProject: 'production', composeService: 'web', environmentId: 'environment' } }] }) });

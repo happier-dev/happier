@@ -76,8 +76,8 @@ describe('createCapabilitiesService', () => {
           details: { reason, phase: 'native_execution_preparation', environment: { TOKEN: 'private' }, output: 'private' } }); },
       })).toEqual({ ok: false, error: { code: 'agent_isolation_unavailable', message: 'agent_isolation_unavailable',
         retryable: false, details: { reason, phase: 'native_execution_preparation' }, failureCause: {
-          phase: 'client_start', failureReason: 'unknown',
-          actionCause: { phase: 'capabilities.invoke', errorClass: 'Error', errorCode: null, httpStatus: null },
+          phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'agent_isolation_unavailable',
+          actionCause: { phase: 'capabilities.invoke', errorClass: 'Error', errorCode: 'agent_isolation_unavailable', httpStatus: null },
         } } });
     });
 
@@ -93,9 +93,9 @@ describe('createCapabilitiesService', () => {
       buildContext: async () => ({ cliSnapshot: null }) });
     expect(await service.invoke({ id: 'cli.fixture', method: 'probeModels' })).toEqual({
       ok: false, error: { code: 'agent_isolation_unavailable', message: 'agent_isolation_unavailable', retryable: false,
-        failureCause: { phase: 'client_start', failureReason: 'unknown',
+        failureCause: { phase: 'client_start', failureReason: 'unknown', providerErrorCode: 'agent_isolation_unavailable',
           actionCause: { phase: 'capabilities.invoke', errorClass: failure instanceof RpcError ? 'RpcError' : 'Error',
-            errorCode: null, httpStatus: null } },
+            errorCode: 'agent_isolation_unavailable', httpStatus: null } },
       },
     });
   });

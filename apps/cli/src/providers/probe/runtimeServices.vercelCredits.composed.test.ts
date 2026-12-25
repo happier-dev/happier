@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import {
   AccountSettingsSchema,
@@ -6,7 +5,6 @@ import {
   ProviderConnectionIdSchema,
   ProviderContributionV1Schema,
   ProviderSettingsV1Schema,
-  encryptSecretStringV1,
   splitProviderSettingsV1,
 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -19,6 +17,8 @@ import { createResolvedContributionRegistry } from '@/plugins/projection/registr
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
+import { homeSavedSecretFixture, publishHomeSavedSecrets } from '@/settings/secrets/savedSecretCatalog.testkit';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import * as vercelGateway from '../../../../../packages/plugins/vercel-ai-gateway/src/manifest';
 
@@ -49,13 +49,12 @@ it('reads Vercel Gateway credits once with the saved API key and the activated p
   try {
     const gatewayRegistry = fixture.registry.declarationContributes;
     const identity = { connectionId: ProviderConnectionIdSchema.parse('pc_vercel'), machineId: 'machine-a' };
-    const secretId = 'vercel-gateway-key';
     const key = 'fixture-gateway-api-key';
-    const settingsKey = randomBytes(32);
+    const savedKey = homeSavedSecretFixture({ resourceId: 'vercel-gateway-key', name: 'Gateway API key', value: key });
     const base = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
       connections: [{ v: 1, id: identity.connectionId, source: { kind: 'contribution', contributionKey: gatewayKey },
         role: 'default', displayName: definition.name, displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }],
-      secretBindingsByConnectionId: { [identity.connectionId]: { account: { apiKey: secretId }, byMachineId: {} } },
+      secretBindingsByConnectionId: { [identity.connectionId]: { account: { apiKey: savedKey.ref }, byMachineId: {} } },
     });
     const resolveAddresses = async () => ['1.1.1.1'];
     const resolution = resolveProviderConnectionForMachine({ ...identity, providerSettings: base, registry: gatewayRegistry,
@@ -69,22 +68,19 @@ it('reads Vercel Gateway credits once with the saved API key and the activated p
     const snapshot = {
       source: 'cache' as const,
       providerConnectionsCatalog: { status: 'ready' as const, revision: 1, catalog },
-      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [settingsKey],
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretResources: [savedKey.resource],
       scopeKey: resolveAccountSettingsScopeKeyForToken('fixture-vercel-credits-account'),
       settings: AccountSettingsSchema.parse({
         providerDefaultModelSelectionsByAgentTargetKeyV1: defaults,
-        secrets: [{
-          id: secretId, name: 'Gateway API key', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-          encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(key, settingsKey, randomBytes) },
-        }],
       }),
     };
     const transport = vi.fn(async (_request: ProviderProbeTransportRequest) => ({
       status: 200, headers: { 'content-type': 'application/json' },
       body: Buffer.from('{"balance":"-0.25","total_used":"1.75"}'),
     }));
+    publishHomeSavedSecrets({ token: 'fixture-vercel-credits-account', snapshot, secrets: [savedKey] });
     const services = createRuntimeProviderServices({ ...identity, happyHomeDir: fixture.happyHomeDir,
-      registry: gatewayRegistry, getAccountSettingsSnapshot: () => snapshot,
+      registry: gatewayRegistry, getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
       featureGate: { isEnabled: () => true }, resolveAddresses,
       client: createProviderProbeHttpClient({ resolveAddresses, transport }),
       resolveContributedUsageParsers: async identity => await fixture.registry.acquireProviderUsageParsers?.(identity) ?? null,
@@ -104,6 +100,8 @@ it('reads Vercel Gateway credits once with the saved API key and the activated p
       method: request.method, url: request.url, authorization: request.headers.authorization,
     }))).toEqual([{ method: 'GET', url: 'https://ai-gateway.vercel.sh/v1/credits', authorization: `Bearer ${key}` }]);
   } finally {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
     await fixture.dispose();
   }
 });
@@ -202,6 +200,8 @@ it('reads only the selected Vercel account usage through its finite request-auth
     expect(transport).toHaveBeenCalledTimes(3);
     expect(lookupRequestAuth.mock.calls.every(([input]) => !input.subject.isCurrent())).toBe(true);
   } finally {
+    vi.restoreAllMocks();
+    resetActiveAccountSettingsSnapshotForTests();
     await fixture.dispose();
   }
 });

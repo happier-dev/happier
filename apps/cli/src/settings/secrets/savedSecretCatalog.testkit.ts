@@ -1,5 +1,10 @@
+import axios from 'axios';
+import { vi } from 'vitest';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+
+import * as persistence from '@/persistence';
+import { setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import {
   createSavedSecretMaterializerV1,
@@ -32,6 +37,24 @@ export function homeSavedSecretFixture(input: Readonly<{
     entry: { ref, source: 'shared_resource' as const, relationship, name, kind: 'apiKey' as const, ownerAccountId, revision,
       materialStatus: 'ready' as const, capabilities },
     storedContent }] } };
+}
+
+/**
+ * Signs this computer in and lets its Home deliver these keys, so an operation reads them as it does in the product.
+ * `snapshot` is the Account's published settings; its scope must be the one of `token`.
+ */
+export function publishHomeSavedSecrets(input: Readonly<{
+  token: string; snapshot: ActiveAccountSettingsSnapshot; secrets: readonly ReturnType<typeof homeSavedSecretFixture>[];
+}>): void {
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token: input.token, encryption: null });
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path === '/v1/account/saved-secrets/resources/materials') {
+      return { status: 200, data: { resources: input.secrets.flatMap(secret => secret.materials.resources) } };
+    }
+    throw new Error(`Unexpected Home path: ${path}`);
+  });
+  setActiveAccountSettingsSnapshot(input.snapshot);
 }
 
 /** Complete in-memory catalog fixture; production callers supply admitted material. */

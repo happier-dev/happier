@@ -1,11 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import {
   AccountSettingsSchema,
   createProviderProbeRequestFingerprintV1,
   DEFAULT_PROVIDER_SETTINGS_V1,
-  encryptSecretStringV1,
   ProviderConnectionIdSchema,
   ProviderContributionV1Schema,
   ProviderSettingsV1Schema,
@@ -32,6 +31,9 @@ import {
   createProviderProbeHttpClient,
   type ProviderProbeTransport,
 } from './client';
+import { homeSavedSecretFixture, publishHomeSavedSecrets } from '@/settings/secrets/savedSecretCatalog.testkit';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 
 /**
  * A synthetic third-party Provider plugin: it declares a catalog wire format
@@ -153,16 +155,13 @@ describe('externally contributed Provider catalog format', () => {
         dnsEvidenceByEndpointUrl: new Map(provider.endpointTemplates.map(endpoint => [endpoint.baseUrl!, [address]])),
       });
       if (resolved.status !== 'resolved') throw new Error('Expected the OpenRouter connection');
+      const token = 'fixture-openrouter-bearer';
+      const savedKey = homeSavedSecretFixture({ resourceId: 'openrouter-fixture-secret', name: 'OpenRouter', value: token });
       const { catalog } = splitProviderSettingsV1(ProviderSettingsV1Schema.parse({ ...ungranted,
         accountGrants: [{ v: 1, connectionId, confirmedAt: 1, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint }],
-        secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'openrouter-fixture-secret' } } },
+        secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: savedKey.ref } } },
       }));
-      const key = new Uint8Array(32).fill(1);
-      const token = 'fixture-openrouter-bearer';
-      const settings = AccountSettingsSchema.parse({ secrets: [{
-        id: 'openrouter-fixture-secret', name: 'OpenRouter', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-        encryptedValue: { _isSecretValue: true, encryptedValue: encryptSecretStringV1(token, key, length => new Uint8Array(length)) },
-      }] });
+      const settings = AccountSettingsSchema.parse({});
       const calls: string[] = [];
       const response = (body: unknown, status = 200) =>
         ({ status, headers: { 'content-type': 'application/json' }, body: Buffer.from(JSON.stringify(body)) });
@@ -209,9 +208,12 @@ describe('externally contributed Provider catalog format', () => {
       const plugin = await createPluginTestkit({ manifest: openrouterManifest, module: { activate: activateOpenRouter } });
       try {
         const parsersByFormat = plugin.registration('providers', provider.id)?.catalogParsers;
+        publishHomeSavedSecrets({ token: 'openrouter-preset-fixture', secrets: [savedKey],
+          snapshot: { source: 'network', settings, settingsSecretsReadKeys: [], settingsVersion: 1, loadedAtMs: 1,
+            savedSecretResources: [savedKey.resource], scopeKey: resolveAccountSettingsScopeKeyForToken('openrouter-preset-fixture'),
+            providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } } });
         const service = createRuntimeProviderServices({ machineId, happyHomeDir, registry, client, resolveAddresses,
-          getAccountSettingsSnapshot: () => ({ source: 'network', settings, settingsSecretsReadKeys: [key], settingsVersion: 1, loadedAtMs: 1,
-            scopeKey: 'openrouter-preset-fixture', providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } }),
+          getAccountSettingsSnapshot: getActiveAccountSettingsSnapshot,
           resolveContributedCatalogParsers: async () => parsersByFormat ? { pluginId: identity.pluginId, parsersByFormat } : null,
           featureGate: { isEnabled: () => true },
         });
@@ -226,6 +228,8 @@ describe('externally contributed Provider catalog format', () => {
           '/api/v1/models/user', '/api/v1/presets', ...(mode === 'populated' ? ['/api/v1/presets?offset=1'] : []),
         ]);
       } finally {
+        vi.restoreAllMocks();
+        resetActiveAccountSettingsSnapshotForTests();
         await plugin.dispose();
       }
     });
@@ -291,22 +295,16 @@ describe('externally contributed Provider catalog format', () => {
       '/api/v1/organizations/12345678-4321-4321-4321-123456789abc/models',
     ]);
 
-    const key = new Uint8Array(32).fill(1);
-    const accountSettings = AccountSettingsSchema.parse({ secrets: [{
-      id: 'kilo-test-secret', name: 'Kilo', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-      encryptedValue: {
-        _isSecretValue: true,
-        encryptedValue: encryptSecretStringV1('catalog-fixture', key, length => new Uint8Array(length)),
-      },
-    }] });
+    const accountSettings = AccountSettingsSchema.parse({});
+    const savedKey = homeSavedSecretFixture({ resourceId: 'kilo-test-secret', name: 'Kilo', value: 'catalog-fixture' });
     const granted = ProviderSettingsV1Schema.parse({ ...organization.settings,
       accountGrants: [{ v: 1, connectionId, confirmedAt: 1,
         connectionSecurityFingerprint: organization.record.connectionSecurityFingerprint }],
-      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'kilo-test-secret' } } },
+      secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: savedKey.ref } } },
     });
     const authorization = createRuntimeProviderProbeAuthorizationPort({ registry,
       getAccountSettingsSnapshot: () => ({ source: 'network', settings: accountSettings, settingsVersion: 1,
-        loadedAtMs: 1, settingsSecretsReadKeys: [key], scopeKey: 'kilo-catalog-fixture',
+        loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretResources: [savedKey.resource], scopeKey: 'kilo-catalog-fixture',
         providerConnectionsCatalog: { status: 'ready', revision: 1, catalog: splitProviderSettingsV1(granted).catalog } }),
       resolveAddresses: async () => ['93.184.216.34'],
     });

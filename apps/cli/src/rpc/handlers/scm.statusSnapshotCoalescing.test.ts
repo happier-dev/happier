@@ -74,6 +74,7 @@ describe('registerScmHandlers status snapshot coalescing', () => {
     const first = handler({ cwd: '.', includeWorktreeStatus: true });
     const second = handler({ cwd: '.', includeWorktreeStatus: true });
     try {
+      await vi.waitFor(() => expect(runScmRouteMock).toHaveBeenCalled());
       expect(runScmRouteMock).toHaveBeenCalledTimes(1);
     } finally {
       for (const resolve of pendingResolvers) {
@@ -150,7 +151,7 @@ describe('registerScmHandlers status snapshot coalescing', () => {
     });
 
     const pendingStatus = statusHandler({ cwd: '.', includeWorktreeStatus: true });
-    expect(statusCallCount).toBe(1);
+    await vi.waitFor(() => expect(statusCallCount).toBe(1));
     await expect(discardHandler({ cwd: '.', entries: [{ path: 'file.txt', kind: 'modified' }] })).resolves.toMatchObject({ success: true });
     const resolveFirstStatus = firstStatusResolvers.at(0);
     if (!resolveFirstStatus) {

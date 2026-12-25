@@ -31,6 +31,7 @@ import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 
@@ -160,7 +161,9 @@ describe('plugin Action current intent through the registered daemon ingress', (
             throw new Error(`Unexpected approval read: ${path}`);
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
-            requests.push(new URL(String(url)).pathname);
+            const path = new URL(String(url)).pathname;
+            requests.push(path);
+            if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => rows.get(id) ?? null);
             expect(String(url)).toMatch(/\/v1\/artifacts$/u);
             const mutation = readCarrierMutation(input);
             if (typeof mutation.id !== 'string' || typeof mutation.body !== 'string') throw new Error('invalid_approval_body');
@@ -276,6 +279,7 @@ describe('plugin Action current intent through the registered daemon ingress', (
         }));
         vi.spyOn(socketEvents, 'observeSessionSocketEvents').mockReturnValue({ dispose: async () => {} });
         vi.spyOn(axios, 'post').mockImplementation(async (url, input) => {
+            if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(input, id => rows.get(id) ?? null);
             const mutation = readCarrierMutation(input);
             if (typeof mutation.body !== 'string') throw new Error('invalid_approval_body');
             const envelope = decodePlainArtifactStoredContent(mutation.body);

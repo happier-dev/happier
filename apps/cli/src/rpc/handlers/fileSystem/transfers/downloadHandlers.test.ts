@@ -12,7 +12,7 @@ import {
 } from '@happier-dev/transfers/node';
 
 import { configuration } from '@/configuration';
-import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
+import { registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from '@/rpc/handlers/fileSystem.testkit';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR } from '@/transfers/policy/serverRoutedTransferPolicy';
 import { registerTransferDownloadRpcHandlers } from '@/transfers/rpc/registerTransferDownloadRpcHandlers';

@@ -561,7 +561,8 @@ describe('WorkspaceSyncController selected-path inspection', () => {
         .then((res) => { settled = true; return res; });
       await new Promise((resolve) => setTimeout(resolve, 25));
       expect(settled).toBe(false);
-      expect(adapter.list).toHaveBeenCalledTimes(1);
+      // The first watcher starts the one engine observation, which reads once; the watch itself asks for no list.
+      expect(adapter.list).toHaveBeenCalledTimes(2);
 
       abort.abort();
       await expect(watchPromise).resolves.toEqual({ changed: false });

@@ -70,8 +70,9 @@ it.each([
   }], nextCursor: null });
   // Home HTTP is the only external boundary. No live runner, provider or control server is installed.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-    expect(config?.signal).toBe(signal);
     const path = new URL(String(url)).pathname;
+    // The shared encryption read has a lifetime of its own.
+    if (path !== '/v1/account/encryption/currentness') expect(config?.signal).toBe(signal);
     if (path === '/v1/account/profile') return { status: 200, data: { id: accountId,
       connectedAccountsV4: [
         { ref: { service, accountId: 'subscription' }, status: 'connected', kind: 'oauth', displayName: 'Subscription', authenticationModeId: 'device',

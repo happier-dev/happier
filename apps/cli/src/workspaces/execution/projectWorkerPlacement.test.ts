@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { getMachineFinitePolicyV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
-import { computeWorkspaceSyncPolicyDigest, ProjectWorkerActionInputSchemasV1, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema, computeWorkspaceSyncPolicyDigest, ProjectWorkerActionInputSchemasV1, type WorkspaceSyncRelationshipV1, type WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -20,6 +20,10 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { updateSettings } from '@/persistence';
+import { reloadConfiguration } from '@/configuration';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
@@ -51,6 +55,19 @@ function publishedMachineFixture(id: string) {
     access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
 }
 
+/** The signed-in Home as this computer saves it: other owners address the same Home by its portable identity. */
+async function saveHomeProfile(id: string, serverUrl: string, homeServerIdentityId: string) {
+  const directory = await mkdtemp(join(tmpdir(), 'worker-dispatch-home-'));
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+  env.patch({ HAPPIER_HOME_DIR: directory, HAPPIER_ACTIVE_SERVER_ID: id });
+  reloadConfiguration();
+  await updateSettings(settings => ({ ...settings, activeServerId: id, servers: { [id]: { id, name: 'Home', serverUrl, webappUrl: serverUrl,
+    createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+    homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId, canonicalServerUrl: serverUrl,
+      revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }) } } }));
+  return async () => { env.restore(); reloadConfiguration(); await rm(directory, { recursive: true, force: true }); };
+}
+
 function controllerStatus(relationship: WorkspaceSyncRelationshipV1): WorkspaceSyncStatusV1 {
   return { relationshipId: relationship.relationshipId, controllerMachineId: relationship.controllerMachineId,
     state: 'watching', alphaPath: '/source', betaPath: '/target', mode: relationship.mode, conflictCount: 0,
@@ -78,15 +95,16 @@ describe('worker pool placement through the real target admission', () => {
     { name: 'unreviewed override of the frozen Workflow worker', destination: 'machine', execution: 'portable', errorCode: 'override_requires_review', baseline: 'frozen' },
   ] as const)('carries $name through the current semantic owners before exact dispatch', async scenario => {
     const rootPath = await mkdtemp(join(tmpdir(), 'worker-dispatch-'));
+    const releaseHome = await saveHomeProfile('home', 'https://home.invalid', 'srv_worker_placement');
     // The Home authentication boundary publishes the current Account token
     // provenance/epoch; the real original-Account admission still validates it.
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption: null,
       credentialProvenance: 'stored_session' as const };
-    const serverIdentityId = 'home-identity';
+    const serverIdentityId = 'srv_worker_placement';
     const installedMachines = ['primary', 'target'].map(publishedMachineFixture);
     const finiteCalls: { machineId: string; input: unknown }[] = [];
-    const source = { id: 'primary-copy', serverId: 'home', machineId: 'primary', rootPath: '/source-only', createdAtMs: 1 };
+    const source = { id: 'primary-copy', serverId: serverIdentityId, machineId: 'primary', rootPath: '/source-only', createdAtMs: 1 };
     const target = { ...source, id: 'worker-copy', machineId: 'target', rootPath };
     const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
@@ -103,6 +121,9 @@ describe('worker pool placement through the real target admission', () => {
     const unexpectedRequests: string[] = [];
     vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
       const url = input instanceof Request ? input.url : String(input);
+      if (url === 'https://home.invalid/v1/features' || url === 'https://home.invalid/v1/features/authenticated') {
+        return Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+      }
       unexpectedRequests.push(`FETCH ${url}`);
       throw new Error(`Unexpected worker-dispatch Fetch: ${url}`);
     });
@@ -201,7 +222,7 @@ describe('worker pool placement through the real target admission', () => {
         throw new Error(`Unexpected worker-dispatch POST: ${url}`);
       }
       return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [...[source, target].map(value => {
-        const key = { kind: 'workspace-ref', serverId: 'home', id: value.id };
+        const key = { kind: 'workspace-ref', serverId: serverIdentityId, id: value.id };
         return { key, revision: 0, content: { t: 'plain', v: { key, value } } };
       }), { key: { kind: 'relationship-graph' }, revision: 0,
         content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: { relationships } } } }] } };
@@ -215,7 +236,7 @@ describe('worker pool placement through the real target admission', () => {
         return { status: 200, data: { machines: [] } };
       }
       if (config.url === `https://home.invalid${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`) {
-        expect(config.data).toEqual({ address: { serverId: 'home', refId: source.id } });
+        expect(config.data).toEqual({ address: { serverId: serverIdentityId, refId: source.id } });
         return { status: 200, data: { status: 'present', revision: 3,
           content: scenario.destination === 'invalid' ? { t: 'plain', v: { invalid: true } } : { t: 'plain', v: settings } } };
       }
@@ -257,7 +278,7 @@ describe('worker pool placement through the real target admission', () => {
       serverId: 'home', serverIdentityId, serverHttpBaseUrl: 'https://home.invalid' };
     const executor = createCliActionExecutor({ ...params, pluginActionExecutionOwner: 'current_process',
       accountServerActionDeps: createAccountServerActionDeps(params) });
-    const input = { workspace: { serverId: 'home', workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath },
+    const input = { workspace: { serverId: serverIdentityId, workspaceId: source.id, machineId: source.machineId, rootPath: source.rootPath },
       selection: { kind: 'named', name: 'build' }, memoryDemand: { bytes: 2048, basis: { kind: 'declared' } },
       ...(scenario.name === 'unreviewed override of the frozen Workflow worker' ? { choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'target' } } } : {}) };
     const controller = new AbortController();
@@ -292,13 +313,14 @@ describe('worker pool placement through the real target admission', () => {
         expect(finiteCalls).toEqual([{ machineId: scenario.expectedMachine, input }]);
       }
       if (scenario.destination === 'automatic') expect(statusInputs).toEqual([{
-        workspace: { serverId: 'home', refId: source.id }, destination: { kind: 'machine', machineId: 'target' },
+        workspace: { serverId: serverIdentityId, refId: source.id }, destination: { kind: 'machine', machineId: 'target' },
         purpose: 'finite', memoryDemand: { bytes: 4096, basis: { kind: 'declared' } },
       }]);
       else if (scenario.destination === 'ask' || scenario.destination === 'invalid') expect(statusInputs).toEqual([]);
       expect(admission.dependencies()).toMatchObject([{ operationId: 'occupied', state: 'reserved' }]);
     } finally {
       release(); await held; await rm(rootPath, { recursive: true, force: true });
+      await releaseHome();
     }
   });
 
@@ -327,7 +349,7 @@ describe('worker pool placement through the real target admission', () => {
     // Only Home HTTP and the Machine metadata carrier are substituted; the
     // Action, row opener, filesystem, queue, policy and selector remain real.
     const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
-    const serverIdentityId = 'home-identity';
+    const serverIdentityId = 'srv_worker_placement';
     const poolView = {
       pool: { id: poolId, name: { kind: 'available', label: { content: { t: 'plain', v: 'Full worker' }, recipientEnvelope: null } },
         description: null, revision: 0, createdAt: 1, updatedAt: 1,

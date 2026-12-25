@@ -39,7 +39,7 @@ describe('Move definition post-effect continuation', () => {
       const definition = await normalizeStoredComposeDefinitionInput({ from: 'compose',
         document: 'services: {app: {image: nginx:1}}', profiles: [], services: ['app'] });
       let source = ProjectSourceV1Schema.parse({ id: base.environment.projectSourceId, revision: 1,
-        name: 'App', audience: [], createdByAccountId: 'owner' });
+        name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner' });
       const repository = readScmHostingRepositoryIdentity(forge.provider);
       if (!repository) throw new Error('Forge fixture must resolve a repository identity');
       const { remoteName: _remote, urlSafety: _safety, nameWithOwner: _name, ...provider } = forge.provider;

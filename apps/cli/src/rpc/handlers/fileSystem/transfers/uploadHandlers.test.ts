@@ -6,11 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { configuration } from '@/configuration';
 import { createEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
-import { registerFileSystemHandlers } from '@/rpc/handlers/fileSystem';
+import { registerOwnerFilesystemRpcHandlers as registerFileSystemHandlers } from '@/rpc/handlers/fileSystem.testkit';
 import { TransferSessionStore } from '@happier-dev/transfers/node';
 import { SERVER_ROUTED_FILE_TRANSFER_SIZE_LIMIT_ERROR } from '@/transfers/policy/serverRoutedTransferPolicy';
 import { registerTransferUploadRpcHandlers } from '@/transfers/rpc/registerTransferUploadRpcHandlers';
@@ -79,7 +78,7 @@ function createEncryptedUploadChunkRequest(input: Readonly<{
 }
 
 describe('file transfers (upload)', () => {
-  it('denies Account automation caller-path uploads while preserving present-person uploads', async () => {
+  it('uploads to a path outside the open folder for the person and for their own script', async () => {
     const fixture = mkdtempSync(join(tmpdir(), 'happier-upload-raw-authority-'));
     const workspace = join(fixture, 'workspace');
     mkdirSync(workspace);
@@ -93,7 +92,7 @@ describe('file transfers (upload)', () => {
     const upload = async (callerAuthority: 'present_user' | 'account_automation', content: string) => {
       const request = (method: string, params: unknown) => mgr.handleRequest({
         method: `machine:${method}`, params, callerAuthority,
-        machineAdmission: { actorAccountId: 'actor', custodianAccountId: 'actor', machineId: 'machine',
+        machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account', machineId: 'machine',
           installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
       });
       const initialized = await request(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT, {
@@ -113,10 +112,9 @@ describe('file transfers (upload)', () => {
         initialized: { success: true }, finalized: { success: true },
       });
       expect(readFileSync(path, 'utf8')).toBe('person-upload');
-      const result = await upload('account_automation', 'automated-raw-upload');
-      expect({ result, contents: readFileSync(path, 'utf8') }).toMatchObject({
-        result: { initialized: { errorCode: RPC_ERROR_CODES.FORBIDDEN } }, contents: 'person-upload',
-      });
+      // Who may address the computer's files is decided before the handler (machineRpcAuthorization); a person's own script may.
+      await expect(upload('account_automation', 'script-upload')).resolves.toMatchObject({ finalized: { success: true } });
+      expect(readFileSync(path, 'utf8')).toBe('script-upload');
     } finally {
       await registration.dispose();
       rmSync(fixture, { recursive: true, force: true });

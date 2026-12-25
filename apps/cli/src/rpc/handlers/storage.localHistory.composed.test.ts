@@ -211,10 +211,11 @@ it('lists and snoozes, then recomputes kept notices when real Claude native rete
         // Neither the native edit nor Account fan-out needs a Storage read to wake it.
         await writeFile(settingsPath, '{"model":"sonnet","cleanupPeriodDays":365}');
         await vi.waitFor(() => expect(published.at(-1)).toBe(oldNotice));
-        accountPolicy = { mode: 'days', days: 30 };
+        // The Account's choice is a minimum: it lengthens what Claude keeps and never shortens it.
+        accountPolicy = { mode: 'days', days: 3650 };
         const claude = await runtime.registry.acquireAgentCatalogEntry!('claude');
         await claude!.applyAccountSettings!([{ id: 'native', directory: claudeHome }]);
-        await vi.waitFor(() => expect(published.at(-1)).toBe(newNotice));
+        await vi.waitFor(() => expect(published.at(-1)).toBe(Math.floor(keptAtMs + (3650 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs)));
     } finally {
         routes.dispose();
         await runtime?.dispose();
