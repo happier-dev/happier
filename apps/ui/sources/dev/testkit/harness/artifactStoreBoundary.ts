@@ -264,7 +264,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
     // Keep publication at this boundary so HTTP writes and externally seeded
     // commits are equally visible to the real warm-inventory reader.
     const accountChanges = new Map<string, { cursor: number; entries: Map<string, ChangeEntry> }>();
-    const publish = (row: Artifact, accountIds = [row.ownerAccountId, ...directAccountRecipients(row.id)]) => {
+    const publish = (row: Artifact, accountIds = [row.ownerAccountId, ...directAccountRecipients(row.id)].filter(id => id !== undefined)) => {
         for (const accountId of new Set(accountIds)) {
             const ledger = accountChanges.get(accountId) ?? { cursor: 0, entries: new Map<string, ChangeEntry>() };
             ledger.entries.set(row.id, { cursor: ++ledger.cursor, kind: 'artifact', entityId: row.id,
@@ -609,7 +609,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
             const selected = grants.get(artifactId) ?? new Map<string, ArtifactAccessGrantRowV1>();
             const key = principalKey({ kind: 'account', accountId });
             selected.set(key, { principal: { kind: 'account', accountId }, accessLevel,
-                createdByAccountId: row.ownerAccountId, createdAt: selected.get(key)?.createdAt ?? Date.now(),
+                createdByAccountId: row.ownerAccountId ?? null, createdAt: selected.get(key)?.createdAt ?? Date.now(),
                 display: { name: null, username: null } });
             grants.set(artifactId, selected);
             publish(row, [accountId]);

@@ -1,6 +1,7 @@
 import tweetnacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { settleApprovalExecutionOriginReplayInputsV1, type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -23,7 +24,7 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
     /** A plugin Action the Session called instead of setting its status. */
     invoke?: Readonly<{ action: Readonly<{ pluginId: string; localId: string }>; input: Readonly<Record<string, string>> }>;
     /** Another built-in Action the Session called instead of setting its status. */
-    ask?: Readonly<{ actionId: ActionId; input: Readonly<Record<string, unknown>> }>;
+    ask?: Readonly<{ actionId: ActionId; input: JsonObject }>;
     /** Whose computer runs the Session, when it isn't the asking person's own. */
     custodianAccountId?: string;
 }>): ApprovalExecutionOriginV1 {

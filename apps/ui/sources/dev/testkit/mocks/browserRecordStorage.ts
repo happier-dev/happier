@@ -30,6 +30,11 @@ export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModu
             const next = update(current.get(key));
             return { values: new Map([[key, next.value]]), result: next.result };
         });
+    const deleteBrowserRecordsWhere: BrowserRecordStorageModule['deleteBrowserRecordsWhere'] = async (matches) => {
+        for (const key of records.keys()) {
+            if (matches(key)) records.delete(key);
+        }
+    };
     return {
         // This fixture substitutes record transactions; callers needing raw IndexedDB must install that OS boundary.
         BrowserRecordDatabaseOpenError: MockBrowserRecordDatabaseOpenError,
@@ -43,11 +48,8 @@ export function createBrowserRecordStorageModuleMock(): BrowserRecordStorageModu
         updateBrowserRecords,
         writeBrowserRecord: (key, value) => updateBrowserRecord(key, () => ({ value, result: undefined })),
         deleteBrowserRecord: (key) => updateBrowserRecord(key, () => ({ value: undefined, result: undefined })),
-        deleteBrowserRecordsByPrefix: async (prefix) => {
-            for (const key of [...records.keys()]) {
-                if (key.startsWith(prefix)) records.delete(key);
-            }
-        },
+        deleteBrowserRecordsByPrefix: (prefix) => deleteBrowserRecordsWhere(key => key.startsWith(prefix)),
+        deleteBrowserRecordsWhere,
         listBrowserRecords: async (prefix) => new Map([...records].filter(([key]) => key.startsWith(prefix))),
         clearBrowserRecords: async () => { records.clear(); },
         clearEmbedBrowserRecords: () => { records.clear(); },

@@ -2,7 +2,7 @@ import { SkillListItemV1Schema, type SkillListItemV1 } from '@happier-dev/protoc
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import type { SkillsLibrary } from '@/sync/domains/skills/useSkillsLibrary';
 import { createMachineFixture } from '@/dev/testkit';
-import { createPlainArtifactHomeFixture } from './artifactStoreBoundary';
+import { createPlainArtifactHomeFixture, type ArtifactStoreBoundary } from './artifactStoreBoundary';
 import type { createProviderSettingsAccountHarness } from './providerSettingsHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createPromptLibraryCatalogBoundary } from './promptLibraryCatalogBoundary';
@@ -68,7 +68,7 @@ export type SeededSkill = Readonly<{
 }>;
 
 /** Store these skills as real plain prompt-bundle Artifacts through a Home's Artifact boundary. */
-export async function seedSkillsIntoBoundary(boundary: Readonly<{ handle: (path: string, init?: RequestInit) => Promise<Response | null> }>,
+export async function seedSkillsIntoBoundary(boundary: Pick<ArtifactStoreBoundary, 'handle'>,
     skills: readonly SeededSkill[]) {
     const [{ PromptBundleArtifactHeaderV1Schema, PromptBundleBodyV1Schema }, { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent },
         { encodeBase64 }, { computePromptBundleDigestV1 }] = await Promise.all([

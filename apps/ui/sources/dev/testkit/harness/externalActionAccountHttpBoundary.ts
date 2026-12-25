@@ -332,7 +332,7 @@ export async function createExternalActionAccountHttpBoundary(params: Readonly<{
                 }
                 const deploymentCandidatePublication = request.deploymentReview && originalPublication
                     ? { ...originalPublication, reviewed: request.deploymentReview.candidate }
-                    : params.deploymentSource && native && (!deploymentNativeAdmission || native.kind === 'promote')
+                    : params.deploymentSource && native && (!deploymentNativeAdmission || ('kind' in deploymentNativeAdmission && deploymentNativeAdmission.kind === 'promote'))
                     ? createDeploymentCandidatePublicationV1({ ...params, requestId: envelope.requestId!, requestEnvelopeDigest,
                         environmentId: native.environmentId, source: params.deploymentSource }) : undefined;
                 // A Restricted foreign Machine seals the new Session to its installation: Home names that
