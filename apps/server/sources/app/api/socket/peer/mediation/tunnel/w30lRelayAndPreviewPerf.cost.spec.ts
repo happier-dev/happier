@@ -321,6 +321,7 @@ describe('W30-L Server tunnel, preview collector, public WebSocket & wake placem
             enrolledMachineId: 'machine_1',
             custodianAccountId: 'user_1',
             controllerMachineId: null,
+            admittedInput: { enrollmentAccountId: 'user_1' },
             archivedAt: null,
             creationState: 'active',
             allocation: 'bound',

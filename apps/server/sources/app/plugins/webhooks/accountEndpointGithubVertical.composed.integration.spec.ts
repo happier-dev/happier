@@ -139,8 +139,10 @@ async function prepareRedeemedSlackChannel(input: Readonly<{
     if (mode?.kind !== 'manual') throw new Error('Expected the Slack Events API enrollment');
     const posts: unknown[] = [];
     const http = createPluginHttpFixture({ async request(request) {
-        expect(request.headers?.Authorization).toBe(`Bearer ${botToken}`);
         const method = new URL(request.url).pathname;
+        // Sign-in also runs in a browser, which may not send Slack an Authorization header: there the token is in the form.
+        if (method === '/api/chat.postMessage') expect(request.headers?.Authorization).toBe(`Bearer ${botToken}`);
+        else expect(new URLSearchParams(new TextDecoder().decode(request.body)).get('token')).toBe(botToken);
         const providerResponse = method === '/api/auth.test' ? { ok: true, team_id: teamId, user_id: 'U1', bot_id: 'B1' }
             : method === '/api/bots.info' ? { ok: true, bot: { id: 'B1', user_id: 'U1', app_id: appId, name: 'Happier' } }
             : method === '/api/chat.postMessage' ? { ok: true, channel: 'C1', ts: '1700000000.000002' } : null;

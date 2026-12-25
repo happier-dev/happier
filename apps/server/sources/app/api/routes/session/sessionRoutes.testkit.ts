@@ -547,7 +547,7 @@ export function flattenSessionWhereConjuncts(value: unknown): ReadonlyArray<Reco
 }
 
 vi.mock("@/app/events/eventRouter", () => ({
-    eventRouter: { emitUpdate, emitEphemeral },
+    eventRouter: { emitUpdate, emitEphemeral, onMcpEventNotice: () => () => undefined },
     buildNewMessageUpdate,
     buildMessageUpdatedUpdate,
     buildNewSessionUpdate,

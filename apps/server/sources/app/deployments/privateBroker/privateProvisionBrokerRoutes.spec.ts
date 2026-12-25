@@ -607,11 +607,13 @@ describe('private provision broker arm route', () => {
                     executionInputEnvelope: 'broker-test-workflow',
                     admittedPresetPlacement: { kind: 'hosted', homeId, presetId: arm.presetId, templateVersion: arm.templateVersion },
                 } });
-                if (!emptyWallet) {
-                    await inTx(tx => recordSandboxCreditEntryInTx(tx, {
-                        accountId, kind: 'purchased', credits: 10_000, key: 'funded-broker-test-credit',
-                    }));
-                }
+                await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+                    accountId, kind: 'purchased', credits: 10_000, key: 'funded-broker-test-credit',
+                }));
+                // Someone who never had hours is told that this Home starts none; here they are used up.
+                if (emptyWallet) await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+                    accountId, kind: 'adjustment', bucket: 'purchased', credits: -10_000, key: 'spent-broker-test-credit',
+                }));
                 const run = () => db.automationRun.findUniqueOrThrow({ where: { id: arm.runId } });
                 const lease = () => db.hostedSandboxLease.findUnique({ where: { managedMachineId: arm.managedId } });
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://test-broker.invalid');
