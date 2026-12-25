@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeEach, vi } from 'vitest';
 import { waitForTestEvent } from '@/dev/testkit';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { markAccountSettingsHeadUnverified } from '@/sync/engine/settings/accountSettingsRawSnapshot';
-import { captureMachinePresenceObservation as observeLocalVoiceFixturePresence } from '@/sync/domains/machines/reachability/machineReachability';
 import type { Socket } from 'socket.io-client';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { projectClaudeJsonlLineToDirectMessages } from '../../../../../packages/plugins/claude/src/agent/transcripts/projection';
@@ -363,10 +362,6 @@ export async function getStorage() {
             if (normalized.machines) {
                 const rows = Object.values(storage.getState().machines);
                 storage.getState().applyMachines(rows, true, { sourceServerId: localVoiceHomeId });
-                // These authored Machine fixtures represent a current presence
-                // observation, not rows retained across the prior test's teardown.
-                const scope = storage.getState().profileScope;
-                if (scope) observeLocalVoiceFixturePresence(scope)(rows.map(row => row.id));
             }
             if (normalized.sessions) storage.getState().applySessions(Object.values(storage.getState().sessions));
         },

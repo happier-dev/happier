@@ -42,7 +42,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 
@@ -622,7 +622,6 @@ it.each([
         expect(await listWorkflowTriggerSets({ scope: 'account_inline' })).toEqual([]);
         // With no computer online, Add check opens the check this Home runs itself instead.
         storage.getState().applyMachines([{ ...fresh.machineTarget.machine, activeAt: Date.now() }], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(accountLifetime.scope, [machineId]);
         // This Home has listed its Machines, so Add check knows which computer can run the check.
         storage.getState().markMachineListSettled(connection.serverId);
         const subjectPageProps = { subject: triggerSubject, subjectName: 'Production',
@@ -903,7 +902,6 @@ it.each([
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         storage.getState().applyMachines([fresh.machineTarget.machine], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(accountLifetime.scope, [machineId]);
         setup = configurePluginEventAutomationSetup({ eligibleEvent: event, observationTransport: 'checkpointedPull',
             ...(reopen
                 ? { initialSource: { v: 1 as const, sourceInstanceId: 'health-native-source', sourceContractVersion: 1,
@@ -2280,7 +2278,6 @@ it.each([
         storage.getState().applyMachines([createMachineFixture({ ...fresh.machineTarget.machine, presenceProtocolVersion: 1,
             metadata: { host: 'Runs on studio', platform: 'linux', happyCliVersion: '0.3.0',
                 happyHomeDir: '/home/runs-on', homeDir: '/home/runs-on' } })], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(lifetime.scope, [machineId]);
         if (catalog === 'savedCheckFrom') {
             const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
             const { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
@@ -2475,7 +2472,6 @@ it('handles Telemetry regression Deployment succeeded setup for Home-hosted, mul
             metadata: { host: 'Peer Watcher', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/peer', homeDir: '/home/peer' },
         });
         storage.getState().applyMachines([collectorMachine], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(lifetime.scope, [collectorMachineId]);
 
         // 1) Home-hosted Environment (`machineId: null` from `/workflows/new`, `monitoringMachineId: collectorMachineId`
         //    from `useOpenTelemetryRegressionWorkflow`): loads catalog, auto-selects the Machine and Deployment succeeded,
@@ -2517,7 +2513,6 @@ it('handles Telemetry regression Deployment succeeded setup for Home-hosted, mul
         //    renders the watcher picker while catalog is idle so choosing one loads the catalog and enables Done.
         disposeProjection();
         storage.getState().applyMachines([collectorMachine, peerMachine], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(lifetime.scope, [collectorMachineId, peerMachineId]);
         disposeProjection = publishCommittedAppShellPluginUiProjection(
             () => collector.inputs.pluginUiProjection,
             id => id === pluginId ? multiSourceFacts : null,

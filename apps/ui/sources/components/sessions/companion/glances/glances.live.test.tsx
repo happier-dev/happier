@@ -38,7 +38,7 @@ import { LocalServicesGlance, LocalServicesGlanceView } from './LocalServicesGla
 import { WidgetSurface } from '@/components/widgets/surface/WidgetSurface';
 import { ConfiguredWidgetRefusal } from '@/components/widgets/InstalledWidgetSurface';
 import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { useLocalServiceLiveFeeds } from '@/components/sessions/localServices/useLocalServiceLiveFeeds';
 import { resolveMachineDaemonReadServerId } from '@/sync/domains/machines/useMachineDaemonReadTarget';
@@ -473,7 +473,6 @@ describe('Companion glance consumed owners', () => {
     });
 
     it.each(['empty', 'disabled', 'scan-failed', 'read-failed'] as const)('Home Services settles a pending scan as %s', async outcome => {
-        observeMachinePresenceForTest({ serverId: runtime.serverId, accountId: 'account-a' }, ['machine-1']);
         const read = createDeferred<void>();
         boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) return new Promise(() => {});
@@ -713,7 +712,6 @@ describe('Companion glance consumed owners', () => {
             ? new Promise(() => {}) : Promise.resolve(method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
                 ? { protocolVersion: 1, snapshot: LocalServiceLauncherSnapshotV1Schema.parse({ v: 1, machineId: 'machine-1', sessionId: 'session-a', updatedAt: 1234, targets: [serviceTarget] }) }
                 : { protocolVersion: 1, snapshot: scan(1234) }));
-        observeMachinePresenceForTest({ serverId: runtime.serverId, accountId: 'account-a' }, ['machine-1']);
         const screen = await renderServices();
         const state = () => screen.findByType(LocalServicesGlanceView).props.state;
         await vi.waitFor(() => expect(state()).toMatchObject({ kind: 'ready' }));

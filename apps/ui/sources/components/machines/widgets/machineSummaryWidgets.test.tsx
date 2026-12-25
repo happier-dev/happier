@@ -1120,7 +1120,6 @@ describe('Vitals attention block', () => {
     { view: 'grid', multiple: true, filtered: false },
     { view: 'grid', multiple: true, filtered: true },
   ] as const)('lets the $view needs-you presentation carry the memory warning once (multiple=$multiple, filtered=$filtered)', async ({ view, multiple, filtered }) => {
-    const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
     const serverId = getActiveServerSnapshot().serverId;
     const sampledAt = Date.now();
     storage.setState(state => ({ localSettings: { ...state.localSettings, machinesIndexViewV1: view } }));
@@ -1130,7 +1129,6 @@ describe('Vitals attention block', () => {
     if (filtered) machines.push(...Array.from({ length: 7 }, (_, index) => createMachineFixture({ id: `calm-${index}`,
       active: true, activeAt: sampledAt, daemonState: { resources } })));
     storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-    observeMachinePresenceForTest({ serverId, accountId: 'owner' }, machines.map(machine => machine.id));
     boundary.rpc.mockResolvedValue({ state: 'reporting', sample: sample(sampledAt),
       series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: attentionResources.attention });
     // DOM geometry is the boundary: the page's real viewport owner admits its visible dashboard bodies.
@@ -1386,14 +1384,12 @@ describe('Machines widget presentation', () => {
 
   it('opens the large fleet shared card while keeping live metric content and its offline peer', async () => {
     const { router } = await import('expo-router');
-    const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
     const serverId = getActiveServerSnapshot().serverId;
     const at = Date.now();
     storage.getState().applyMachines([
       createMachineFixture({ id: 'edge', active: true, activeAt: at, daemonStateVersion: 1, daemonState: { resources } }),
       createMachineFixture({ id: 'studio', active: false, activeAt: at - 86_400_000 }),
     ], true, { sourceServerId: serverId });
-    observeMachinePresenceForTest({ serverId, accountId: 'owner' }, ['edge', 'studio']);
     boundary.rpc.mockResolvedValue({ state: 'reporting', sample: sample(at), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: resources.attention });
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large', footprint: getWidgetSizeFootprintV1('home', 'large')! }}>
       <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fleet" />

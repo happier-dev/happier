@@ -30,7 +30,6 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { PluginPagePresentation } from '@/components/plugins/pages/PluginPagePresentation';
@@ -363,7 +362,6 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         const serverId = home.homes.home!.id;
         if (discussionSurface) primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
         storage.getState().applyMachines(fleet, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, fleet.map(entry => entry.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const sessionListCredentials = sessionsSurface ? await TokenStorage.getCredentialsForServerUrl(home.homes.home!.serverUrl) : null;
@@ -891,7 +889,6 @@ it.each(['home', 'usage', 'gallery'] as const)('places an installed outside-auth
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const scope = { serverId, accountId };
@@ -951,7 +948,6 @@ it('discovers a Machine-only source from the presented Connect target with no Ac
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         expect(readPluginAccountAvailability(captureActiveServerAccountScopeLifetime()!.scope)?.readInstalledPlugins())
@@ -1002,7 +998,6 @@ it.each(['surface', 'Action control', 'Review New Task control', 'Review selecti
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1101,7 +1096,6 @@ it.each([false, true])('settles a cold contributed Action after its demanded Mac
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1158,7 +1152,6 @@ it('repopulates the shipped Channels Settings catalog from a restored stale orig
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1258,7 +1251,6 @@ it('keeps Channels pending through held inventory HTTP until named origins popul
         expect(execution?.loading).toBe(true);
         releaseInventory();
         await waitForHomeGovernance(() => expect(storage.getState().machineListByServerId[home.homes.home!.id]).toHaveLength(machines.length));
-        observeMachinePresenceForTest({ serverId: home.homes.home!.id, accountId }, machines.map(machine => machine.id));
         await waitForHomeGovernance(() => expect(requestsByMachineId.size).toBeGreaterThan(0));
         await flushHookEffects({ cycles: 3 });
         expect(originRow().props.title).toBe(t('common.loading'));
@@ -1291,7 +1283,6 @@ it.each(['picker', 'captured-session'] as const)('keeps a closed %s comparison p
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const machineId = machines[0]!.id;
         const picker = <InputTypePickerHostProvider enabled requiresPluginTypes={false}
             machineId={machineId} serverId={serverId}>
@@ -1348,7 +1339,6 @@ it('describes a supplied cold picker and opens its exact producer with current d
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const machineId = machines[0]!.id;
         const supplied = normalizePluginUiProjection(projectionsByMachineId.get(machineId)!);
         let port: HappierInputPickerPort | null = null;
@@ -1392,7 +1382,6 @@ it('keeps a refused target visible in a cold 20-Machine fleet without discoverin
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         let current: ReturnType<typeof usePluginSurfaceExecutionOrigin> | undefined;
@@ -1422,7 +1411,6 @@ it('admits opened origin rows in a cold 20-Machine fleet without acquiring their
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         let facts: ReturnType<typeof readCurrentAppShellPluginUiExecutionOriginCandidates> | undefined;
@@ -1469,7 +1457,6 @@ it('offers another Machine when the chosen one is offline, and opens there after
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1524,7 +1511,6 @@ it('wakes no per-Machine demand while its acquisition settles', async () => {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -1637,7 +1623,6 @@ it.each(['automatic', 'pinned'] as const)('advances the selected Machine to curr
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;

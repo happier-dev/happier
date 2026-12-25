@@ -344,11 +344,9 @@ describe('Projects model Action admission', () => {
     });
 
     it('does not render 150 unchanged Projects on five admitted Machine heartbeats', async () => {
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         const scope = { serverId, accountId: 'account-a' };
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest(scope, [machine.id]);
         // Include the admitted Home fixture's existing anchor: this cost case
         // adds rows and does not test withdrawal of a previously admitted row.
         const workspaceRefs = Array.from({ length: 150 }, (_, index) => ({
@@ -369,7 +367,6 @@ describe('Projects model Action admission', () => {
         for (let index = 1; index <= 5; index += 1) {
             await act(async () => {
                 storage.getState().applyMachines([{ ...machine, activeAt: machine.activeAt + index }], false, { sourceServerId: serverId });
-                observeMachinePresenceForTest(scope, [machine.id]);
             });
         }
         expect(renders - before).toBe(0);
@@ -377,11 +374,9 @@ describe('Projects model Action admission', () => {
     });
 
     it('does not rebuild the Projects tree for Machine daemon publications that change no fact the tree shows', async () => {
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         const scope = { serverId, accountId: 'account-a' };
         const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest(scope, [machine.id]);
         const hook = await renderHook(() => useProjectsListModel());
         expect(hook.getCurrent().treeProjects).toHaveLength(1);
         const before = treeBuilds.count;
@@ -390,7 +385,6 @@ describe('Projects model Action admission', () => {
                 storage.getState().applyMachines([{ ...machine, activeAt: machine.activeAt + index,
                     daemonStateVersion: (machine.daemonStateVersion ?? 0) + index,
                     daemonState: { status: 'running', resources: { publication: index } } }], false, { sourceServerId: serverId });
-                observeMachinePresenceForTest(scope, [machine.id]);
             });
         }
         expect(treeBuilds.count - before).toBe(0);
@@ -404,7 +398,7 @@ describe('Projects model Action admission', () => {
     });
 
     it('never dims a retained checkout as offline while its Machine presence is withdrawn', async () => {
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation } =
+        const { withdrawMachinePresenceForScope } =
             await import('@/sync/domains/machines/reachability/machineReachability');
         const machine = createAnsweredMachineFixture({ id: 'machine', activeAt: Date.now() });
         storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
@@ -413,7 +407,6 @@ describe('Projects model Action admission', () => {
         await act(async () => withdrawMachinePresenceForScope(scope));
         // Losing the connection is no news about the Machine: its last answer stands.
         expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBe(false);
-        await act(async () => captureMachinePresenceObservation(scope)([machine.id]));
         expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBe(false);
         const { recordMachineRequestFailed, recordMachineRequestSucceeded } =
             await import('@/sync/domains/machines/reachability/machineReachability');

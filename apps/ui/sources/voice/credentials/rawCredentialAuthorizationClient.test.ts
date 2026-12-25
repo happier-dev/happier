@@ -13,7 +13,6 @@ import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
@@ -143,7 +142,6 @@ beforeEach(async () => {
   } }), 1);
   storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', installationId: 'installation-1', activeAt: Date.now() })], true,
     { sourceServerId: account.home.id });
-  observeMachinePresenceForTest(scope, ['machine-1']);
   requests.length = 0;
   daemonResponse.mockReset();
   daemonResponse.mockImplementation(async method => {

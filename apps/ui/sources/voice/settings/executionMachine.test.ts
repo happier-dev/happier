@@ -8,7 +8,7 @@ import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resolveVoiceExecutionMachinePresentationFromState } from '@/voice/credentials/useExecutionMachinePresentation';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 
 import {
   isCapturedVoiceExecutionMachineCurrent,
@@ -42,7 +42,6 @@ describe('resolveVoiceExecutionMachineIdFromState', () => {
     expect(selection).toEqual({ kind: 'resolved', machineId: 'selected' });
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('selected');
     expect(projectVoiceExecutionMachineReadiness(selection.kind, 'selected')).toBe('ready');
-    captureMachinePresenceObservation(fixtureScope)(['selected']);
     expect(resolveVoiceExecutionMachineIdFromState(state)).toBe('selected');
     const offline = { ...state, machines: { selected: machine('selected', false, { activeAt: Date.now() - 97_000 }) } };
     expect(resolveVoiceExecutionMachineSelectionFromState(offline)).toEqual({ kind: 'selected_unreachable', machineId: 'selected' });

@@ -15,7 +15,6 @@ import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/
 import type { WidgetAreaPresetV1 } from '@happier-dev/protocol/widgets';
 import { recordMachineCollectionVisit } from './collection/machineCollectionVisit';
 import {
-  captureMachinePresenceObservation,
   clearMachineRequestReachabilityForTest,
   recordMachineRequestFailed,
   recordMachineRequestSucceeded,
@@ -337,7 +336,6 @@ it.each(['index', 'rail'] as const)('refreshes a retained offline %s roster row 
   await act(async () => { withdrawMachinePresenceForScope(scope); });
   // Socket withdrawal supplies no new Machine fact; the last admitted answer remains.
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
-  await act(async () => { captureMachinePresenceObservation(scope)([retained.id]); });
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
 });
 

@@ -24,7 +24,6 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema,
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@/encryption/base64';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 installApprovalCommonModuleMocks();
@@ -239,7 +238,6 @@ it.each(['agent', 'person', 'running', 'manual', 'passive', 'required', 'waived'
                     observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 2 } };
                 storage.getState().applyMachines([{ ...guestMachine, active: true, activeAt: 2 }], false,
                     { sourceServerId: serverId, sourceAccountId: 'owner' });
-                observeMachinePresenceForTest({ serverId, accountId: 'owner' }, ['guest']);
                 publishHomeAccountChange(serverId, [machine.id], { source: 'socket', machineResourcesAffect: true });
                 return Response.json({ v: 1, actionId: 'machines.managed.power.set', requestId: envelope.requestId,
                     execution: { ok: true, result: { kind: 'accepted', managedId: machine.id, intentRevision: 5 } } });

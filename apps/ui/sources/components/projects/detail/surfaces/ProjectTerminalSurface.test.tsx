@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { observeMachinePresenceForTest, publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createServedTerminalActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
@@ -160,7 +160,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: [ref] }));
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [controller.machineId]);
             const scopeId = buildProjectPaneScopeId(ref.id, serverId);
             outputRpc.mockResolvedValue({ ok: true, terminals: [], machineShell: { ok: false, errorCode: 'terminal_forbidden', error: 'terminal_forbidden' } });
             screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
@@ -194,7 +193,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: [ref] }));
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [workspace.machineId]);
             const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
             const terminalId = 'opened-project-shell';
             outputRpc.mockImplementation(async ({ method }) => {
@@ -246,7 +244,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
         try {
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: [ref] }));
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [workspace.machineId]);
             const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
             outputRpc.mockImplementation(async (request: { method: string; payload: { terminalId?: string } }) => {
                 if (request.method === RPC_METHODS.DAEMON_TERMINAL_LIST) return { ok: true, terminals: [...native]
@@ -302,7 +299,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: refs }));
             const machine = createMachineFixture({ id: workspace.machineId, activeAt: Date.now() });
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [machine.id]);
             const key = (accountId: string, memberId: string, checkout = workspace) => buildProjectTerminalKey({ serverId, accountId }, checkout, memberId);
             outputRpc.mockImplementation(async (request: { method: string; payload: { workspace?: { rootPath: string } } }) => {
                 if (intent === 'closing a recovered tab' && request.method === RPC_METHODS.DAEMON_TERMINAL_CLOSE) return { ok: true };
@@ -382,7 +378,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: refs }));
             const machine = createMachineFixture({ id: workspace.machineId, activeAt: Date.now() });
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [machine.id]);
             outputRpc.mockResolvedValue(response);
             const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
             const screen = await renderScreen(<AppPaneProvider><ActiveProjectPane scopeId={scopeId}><ProjectTerminalSurface
@@ -406,7 +401,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: refs }));
             const machine = createMachineFixture({ id: workspace.machineId, activeAt: Date.now() });
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [machine.id]);
             outputRpc.mockImplementation(async () => kind === 'pending' ? census.promise
                 : { ok: false, errorCode: 'terminal_forbidden', error: 'terminal_forbidden' });
             const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
@@ -440,7 +434,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: refs }));
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
             publishMachineActivityForTest([machine]);
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [machine.id]);
             outputRpc.mockResolvedValue(response);
             const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
             const screen = await renderScreen(<AppPaneProvider><ActiveProjectPane scopeId={scopeId}><ProjectTerminalSurface
@@ -487,7 +480,6 @@ describe('Project terminal through the incumbent pane workspace', () => {
             await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: refs }));
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
             publishMachineActivityForTest([machine]);
-            observeMachinePresenceForTest({ serverId, accountId: 'bob' }, [machine.id]);
             const terminalId = 'woken-shell';
             const opened = () => outputRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE).length;
             // Reading what runs never wakes a computer, so its Home refuses the list; opening does wake it.

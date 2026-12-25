@@ -10,7 +10,6 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { installNewSessionScreenModelCommonModuleMocks } from './newSessionScreenModelTestHelpers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { newProfileFromComposerRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 
@@ -110,7 +109,6 @@ describe('remembered launch profile through real New Session state', () => {
         storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
         const machine = createMachineFixture({ id: 'studio', active: true, activeAt: Date.now(), storageMode: 'plain' });
         storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
-        observeMachinePresenceForTest(scope, ['studio']);
         const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
         await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase).toBe('ready')); });
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: { v: 1, definitions: [] } }, true);
@@ -283,7 +281,6 @@ describe('remembered launch profile through real New Session state', () => {
         storage.setState({ profileScope: scope, settingsScope: scope,
             settings: { ...settingsDefaults, useEnhancedSessionWizard: false } });
         storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
-        observeMachinePresenceForTest(scope, ['studio']);
         const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
         await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase, projection.getCurrent().failureReason).toBe('ready')); });
         const model = await renderHook(() => useNewSessionScreenModel({ draftId: 'native-sandbox-policy' }));
@@ -324,7 +321,6 @@ describe('remembered launch profile through real New Session state', () => {
         storage.setState({ profileScope: scope, settingsScope: scope,
             settings: { ...settingsDefaults, useEnhancedSessionWizard: false } });
         storage.getState().applyMachines([machine], false, { sourceServerId: savedHome.id });
-        observeMachinePresenceForTest(scope, ['studio']);
         // A cold Home can reuse this current projection without demanding any new Machine work.
         const projection = await renderHook(() => useDaemonMergedProjectionInputs({ sections: 'complete', machineId: 'studio', serverId: savedHome.id }));
         await act(async () => { await vi.waitFor(() => expect(projection.getCurrent().phase, projection.getCurrent().failureReason).toBe('ready')); });

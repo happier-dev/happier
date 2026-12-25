@@ -9,7 +9,7 @@ import { resolveFleetMachineRejection } from './administration/fleetUnion';
 import { isMachineInventorySettled, readMachineInventoryStatus, resolveAllProfileMachineInventorySnapshots } from './machineInventorySnapshots';
 import { primeServerFeaturesSnapshot, deleteServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from './reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from './reachability/machineReachability';
 import { readLiveMachineInventoryRows } from './resolveServerScopedMachines';
 
 function machine(input: Readonly<{
@@ -197,7 +197,6 @@ describe('resolveAllProfileMachineInventorySnapshots', () => {
         expect(resolveAllProfileMachineInventorySnapshots({ ...input,
             accountScopesByServerId: new Map([[scope.serverId, { ...scope, accountId: 'account-2' }]]) })[0])
             .toMatchObject({ accountId: 'account-2', executionEligibleMachineIds: [row.id] });
-        captureMachinePresenceObservation(scope)([row.id]);
         expect(resolveAllProfileMachineInventorySnapshots(input)[0]).toMatchObject({ executionEligibleMachineIds: [row.id] });
     });
     it('does not reacquire the profile resolver per Machine in an unchanged inventory', () => {

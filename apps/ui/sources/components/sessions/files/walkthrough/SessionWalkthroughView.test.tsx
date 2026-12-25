@@ -199,7 +199,6 @@ async function chooseFromMenu(screen: Awaited<ReturnType<typeof renderScreen>>, 
 }
 const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { readMachineActivity } = await import('@/sync/domains/machines/machineActivity');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -263,7 +262,6 @@ function publishMachines(home: Readonly<{ id: string }>, machines: Array<ReturnT
     const store = getStorage().getState();
     store.applyMachines(machines, true, { sourceServerId: home.id, sourceAccountId: accountId });
     store.markMachineListSettled(home.id);
-    observeMachinePresenceForTest(scope, machines.map(machine => machine.id));
 }
 
 afterEach(async () => {

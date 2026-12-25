@@ -311,10 +311,8 @@ describe('Session directory preflight through the Action and Machine transport o
         });
         const { storage } = await import('@/sync/domains/state/storage');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', active: true })], false,
             { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-        observeMachinePresenceForTest(account.accountLifetime.scope, ['machine-1']);
         boundary.setRpcResponder(async request => {
             if (request.method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) return {
                 ok: true, directory: input.directory.path, directoryKind: 'path', directoryCreationRequired: false, checkout: null,

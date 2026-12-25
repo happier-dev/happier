@@ -239,8 +239,6 @@ beforeEach(async () => {
     storage.setState(state => ({ profile: { ...state.profile!, id: 'account-a' }, isDataReady: true,
         machines: { [machineId]: createMachineFixture({ id: machineId, activeAt: Date.now(),
             storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }) } }));
-    const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-    observeMachinePresenceForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machineId]);
     workspace = undefined;
     // Expo's module-loader boundary resolves the actual production route modules.
     registerWorkspaceRouteContext(Object.assign((key: string) => {

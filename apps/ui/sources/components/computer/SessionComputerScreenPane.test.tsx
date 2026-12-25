@@ -19,7 +19,6 @@ import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { SessionViewerController } from '@/components/sessions/viewer/SessionViewerController';
 import { sealMachineLiveStreamEnvelopeV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/payloadV1';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
 const viewerHostRenders = vi.hoisted(() => ({ count: 0 }));
@@ -220,7 +219,6 @@ describe('SessionComputerScreenPane retained source', () => {
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         expect(accountLifetime?.isCurrent()).toBe(true);
         // A retained row and socket reconnect are not a fresh Machine-presence observation.
-        observeMachinePresenceForTest({ serverId: home.id, accountId: home.accountId }, [machineId]);
         phase = 'validating the real Action selection';
         // Establish the real parsed selection outcome before presentation work.
         // A refusal from this front door is fixture setup, never retention RED.

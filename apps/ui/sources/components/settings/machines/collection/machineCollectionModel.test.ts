@@ -9,7 +9,7 @@ import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedCom
 import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { formatRetentionDuration } from '../managed/managedRetentionPresentation';
 import { isManagedCreationInterrupted } from '../managed/managedCreationPresentation';
 import * as sandboxInventory from '../managed/hostMachineSandboxes';
@@ -246,7 +246,6 @@ describe('machine collection rail partition', () => {
     });
     it('keeps enrolled creations in Created by Happier with their live presence and own name', () => {
         const nowMs = Date.now();
-        captureMachinePresenceObservation({ serverId: 'a', accountId: 'collection-account' })(['joined']);
         const collection = buildMachineCollection({ groups: [group('a', [machine('joined', {
             displayName: 'Build box', host: 'lima-generated-host', active: true, activeAt: nowMs,
         })])], groupedByHome: false, nowMs,

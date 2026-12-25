@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMachineFixture as createUnansweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity, type MachineActivityFacts } from '@/sync/domains/machines/machineActivity';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { isUsageQuotaHomeAccountChange, getUsageQueryMachineInvalidationKey, getUsageQueryPoolMachineSelection, observeUsageProjection, subscribeUsageQueryStateInvalidation } from './usageQueryInvalidation';
 import { clearMachineRequestReachabilityForScope, recordMachineRequestFailed, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -40,7 +39,6 @@ it.each(['failed', 'withdrawn'] as const)('projects %s reachability evidence sep
     const scope = { serverId: 'usage-selector-read-failure.test', accountId: 'account' };
     const machine = createMachineFixture({ id: 'chosen', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
     const machines = { [machine.id]: machine };
-    observeMachinePresenceForTest(scope, [machine.id]);
     try {
         expect(getUsageQueryPoolMachineSelection(machines, ['chosen'], scope))
             .toEqual({ status: 'pending', machineId: 'chosen' });
@@ -51,7 +49,6 @@ it.each(['failed', 'withdrawn'] as const)('projects %s reachability evidence sep
                 ? { status: 'error', machineId: 'chosen', errorCode: 'MACHINE_RPC_UNREACHABLE' }
                 : { status: 'pending', machineId: 'chosen' });
         clearMachineRequestReachabilityForScope(scope);
-        observeMachinePresenceForTest(scope, ['chosen']);
         expect(getUsageQueryPoolMachineSelection({ chosen: answered({ ...machine, active: false }) }, ['chosen'], scope))
             .toEqual({ status: 'unsupported', errorCode: 'no_machine' });
         expect(getUsageQueryPoolMachineSelection({}, [], scope))
@@ -402,7 +399,6 @@ it('does not reread machine details for unrelated store notifications or wall ti
     const previousProfileScope = storage.getState().profileScope;
     const scope = { serverId: 'usage-invalidation.test', accountId: 'account-a' };
     storage.setState({ machines: { [machine.id]: machine }, profileScope: scope });
-    observeMachinePresenceForTest(scope, [machine.id]);
     let invalidated = false;
     const release = subscribeUsageQueryStateInvalidation(() => { invalidated = true; }, () => ({
         poolMachineFilters: [[machine.id]], sessionMachineIds: [],

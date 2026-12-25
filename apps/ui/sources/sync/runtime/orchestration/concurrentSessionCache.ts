@@ -34,7 +34,7 @@ import { resolveUiClientEncryptionRequirementForScope } from '@/sync/domains/set
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForMachine, clearMachineRequestReachabilityForScope, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForMachine, clearMachineRequestReachabilityForScope, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import {
     getEffectiveServerSelectionFromRawSettings,
     type RawServerSelectionSettings,
@@ -1805,13 +1805,10 @@ async function connectManagedServer(
                         return;
                     }
                     if (usage.success && usage.data.type === 'machine-activity' && ingressAccountId) {
-                        const scope = { serverId: entry.id, accountId: ingressAccountId };
                         const update = usage.data;
-                        const observe = captureMachinePresenceObservation(scope);
                         storage.getState().applyMachineActivityUpdates([
                             { id: update.id, active: update.active, activeAt: update.activeAt },
                         ], { sourceServerId: entry.id });
-                        observe([update.id]);
                     }
                     statusDemandTransport.observeEphemeral(raw);
                     if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'scm-diff-summary-result-updated') {

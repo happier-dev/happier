@@ -6,7 +6,6 @@ import { act } from 'react-test-renderer';
 import { isMachineReachable, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
@@ -85,7 +84,6 @@ describe('useNewSessionMachineRefreshState', () => {
         const account = await restoreServerAccountForTest({ serverUrl: 'https://wizard-machine-recovery.test', accountId: 'wizard-account' });
         const machine = createMachineFixture({ id: 'wizard-recovered', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
         storage.getState().applyMachines([machine], true, { sourceServerId: account.serverId });
-        observeMachinePresenceForTest({ serverId: account.serverId, accountId: 'wizard-account' }, [machine.id]);
         const counter = createRenderCommitCounter();
         capabilityBoundary.rpc.mockResolvedValue({ protocolVersion: 1, results: {} });
         const params: HookParams = {

@@ -25,7 +25,6 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHydratedPlainMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -663,7 +662,6 @@ describe('submitSessionDraft', () => {
             storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
                 active: online, activeAt, presenceProtocolVersion, managedMachineRef, managedInputRuntime } })], true,
             { sourceServerId: serverId, sourceAccountId: 'alice' });
-            if (active) observeMachinePresenceForTest({ serverId, accountId: 'alice' }, ['machine_1']);
         };
         publish(false);
         const order: string[] = [];

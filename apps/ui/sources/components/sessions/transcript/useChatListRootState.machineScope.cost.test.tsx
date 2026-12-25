@@ -11,7 +11,6 @@ import {
     standardCleanup,
 } from '@/dev/testkit';
 import {
-    captureMachinePresenceObservation,
     clearMachineRequestReachabilityForTest,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import {
@@ -120,10 +119,6 @@ describe('useChatListRootState machine subscription scope cost contract', () => 
         });
 
         storage.getState().applyMachines([machineA, unrelatedMachineA], true, { sourceServerId: serverIdA });
-        captureMachinePresenceObservation({ serverId: serverIdA, accountId: 'chatlist-owner-a' })([
-            machineA.id,
-            unrelatedMachineA.id,
-        ]);
         storage.getState().applySessions([sessionA]);
 
         let commits = 0;
@@ -294,7 +289,6 @@ describe('useChatListRootState machine subscription scope cost contract', () => 
             });
             await act(async () => {
                 storage.getState().applyMachines([machineB], true, { sourceServerId: serverIdB });
-                captureMachinePresenceObservation({ serverId: serverIdB, accountId: 'chatlist-owner-b' })([machineB.id]);
                 storage.getState().applySessions([sessionB]);
             });
 
@@ -357,7 +351,6 @@ describe('useChatListRootState machine subscription scope cost contract', () => 
             };
             await act(async () => {
                 storage.getState().applyMachines([machineB], true, { sourceServerId: serverIdB });
-                captureMachinePresenceObservation({ serverId: serverIdB, accountId: 'chatlist-owner-b' })([machineB.id]);
             });
             expect(commits).toBeGreaterThan(0);
             expect(latestState?.internalProps.externalSessionOperationOwnerTarget).toMatchObject({

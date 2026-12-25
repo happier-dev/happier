@@ -29,8 +29,6 @@ import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
-import { captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
-import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isMachineActivityPlaceholder, readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { areStoredMachineSemanticsEqual } from '@/sync/store/domains/areStoredMachinesEqual';
 import { createHydrationPublication } from './hydrationPublication';
@@ -427,7 +425,6 @@ export async function fetchAndApplyMachines(params: {
     const { credentials, encryption, machineDataKeys, applyMachines } = params;
     let viewerAccountId: string | null = null;
     try { viewerAccountId = parseToken(credentials.token); } catch { /* Historical token-only Plain reads need no content key. */ }
-    const observePresence = captureMachinePresenceObservation(createServerAccountScope(params.sourceServerId, viewerAccountId));
     const concurrencyLimit = Math.max(1, Math.trunc(params.machineDisplayHydrationConcurrencyLimit ?? 4));
     const shouldContinue = params.shouldContinue ?? (() => true);
     const throwOnError = params.throwOnError === true;
@@ -603,7 +600,6 @@ export async function fetchAndApplyMachines(params: {
         });
         if (warmDisplays) applyMachines(current, replaceCurrent, publishedRows, warmDisplays);
         else applyMachines(current, replaceCurrent, publishedRows);
-        observePresence(current.map(machine => machine.id));
         // Warm publication is this read's own synchronous write. Carry its exact
         // resulting row forward so later hydration does not reject itself, but do
         // not adopt a reentrant access/context change made by another producer.

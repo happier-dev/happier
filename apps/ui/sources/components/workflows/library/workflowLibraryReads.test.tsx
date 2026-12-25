@@ -15,7 +15,6 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -990,7 +989,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
             }) });
         }
         storage.getState().applyMachines([pluginMachine('exact-plugin-machine')], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, ['exact-plugin-machine']);
         machineRpc.mockResolvedValue(externalWorkflowProjection());
         const before = artifactInventoryReads().length;
         const hook = await renderHook(() => useWorkflowPluginSource('plugin:external.recipe/review'));
@@ -1014,7 +1012,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
     it.each(['disable', 'account'] as const)('withdraws pending exact plugin demand on %s before its late reply', async change => {
         await storage.getState().activateSettingsScope({ serverId, accountId });
         storage.getState().applyMachines([pluginMachine('pending-plugin-machine')], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, ['pending-plugin-machine']);
         const pending = createDeferred<ReturnType<typeof externalWorkflowProjection>>();
         machineRpc.mockReturnValue(pending.promise);
         const hook = await renderHook((props: { enabled: boolean }) => useWorkflowPluginSource('plugin:external.recipe/review', props.enabled),
@@ -1132,7 +1129,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await storage.getState().activateSettingsScope({ serverId, accountId });
         await saved();
         storage.getState().applyMachines([pluginMachine('title-machine')], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, ['title-machine']);
         machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             installedPackagesById: { 'example.recipe': { id: 'example.recipe', displayName: 'Recipe', version: '1.2.3', enabled: true,
                 source: { kind: 'path', locator: '/plugins/example.recipe' } } },
@@ -1162,7 +1158,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
                 { ...pluginMachine('title-machine'), active: false, activeAt: 0 },
                 pluginMachine('successor-title-machine'),
             ], true, { sourceServerId: serverId });
-            observeMachinePresenceForTest({ serverId, accountId }, ['title-machine', 'successor-title-machine']);
         });
         expect(screen.getTextContent()).toContain(plugin.title);
         const successor = storage.getState().machines['successor-title-machine']!;
@@ -1185,7 +1180,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         const serverB = await home.addHome({ name: 'B plugin titles', serverUrl: 'https://workflow-plugin-title-b.test',
             accountId: 'account-b', active: false, currentAccount: true });
         storage.getState().applyMachines([pluginMachine('b-title-machine', 'account-b')], true, { sourceServerId: serverB });
-        observeMachinePresenceForTest({ serverId: serverB, accountId: 'account-b' }, ['b-title-machine']);
         machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
             installedPackagesById: { 'example.recipe': { id: 'example.recipe', displayName: 'Recipe', version: '1.2.3', enabled: true,
                 source: { kind: 'path', locator: '/plugins/example.recipe' } } },
@@ -1588,7 +1582,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await saved();
         const machine = pluginMachine('library-machine');
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, [machine.id]);
         const pending = createDeferred<unknown>(); machineRpc.mockReturnValue(pending.promise);
         const hook = await renderHook(() => useWorkflowDefinitionLibrary()); await waitLoaded(hook);
         await waitForHomeGovernance(() => expect(machineRpc).toHaveBeenCalled());
@@ -1618,7 +1611,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await saved();
         const machine = pluginMachine('paged-plugin-machine');
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, [machine.id]);
         const text = 'x'.repeat(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 2);
         const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait', document: { text, references: [], attachments: [] } }] });
         machineRpc.mockResolvedValue({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
@@ -1714,7 +1706,6 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await saved();
         const machine = pluginMachine('machine-wake-machine');
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, [machine.id]);
         const projection = (ids: readonly string[]) => ({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: ids.length,
             installedPackagesById: { 'example.recipe': { id: 'example.recipe', displayName: 'Example recipe', version: '1.2.3', enabled: true, source: { kind: 'path', locator: '/plugins/example.recipe' } } },
             familiesById: { workflows: { family: 'workflows', entriesById: Object.fromEntries(ids.map(id => [`example.recipe/${id}`, {

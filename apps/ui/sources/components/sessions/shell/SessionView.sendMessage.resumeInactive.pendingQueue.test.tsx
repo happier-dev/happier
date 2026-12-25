@@ -30,7 +30,7 @@ import type { ResumeSessionResult } from '@/sync/ops/sessions';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installLegacyNativeMmkvBoundaryForTest } from '@/dev/testkit/harness/persistentUiState';
-import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createExternalActionAccountHttpBoundary, type ExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { replayApprovedAsDaemon } from '@/dev/testkit/harness/approvalInbox';
@@ -503,7 +503,6 @@ function setMachineOnline(online: boolean, facts: Parameters<typeof createMachin
         ...facts,
         id: 'm-target', storageMode: 'plain', active: online, activeAt: online ? Date.now() : 0,
     })], true, { sourceServerId: runtime.serverId });
-    observeMachinePresenceForTest(scope(), ['m-target']);
 }
 function pendingWrites() { return httpWrites.filter(write => write.url.pathname === '/v2/sessions/s1/pending' && write.method === 'POST'); }
 function actionWrites() { return httpWrites.filter(write => write.url.pathname.startsWith('/v2/sessions/s1/pending/') && write.method === 'PATCH'); }
@@ -2042,7 +2041,6 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             activeAt: row.machine === 'on' ? Date.now() : 0,
             access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain',
                 accessState: 'ready', sessionStart: 'scoped' } })], true, { sourceServerId: runtime.serverId });
-        observeMachinePresenceForTest(scope(), ['m-target']);
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
             await changeText(screen, 'Go on');
@@ -2071,7 +2069,6 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             access: { custodian: { accountId: 'custodian', displayName: 'Owner' }, role: 'use', resourceMode: 'plain',
                 accessState: 'ready', sessionStart: 'scoped' } });
         storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
-        observeMachinePresenceForTest(scope(), ['m-target']);
         guestResumeHttp = { machine: ownerMachineRow(machine.id),
             request: async (input, init) => {
                 if (new URL(String(input)).pathname !== '/v2/sessions/s1') return null;
@@ -2726,7 +2723,6 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, displayName: 'Worker Mac', host: 'worker.local' },
         })], true, { sourceServerId: runtime.serverId });
-        observeMachinePresenceForTest(scope(), ['m-target']);
         resumeResponse = async () => resumeCalls().length === 1
             ? { type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING', errorMessage: 'Session folder is missing' }
             : { type: 'success', sessionId: 's1' };

@@ -12,7 +12,7 @@ import { usePluginMachineMatrix } from '@/components/settings/plugins/machines/u
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { countStoreNotifications } from '@/dev/testkit/performance/counts';
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
@@ -124,7 +124,6 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machine = createMachineFixture({ id: 'file-open-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
         await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
             machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
-        observeMachinePresenceForTest(scope, [machine.id]);
         const pluginId = 'acme.file-open';
         const sources = [{ source: { origin: { serverIdentityId, sourceRef: { machineId: machine.id, pluginId,
             sourceCustody: { kind: 'development' as const, registeredRootId: 'file-open-root' } } },
@@ -175,7 +174,6 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machine = createMachineFixture({ id: 'origin-pending-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
         await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
             machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
-        observeMachinePresenceForTest(scope, [machine.id]);
 
         // Match the busy Account's existing scale fixture for mounted plugin demands.
         const pluginIds = Array.from({ length: 107 }, (_, index) => `acme.pending-${index}`);
@@ -1330,7 +1328,6 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machine = createMachineFixture({ id: 'observation-clock-machine', active: true, activeAt: Date.now() });
         await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
             machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
-        observeMachinePresenceForTest(scope, [machine.id]);
         const pluginId = 'acme.observation-clock';
         const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-observation-clock', pluginId,
             title: 'Observation fixture', version: '1.0.0' });
@@ -1388,7 +1385,6 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const machine = createMachineFixture({ id: 'heartbeat-machine', active: true, activeAt: Date.now() });
         await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
             machineListByServerId: { [home.id]: [machine] }, machineListStatusByServerId: { [home.id]: 'idle' } });
-        observeMachinePresenceForTest(scope, [machine.id]);
         const pluginId = 'acme.heartbeat-idle';
         const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-heartbeat-idle', pluginId,
             title: 'Observation fixture', version: '1.0.0' });
@@ -1444,7 +1440,6 @@ describe('execution-origin plugin identity with real Account and machine owners'
         const other = createMachineFixture({ id: 'origins-only-other', active: false, activeAt: 1 });
         await publishMachineSnapshot({ profileScope: scope, settingsScope: scope, machines: {},
             machineListByServerId: { [home.id]: [live, other] }, machineListStatusByServerId: { [home.id]: 'idle' } });
-        observeMachinePresenceForTest(scope, [live.id, other.id]);
         const pluginId = 'acme.origins-only';
         const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-origins-only', pluginId,
             title: 'Origins only fixture', version: '1.0.0' });
@@ -1498,7 +1493,6 @@ describe('execution-origin plugin identity with real Account and machine owners'
             machineListStatusByServerId: { [home.id]: 'idle' } });
         // The socket boundary may withdraw retained presence. Publishing raw
         // fixture rows does not itself observe fresh ingress for this Account.
-        observeMachinePresenceForTest(scope, [machine.id]);
         // A non-bundled plugin supplies both a portable installation and a development source.
         const pluginId = 'acme.snapshot-expiry';
         const registryPackage = createRegistryNpmPackageFixture({ packageName: 'acme-snapshot-expiry', pluginId,

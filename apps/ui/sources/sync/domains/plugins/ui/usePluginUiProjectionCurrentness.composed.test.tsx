@@ -11,7 +11,7 @@ import { createMachineFixture, flushHookEffects, renderScreen, withPopoverWebGlo
 import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderWithAppProviders } from '@/dev/testkit/render/renderWithAppProviders';
@@ -96,7 +96,6 @@ it('describes 172 Machines once across unchanged reconnect cycles and refreshes 
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId: 'idle2-account' }, ids);
         await publishMachineInventoryForTest({ serverId: home.homes.peer!.id, accountId: 'idle2-peer-account' }, [peer]);
         const activeSocket = sockets[0]!;
         const phases = new Map<string, string>();
@@ -142,7 +141,6 @@ it('describes 172 Machines once across unchanged reconnect cycles and refreshes 
                 // The Account observation can settle after the socket event and
                 // withdraw the old presence epoch. Model the daemon's next
                 // fresh ingress through the presence owner, not an online flag.
-                await act(async () => { observeMachinePresenceForTest({ serverId, accountId: 'idle2-account' }, ids); });
                 expect([...new Set(phases.values())]).toEqual(['current']);
             });
             expect(described).toEqual([]);
@@ -260,12 +258,10 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
         const scope = { serverId, accountId: 'picker-demand-account' };
         const withdrawn = scenario === 'withdrawn-online' || scenario === 'withdrawn-offline';
-        if (!withdrawn) observeMachinePresenceForTest(scope, [machine.id]);
         const readDemandEntry = () => readCachedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId,
             ...(deferredRead ? { sections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } : {}) });
         if (withdrawn) {
             // A sibling has fresh presence; only this Machine lacks the advancing edge.
-            observeMachinePresenceForTest(scope, [offline.id]);
             expect(resolveMachineReachability(scope, machine)).toBe('unknown');
         }
         batches.length = 0;

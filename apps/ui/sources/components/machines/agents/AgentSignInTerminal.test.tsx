@@ -6,7 +6,6 @@ import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/se
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
 import type { TerminalStreamReadResponse } from '@happier-dev/protocol/terminal/stream';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -81,7 +80,6 @@ describe('Agent sign-in terminal lifecycle on web', () => {
         // The Home answers for this Machine when an Action asks whose it is.
         const row = createPlainMachineRowFixture({ id: machineId, accountId: 'fixture-account', machine });
         home.answer(serverId, `GET /v1/machines/${machineId}`, { body: { machine: row } });
-        if (machine.active) observeMachinePresenceForTest({ serverId, accountId: 'fixture-account' }, [machineId]);
         boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
             if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
             if (method === 'daemon.terminal.ensure') {

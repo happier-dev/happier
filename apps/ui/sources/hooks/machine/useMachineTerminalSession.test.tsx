@@ -47,7 +47,7 @@ import {
     replaceTerminalSurfaceState,
 } from '@/components/sessions/terminal/terminalSurfaceStateCache';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -663,7 +663,6 @@ describe('useMachineTerminalSession', () => {
         // Sync can withdraw retained presence while finishing its connection.
         // Supply fresh ingress to the mounted borrowed viewer after that edge.
         await act(async () => {
-            observeMachinePresenceForTest({ serverId: homeIds.primary, accountId: 'terminal-account' }, ['machine']);
         });
         if (emptyOutput) {
             await vi.waitFor(() => expect(screen.findByTestId('project-command-output-page.noOutput')).not.toBeNull());

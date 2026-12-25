@@ -59,10 +59,8 @@ describe('Machine reachability through the authenticated socket ingress', () => 
         const unsubscribe = apiSocket.onMessage('ephemeral', (raw) => {
             const { success, data } = EphemeralUpdateSchema.safeParse(raw);
             if (!success || data.type !== 'machine-activity') return;
-            const observe = owner.captureMachinePresenceObservation(scope);
             flushMachineActivityUpdates({ updates: new Map([[data.id, data]]), sourceServerId: scope.serverId });
             machine = resolveServerScopedMachine(storage.getState(), scope.serverId, machine.id) ?? machine;
-            observe([data.id]);
         });
         disposers.push(() => { unsubscribe(); storage.setState(previousState, true); });
         expect(resolveMachinePickerPresence(machine, now, scope).status).toBe('online');
@@ -105,7 +103,6 @@ describe('Machine reachability through the authenticated socket ingress', () => 
             storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
             disposers.push(() => storage.setState(previousState, true));
             // Fresh presence for this machine has been observed on the live socket.
-            owner.captureMachinePresenceObservation(scope)([machine.id]);
             return { scope, machine };
         }
         const reconnect = async () => {

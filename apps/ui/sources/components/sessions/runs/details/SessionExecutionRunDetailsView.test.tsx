@@ -1579,8 +1579,6 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             await act(async () => lead.onSelect!());
             expect(composer()[0]!.props.recipient).toBeNull();
             expect(composer()[0]!.props.submitPreparedMessage).toBeUndefined();
-            const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-            observeMachinePresenceForTest({ serverId, accountId: 'account-1' }, ['m1']);
             getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
             getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
             expect(sentMessages).toEqual([]);
@@ -1606,14 +1604,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
 
     it('clears an admitted Run draft after navigation while preserving a newer draft on return', async () => {
         runState = liveRun({ intent: 'agent', ioMode: 'request_response', turnInFlight: false });
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         const { getSessionDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { getSessionDraftDocumentField } = await import('@/sync/ops/sessionDrafts/sessionDraftDocumentFields');
         const scope = { serverId, accountId: 'account-1' };
         const address = { kind: 'run' as const, sessionId: 's1', runId: 'run_1' };
         const draftText = () => getSessionDraftDocumentField(getSessionDraftSnapshot(scope, address)?.document ?? null,
             { kind: 'composer', field: 'text' })?.value ?? '';
-        observeMachinePresenceForTest(scope, ['m1']);
         getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
         getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
         writeExistingSessionDraft({ scope, sessionId: 's1', runId: 'run_1', patch: { text: 'An unsent Run draft' } });
@@ -1792,8 +1788,6 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
 
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {
         runState = liveRun({ intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-        observeMachinePresenceForTest({ serverId, accountId: 'account-1' }, ['m1']);
         getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
         getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
         await mount(); await loaded();

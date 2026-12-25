@@ -11,7 +11,6 @@ import {
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
-    captureMachinePresenceObservation,
     clearMachineRequestReachabilityForTest,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
@@ -61,7 +60,6 @@ describe('useAccountVoiceFollowReadiness scoped session and machine subscription
             },
         });
         publishMachineActivityForTest([machine]);
-        captureMachinePresenceObservation(scope)([MACHINE_ID]);
         registerVoiceAdapters([{
             ...createLocalConversationVoiceAdapter(),
             resolveContextChannel: () => ({

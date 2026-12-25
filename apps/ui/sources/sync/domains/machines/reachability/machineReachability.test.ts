@@ -19,7 +19,6 @@ import {
     resolveMachineFleetPresence,
     partitionMachineFleetPresence,
     withdrawMachinePresenceForScope,
-    captureMachinePresenceObservation,
 } from './machineReachability';
 
 afterEach(() => {
@@ -168,7 +167,6 @@ describe('machine reachability', () => {
             expect(resolveMachineReachability({ ...scope, accountId: 'account-b' }, machine, 70_002, resolveScope)).toBe('reachable');
             withdrawMachinePresenceForScope(scope);
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
-            captureMachinePresenceObservation(scope)([machine.id]);
             expect(resolveMachineReachability(scope, machine, 70_002, resolveScope)).toBe('reachable');
             const mutable = { ...machine, revokedAt: 0 };
             expect(resolveMachineReachability(scope, mutable, 70_002, resolveScope)).toBe('reachable');
@@ -218,12 +216,7 @@ describe('machine reachability', () => {
         expect(resolveMachineReachability(scope, { ...machine, revokedAt: 1 }, 60_101)).toBe('unreachable');
 
         withdrawMachinePresenceForScope(scope);
-        const observe = captureMachinePresenceObservation(scope);
         expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
-        withdrawMachinePresenceForScope(scope);
-        observe([machine.id]);
-        expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
-        captureMachinePresenceObservation(scope)([machine.id]);
         expect(resolveMachineReachability(scope, machine, 60_101)).toBe('reachable');
         expect(resolveMachineReachability(scope, machines[1]!, 110)).toBe('reachable');
         expect(resolveMachineReachability({ ...scope, accountId: 'account-b' }, machines[1]!, 110)).toBe('reachable');
@@ -270,9 +263,7 @@ describe('machine reachability', () => {
         recordMachineRequestSucceeded({ ...scope, machineId: machine.id, observedAtMs: 48 });
         expect(readMachineRequestReachabilityObservation(scope, machine.id)?.outcome).toBe('succeeded');
         expect(resolveMachineReachability(scope, machine, 48)).toBe('reachable');
-        captureMachinePresenceObservation(scope)([machine.id]);
         expect(resolveMachineReachability(scope, machine, 48)).toBe('reachable');
-        captureMachinePresenceObservation(scope)([machine.id, 'newly-observed']);
         expect(listener).not.toHaveBeenCalled();
         unsubscribe();
     });
@@ -292,7 +283,6 @@ describe('machine reachability', () => {
         }
         publishMachineActivity(machines[0]!, { active: false, activeAt: 999_999 }, []);
         publishMachineActivity(machines[64]!, { active: true, activeAt: 902_999 }, []);
-        captureMachinePresenceObservation(scope)([machines[0]!.id, machines[64]!.id]);
         expect(resolveMachineReachability(scope, machines[0]!, 0)).toBe('unreachable');
         expect(resolveMachineReachability(scope, machines[64]!, 1_000_000)).toBe('reachable');
         expect(resolveMachineReachability(null, machines[0]!, 0)).toBe('unreachable');

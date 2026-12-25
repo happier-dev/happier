@@ -531,7 +531,6 @@ describe('saved output restoration', () => {
         inventory([draftResult('before-draft', true)]);
         await offerPrDraftModel();
         getStorage().setState({ settings: { ...getStorage().getState().settings, experiments: true, featureToggles: { 'execution.runs': true } } });
-        (await import('@/dev/testkit/harness/machinePresence')).observeMachinePresenceForTest(capturedScope, ['restore-machine']);
         const response = createDeferred<unknown>();
         boundary.draft = () => response.promise;
         const mounted = await mountPendingDraft(null);

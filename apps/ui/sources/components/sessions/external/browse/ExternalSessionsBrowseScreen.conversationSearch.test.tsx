@@ -16,7 +16,7 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import type { FileFindSeedHandoff } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 import { ExternalSessionsCandidatesListRequestSchema, ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeRequestSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 const rpc = vi.hoisted(() => vi.fn());
@@ -303,7 +303,6 @@ describe('History unified conversation search', () => {
         expect(readList().props.offline).toBe(true);
         await act(async () => withdrawMachinePresenceForScope(scope));
         expect(readList().props.offline).toBe(true);
-        await act(async () => captureMachinePresenceObservation(scope)(['machine-1']));
         expect(readList().props.offline).toBe(true);
     });
     it.each(['control', 'return'] as const)('admits an explicit %s submit during indexed lookup and settles a partial hit or complete empty scan', async submit => {

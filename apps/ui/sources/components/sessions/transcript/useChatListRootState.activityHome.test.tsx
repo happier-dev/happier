@@ -5,10 +5,9 @@ import { createSessionFixture, createMachineFixture, renderScreen, renderHook, a
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -83,7 +82,6 @@ describe('transcript root activity Home', () => {
         const machine = createHydratedPlainMachineFixture({ id: 'machine-1', accountId: 'transcript-action-account', machine: { activeAt: Date.now() } });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         // The Machine has announced itself, so its plugins can answer.
-        observeMachinePresenceForTest({ serverId: serverId, accountId: 'transcript-action-account' }, [machine.id]);
         storage.getState().applySessions([session]);
         const read = () => loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: machine.id, serverId: serverId,
             accountLifetime: lifetime, reuseFreshReady: false });
@@ -231,7 +229,6 @@ describe('transcript root activity Home', () => {
             vi.setSystemTime(now + 120_001);
             await act(async () => {
                 storage.getState().applyMachines([{ ...machine, active: false, activeAt: now + 1 }], false, { sourceServerId: account.home.id });
-                captureMachinePresenceObservation({ serverId: account.home.id, accountId: 'operation-account' })([machine.id]);
             });
             expect(origin()).toBe('offline');
         } finally {

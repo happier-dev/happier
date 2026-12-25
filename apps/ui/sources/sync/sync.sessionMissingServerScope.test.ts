@@ -227,7 +227,6 @@ import { encodeUTF8 } from '@/encryption/text';
 import type { Machine, Session } from './domains/state/storageTypes';
 import type { InvalidateSync } from '@/utils/sessions/sync';
 import type { PauseController } from '@/utils/timing/pauseController';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import type { SessionListRenderableSession } from './domains/session/listing/sessionListRenderable';
 import type { NormalizedMessage, RawRecord } from "@happier-dev/session-core/raw";
 import {
@@ -2139,8 +2138,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             messagesSync: Map<string, InvalidateSync>;
             fetchMessages(id: string): Promise<void>;
             getOrCreateMessagesSync(id: string): InvalidateSync;
-            flushMachineActivityUpdates(updates: Map<string, { id: string; active: boolean; activeAt: number }>,
-                options?: { onApplied?: () => void }): void;
+            flushMachineActivityUpdates(updates: Map<string, { id: string; active: boolean; activeAt: number }>): void;
         };
         const wasForeground = engine.isForeground;
         engine.isForeground = true;
@@ -2149,7 +2147,6 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         engine.pauseController.resume();
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Expected the installed Home Account');
-        observeMachinePresenceForTest(scope, [machine.id]);
         if (mode !== 'offscreen catch-up') markSessionSurfaceVisible(sessionId);
         machineExternalSessionTranscriptPageMock.mockResolvedValue({
             ok: true, items: [{ id: 'retained-row', createdAtMs: 1,
@@ -2184,14 +2181,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 tailCursor: 'happier_external_cursor_v1:YzE', hasMore: false, truncated: false });
             engine.flushMachineActivityUpdates(new Map([[machine.id, {
                 id: machine.id, active: true, activeAt: Date.now(),
-            }]]), { onApplied: () => observeMachinePresenceForTest(scope, [machine.id]) });
+            }]]));
             await vi.advanceTimersByTimeAsync(120_000);
             expect(failedRpc).toHaveBeenCalledTimes(1);
             // Presence expires during the long hidden window. Observe a fresh
             // recovery heartbeat rather than bypassing the admission predicate.
             engine.flushMachineActivityUpdates(new Map([[machine.id, {
                 id: machine.id, active: true, activeAt: Date.now(),
-            }]]), { onApplied: () => observeMachinePresenceForTest(scope, [machine.id]) });
+            }]]));
             engine.isForeground = true;
             engine.pauseController.resume();
             await vi.advanceTimersByTimeAsync(0);

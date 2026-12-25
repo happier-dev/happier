@@ -560,7 +560,7 @@ import {
 } from '@/sync/runtime/external/externalSessionTranscriptAuthority';
 import { filterExternalSessionTranscriptAuthorityMessages } from '@/sync/runtime/external/filterExternalSessionTranscriptAuthorityMessages';
 import { placeLiveAgentAnswers } from '@/sync/runtime/external/placeLiveAgentAnswers';
-import { isMachineReachable, captureMachinePresenceObservation, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import { canOwnerStartSession, isSessionSubmitMachineReachable } from '@/sync/domains/session/input/syncBackedSubmitPort';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readMachineInventoryRowReadiness, readObservedMachineDaemonStateVersion, resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
@@ -16567,7 +16567,7 @@ class Sync {
         });
     }
 
-    private flushMachineActivityUpdates = (updates: Map<string, MachineActivityUpdate>, options?: { sourceServerId?: string | null; onApplied?: () => void }) => {
+    private flushMachineActivityUpdates = (updates: Map<string, MachineActivityUpdate>, options?: { sourceServerId?: string | null }) => {
         const scope = this.getAppliedTransportAccountScope();
         const reachabilityBefore = new Map<string, boolean>();
         for (const machineId of updates.keys()) {
@@ -16578,7 +16578,6 @@ class Sync {
             updates,
             ...options,
         });
-        options?.onApplied?.();
         const changedMachineIds = new Set<string>();
         for (const [machineId, wasReachable] of reachabilityBefore) {
             const machine = storage.getState().machines[machineId] ?? null;
@@ -16649,12 +16648,8 @@ class Sync {
                 });
             },
             addMachineActivityUpdate: (machineUpdate) => {
-                const observe = captureMachinePresenceObservation(accountScope
-                    && areServerProfileIdentifiersEquivalent(accountScope.serverId, sourceServerId) ? accountScope : null);
                 if (!shouldContinue()) return;
-                this.flushMachineActivityUpdates(new Map([[machineUpdate.id, machineUpdate]]), { sourceServerId,
-                    onApplied: () => { if (shouldContinue()) observe([machineUpdate.id]); },
-                });
+                this.flushMachineActivityUpdates(new Map([[machineUpdate.id, machineUpdate]]), { sourceServerId });
             },
             ...this.transcriptSocketCallbacks({ serverId: sourceServerId, encryption: this.encryption, shouldContinue }),
             updateExternalSessionTranscript: (ephemeralUpdate) => this.handleExternalSessionTranscriptEphemeralUpdate(

@@ -52,7 +52,7 @@ import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, crea
 import { createPlainSessionWithDisplayRecordFixture as createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { createMachineFixture, createMachineMetadataFixture, createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
-import { observeMachinePresenceForTest, publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { clearMachineRequestReachabilityForMachine } from '@/sync/domains/machines/reachability/machineReachability';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -4204,7 +4204,6 @@ describe('usage query captured Resource adapter', () => {
       const retained = entry.getSnapshot().value;
       publications = 0;
       storage.getState().applyMachines([{ ...machine, active: true, activeAt: Date.now() }]);
-      observeMachinePresenceForTest(scope, [machine.id]);
       await flushHookEffects({ cycles: 20 });
       expect.soft(publications, 'an unconsumed pool selector has no Resource publication').toBe(0);
       expect.soft(entry.getSnapshot()).toMatchObject({ pending: 'idle', freshness: 'fresh' });
@@ -7792,7 +7791,6 @@ describe('usage query captured Resource adapter', () => {
           value: { selection: { selected: { profileId: 'personal' } } } });
       expect(scmTransport.mock.calls.length, 'socket withdrawal supplies no new Machine fact or selector retry').toBe(beforeWithdrawal);
       recordMachineRequestSucceeded({ ...captured.accountLifetime.scope, machineId: 'selected' });
-      observeMachinePresenceForTest(captured.accountLifetime.scope, ['selected']);
       await expect.poll(() => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]?.pools?.[0]?.selection.status).toBe('available');
       unavailable = true;
       const terminal = await readUiUsageQueryBatch(captured, { queries: [query] });

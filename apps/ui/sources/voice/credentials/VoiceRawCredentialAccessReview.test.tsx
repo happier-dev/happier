@@ -13,7 +13,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
@@ -212,7 +211,6 @@ describe('VoiceRawCredentialAccessReview', () => {
         executionMachine: { mode: 'fixed', machineId: 'machine-a' },
       } }), 1);
     storage.getState().applyMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now(), installationId: 'installation-1' })], true, { sourceServerId: account.home.id });
-    observeMachinePresenceForTest({ serverId: account.home.id, accountId: 'account-1' }, ['machine-a']);
   });
   afterEach(async () => { standardCleanup(); await account.dispose(); });
 
@@ -277,7 +275,6 @@ describe('VoiceRawCredentialAccessReview', () => {
       storage.getState().applyMachines([createMachineFixture({
         id: 'late-machine', activeAt: Date.now(), installationId: 'installation-1',
       })], true, { sourceServerId: account.home.id });
-      observeMachinePresenceForTest({ serverId: account.home.id, accountId: 'account-1' }, ['late-machine']);
     });
     await flushHookEffects();
     expect(detail()).toBe(t('common.applied'));

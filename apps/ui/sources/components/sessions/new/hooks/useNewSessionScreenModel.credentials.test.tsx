@@ -75,7 +75,7 @@ import { resolveActiveSuggestionsHandler } from '@/components/autocomplete/useAc
 import { LMSTUDIO_PROVIDER_CONTRIBUTION } from '../../../../../../../packages/plugins/lmstudio/src/provider/contribution';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { randomUUID } from '@/platform/randomUUID';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { createMachineReadBatchResponseFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1537,7 +1537,6 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 lastUsedAgent: 'claude', lastUsedBackendTarget: input.target,
                 ...(input.actionsSettings ? { actionsSettingsV1: input.actionsSettings } : {}) } });
         storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope, [machine.id]);
         const agentCapabilities = { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } };
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
             claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' }, isBuiltIn: true,

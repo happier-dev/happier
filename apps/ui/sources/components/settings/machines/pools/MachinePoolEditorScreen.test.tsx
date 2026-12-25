@@ -1270,12 +1270,12 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => publishMachineActivities(projections));
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
+        const { withdrawMachinePresenceForScope, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
         try {
             const scope = { serverId: boundaries.serverId, accountId: 'account-a' };
             await screen.pressByTestIdAsync('settings.machinePools.editor.addMachines');
             vi.mocked(Modal.update).mockClear();
-            await act(async () => { withdrawMachinePresenceForScope(scope); captureMachinePresenceObservation(scope)(['offline']); });
+            await act(async () => { withdrawMachinePresenceForScope(scope); });
             await vi.waitFor(() => {
                 const updatedProps = vi.mocked(Modal.update).mock.calls.at(-1)?.[1];
                 const step = (updatedProps && 'rootStep' in updatedProps

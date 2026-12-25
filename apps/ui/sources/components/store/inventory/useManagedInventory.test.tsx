@@ -11,7 +11,7 @@ import type { StoreInstalledInput } from '../catalog/storeKinds';
 import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { ThemeProfileArtifactHeaderSchema } from '@happier-dev/protocol/account/settings/themeProfileArtifact';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -520,7 +520,6 @@ it('uses current native MCP and Machine attention, then removes conditions from 
         agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } }, daemonState: { resources } });
     const home = await account.restore({ serverIdentityId: 'srv_inventory_conditions', machines: [machine] });
     const scope = storage.getState().settingsScope!;
-    observeMachinePresenceForTest(scope, [machine.id]);
     storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     let servers: readonly unknown[] = [{ id: 'oauth', name: 'oauth', transport: 'http', remote: {
         url: 'https://mcp.example.test', headers: {}, auth: { kind: 'oauth' } }, env: {}, createdAt: 1, updatedAt: 1 }];
@@ -655,7 +654,6 @@ it('joins a native held Test failure to current Machine presence without startin
         agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } } });
     const home = await account.restore({ serverIdentityId: 'srv_inventory_held_test', machines: [machine], waivedActions: ['mcp.servers.test'] });
     const scope = storage.getState().settingsScope!;
-    observeMachinePresenceForTest(scope, [machine.id]);
     storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
     account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
         content: { t: 'plain', v: { v: 1, servers: [{ id: 'tested', name: 'tested', transport: 'stdio',

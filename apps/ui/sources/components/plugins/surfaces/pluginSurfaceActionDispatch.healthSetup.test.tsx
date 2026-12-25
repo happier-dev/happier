@@ -26,7 +26,6 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
     restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import type { FreshPluginMachineExecutionOriginV1 } from '@/sync/domains/machines/administration/usePluginExecutionOriginSelection';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { consumeWorkflowEditorDraftSeed } from '@/sync/domains/workflows/workflowEditorDraftSeed';
@@ -261,7 +260,6 @@ it('opens the native setup for the watched subject and preserves cancellation', 
         };
         const machine = createMachineFixture({ id: machineId });
         storage.getState().applyMachines([machine], true, { sourceServerId: connection.serverId });
-        observeMachinePresenceForTest(lifetime.scope, [machineId]);
         const fresh: FreshPluginMachineExecutionOriginV1 = { origin,
             source: { origin, occurrenceId, version: PLUGIN_MANIFEST.version, serverId: connection.serverId },
             machineTarget: { kind: 'resolved', target: { serverIdentityId: origin.serverIdentityId, machineId }, serverId: connection.serverId,

@@ -428,7 +428,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             route: request => request.path === '/v1/machines/machine/access' && request.method === 'GET' ? Response.json(initial) : undefined });
         const { Modal, ModalProvider } = await import('@/modal');
         const { showMachineShareSheet } = await import('./MachineSharingSection');
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation, clearMachineRequestReachabilityForTest } =
+        const { withdrawMachinePresenceForScope, clearMachineRequestReachabilityForTest } =
             await import('@/sync/domains/machines/reachability/machineReachability');
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
@@ -443,9 +443,7 @@ describe('Machine sharing through the canonical controller and sheet', () => {
             await act(async () => withdrawMachinePresenceForScope(scope));
             // a4df3f74f0: socket withdrawal supplies no new Machine fact; retain known offline presence.
             expect(offline()).toBe(true);
-            await act(async () => captureMachinePresenceObservation({ ...scope, accountId: 'bob' })([machine.id]));
             expect(offline()).toBe(true);
-            await act(async () => captureMachinePresenceObservation(scope)([machine.id]));
             expect(offline()).toBe(true);
             await act(async () => { await home.switchAccount('machine', 'bob'); applyMachine(); });
             expect(offline()).toBe(false);

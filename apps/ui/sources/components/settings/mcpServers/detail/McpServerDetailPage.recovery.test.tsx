@@ -25,7 +25,6 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
   (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(boundary.rpc));
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
-const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
 const { Modal } = await import('@/modal');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -86,7 +85,6 @@ beforeEach(async () => {
     actionsSettingsV1: getStorage().getState().settings.actionsSettingsV1,
   } }, version: 0 } });
   getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-  observeMachinePresenceForTest(scope, [machine.id]);
   expect(getStorage().getState().machineDisplayById[machine.id]?.id).toBe(machine.id);
   harness.answer(serverId, '/v1/account/entity-rows/mcp', { select: () => ({ body: {
     status: 'present', revision: catalogRevision, content: { t: 'plain', v: { v: 1, servers: [catalogServer], bindings: catalogBindings } },
@@ -147,7 +145,6 @@ describe('saved MCP detail recovery wiring', () => {
     const machine = createMachineFixture({ id: 'mcp-machine', activeAt: Date.now(),
       metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex', 'coderabbit'] } } });
     getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-    observeMachinePresenceForTest(scope, [machine.id]);
     recordMachineRequestFailed({ ...scope, machineId: machine.id });
     catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
     const current = await page();
@@ -173,7 +170,6 @@ describe('saved MCP detail recovery wiring', () => {
       metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } },
     } });
     getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-    observeMachinePresenceForTest(scope, [machine.id]);
     catalogBindings = [{ id: 'everywhere', serverId: base.id, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
     // The real RPC boundary marks a dispatched timeout as uncertain; code alone carries no dispatch evidence.
     boundary.rpc.mockRejectedValue(markRpcRequestDisposition(Object.assign(new Error('RPC request timed out'), {

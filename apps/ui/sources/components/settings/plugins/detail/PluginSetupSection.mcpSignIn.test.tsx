@@ -10,7 +10,6 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
 import { storeProjectRouteParams } from '../model/pluginsSurfaceRoutes';
@@ -99,7 +98,6 @@ it('reopens the installed Setup step when the plugin changes its MCP address', a
         profile: { ...storage.getState().profile, id: scope.accountId, connectedAccountsV4: [grant,
             { ...grant, ref: { ...ref, accountId: 'another-mcp' } }] } });
     storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-    observeMachinePresenceForTest(scope, [machine.id]);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     onTestFinished(() => { publishAppliedActiveServerRuntimeAvailability(false); });
     const configurationReads: string[] = [];

@@ -4,7 +4,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
 import { setActiveServer } from '@/sync/domains/server/serverRuntime';
@@ -101,5 +101,4 @@ export function installTransferProjection(input: Readonly<{
         machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' },
         profileScope: { serverId, accountId },
     }));
-    observeMachinePresenceForTest({ serverId, accountId }, machine ? [machine.id] : []);
 }

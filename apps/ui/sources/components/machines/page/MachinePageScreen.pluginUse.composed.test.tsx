@@ -45,7 +45,6 @@ const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { clearPluginAccountAvailabilityProjection, readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
-const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
 const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { PluginSurfaceFallback } = await import('@/components/sessions/panes/PluginSurfaceFallback');
@@ -132,7 +131,6 @@ it.each([
     storage.setState({ isDataReady: true, isSessionDraftsReady: true, profileScope: lifetime.scope, settingsScope: lifetime.scope });
     expect(storage.getState().machines[machine.id]).toMatchObject({ id: machine.id, storageMode: 'plain', isShared: true,
         access: { role: 'use', custodian: { accountId: 'owner-a' } } });
-    observeMachinePresenceForTest({ serverId, accountId: lifetime.scope.accountId }, [machine.id, other.id]);
     const sourceCustody = { kind: 'development' as const, registeredRootId: 'owner-plugin-root' };
     const origin: PluginMachineExecutionOriginV1 = { serverIdentityId,
         materializationRef: { machineId: machine.id, pluginId, materializationId: 'owner-materialization' } };

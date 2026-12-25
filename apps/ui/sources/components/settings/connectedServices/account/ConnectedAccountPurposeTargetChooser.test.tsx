@@ -13,7 +13,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsHarness, createProviderSettingsAccountHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
@@ -81,7 +80,6 @@ beforeEach(async () => {
   await accountHarness.restore({ currentAccount: true, serverIdentityId: homeIdentity, features: features() });
   const scope = storage.getState().profileScope;
   if (!scope) throw new Error('Expected the restored Account scope');
-  observeMachinePresenceForTest(scope, rpc.state.machines.map(machine => machine.id));
 });
 afterAll(() => { descriptorGate.resolve(); disposeLoader(); });
 

@@ -10,7 +10,6 @@ import { installApprovalCommonModuleMocks } from '@/components/approvals/approva
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred, createSessionFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { storage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from './actionAccountContext';
@@ -169,7 +168,6 @@ describe('managed explicit execution readiness', () => {
         try {
             storage.getState().applyMachines([machine], false,
                 { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-            if (active) observeMachinePresenceForTest(account.accountLifetime.scope, ['ordinary']);
             const result = await executor.execute('session.spawn_new', {
                 creationKey: 'ordinary-spawn', executionTarget: { serverId: account.serverId, machineId: 'ordinary' },
                 directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] },
@@ -203,7 +201,6 @@ describe('managed explicit execution readiness', () => {
             expect(account.serverIdentityId).toBeUndefined();
             storage.getState().applyMachines([machine], false,
                 { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-            observeMachinePresenceForTest(account.accountLifetime.scope, ['ordinary']);
             const result = await executor.execute('session.spawn_new', {
                 creationKey: 'identityless-spawn', executionTarget: { serverId: account.serverId, machineId: 'ordinary' },
                 directory: { kind: 'path', path: '/repo' }, organizationPlacement: { sectionId: null, tagIds: [] },
@@ -233,7 +230,6 @@ describe('managed explicit execution readiness', () => {
             storage.getState().applyMachines([createMachineFixture({ id: 'guest', active: true, presenceProtocolVersion: 1,
                 managedMachineRef: { homeId: managed.homeId, managedId: managed.id } })], false,
                 { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-            observeMachinePresenceForTest(account.accountLifetime.scope, ['guest']);
             const input = actionId === 'session.open' ? { sessionId: 'same-session', intent: 'resume' } : { machineId: 'guest' };
             const context = { surface: 'ui' as const, signal: signal.signal };
             const plan = await prepareUiManagedMachineWake({ actionId, input, context,
@@ -270,7 +266,6 @@ describe('managed explicit execution readiness', () => {
             storage.getState().applyMachines([createMachineFixture({ id: guest, active: power === 'running',
                 presenceProtocolVersion: 1, managedMachineRef: { homeId, managedId: 'managed' } })], false,
                 { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-            observeMachinePresenceForTest(account.accountLifetime.scope, [guest]);
             const plan = await prepareUiManagedMachineWake({ actionId, input, context,
                 machineRuntimeDemand: { target: { kind: 'machine', machineId: guest } } }, account);
             if (power === 'stopped') {
@@ -413,7 +408,6 @@ describe('managed explicit execution readiness', () => {
             storage.getState().applyMachines([createMachineFixture({ id: 'guest', active: true, activeAt: 2, presenceProtocolVersion: 1,
                 managedMachineRef: { homeId: managed.homeId, managedId: managed.id } })], false,
                 { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-            observeMachinePresenceForTest(account.accountLifetime.scope, ['guest']);
             expect(await operation).toEqual({ ok: true, result: 'same-session' });
             expect(executions).toBe(1);
             const readsBeforeDisposeNotification = requests.length;
@@ -440,7 +434,6 @@ describe('managed explicit execution readiness', () => {
                 id: 'm1', active: true, presenceProtocolVersion: 1, managedMachineRef: null,
             });
             storage.getState().applyMachines([machine], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-            observeMachinePresenceForTest(scope, ['m1']);
             const activeSession = {
                 ...createSessionFixture({
                     id: 'sess-active',

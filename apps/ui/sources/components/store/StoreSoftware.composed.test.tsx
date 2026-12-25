@@ -22,7 +22,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { act, changeTextTestInstance, createMachineFixture, createPlainSessionByIdResponseFixture, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -292,7 +292,6 @@ it('composes recorded Software into Installed without native reads or confusing 
     const publish = (machines: Machine[]) => {
         storage.getState().applyMachines(machines, true, { sourceServerId: target.scope.serverId });
         storage.getState().markMachineListSettled(target.scope.serverId);
-        observeMachinePresenceForTest(target.scope, machines.map(machine => machine.id));
     };
     const { useManagedInventory } = await import('./inventory/useManagedInventory');
     const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');

@@ -16,7 +16,6 @@ import { OverlayPortalHost, OverlayPortalProvider } from '@/components/ui/popove
 import { QualifiedAccountDetailView } from './QualifiedAccountDetailView';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import * as machineInventoryProjection from '@/sync/domains/machines/machineInventorySnapshots';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -2059,7 +2058,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
             const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now() });
             machineRows = [createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })];
             await act(async () => { await (await import('@/sync/sync')).sync.refreshMachines(); });
-            observeMachinePresenceForTest({ serverId: account.home.id, accountId: 'account-a' }, [machine.id]);
             if (surface === 'Gemini native begin') await installNativeConfigurationAttemptBoundary(machine.id);
             // A successful Connect retires its draft. Start a new draft for the method switch.
             const fresh = await renderScreen(setup());
@@ -3835,7 +3833,6 @@ describe('ConnectedAccountSetupController real ownership', () => {
         machineRows.push(createPlainMachineRowFixture({ id: other.id, accountId: 'account-a' }));
         await act(async () => storage.getState().applyMachines([...Object.values(storage.getState().machines), other], true,
             { sourceServerId: getActiveServerSnapshot().serverId }));
-        observeMachinePresenceForTest({ serverId: account.home.id, accountId: 'account-a' }, [other.id]);
         const otherTarget = { ...selection.selectedTarget!, machineId: other.id };
         expect(resolveFreshMachineAdministrationExecutionTarget(otherTarget)?.machine.id).toBe(other.id);
         await screen.update(element({ ...selection, selectedTarget: otherTarget,

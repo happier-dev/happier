@@ -45,8 +45,6 @@ const { applyComposerPresentationTransaction, readComposerPresentationSnapshot }
 async function renderScreen(element: React.ReactElement) {
     // Match the plain Machine served by the HTTP boundary in Sync's hydrated projection too.
     storage.getState().applyMachines([createMachineFixture({ id: 'machine-9', storageMode: 'plain' })]);
-    const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-    observeMachinePresenceForTest({ serverId: runtime.serverId, accountId: 'account-a' }, ['machine-9']);
     return renderPanelScreen(element, { wrapper: runtime.Wrapper });
 }
 

@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
-    captureMachinePresenceObservation,
     clearMachineRequestReachabilityForTest,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import {
@@ -65,7 +64,6 @@ describe('a message sent while the Session\'s computer is away', () => {
         });
 
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        captureMachinePresenceObservation({ serverId, accountId: 'waiting-owner' })([machine.id]);
         storage.getState().applySessions([session]);
         storage.getState().applyMessages(session.id, [{
             id: 'user', seq: 1, localId: 'sent-local', createdAt: now, role: 'user', isSidechain: false,

@@ -22,7 +22,7 @@ import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/pro
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
-import { observeMachinePresenceForTest, publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { listRegistrySourcesV1, projectPluginRegistrySourceDeclarationV1, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, RegistryFetchErrorV1, RegistryFetchRequestV1Schema, type RegistryFetchRequestV1, type RegistrySourceV1 } from '@happier-dev/protocol/registries';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import nacl from 'tweetnacl';
@@ -303,7 +303,6 @@ it('Link preview skips active Machines without usable content and retains its ty
     storage.setState({ machines: Object.fromEntries(inventory.map(machine => [machine.id, machine])),
         machineListByServerId: { [fixture.home.id]: inventory },
         machineListStatusByServerId: { [fixture.home.id]: 'idle' } });
-    observeMachinePresenceForTest(retryAccount.accountLifetime.scope, inventory.map(machine => machine.id));
     transport.calls.length = 0;
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { previewSkillInstall } = await import('@/components/settings/skills/add/skillInstall');
@@ -342,7 +341,6 @@ it('Link preview skips active Machines without usable content and retains its ty
     expect(transport.calls).toHaveLength(beforeUnavailable);
     storage.setState({ machines: { [unopened.id]: unopened, [locked.id]: locked },
         machineListByServerId: { [fixture.home.id]: [unopened, locked] } });
-    observeMachinePresenceForTest(retryAccount.accountLifetime.scope, [unopened.id, locked.id]);
     expect(await previewSkillInstall((actionId, input) => executor.execute(actionId, input, context), source))
         .toMatchObject({ ok: false, status: { state: 'needs_machine' } });
     expect(transport.calls).toHaveLength(beforeUnavailable);

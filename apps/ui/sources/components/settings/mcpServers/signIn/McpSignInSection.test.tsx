@@ -30,7 +30,6 @@ const browser = await installBrowserRuntimeForTests({ url: 'https://mcp-signing-
 let documentVisible = true;
 Object.defineProperty(browser.document, 'visibilityState', { configurable: true,
   get: () => documentVisible ? 'visible' : 'hidden' });
-const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { McpSignInSection } = await import('./McpSignInSection');
 const { useMcpServerSignIn } = await import('./useMcpServerSignIn');
@@ -72,7 +71,6 @@ beforeEach(async () => {
     actionsSettingsV1: getStorage().getState().settings.actionsSettingsV1,
   } }, version: 0 } });
   getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
-  observeMachinePresenceForTest(scope, [machine.id]);
   harness.answer(serverId, '/v1/account/entity-rows/mcp', { body: {
     status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [server], bindings: [] } },
   } });

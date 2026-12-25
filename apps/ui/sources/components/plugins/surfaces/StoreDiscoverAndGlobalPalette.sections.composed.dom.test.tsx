@@ -24,7 +24,6 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { type AppShellPluginUiProjectionValue, AppShellPluginUiProjectionProvider, useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
@@ -215,7 +214,6 @@ it.each(['desktop Store Discover', 'global command palette'] as const)('cold %s 
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, machines.map(machine => machine.id));
         await sync.refreshPluginAccountAvailability();
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const availability = readPluginAccountAvailability(lifetime.scope);

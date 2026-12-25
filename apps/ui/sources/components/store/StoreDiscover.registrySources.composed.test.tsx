@@ -16,7 +16,6 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -183,7 +182,6 @@ it.each([false, true])('opens the cold database picker with bundled PostgreSQL a
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId }, [machine.id]);
         const { sync } = await import('@/sync/sync');
         await sync.refreshPluginAccountAvailability();
         const scope = captureActiveServerAccountScopeLifetime()!.scope;

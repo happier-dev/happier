@@ -167,7 +167,6 @@ const { useMcpServerMachineTests } = await import('./status/useMcpServerMachineT
 const { useMcpHome } = await import('./home/useMcpHome');
 const { McpServersHome, McpServersEmpty } = await import('./home/McpServersHome');
 const { prepareWarmCacheEncryptionKey } = await import('@/sync/domains/state/warmCacheEncryptionKey');
-const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const initialState = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
@@ -466,8 +465,6 @@ describe('MCP servers collection and tools', () => {
         await vi.waitFor(() => expect(storage.getState().settings.actionsSettingsV1).toEqual(settingsParse(accountSettings).actionsSettingsV1));
         storage.getState().applyMachines([machine], true, { sourceServerId: scope.serverId });
         storage.getState().applyMachines([targetMachine], true, { sourceServerId: resolveServerProfileScopeIdForIdentifier(targetHome.id) });
-        observeMachinePresenceForTest(scope, [machine.id]);
-        observeMachinePresenceForTest({ serverId: resolveServerProfileScopeIdForIdentifier(targetHome.id), accountId: 'machine-owner' }, [targetMachine.id]);
         await selectMachineFixture({ serverIdentityId: 'srv_mcp_collection', machineId: machine.id });
         await refreshCatalogFixture();
         const { Modal } = await import('@/modal');
@@ -941,7 +938,6 @@ describe('MCP servers collection and tools', () => {
             storage.getState().applyMachines([primary, ...accountMachines], true,
                 { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
         });
-        observeMachinePresenceForTest(scope, [primary.id, ...accountMachines.map(item => item.id)]);
         const other = { ...settingsState.value.servers[0]!, id: 'other-server', name: 'other' };
         settingsState.value = { ...settingsState.value, servers: [...settingsState.value.servers, other],
             bindings: [...settingsState.value.bindings, { ...settingsState.value.bindings[0]!, id: 'other-rule', serverId: other.id }] };
@@ -1512,7 +1508,6 @@ describe('MCP servers collection and tools', () => {
         const friends = createMachineFixture({ id: 'machine-friend', activeAt: Date.now(), isShared: true, access: targetMachine.access, metadata: { ...machine.metadata!, host: 'friend', displayName: 'Friend' } });
         accountMachines = [second, away, friends];
         storage.getState().applyMachines([machine, second, away, friends], true, { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope, [machine.id, second.id, away.id, friends.id]);
         detectedByMachine = {
             'machine-1': { ok: true, servers: [
                 server('codex', 'github', ['-y', '@modelcontextprotocol/server-github']),

@@ -25,7 +25,7 @@ import { ProjectSetupConsentFailureDetailsV1Schema } from '@happier-dev/protocol
 import { ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { PROJECT_TRUST_ROUTE_V1, ProjectTrustMutationRequestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { observeMachinePresenceForTest, publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
@@ -1011,7 +1011,6 @@ describe('Project finite delivery through the default UI Action host', () => {
         response = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'exact-current-effect' };
         const exact = { kind: 'workers', destination: { kind: 'machine', machineId: 'selected-worker' } } as const;
         publishMachineActivityForTest([worker]);
-        observeMachinePresenceForTest({ serverId, accountId: 'requester' }, [worker.id]);
         const screen = await renderScreen(React.createElement(ProjectScriptsBody, { workspace, presentation, testID: 'scripts' }), {
             // Native/browser layout is absent in Test Renderer; the picker and activation remain real.
             createNodeMock: () => ({ getBoundingClientRect: () => ({ left: 20, top: 20, width: 300, height: 30 }) }),

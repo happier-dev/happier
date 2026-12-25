@@ -30,7 +30,6 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { getPersistenceStorage } from './domains/state/persistenceStorage';
 import { profileDefaults } from './domains/profiles/profile';
 import type { InvalidateSync } from '@/utils/sessions/sync';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 
 installDisconnectedServerSocketBoundary((socket) => {
     configureConnectedServerSocketBoundary(socket);
@@ -377,7 +376,6 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         storage.getState().applyMachines([createMachineFixture({
             id: 'machine-1', active: true, activeAt: Date.now(), storageMode: 'plain',
         })]);
-        observeMachinePresenceForTest({ serverId: account!.serverId, accountId: 'transcript-account' }, ['machine-1']);
             storage.getState().applySessions([createExternalSession('machine_only')]);
         storage.getState().applyMessagesLoaded(SESSION_ID);
         t.activeServerSessionIds = new Set([SESSION_ID]);
@@ -422,7 +420,6 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         storage.getState().applyMachines([createMachineFixture({
             id: 'machine-1', active: true, activeAt: Date.now(), storageMode: 'plain',
         })]);
-        observeMachinePresenceForTest({ serverId: account!.serverId, accountId: 'transcript-account' }, ['machine-1']);
         storage.getState().applySessions([createExternalSession('machine_only')]);
         t.activeServerSessionIds = new Set([SESSION_ID]);
         t.hasFetchedSessionsSnapshotForActiveServer = true;
@@ -447,7 +444,6 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         storage.getState().applyMachines([createMachineFixture({
             id: 'machine-1', active: true, activeAt: Date.now(), storageMode: 'plain',
         })]);
-        observeMachinePresenceForTest({ serverId: account!.serverId, accountId: 'transcript-account' }, ['machine-1']);
         storage.getState().applySessions([createExternalSession('machine_only')]);
         t.activeServerSessionIds = new Set([SESSION_ID]);
         t.hasFetchedSessionsSnapshotForActiveServer = true;
@@ -505,7 +501,6 @@ describe('§13 catch-up-newer signal brackets the on-open catch-up', () => {
         const { sync } = await import('./sync');
         const t = sync as unknown as SyncCatchUpTestAccess;
             storage.getState().applyMachines([createOfflineMachine()]);
-        observeMachinePresenceForTest({ serverId: account!.serverId, accountId: 'transcript-account' }, ['machine-1']);
         storage.getState().applySessions([createExternalSession('snapshot_complete')]);
         storage.getState().applyMessagesLoaded(SESSION_ID);
         t.activeServerSessionIds = new Set([SESSION_ID]);

@@ -44,9 +44,7 @@ changing that budget requires evidence that the additional work has a consumer.
 ## Migration Rules
 
 - Prefer importing from `@/dev/testkit` in new tests.
-- After publishing fresh Machine rows, use `observeMachinePresenceForTest(scope, machineIds)`
-  from `harness/machinePresence` to feed the real presence observation owner. A retained row or
-  a transport reconnect alone does not establish fresh presence. This runtime-bearing helper
+- Publish Machine rows and their activity with `harness/machinePresence`. This runtime-bearing helper
   stays off the root barrel, and it never clears failed requests or admits revoked Machines.
 - Import a bucket module directly only when its helper is intentionally not part of the root testkit surface.
 - Import `homeGovernanceHarness` and `providerSettingsHarness` from their own `harness/` modules. They load domain runtime state and are deliberately not exported by the lightweight root surface.

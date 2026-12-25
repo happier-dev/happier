@@ -55,7 +55,6 @@ import { resolveServerProfileScopeId } from '@/sync/domains/server/serverProfile
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -2694,7 +2693,6 @@ describe('WorkflowRunScreen', () => {
     it.each(['builtin:review-and-converge', 'plugin:com.example/workflow'])('opens catalog source %s through the existing source route', async (ref) => {
         serveCatalogSourceMachine();
         // The catalog reader consumes this Home's pushed Machine activity.
-        observeMachinePresenceForTest({ serverId: servedHomeId, accountId: 'account-a' }, ['machine-1']);
         await renderRunScreen({ acceptedContext: {
             ...ACCEPTED_CONTEXT, source: { kind: 'catalog', ref, version: 1 },
         } });
@@ -2711,7 +2709,6 @@ describe('WorkflowRunScreen', () => {
         catalogMachineReadUnavailable = true;
         serveCatalogSourceMachine();
         const foreignScope = { serverId: 'other-home', accountId: 'account-a' };
-        observeMachinePresenceForTest(foreignScope, ['machine-1']);
         recordMachineRequestFailed({ serverId: servedHomeId, accountId: 'account-a', machineId: 'machine-1' });
         const retained = getStorage().getState().machines['machine-1']!;
         expect(isMachineReachable(foreignScope, retained)).toBe(true);
@@ -3948,7 +3945,6 @@ describe('WorkflowRunScreen', () => {
             getStorage().getState().applyMachines([{ ...machine, active: true, activeAt: machine.activeAt + 8000,
                 managedInputRuntime: { nativeReady: true, wakeState: null, state: 'ready' as never } }], false, source);
             clearMachineRequestReachabilityForMachine({ serverId: servedHomeId, accountId: 'account-a' }, run.machineId!);
-            observeMachinePresenceForTest({ serverId: servedHomeId, accountId: 'account-a' }, [run.machineId!]);
         });
         await vi.waitFor(async () => {
             await act(async () => {});

@@ -1107,14 +1107,12 @@ describe('multi-Home Session creation composition', () => {
         let hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
         const refusesStart = intent.startsWith('start-refused');
         try {
-            const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
             await act(async () => {
                 const origin = new URL(homeA.serverUrl).origin;
                 // This person has no computer of their own, so none has described its folders or Agents yet.
                 const machines = handedBack ? [] : (machineHttpSnapshots.get(origin) ?? []).map(machine => ({ ...machine, installationId: controller.installationId }));
                 machineHttpSnapshots.set(origin, machines);
                 storage.getState().applyMachines(machines, true, { sourceServerId: homeAScopeId });
-                observeMachinePresenceForTest({ serverId: homeAScopeId, accountId: 'account-a' }, ['machine-b']);
             });
             const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
             await vi.waitFor(() => expect(getConnectedAccountCatalogValue({ serverId: homeAScopeId, accountId: 'account-a' }, 'purposes')).toMatchObject({ status: 'ready', stale: false }));
@@ -1199,8 +1197,6 @@ describe('multi-Home Session creation composition', () => {
             const listGuest = () => act(async () => {
                 machineHttpSnapshots.set(new URL(homeA.serverUrl).origin, [guest]);
                 await sync.refreshMachinesThrottled({ staleMs: 0 });
-                const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-                observeMachinePresenceForTest({ serverId: homeAScopeId, accountId: 'account-a' }, [guest.id]);
             });
             // A computer that was just made has no Agent yet; its Start installs it.
             if (handedBack) socketBoundary.uninstalledAgentId = 'opencode';
@@ -5405,8 +5401,6 @@ describe('multi-Home Session creation composition', () => {
                 await fetchAndApplySessionOrganizationSnapshot({ credentials: destinationAccount.credentials,
                     serverId: destinationAccount.serverId, requestAtEndpoint: destinationAccount.request, request: { includeTags: true } });
             } finally { destinationAccount.dispose(); }
-            const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-            await act(async () => { observeMachinePresenceForTest(destination, ['machine-b']); });
             if (destination.serverId === homeAScopeId) {
                 // Publish the real HTTP Machine key before a cleared Space skips membership preparation.
                 await act(async () => { await sync!.refreshMachinesThrottled({ staleMs: 0 }); });

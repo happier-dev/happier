@@ -395,10 +395,8 @@ describe('useMountedTargetedContributions', () => {
         const input = { machineId: 'machine-reopen', serverId: focusedHomeId, pluginId: 'acme.triage',
             mountedOccurrenceId: 'occurrence-a', enabled: true };
         const { createMachineFixture } = await import('@/dev/testkit');
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         const machine = createMachineFixture({ id: input.machineId, active: true, activeAt: Date.now() });
         storage.setState({ endpointStatus: 'online', machineListByServerId: { [focusedHomeId]: [machine] }, machineListStatusByServerId: { [focusedHomeId]: 'idle' } });
-        observeMachinePresenceForTest({ serverId: focusedHomeId, accountId: 'account-a' }, [machine.id]);
         // The Host supplies its already bound lifetime; the hook's own phases are what a re-open draws.
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         // The AppShell's own Machine projection answer, which the target answer is read beside.
@@ -469,10 +467,8 @@ describe('useMountedTargetedContributions', () => {
             mountedOccurrenceId: 'occurrence-a', enabled: true };
         const scope = { machineId: input.machineId, serverId: focusedHomeId };
         const { createMachineFixture } = await import('@/dev/testkit');
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
         const machine = createMachineFixture({ id: input.machineId, active: true, activeAt: Date.now() });
         storage.setState({ endpointStatus: 'online', machineListByServerId: { [focusedHomeId]: [machine] }, machineListStatusByServerId: { [focusedHomeId]: 'idle' } });
-        observeMachinePresenceForTest({ serverId: focusedHomeId, accountId: 'account-a' }, [machine.id]);
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         const { loadDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
         await loadDaemonMergedProjectionCacheEntry({ sections: 'complete', machineId: input.machineId, serverId: focusedHomeId, accountLifetime });

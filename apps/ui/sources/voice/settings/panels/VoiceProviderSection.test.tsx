@@ -37,7 +37,6 @@ import { profileDefaults, type Profile } from '@/sync/domains/profiles/profile';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
 import { ModalProvider } from '@/modal/ModalProvider';
@@ -157,8 +156,6 @@ const passiveSetupBoundary = {
                 access: createPlainMachineRowFixture({ id: 'descriptor-machine', accountId: scope.accountId }).access,
             })] : []),
         ], true, { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope,
-            ['machine-1', 'machine-2', 'machine-online', ...(descriptorAvailable ? ['descriptor-machine'] : [])]);
     },
     get state() { return capabilityState; },
     set state(next: MachineCapabilitiesCacheState) {
@@ -2444,8 +2441,6 @@ describe('VoiceProviderSection', () => {
         });
         accountFixture.replaceVoice(voice);
         passiveSetupBoundary.machineTarget = { daemonStateVersion: 0, isOnline: true };
-        const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-        observeMachinePresenceForTest(accountFixture.scope, ['machine-1']);
         const props = { voice, setVoice: vi.fn(), happierVoiceSupported: true, platformOs: 'web',
             executionMachineId: 'machine-1', executionMachineSelectedId: 'machine-1', executionMachineSelectionKind: 'resolved',
             localAvailability: { browserSpeech: { support: 'unknown', onDevice: 'unsupported' }, daemon: {

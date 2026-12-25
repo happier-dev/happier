@@ -13,7 +13,6 @@ import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixtur
 import { createPluginArtifactTransferBoundary, pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema, type ProjectAccountRowListResponseV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -353,7 +352,6 @@ function applyPluginSurfaceConnectivity() {
     act(() => {
         storage.setState({ endpointStatus: pluginSurfaceConnectivity.endpointStatus });
         storage.getState().applyMachines(rows, true, { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope, rows.map(machine => machine.id));
     });
 }
 // Exercise the same applied Home, credentials and Account lifetime as app entry.
@@ -2496,7 +2494,6 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
                 daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now(),
                 storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
             })], false, { sourceServerId: scope.serverId });
-            observeMachinePresenceForTest(scope, [materialization.machineId]);
         });
     }
     if (input.bundled) {
@@ -2733,7 +2730,6 @@ async function publishEncryptedHostedWebMachine(
         storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId,
             machine: { active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now() } })], false,
         { sourceServerId: scope.serverId });
-        observeMachinePresenceForTest(scope, [machineId]);
         fixture.publish('enabled', true, machineId);
     });
     const published = readPluginAccountAvailability(scope).readAccountUiProjection()!;
@@ -7050,7 +7046,6 @@ describe('PluginSurfacePlacementHost', () => {
             surfaceFixtureStorage!.getState().applyMachines([{ ...friend,
                 access: createPlainSharedMachineRowFixture({ id: friend.id, custodianAccountId: 'account-b', machine: friend }).access,
             }], false, { sourceServerId: scope.serverId });
-            observeMachinePresenceForTest(scope, [friend.id]);
         });
         await screen.update(renderPlacement('generation-3', friend.id));
         await vi.waitFor(() => expect(declarativeSettingsGetMock).toHaveBeenCalledWith(friend.id, expect.objectContaining({ pluginId: 'acme.forms' })));
@@ -16187,7 +16182,6 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 storage.getState().applyMachines([createMachineFixture({ id: 'machine_1', active: true, activeAt: Date.now(),
                     storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER })],
                     false, { sourceServerId: 'server_1' });
-                observeMachinePresenceForTest(scope, ['machine_1']);
             });
             currentPublication = hydratedPublication;
             await screen.update(render(currentPublication));
@@ -16287,7 +16281,6 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             await act(async () => {
                 storage.getState().applyMachines([createMachineFixture({ id: 'machine_2', active: true, activeAt: Date.now() })],
                     false, { sourceServerId: 'server_1' });
-                observeMachinePresenceForTest(scope, ['machine_2']);
             });
             await screen.update(render(withMachine(initialPublication, machineUnionFor('account-optional-machine-b', 'machine_2'))));
             await vi.waitFor(() => expect(executionSelection?.selectedSupply?.machineId).toBe('machine_2'));

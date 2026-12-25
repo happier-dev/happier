@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createMachineFixture, renderScreen, standardCleanup } from "@/dev/testkit";
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from "@/dev/testkit/harness/sessionOpsNetworkBoundary";
-import { observeMachinePresenceForTest, publishMachineActivityForTest } from "@/dev/testkit/harness/machinePresence";
+import { publishMachineActivityForTest } from "@/dev/testkit/harness/machinePresence";
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from "@/sync/runtime/orchestration/appliedActiveServerRuntime";
 import * as availabilityProjection from "@/sync/domains/plugins/availability/projection";
 import { getActiveServerSnapshot } from "@/sync/domains/server/serverRuntime";
@@ -78,7 +78,6 @@ describe("AppShellPluginExecutionOriginSelection producer identity cost contract
             machineListByServerId: { [home.id]: [machineA, machineB] },
             machineListStatusByServerId: { [home.id]: "idle" },
         });
-        observeMachinePresenceForTest(scope, [machineA.id, machineB.id]);
 
         const pluginId = "acme.origin-cost";
         const makeSource = (machineId: string) => ({

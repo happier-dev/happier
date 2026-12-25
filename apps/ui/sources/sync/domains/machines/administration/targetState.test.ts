@@ -4,7 +4,6 @@ import { adoptHomeProfile, type ServerProfile } from '@/sync/domains/server/serv
 import { resolveAllProfileMachineInventorySnapshots } from '../machineInventorySnapshots';
 import { t } from '@/text';
 import {
-    captureMachinePresenceObservation,
     clearMachineRequestReachabilityForTest,
     recordMachineRequestFailed,
     withdrawMachinePresenceForScope,
@@ -185,7 +184,6 @@ describe('snapshot Administration candidates', () => {
         expect(resolveMachineAdministrationTargetState({ storedTarget: null, candidates: [withdrawn] }))
             .toEqual({ kind: 'online', target: withdrawn.target, machine: withdrawn });
 
-        captureMachinePresenceObservation(scope)([selectedMachine.id]);
         const restored = readCandidate();
         expect(resolveMachineAdministrationTargetState({ storedTarget: initial.target, candidates: [restored] }))
             .toEqual({ kind: 'online', target: initial.target, machine: restored });

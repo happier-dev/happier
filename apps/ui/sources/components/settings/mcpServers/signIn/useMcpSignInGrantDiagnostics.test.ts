@@ -23,7 +23,7 @@ vi.mock('socket.io-client', async importOriginal =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary(configureConnectedServerSocketBoundary);
 
-const { observeMachinePresenceForTest, publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
+const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
 const { useMcpServerSignIn } = await import('./useMcpServerSignIn');
 const { useMcpSignInGrantDiagnostics } = await import('./useMcpSignInGrantDiagnostics');
 const server = McpServerCatalogEntryV1Schema.parse({ id: 'linear', name: 'linear', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
@@ -93,7 +93,6 @@ describe('MCP grant diagnostics demand through the real Action owner', () => {
       machineListStatusByServerId: { [account.home.id]: 'idle' },
       settings: { ...storage.getState().settings, ...machineAdministrationTargetPreferencesFixture({})},
     });
-    observeMachinePresenceForTest(scope, [machine.id]);
   });
   afterEach(async () => {
     await standardCleanup();

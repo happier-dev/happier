@@ -53,7 +53,6 @@ import {
     isMachineRequestReachabilityFailure,
     recordMachineRequestFailed,
     recordMachineRequestSucceeded,
-    captureMachinePresenceObservation,
     type MachineReachabilityScope,
 } from '@/sync/domains/machines/reachability/machineReachability';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -822,10 +821,8 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
         scope: activeScope && areServerProfileIdentifiersEquivalent(activeScope.serverId, effectiveServerId)
             && (!params.accountId || params.accountId === activeScope.accountId) ? activeScope : null,
     };
-    let observePresence = captureMachinePresenceObservation(requestEvidence.scope);
     const observeScope = (scope: MachineReachabilityScope | null) => {
         requestEvidence.scope = scope;
-        observePresence = captureMachinePresenceObservation(scope);
     };
     const onNoEffect = () => { requestMayHaveEffects = false; };
     const effectiveParams: ServerScopedMachineRpcParams<A, R> = {
@@ -910,9 +907,6 @@ export async function machineRpcWithServerScope<R, A>(params: ServerScopedMachin
                 effectiveParams.waitForResultOnCancel,
             );
         if (requestEvidence.scope) {
-            // An authenticated reply is fresh presence for this exact Machine.
-            // Capture before dispatch so a later withdrawal fences old replies.
-            observePresence([effectiveParams.machineId]);
             recordMachineRequestSucceeded({
                 ...requestEvidence.scope,
                 machineId: effectiveParams.machineId,

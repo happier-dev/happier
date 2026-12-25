@@ -91,13 +91,6 @@ export function withdrawMachinePresenceForScope(_scope: MachineReachabilityScope
     // Keep the last admitted activity and request verdict; only their producers can replace them.
 }
 
-/** Ingress adapter for existing readers; applying their rows/activity already publishes the presence fact. */
-export function captureMachinePresenceObservation(_scope: MachineReachabilityScope | null): (machineIds: readonly string[]) => void {
-    return () => {
-        // No second observation set or publication alongside the activity owner.
-    };
-}
-
 function recordMachineRequestObservation(
     input: MachineRequestObservationInput,
     outcome: MachineRequestReachabilityObservation['outcome'],

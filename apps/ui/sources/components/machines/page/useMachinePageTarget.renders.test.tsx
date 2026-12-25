@@ -16,7 +16,6 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { getMachineSentenceName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { ManagedOpaquePresetReadV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -174,7 +173,6 @@ it('keeps the page shell quiet when its Machine presence changes', async () => {
     const previous = store.getState();
     const machine = createMachineFixture({ id: 'page-machine', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
     store.getState().applyMachines([machine], true, { sourceServerId: serverId });
-    observeMachinePresenceForTest({ serverId, accountId: 'owner' }, [machine.id]);
     let renders = 0;
     const hook = await renderHook(() => { renders++; return useMachinePageTarget(); });
     try {

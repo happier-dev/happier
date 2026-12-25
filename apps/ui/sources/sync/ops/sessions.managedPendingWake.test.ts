@@ -26,7 +26,6 @@ import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/se
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ManagedMachineV1Schema, ManagedMachineInputRuntimeV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -227,7 +226,6 @@ describe('queued managed input native prerequisite', () => {
         // not the alias by which this Home was originally added.
         const scope = account.accountLifetime.scope;
         await sync.refreshMachines({ serverId: scope.serverId });
-        observeMachinePresenceForTest(scope, power === 'clone' ? ['guest-a', 'older-guest'] : power === 'cold-send-now' ? [] : ['guest-a']);
         expect(scope.accountId).toBe(accountId);
         const beforeAdmission = storage.getState().sessions[session.id];
         if (!beforeAdmission) throw new Error('Real Session route did not hydrate the submitted Session');

@@ -4,7 +4,6 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { createWorkspaceSyncHarness } from '@/dev/testkit/harness/workspaceSyncHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
@@ -62,7 +61,6 @@ describe('useSessionHandoffAction', () => {
                 false,
                 { sourceServerId: home.serverId, sourceAccountId: home.accountId },
             );
-            observeMachinePresenceForTest({ serverId: home.serverId, accountId: home.accountId }, ['machine-a']);
 
             const hook = await renderHook(() => useSessionHandoffAction({
                 sessionId: session.id,

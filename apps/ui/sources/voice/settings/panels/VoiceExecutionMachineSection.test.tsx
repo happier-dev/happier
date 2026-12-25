@@ -20,7 +20,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createVoiceSettingsAccountTestHarness, withVoiceSettingsCredentialResource } from './voiceSettingsAccountTestHarness';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useVoiceExecutionMachinePresentation, type VoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
 
 // Static settings imports reach Sync before collection-time boundary configuration.
@@ -269,9 +269,7 @@ describe('VoiceExecutionMachineSection', () => {
     expect(storage.getState().machineListByServerId).toBe(rows);
     // Transport withdrawal supplies no Machine activity fact; the existing activity remains authoritative.
     expect(read()).toBe('online');
-    await act(async () => { captureMachinePresenceObservation({ ...account.scope, accountId: 'other-account' })(['machine-1']); });
     expect(read()).toBe('online');
-    await act(async () => { captureMachinePresenceObservation(account.scope)(['machine-1']); });
     expect(read()).toBe('online');
     const lastSeenAt = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });

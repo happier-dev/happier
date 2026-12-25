@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { observeMachinePresenceForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { preloadTranslationsForSettings, setPreferredLanguageFromSettings, getPreferredLanguage, t } from '@/text';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -313,7 +312,6 @@ it('keeps the collection parent quiet when one Machine goes offline', async () =
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://collection-identity.test', serverIdentityId: HOME });
     const machines = Array.from({ length: 128 }, (_, index) => createMachineFixture({ id: `presence-${index}`, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 }));
     storage.getState().applyMachines(machines, true, { sourceServerId: HOME });
-    observeMachinePresenceForTest(SCOPE, machines.map(machine => machine.id));
     try {
         const screen = await renderScreen(<Fleet />);
         for (const counter of counters.values()) counter.reset();
@@ -338,7 +336,6 @@ it('keeps a retained collection row subscribed after an unrelated Machine conten
         id: `retained-${index}`, active: true, activeAt: base, updatedAt: base, presenceProtocolVersion: 1,
     }));
     storage.getState().applyMachines(machines, true, { sourceServerId: HOME });
-    observeMachinePresenceForTest(SCOPE, machines.map(machine => machine.id));
     try {
         const screen = await renderScreen(<Fleet />);
         const original = collection.sections.flatMap(section => section.rows).find(row => row.machineId === 'retained-0');
@@ -365,7 +362,6 @@ it('keeps 113 hydrated rows with zero skeleton re-entries when one unread Machin
     // UI-ACCEPT R7 observed a real Account grow from 113 to 114 Machines.
     const machines = Array.from({ length: 113 }, (_, index) => createMachineFixture({ id: `ready-${index}` }));
     storage.getState().applyMachines(machines, true, { sourceServerId: HOME });
-    observeMachinePresenceForTest(SCOPE, machines.map(machine => machine.id));
     try {
         const screen = await renderScreen(<Fleet />);
         expect(collection!.firstAnswerPending).toBe(false);
@@ -391,7 +387,6 @@ it('replaces only the changed row across a 128-machine store publication, reorde
         metadata: { ...createMachineFixture().metadata!, displayName: `Machine ${String(index).padStart(3, '0')}` },
     }));
     storage.getState().applyMachines(machines, true, { sourceServerId: HOME });
-    observeMachinePresenceForTest(SCOPE, machines.map(machine => machine.id));
     try {
         await renderScreen(<Fleet />);
         expect(counters.size).toBe(128);

@@ -16,7 +16,7 @@ import * as origins from './pluginExecutionOrigin';
 import * as preferences from './selectionPreferences';
 import * as fleet from './fleetUnion';
 import * as originIdentity from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed,
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed,
     recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { createExecutionOriginMachineSnapshotPublication, type ExecutionOriginMachineSnapshotInputs } from './pluginExecutionOriginMachineSnapshots';
 import { PluginPortableReleaseManifestV1Schema, type PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -473,7 +473,6 @@ describe('execution-origin Machine publication', () => {
         expect(fact()).toMatchObject({ eligible: true, rejection: null });
         withdrawMachinePresenceForScope(scope);
         expect(fact()).toMatchObject({ eligible: true, rejection: null });
-        captureMachinePresenceObservation(scope)([machine.id]);
         expect(fact()).toMatchObject({ eligible: true, rejection: null });
         recordMachineRequestFailed({ ...scope, machineId: machine.id, observedAtMs: 10 });
         expect(fact()).toMatchObject({ eligible: false, rejection: 'home_unreachable' });
@@ -1042,8 +1041,6 @@ describe('execution-origin Machine publication', () => {
             const cost = (pluginCount: number) => {
                 clearMachineRequestReachabilityForTest();
                 const work = account(pluginCount, 6);
-                const scopeOf = work.inputs.accountScopesByServerId.get(work.home.serverIdentityId)!;
-                captureMachinePresenceObservation(scopeOf)(work.machines.map(row => row.id));
                 for (const connection of work.connections) expect(connection.getSnapshot().key).not.toContain('unknown');
                 const counted = work.measure(() => storage.setState({ machineListStatusByServerId: { [work.home.id]: 'loading' } }));
                 for (const connection of work.connections) connection.dispose();

@@ -690,8 +690,6 @@ it('filters MCP sign-in grant diagnostics to view MCP servers and skips them on 
     sourceServerId: scope.serverId,
     sourceAccountId: scope.accountId,
   });
-  const { observeMachinePresenceForTest } = await import('@/dev/testkit/harness/machinePresence');
-  observeMachinePresenceForTest(scope, [machine.id]);
   const { resolveMcpServerAdministrationMachineId } = await import('@/sync/ops/actions/mcpServerAdministrationTarget');
   expect(resolveMcpServerAdministrationMachineId(scope, { intent: 'retry' })).toBe('machine');
   const view = SessionCapabilitiesGetOutputV1Schema.parse({
