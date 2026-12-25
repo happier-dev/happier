@@ -1859,10 +1859,10 @@ describe("Team credential resource routes (SQLite integration)", () => {
                 { responses: [modelUnavailable, modelUnavailable], reason: "model_catalog_unavailable" },
                 { responses: [sourceUnavailable, sourceUnavailable], reason: "source_unavailable" },
             ]) {
-                app.forwardRpcForUser = async (input: { method: string }) => {
+                app.forwardRpcForUser = async input => {
                     const index = machines.findIndex(machine => input.method.startsWith(`${machine.id}:`));
                     const result = scenario.responses[index];
-                    return result === null ? { ok: false } : { ok: true, result };
+                    return result === null ? { ok: false, error: "offline" } : { ok: true, result };
                 };
                 const response = await post("/v1/teams/credential-resources/request-policy-support/get", owner.id, {
                     scope: "source_draft", teamId: team.id, source,
@@ -3283,18 +3283,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
                         value: "direct-secret",
                         runtimeBinding: {
                             provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-                            endpoint: {
+                            endpoints: [{
                                 endpointTemplateId: "responses",
                                 normalizedUrl: "https://api.example.test/v1",
                                 protocol: "openai-responses",
                                 publicHeaders: {},
-                            },
-                            credentialTransport: {
-                                id: "api-key",
-                                protocols: ["openai-responses"],
-                                uses: ["runtime"],
-                                destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
-                            },
+                                credentialTransport: {
+                                    id: "api-key",
+                                    protocols: ["openai-responses"],
+                                    uses: ["runtime"],
+                                    destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                                },
+                            }],
                         },
                     },
                 },
@@ -3343,18 +3343,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
                         value: "combined-secret",
                         runtimeBinding: {
                             provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-                            endpoint: {
+                            endpoints: [{
                                 endpointTemplateId: "responses",
                                 normalizedUrl: "https://api.example.test/v1",
                                 protocol: "openai-responses",
                                 publicHeaders: {},
-                            },
-                            credentialTransport: {
-                                id: "api-key",
-                                protocols: ["openai-responses"],
-                                uses: ["runtime"],
-                                destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
-                            },
+                                credentialTransport: {
+                                    id: "api-key",
+                                    protocols: ["openai-responses"],
+                                    uses: ["runtime"],
+                                    destination: { kind: "httpHeader", name: "Authorization", format: "bearer" },
+                                },
+                            }],
                         },
                     },
                 },

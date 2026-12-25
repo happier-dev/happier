@@ -486,7 +486,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const keys = { ...createRetainedAccountKeys(), randomBytes: (length: number) => new Uint8Array(length).fill(marker + 1) };
         const { recoverySecret, randomBytes, signing } = keys;
         const binding = createSignedContentKeyBinding(signing.secretKey);
-        const identity = { publicKey: privacyKit.encodeHex(signing.publicKey),
+        const identity = { publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
             contentPublicKey: privacyKit.decodeBase64(binding.contentPublicKey),
             contentPublicKeySig: privacyKit.decodeBase64(binding.contentPublicKeySig) };
         const { id, seq } = await db.account.create({ data: { encryptionMode, settingsVersion, ...identity }, select: { id: true, seq: true } });

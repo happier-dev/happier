@@ -319,13 +319,14 @@ it('admits signed Machine pet Preview preparation and keeps Add behind review', 
     } });
     await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
     const target = { kind: 'machine' as const, machineId: machine.id };
+    const requestId = crypto.randomUUID();
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
-      v: 1, requestId: crypto.randomUUID(), target, input: { source: { ...target, packagePath } },
+      v: 1, requestId, target, input: { source: { ...target, packagePath } },
     });
     const resolveCurrentSessionMachine = async () => machine.id;
     const root = await auth.mintExternalActionExecutionAuthorization({
       accountId: account.id, serverIdentityId: homeId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
-      actionId: effect, machineId: machine.id, target, requestId: envelope.requestId,
+      actionId: effect, machineId: machine.id, target, requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({
         v: 1, requestId: envelope.requestId, caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 1 },
@@ -357,13 +358,14 @@ it('admits signed Machine pet Preview preparation and keeps Add behind review', 
     } });
     await db.accessKey.create({ data: { accountId: account.id, machineId: foreign.id, sessionId: foreignSession.id, data: 'source' } });
     const foreignTarget = { kind: 'machine' as const, machineId: foreign.id };
+    const foreignRequestId = crypto.randomUUID();
     const foreignEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({
-      v: 1, requestId: crypto.randomUUID(), target: foreignTarget, input: { source: { ...foreignTarget, packagePath } },
+      v: 1, requestId: foreignRequestId, target: foreignTarget, input: { source: { ...foreignTarget, packagePath } },
     });
     const resolveForeignMachine = async () => foreign.id;
     const foreignRoot = await auth.mintExternalActionExecutionAuthorization({
       accountId: account.id, serverIdentityId: homeId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
-      actionId: effect, machineId: foreign.id, target: foreignTarget, requestId: foreignEnvelope.requestId,
+      actionId: effect, machineId: foreign.id, target: foreignTarget, requestId: foreignRequestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(foreignEnvelope),
       sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({
         v: 1, requestId: foreignEnvelope.requestId,
@@ -413,14 +415,15 @@ it('admits the signed Session Revoke revision read only on its exact owned Machi
     const target = { kind: 'machine' as const, machineId: machine.id };
     const installationId = machine.installationId!;
     const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const requestId = crypto.randomUUID();
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse({
-      v: 1, requestId: crypto.randomUUID(), target,
+      v: 1, requestId, target,
       input: { machineId: machine.id, account: { service, accountId: 'work' }, cleanupGroupReferences: true },
     });
     const resolveCurrentSessionMachine = async () => machine.id;
     const root = await auth.mintExternalActionExecutionAuthorization({
       accountId: account.id, serverIdentityId: homeId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
-      actionId: effect, machineId: machine.id, target, requestId: envelope.requestId,
+      actionId: effect, machineId: machine.id, target, requestId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({
         v: 1, requestId: envelope.requestId, caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 1 },

@@ -46,7 +46,7 @@ describe("V4 Connected Account pool shared membership", () => {
                 accountId: ownerId, ref: { service, accountId },
                 authenticationModeId: "oauth", expectedCredentialRevision: null,
                 content: { t: "plain", v: { accessToken: "synthetic-token" } },
-                metadata: { displayName: "Connected account" },
+                metadata: { displayName: "Connected account", scopes: [] },
             });
             expect(written.status).toBe("written");
             if (ownerId === actor.id && written.status === "written") ownedRevision = written.credentialRevision;

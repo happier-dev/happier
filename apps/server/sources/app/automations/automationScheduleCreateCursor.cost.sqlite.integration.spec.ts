@@ -55,7 +55,7 @@ describe('automation schedule create cursor SQL cost contract (SQLite integratio
         });
         const machineId = `machine-${randomUUID()}`;
         await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
-        const triggerId = randomUUID();
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const scheduledAt = Date.now() + 60_000;
 
         const measured = await captureSqlTelemetry(() => createAutomation({

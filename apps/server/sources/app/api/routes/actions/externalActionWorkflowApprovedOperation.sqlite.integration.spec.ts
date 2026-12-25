@@ -1,4 +1,4 @@
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -67,6 +67,7 @@ it('binds native backup Workflow provenance to the assigned publisher and select
             workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
+    if (!server.currentness) throw new Error('account_currentness_unavailable');
     await admitWorkflowRun({ accountId: server.accountId, machineId: publisher.id, runId,
         accountCurrentness: server.currentness, origin: { kind: 'direct' }, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -104,6 +105,7 @@ it('binds a Data Move health read to the assigned Run and its exact receiver (L1
             workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
+    if (!server.currentness) throw new Error('account_currentness_unavailable');
     await admitWorkflowRun({ accountId: server.accountId, machineId: publisher.id, runId,
         accountCurrentness: server.currentness, origin: { kind: 'direct' }, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
             sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
@@ -838,8 +840,10 @@ it('admits same-Account accepted Run placement without deciding receiver consent
             workspaceTarget: { project: { machineId: publisher.id, directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
     });
+    const storedInput = normalizeStrictJsonValue(childInput);
+    if (!isJsonObject(storedInput)) throw new Error('Expected the stored input to be an object');
     const approved: WorkflowAcceptedSnapshotV1 = { ...snapshot, approvedOperation: { parent: { actionId: 'workflow.run.start', input: {} },
-        approvedBy: { accountId: server.accountId }, steps: [{ actionId, input: normalizeStrictJsonValue(childInput) }] } };
+        approvedBy: { accountId: server.accountId }, steps: [{ actionId, input: storedInput }] } };
     const seal = (acceptedSnapshot: WorkflowAcceptedSnapshotV1 = approved) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: server.accountId, runId }, acceptedSnapshot }));
     await admitWorkflowRun({ accountId: server.accountId, machineId: publisher.id, runId,

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
+import type { JsonValue } from "@happier-dev/protocol/json/strictJsonValue";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { admitAccountWritePolicy, buildAccountStoredContentCompatibilityHttpHeadersV1, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import {
@@ -163,7 +164,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const automationId = randomUUID();
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const binding = { v: 1 as const, automationId, triggerId, triggerRevision: 0, triggerKind };
-        const definition = triggerKind === "action"
+        const definition: JsonValue = triggerKind === "action"
             ? { kind: triggerKind, phase: "after" as const, actionIds: ["session.stop"] }
             : { kind: triggerKind, pullRequest: { repository: "happier-dev/happier", number: 42 } };
         const sourceDefinition = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({

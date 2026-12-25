@@ -271,14 +271,14 @@ describe('Cloud Automation occurrence', () => {
                 automationId: randomUUID(), name: 'Cloud Social post', enabled: true, assignments: [],
                 cloudGrowth: { siteId, teamId: null, jobKind: 'social_publish',
                     scheduledPostId: randomUUID(), mediaHandoffs: [] },
-                executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: 1, triggerEvidence: null,
                     workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
                         executionTarget: { kind: 'detached_run' }, inlineDefinition: WorkflowDefinitionV1Schema.parse({
                             version: 1, blocks: [{ kind: 'action', id: 'notice',
                                 actionId: 'notifications.notify_me', input: {
                                     message: { kind: 'literal', value: 'Social post' },
                                 } }],
-                        }) } } },
+                        }) } } }),
                 triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: {
                     kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 },
                 } }],
@@ -295,8 +295,10 @@ describe('Cloud Automation occurrence', () => {
         });
         expect(await db.automation.count({ where: { accountId: free.id } })).toBe(0);
         const proRequest = await requestFor(pro.id);
+        const socialPost = proRequest.cloudGrowth;
+        if (socialPost?.jobKind !== 'social_publish') throw new Error('Expected the Social post');
         await expect(inTx(tx => createAutomationInTx(tx, { accountId: pro.id,
-            input: { ...proRequest, cloudGrowth: { ...proRequest.cloudGrowth!, teamId: randomUUID() } } })))
+            input: { ...proRequest, cloudGrowth: { ...socialPost, teamId: randomUUID() } } })))
             .rejects.toThrow('Selected Team is unavailable');
         await expect(inTx(tx => createAutomationInTx(tx, { accountId: pro.id, input: proRequest })))
             .resolves.toMatchObject({ accountId: pro.id });

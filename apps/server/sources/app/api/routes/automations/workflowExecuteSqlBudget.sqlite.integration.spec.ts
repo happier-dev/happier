@@ -149,7 +149,6 @@ describe("workflowExecute server SQL budgets (sqlite)", () => {
                         machineId,
                         installationId,
                         keyPair,
-                        method: "POST",
                         path,
                         body: payload,
                         nonce: randomUUID(),

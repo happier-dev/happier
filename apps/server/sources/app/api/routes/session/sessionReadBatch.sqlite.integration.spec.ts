@@ -345,7 +345,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const metadata = encodeBase64(await sealSessionDataKeyBundleV0({ v: 1 }, key));
         const ownerMetadata = encodeSessionOwnerMetadataEnvelopeV1(sealSessionOwnerMetadataEnvelopeV1({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-            material: { type: 'dataKey', machineKey: content.secretKey, publicKey: content.publicKey },
+            material: { type: 'dataKey', machineKey: content.secretKey },
             ownerMetadata: { v: 1 }, randomBytes,
         }));
         const recipient = { accountId: custodian.id, homeId, machineId, installationId };

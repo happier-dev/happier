@@ -90,8 +90,9 @@ describe('requester handoff placement and exact signed ingress', () => {
         };
         const io = createSocketRoomDiscoveryHarness(read);
         const dispatch = createExternalActionDaemonDispatcher({ io });
-        const relay = (alreadyAdmitted = true) => dispatch({ actionId: 'session.handoff', envelope, principal,
-            ...(alreadyAdmitted ? { executionAuthorization: authorization, admittedMachine } : {}) });
+        const relay = (alreadyAdmitted = true) => dispatch(alreadyAdmitted
+            ? { actionId: 'session.handoff', envelope, principal, executionAuthorization: authorization, admittedMachine }
+            : { actionId: 'session.handoff', envelope, principal });
         const listOperations = async () => {
             const operationEnvelope = { v: 1 as const, requestId: randomUUID(), target: envelope.target,
                 input: { serverId: authorization.binding.serverIdentityId, machineId: source.id } };

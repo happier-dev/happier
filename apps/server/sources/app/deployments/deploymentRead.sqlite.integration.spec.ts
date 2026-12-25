@@ -617,7 +617,6 @@ describe('deployment detail admission cost', () => {
     it('routes a Plain Source viewer to the exact collector when the private Environment body cannot open', async () => {
         const owner = await createEnrolledE2eeFixtureAccount();
         const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.id]))).get(owner.id)?.recipient;
-        if (!recipient) throw new Error('Expected the owner recipient');
         if (!recipient) throw new Error('Expected the enrolled Environment owner recipient');
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Capture readers' } });
@@ -625,7 +624,7 @@ describe('deployment detail admission cost', () => {
             { teamId: team.id, accountId: owner.id, role: 'owner' },
             { teamId: team.id, accountId: viewer.id, role: 'member' },
         ] });
-        async function createEnvironment(name: string, shared: boolean) {
+        const createEnvironment = async (name: string, shared: boolean) => {
             const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
                 serverId, requestKey: randomUUID(), name, audience: shared
                     ? [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] : [],
@@ -654,7 +653,7 @@ describe('deployment detail admission cost', () => {
             await db.deploymentEnvironment.update({ where: { id: environment.environmentId },
                 data: { telemetryMachineId: machine.id } });
             return { environmentId: environment.environmentId, projectSourceId: source.source.id, collectorMachineId: machine.id };
-        }
+        };
         const shared = await createEnvironment('Shared Source A', true);
         const privateEnvironment = await createEnvironment('Private Source B', false);
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {

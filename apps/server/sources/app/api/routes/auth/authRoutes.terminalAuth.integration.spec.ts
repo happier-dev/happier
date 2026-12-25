@@ -1420,13 +1420,15 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(foreign.json()).toEqual({ error: "installation_binding_invalid" });
 
         const approverKey = deriveEd25519KeyPair(new Uint8Array(32).fill(44));
+        const approver = await signMachineInstallationBindingV1({
+            payload: { ...payload!, machineId: "approver-machine", installationId: "approver-installation",
+                installationEd25519Pk: encodeBase64Url(approverKey.publicKey) },
+            recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+        });
+        if (!approver) throw new Error("Expected the approving computer's signed binding");
         const binding = version === 1 ? await sign("machine-paired") : signMachineInstallationBindingV3({
             payload: payload!,
-            approver: await signMachineInstallationBindingV1({
-                payload: { ...payload!, machineId: "approver-machine", installationId: "approver-installation",
-                    installationEd25519Pk: encodeBase64Url(approverKey.publicKey) },
-                recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
-            }),
+            approver,
             approverEd25519SecretKey: approverKey.secretKey,
         });
         if (!pinSupport) {

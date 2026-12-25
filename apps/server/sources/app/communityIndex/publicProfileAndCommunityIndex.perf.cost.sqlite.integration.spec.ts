@@ -171,6 +171,7 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
             accountId: 'acct_pp_cost',
             state: 'draft',
             removedAt: null,
+            removedByAccountId: null,
             removalReason: null,
             policyJson: JSON.stringify({
                 indexable: false,
@@ -269,10 +270,12 @@ describe('W27-F Server Public Profiles & Community Index cost contracts', () => 
                 },
                 metadata: { links: [], projects: [] },
                 snapshot: {
+                    v: 1,
                     computedAtMs: now,
                     period: { startMs: now - 30 * 86_400_000, endMs: now, timeZoneOffsetMinutes: 0 },
+                    coverage: { status: 'partial', method: 'runtime' },
+                    fieldCoverage: {},
                     facts: { tokens: 123456, activeDays: 14, currentStreakDays: 7 },
-                    widgets: {},
                 },
                 layout: { v: 1, items: [] },
                 appearance: { atmosphere: { source: 'none' }, theme: 'light' },

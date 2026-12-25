@@ -422,6 +422,9 @@ describe('Item 2 P03 proof conditions', () => {
                 machineId: f.controller.id,
                 installationId: f.controller.installationId!,
                 requestId: `req-${randomUUID()}`,
+                authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+                requestEnvelopeDigest: 'a'.repeat(64),
+                target: { kind: 'machine', machineId: f.controller.id },
                 deploymentPreparationAdmission: {
                     operation: 'template',
                     mode: 'apply',
@@ -442,7 +445,7 @@ describe('Item 2 P03 proof conditions', () => {
                 body,
                 routeInput: body,
             },
-            { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+            { tokenEpoch: f.account.tokenEpoch },
         ));
         expect(allowed).toBe(true);
     });

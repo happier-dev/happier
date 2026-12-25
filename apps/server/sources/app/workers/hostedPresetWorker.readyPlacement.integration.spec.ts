@@ -244,7 +244,7 @@ async function readFixtureAccountWritePolicy(accountId: string) {
 }
 
 function sealFixtureWorkflowRecipe(
-    recipe: ReturnType<typeof readPlainFixtureWorkflowRecipe>,
+    recipe: Omit<ReturnType<typeof readPlainFixtureWorkflowRecipe>, 'workflow'> & Readonly<{ workflow: Readonly<{ v: unknown }> }>,
     writePolicy: AdmittedAccountWritePolicy,
     contentRoot: Uint8Array,
 ) {
@@ -969,13 +969,13 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: occurrence.runId } }))
                     .toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: expected ?? null });
             };
-            for (const step of [
+            for (const [offset, period, value, expected] of [
                 [100, 0, 20, 'delivered'],
                 [300, 1, 20, 'cooldown'],
                 [400, 2, 10, undefined],
                 [500, 3, 20, 'delivered'],
                 [1_500, 3, 20, undefined],
-            ] as const) await expectAlert(...step);
+            ] as const) await expectAlert(offset, period, value, expected);
             expect(providerMethods).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage', 'getMe', 'sendMessage']);
             expect(providerRequests).toHaveLength(3);
 
