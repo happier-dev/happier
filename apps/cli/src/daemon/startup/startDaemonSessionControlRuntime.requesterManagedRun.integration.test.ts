@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { access, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
@@ -15,6 +15,14 @@ import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/ski
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+
+const notices = vi.hoisted(() => [] as unknown[]);
+// The Session host's local socket is the process boundary; capture what the person is shown.
+vi.mock('@/session/transport/rpc/localSessionRpcChannel', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/localSessionRpcChannel')>(),
+  publishLocalSessionCapabilityNotice: async (input: { notice: unknown }) => { notices.push(input.notice); },
+}));
+afterEach(() => { notices.length = 0; });
 
 async function expectAdmittedRequesterFacts(fixture: Awaited<ReturnType<typeof createAttachedManagedRunFixture>>) {
   const response = await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_home' } });
@@ -123,6 +131,20 @@ it("starts an E2EE guest's Session and its Run without the skills and tool serve
       skills: true, agentId: 'claude', directory: fixture.directory })).toMatchObject({ ok: true, result: { facts: {
       kind: 'selected_run_capabilities', mcp: noServers, skills: { plan: { plan: 'none', items: [] }, indexItems: [] },
     } } });
+    // A start that brought no names says nothing.
+    expect.soft(notices).toEqual([]);
+    // The names the guest's device sent are still known after this daemon restarted, and only the Session says them.
+    const { readSessionMarker, writeSessionMarker } = await import('../sessionRegistry');
+    const { trackingKey, pid } = fixture.tracked;
+    await writeSessionMarker({ trackingKey, pid, happySessionId: 'parent-session', scopedSessionRequester: {
+      ...fixture.tracked.scopedSessionRequester!, startValues: { mcp: { servers: [{ id: 'journal', name: 'Journal' }] } } } });
+    fixture.tracked.scopedSessionRequester = (await readSessionMarker(trackingKey))!.scopedSessionRequester;
+    expect.soft(await read({ kind: 'selected_mcp' })).toMatchObject({ ok: true, result: { facts: { kind: 'selected_mcp', ...noServers } } });
+    const notStarted = [{ v: 1, items: [{ kind: 'mcp_server', name: 'Journal', itemId: 'journal', code: 'session_on_others_machine' }] }];
+    expect.soft(notices).toEqual(notStarted);
+    expect.soft(await read({ kind: 'selected_run_capabilities', runId: 'guest-run', executionRunOccurrenceId: 'guest-occurrence',
+      skills: true, agentId: 'claude', directory: fixture.directory })).toMatchObject({ ok: true });
+    expect.soft(notices).toEqual(notStarted);
     // Nothing a Run was asked for with goes missing without a word.
     for (const capabilitySelection of [{ skills: { forceIncludeSkillIds: ['happier:happier'] } }, { mcp: { forceIncludeServerIds: ['journal'] } }]) {
       expect.soft(await read({ kind: 'selected_run_capabilities', runId: 'guest-run', executionRunOccurrenceId: 'guest-occurrence',

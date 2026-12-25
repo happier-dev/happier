@@ -18,6 +18,7 @@ import { readCurrentMcpServerCatalogForOperation } from '@/settings/mcp/mcpServe
 import { logger } from '@/ui/logger';
 
 import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
+import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
 
 type SelectedMcpFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>;
@@ -33,6 +34,8 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   agentId: string;
   detectedMcpServers?: McpPreparationInput['detectedMcpServers'];
   capabilitySelection?: McpPreparationInput['capabilitySelection'];
+  /** The names a guest's start brought along: servers their Session would use, which this Machine can't start. */
+  withheldServers?: readonly Readonly<{ id: string; name: string }>[];
   projectContext?: McpPreparationInput['projectContext'];
   /** The attached Run has already captured the Session source and admitted Settings. */
   admittedSource?: AdmittedSessionCapabilitySource;
@@ -54,7 +57,14 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
     mcpServersStrictMode: false }, dispose: async () => {} };
   // The person's servers and their choice stay sealed for this Machine, so their work here runs without them,
   // unless a Run was asked for with one of them.
-  if (bootstrap.settingsWithheld) return input.capabilitySelection?.mcp?.forceIncludeServerIds.length ? null : withoutServers;
+  if (bootstrap.settingsWithheld) {
+    if (input.capabilitySelection?.mcp?.forceIncludeServerIds.length) return null;
+    if (input.withheldServers?.length) {
+      await input.publishNotice({ v: 1, items: input.withheldServers.map(({ id, name }) => ({ kind: 'mcp_server', name, itemId: id,
+        code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 })) });
+    }
+    return withoutServers;
+  }
   const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
   if (!source) return null;
   if (input.capabilitySelection?.mcp

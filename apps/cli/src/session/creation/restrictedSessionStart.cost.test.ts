@@ -12,6 +12,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibrarySchemasV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { prepareRestrictedSessionStart } from './restrictedSessionStart';
 
@@ -78,6 +79,9 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
         .map(([key, value]) => ({ key, revision: 1, content: { t: 'plain', v: { key, value } } })) } };
     throw new Error(`Unexpected requester Home request: ${url.pathname}`);
   });
+  const toolServers = { v: 1, servers: ['there', 'elsewhere'].map(id => ({ id, name: `name-${id}`, transport: 'stdio', stdio: { command: 'private-command', args: [] },
+    env: {}, createdAt: 1, updatedAt: 1 })), bindings: [['there', 'other-machine'], ['elsewhere', 'own-machine']].map(([serverId, machineId]) => ({
+      id: `rule-${serverId}`, serverId, enabled: true, target: { t: 'machine', machineId }, createdAt: 1, updatedAt: 1 })) };
   const scmGitIdentity = { name: 'Guest Person', email: 'guest@example.test' };
   const materialRequests: string[][] = [];
   let removedResourceId: string | null = null;
@@ -99,6 +103,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     if (url.pathname === `${AUTHORING_MEMORY_ROUTE_V1}/lastUsedProfile`) return { status: 200, data: { status: 'absent' } };
     if (url.pathname === `${PROFILE_ROWS_ROUTE_V1}/reference-guard`) return { status: 200, data: { status: 'ready', revision: 5 } };
     if (url.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(url.toString(), []) };
+    if (url.pathname === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: toolServers } } };
     if (url.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: promptRows } };
     if (url.pathname === PROFILE_TRANSFER_ROUTE_V1) return { status: 200, data: transferControl };
     if (url.pathname === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: rows };
@@ -127,9 +132,9 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   const last = selections.at(-1)!;
   materialRequests.length = 0;
   // Read here, on this person's device: a secret their Agent uses inside a longer value, and the account a Pool uses now.
+  const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId: 'pool-1' } } };
   const startAgent = (definitionId: string, ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', isCurrent: async () => true, spawnInput: {
-    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId },
-    connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId }, connectedServices,
   } });
   await expect(startAgent('review')).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
     // This Home fixture has no Skill rules to read, and the start says so.
@@ -148,6 +153,13 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   projectBindings = { ...projectBindings, SHARED_TOKEN: { ref: selections[0]!.ref, revision: selections[0]!.revision } };
   await expect(startInShop()).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'SHARED_TOKEN' } });
   await expect(startInShop(true)).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHOP_TOKEN: 'shop-value', SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
+  // The names of the tool servers it would use go to a Machine that can't read this person's list, and to no other.
+  const startCodex = (withheld: boolean) => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
+    isCurrent: async () => true, ...(withheld ? { toolServersServerId: 'requester-home' } : {}),
+    spawnInput: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, connectedServices } });
+  await expect(startCodex(true)).resolves.toMatchObject({ ok: true, startValues: { mcp: { servers: [{ id: 'there', name: 'name-there' }] } } });
+  const readableThere = await startCodex(false);
+  expect(readableThere.ok && readableThere.startValues).not.toHaveProperty('mcp');
   materialRequests.length = 0;
   removedResourceId = last.resourceId;
   await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',

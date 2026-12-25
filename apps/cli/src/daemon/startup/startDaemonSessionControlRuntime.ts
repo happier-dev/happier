@@ -14696,6 +14696,8 @@ export async function startDaemonSessionControlRuntime(
                     ...(trackedSession.controllerWorkspaceRelaySocketPath ? { detectedMcpServers: [] } : {}),
                     ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
                     ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
+                    // The Session says it once for itself; its attached Runs don't repeat it.
+                    ...(attached ? {} : { withheldServers: trackedSession.scopedSessionRequester?.startValues?.mcp?.servers }),
                     ...(attached?.executionRunOccurrenceId !== undefined ? { executionRunOccurrence: {
                       runId: attached.runId, occurrenceId: attached.executionRunOccurrenceId,
                     } } : {}),

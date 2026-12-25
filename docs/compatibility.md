@@ -371,6 +371,12 @@ that Machine, never the person's own sign-in or Account key. The one-time notice
 the Agent's Actions and Runs. The person's settings and tool servers stay closed there, so the Session and
 its Runs start without them.
 
+`startValues.mcp` holds the id and name of each tool server the start would use, and
+nothing else about it. The Session shows one notice that these servers weren't
+started there. A client that can't read the person's list sends no names, and no
+notice appears. An older Machine refuses a packet with this field, so both sides
+must load together.
+
 Without that sign-in, the Agent of such a Session can't act. The daemon refuses its
 Account and Machine Actions with `requester_account_material_unavailable` and the
 reason `session_runs_without_requester_sign_in` before it reads anything, and never

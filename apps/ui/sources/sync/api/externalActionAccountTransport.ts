@@ -34,7 +34,7 @@ import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
+import { resolveBundledAgentIdFromContributionIdentity, resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
@@ -83,6 +83,9 @@ import { waitForAccountEncryptionObservation } from '@happier-dev/sync-client';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { prepareRestrictedSessionStartV1, type RestrictedSessionStartValuesV1, type PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
+import { getAgentCore } from '@happier-dev/agents';
+import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -966,9 +969,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
+        const agentId = spawnInput.agentTarget ? resolveBundledAgentIdFromContributionIdentity(spawnInput.agentTarget.identity) : null;
         const custodianAccountId = custody.custodian.accountId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
+            ...(encryptedRestrictedSpawn ? { toolServers: { machineId: spawnMachineId, agentId,
+                agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
+                readCatalog: async () => {
+                    const snapshot = await readMcpServerCatalogInContext(account, params.signal);
+                    return snapshot.status === 'ready' ? { ...snapshot.catalog, strictMode: false } : null;
+                } } } : {}),
             readAgentDefinition: async definitionId => {
                 const { catalog } = await readAcpCatalogInContext(account, params.signal);
                 return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;

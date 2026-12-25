@@ -1,3 +1,6 @@
+import { getAgentCore } from '@happier-dev/agents';
+import { resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents/runtime/identity/routing';
+import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import { readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
 import { projectRequesterRolesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { prepareRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -19,6 +22,8 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   machineId?: string;
   /** That Machine is this person's own, a Restricted one. */
   ownMachine?: boolean;
+  /** This Home, when that Machine can't read the requester's tool servers. */
+  toolServersServerId?: string;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
   admittedPreset?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['admittedPreset'];
   signal?: AbortSignal;
@@ -35,6 +40,9 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       mode: 'blocking', refresh: 'force', publication: 'invocation', honorAccountSettingsModeEnv: false, ...(signal ? { signal } : {}) }));
     return createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl, isCurrent: input.isCurrent });
   })();
+  const { machineId, toolServersServerId } = input;
+  const agentTarget = input.spawnInput.agentTarget;
+  const agentId = agentTarget ? resolveBundledAgentIdFromContributionIdentity(agentTarget.identity) : null;
   /** The Roles this start takes along. A part that can't be read says so and doesn't stop the start. */
   const readRequesterRoles = async (): Promise<RequesterRolesV1> => {
     const [overrides, inventory] = await Promise.allSettled([
@@ -76,6 +84,15 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
     admittedPreset: input.admittedPreset,
+    ...(machineId && toolServersServerId ? { toolServers: { machineId, agentId,
+      agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
+      readCatalog: async () => {
+        const operationContext = await readOperation();
+        const { readCurrentMcpServerCatalogForOperation } = await import('@/settings/mcp/mcpServerStore');
+        const catalog = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readCurrentMcpServerCatalogForOperation({
+          operationContext, serverId: toolServersServerId, signal: signal ?? new AbortController().signal }));
+        return catalog.status === 'ready' ? { ...catalog.catalog, strictMode: false } : null;
+      } } } : {}),
     readAgentDefinition: async definitionId => {
       const operationContext = await readOperation();
       const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');

@@ -4,6 +4,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 export const SESSION_CAPABILITY_NOTICE_SIDECAR_KEY = 'capabilityNoticeV1';
+/** The Session runs on somebody else's computer, which can't start this item for its person yet. */
+export const SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 = 'session_on_others_machine';
 
 export const SessionCapabilityNoticeV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

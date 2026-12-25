@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
+import { McpServersSettingsV1Schema } from '../../mcp/servers/settingsV1.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
@@ -33,6 +34,8 @@ const folderRow = { id: 'app', serverId: 'home', machineId: 'other-machine', roo
 const ownProject: PreparedStartProjectV1['project'] = { rows: { workspaceRefs: [folderRow], setups: [{
   key: { kind: 'project-organization', serverId: 'home', projectKey: 'app' }, value: {} }] }, secrets: { PROJECT_TOKEN: 'project-value' } };
 
+type StartInput = Parameters<typeof prepareRestrictedSessionStartV1>[0];
+
 function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string; signInDefault?: ConnectedServiceBindingsV2;
   /** Left out: a person without Skills, who also turned Happier's own off. Null: the rules can't be read. */
@@ -45,7 +48,8 @@ function prepare(input: Readonly<{
   /** The person's own Project in the start's folder, or why it can't be read. */
   startProject?: PreparedStartProjectV1 | Error;
   accountPrompts?: readonly PromptStackEntryV1[] | null; promptTexts?: Readonly<Record<string, string>>; promptReadFails?: boolean;
-  spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
+  spawnInput?: Partial<StartInput['spawnInput']>;
+  toolServers?: StartInput['toolServers'];
 }>) {
   const reads = { readAgentDefinition: vi.fn(async () => input.agent ?? null), readLaunchProfile: vi.fn(async () => input.profile ?? null),
     readSavedSecretRevisions: vi.fn(async (resourceIds: readonly string[]) => {
@@ -77,9 +81,36 @@ function prepare(input: Readonly<{
         return markdown === undefined ? null : { id: ref.artifactId, revision: { headerVersion: 1, bodyVersion: 1, seq: 1 },
           header: { v: 1, kind: 'prompt_doc.v2', title: ref.artifactId }, body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) };
       } })) };
-  return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
+  return { reads, result: prepareRestrictedSessionStartV1({ ...reads, ...(input.toolServers ? { toolServers: input.toolServers } : {}), spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
 }
+
+describe('the tool servers of a start on another person\'s Machine', () => {
+  const rule = (serverId: string, target: object, fields: object = {}) =>
+    ({ id: `rule-${serverId}`, serverId, enabled: true, target, createdAt: 1, updatedAt: 1, ...fields });
+  const catalog = McpServersSettingsV1Schema.parse({ servers: ['everywhere', 'their-computer', 'other-computer', 'off'].map(id => ({
+    id, name: `name-${id}`, transport: 'stdio', stdio: { command: 'secret-command', args: ['--private'] }, env: {}, createdAt: 1, updatedAt: 1 })),
+  bindings: [rule('everywhere', { t: 'allMachines' }), rule('their-computer', { t: 'machine', machineId: 'machine-1' }),
+    rule('other-computer', { t: 'machine', machineId: 'machine-2' })] });
+  const start = (spawnInput: StartInput['spawnInput'] = {}, readCatalog = async (): Promise<typeof catalog | null> => catalog, agentAcceptsUserMcp = true) =>
+    prepare({ spawnInput, toolServers: { machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp, readCatalog } }).result;
+  const names = (...ids: string[]) => ({ ok: true, startValues: { mcp: { servers: ids.map(id => ({ id, name: `name-${id}` })) } } });
+
+  it('names exactly the servers this start would use there, and nothing else about them', async () => {
+    expect(await start()).toEqual(names('everywhere', 'their-computer'));
+    expect(await start({ capabilitySelection: { mcp: { managedServersEnabled: true, forceIncludeServerIds: ['off'], forceExcludeServerIds: ['everywhere'] } } }))
+      .toEqual(names('their-computer', 'off'));
+  });
+
+  it('starts without names when the person chose none, their Agent takes none, or their list can\'t be read', async () => {
+    const read = vi.fn(async () => catalog);
+    expect(await start({ capabilitySelection: { mcp: { managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] } } }, read)).toEqual({ ok: true });
+    expect(await start({}, read, false)).toEqual({ ok: true });
+    expect(read).not.toHaveBeenCalled();
+    expect(await start({}, async () => null)).toEqual({ ok: true });
+    expect(await start({}, async () => { throw new Error('unreachable'); })).toEqual({ ok: true });
+  });
+});
 
 describe('start values for another person\'s Machine', () => {
   it('says that Skills may be missing when the rules could not be read, also when none was chosen', async () => {

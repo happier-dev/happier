@@ -37,6 +37,8 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { RestrictedSpawnBeforeActionSelectionV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -1067,6 +1069,13 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
         }) });
+        // The composer's start would use one of this person's tool servers; that Machine can't read their list.
+        const toolServer = { id: 'tools', name: 'team-tools' };
+        if (caller === 'composer') homes.answer(serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+            content: sealMcpServerCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee',
+                material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) },
+                catalog: { v: 1, servers: [{ ...toolServer, transport: 'stdio', stdio: { command: 'private-command', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+                    bindings: [{ id: 'everywhere', serverId: toolServer.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } }) } });
         const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
         const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves ? [] : [
             { automationId: 'automation-1', triggerId: 'trigger-1', triggerRevision: 3 },
@@ -1116,6 +1125,8 @@ describe('captured Account Action response decoding', () => {
                 expect(opened.startValues?.recap).toEqual({ maxSeedChars: 9000 });
             }
             expect(opened.startValues?.gitIdentity).toEqual(ownAccount ? ownGitName : undefined);
+            // Names only: the Session says that they weren't started there.
+            expect(opened.startValues?.mcp).toEqual(caller === 'composer' ? { servers: [toolServer] } : undefined);
             // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
             expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || caller === 'own connected account'
                 ? { token: createOtherComputerSignInTokenForTests(binding.accountId, machineId), accountXWingPublicKey: expect.any(String) } : undefined);

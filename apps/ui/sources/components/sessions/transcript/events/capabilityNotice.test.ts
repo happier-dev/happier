@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
+import { t } from '@/text';
 import { describeCapabilityNotice } from './capabilityNotice';
 
 const SKILL_ID = '736cb1a6-6067-4fe9-bce1-cb7a33e4feaf';
@@ -23,6 +24,14 @@ function skillNotice(name: string, itemId: string) {
     },
   };
 }
+
+it('says why a guest\'s tool server is missing on somebody else\'s computer', () => {
+  const presentation = describeCapabilityNotice({ type: 'message', [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1,
+    items: [{ kind: 'mcp_server', name: 'Journal', itemId: 'journal', code: 'session_on_others_machine' }] } });
+  expect(presentation?.lines).toHaveLength(1);
+  expect(presentation?.lines[0]).toContain('Journal');
+  expect(presentation?.lines[0]).toContain(t('errors.sessionOnOthersMachineUnavailable'));
+});
 
 describe('describeCapabilityNotice for a Skill that did not load', () => {
   it('identifies an unreadable Skill by its id, never as unnamed, without printing the whole id', () => {

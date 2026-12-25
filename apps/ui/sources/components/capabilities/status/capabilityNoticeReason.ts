@@ -1,4 +1,4 @@
-import type { SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 
 import { t } from '@/text';
 
@@ -25,6 +25,8 @@ export function readCapabilityNoticeReason(
     return { kind: 'sign_in' };
   if (item.code === 'plugin_account_census_failed')
     return { kind: 'words', text: t('capabilities.notice.pluginUnchecked') };
+  if (item.code === SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1)
+    return { kind: 'words', text: t('errors.sessionOnOthersMachineUnavailable') };
   const reference = /^(?:env|header):(.+)$/.exec(detail);
   if (reference) return { kind: 'missing_key', key: reference[1]! };
   if (detail === 'mcp_resource_mismatch')
