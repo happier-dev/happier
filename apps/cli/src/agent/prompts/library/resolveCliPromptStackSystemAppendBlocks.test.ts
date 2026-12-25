@@ -453,32 +453,45 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     await profiles([a]);
     a.set('doc', 'Required instruction');
     const { resolveCliPromptStackSystemAppendBlocks: resolve } = await import('./resolveCliPromptStackSystemAppendBlocks');
-    let failed!: () => void;
     const preparationAttempts: number[] = [];
     let preparationError: unknown;
-    const preparationFailed = new Promise<void>(resolve => { failed = resolve; });
+    let parked = Promise.withResolvers<number>();
+    let waitingForHomeRetry = false;
     a.fail(503);
+    // Keep the socket on the real event loop and drive only the recovery clock.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const schedule = globalThis.setTimeout;
+    const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, ms, ...args) => {
+      const handle = schedule(callback, ms, ...args);
+      // A metadata observer also arms short timers. Wait for this failure's
+      // paced Home retry to be scheduled before advancing the recovery clock.
+      if (waitingForHomeRetry && typeof ms === 'number' && ms >= 5_000 && ms <= 60_000) {
+        waitingForHomeRetry = false;
+        parked.resolve(ms);
+      }
+      return handle;
+    });
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.9);
     const dispatch = await startPromptPreparationDispatch(async () => {
       preparationAttempts.push(Date.now());
       try { return (await resolve({ surface: 'coding', accountEntries: [entry('doc')] })).blocks.join('\n'); }
-      catch (error) { preparationError = error; failed(); throw error; }
+      catch (error) {
+        preparationError = error;
+        waitingForHomeRetry = true;
+        throw error;
+      }
     }, { metadataAvailable });
-    const random = vi.spyOn(Math, 'random').mockReturnValue(0.9);
     try {
-      // Install the clock before the real HTTP failure can arm any recovery
-      // delay; leave socket I/O and setImmediate running on the real event loop.
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
-      await preparationFailed;
-      await new Promise<void>(resolve => setImmediate(resolve));
+      let delay = await parked.promise;
       expect(preparationError).toMatchObject({ status: 'preparation_pending', reason: 'unavailable' });
       // Pass the default createBackoff attempt cap and reach the incumbent
       // offline policy's delay saturation; failures must never retire custody.
       for (let attempt = 1; attempt <= 11; attempt += 1) {
-        const nextFailure = new Promise<void>(resolve => { failed = resolve; });
-        await vi.advanceTimersToNextTimerAsync();
+        expect(delay).toBeGreaterThanOrEqual(5_000);
+        parked = Promise.withResolvers<number>();
+        await vi.advanceTimersByTimeAsync(delay);
+        delay = await parked.promise;
         expect(preparationAttempts).toHaveLength(attempt + 1);
-        await nextFailure;
-        await new Promise<void>(resolve => setImmediate(resolve));
         expect(dispatch.runtime.sendTurnPrompt).not.toHaveBeenCalled();
         expect(dispatch.observeProviderInputSettlement).not.toHaveBeenCalled();
         expect(dispatch.failures).toEqual([]);
@@ -497,7 +510,8 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       // loop. This does not emit a Session metadata/reconnect or queue wake.
       expect((await resolve({ surface: 'coding', accountEntries: [entry('doc')] })).blocks.join('\n'))
         .toContain('Required instruction');
-      await vi.advanceTimersToNextTimerAsync();
+      expect(delay).toBeGreaterThanOrEqual(5_000);
+      await vi.advanceTimersByTimeAsync(delay);
       await dispatch.run;
       expect(dispatch.runtime.beginTurnLifecycle).toHaveBeenCalledTimes(1);
       expect(dispatch.runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith(
@@ -511,6 +525,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     } finally {
       dispatch.stop();
       await dispatch.run;
+      timer.mockRestore();
       vi.useRealTimers();
       random.mockRestore();
     }
