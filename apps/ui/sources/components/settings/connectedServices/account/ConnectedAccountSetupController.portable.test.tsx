@@ -221,7 +221,7 @@ function PortableSetup(props: Readonly<{ credentials: NonNullable<Awaited<Return
     </InjectedAuthProvider>;
 }
 
-async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' = false, offlineMachineId?: string, vendorStatus = 503,
+async function restorePortableFixture(requestedService = service, homeClient = false, vendorResponseReady?: Promise<void>, machinePresence: boolean | 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' | 'restricted' | 'restricted_mixed' = false, offlineMachineId?: string, vendorStatus = 503,
     accountsReady?: Promise<void>, rejectVercelToken?: string, machineInventoryReady?: Promise<void>,
     providerRpc?: ProviderSettingsHarness, vercelProjects = false, vercelTeamStatus = 200) {
     const accountId = 'portable-controller';
@@ -276,6 +276,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                 metadata: { ...createMachineFixture().metadata!, host: 'reconnecting-controller', happyCliVersion: '0.3.0' } }
                 : machinePresence !== 'legacy' ? { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } }
                 : { metadata: { ...createMachineFixture().metadata!, host: 'legacy-controller', happyCliVersion: '0.2.10' } }),
+            ...(machinePresence === 'restricted' || machinePresence === 'restricted_mixed' && index === 1 ? { accessClass: 'restricted' as const } : {}),
             ...(machinePresence === 'guests' || machinePresence === 'mixed' && index === 1 ? {
                 access: { custodian: { accountId: 'other-custodian', displayName: 'Other custodian' },
                     role: index === 0 ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' },
@@ -453,7 +454,7 @@ it.each([false, true])('explains Claude browser OAuth needs an available Machine
     } finally { await screen.unmount(); }
 });
 
-async function restoreClaudeBrowserMachineFixture(machinePresence: 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed', intent: 'add' | 'reconnect') {
+async function restoreClaudeBrowserMachineFixture(machinePresence: 'online' | 'legacy' | 'reconnecting' | 'guests' | 'mixed' | 'restricted' | 'restricted_mixed', intent: 'add' | 'reconnect') {
     const offlineMachineId = machinePresence === 'guests' && intent === 'reconnect' ? 'online-controller-b' : undefined;
     const fixture = await restorePortableFixture(claude, false, undefined, machinePresence, offlineMachineId);
     const { storage } = await import('@/sync/domains/state/storageStore');
@@ -838,6 +839,50 @@ it.each([
             expect(own).not.toBeNull();
             expect(own?.props.disabled ?? own?.props.accessibilityState?.disabled ?? own?.props['aria-disabled']).not.toBe(true);
         }
+    } finally { await screen.unmount(); }
+}));
+
+// Home answers none of a sign-in's requests from a Restricted Machine, so every method that runs on a Machine would end there.
+it.each([
+    { method: 'oauth', supply: 'restricted', selected: false }, { method: 'oauth', supply: 'restricted', selected: true },
+    { method: 'oauth', supply: 'restricted_mixed', selected: false }, { method: 'oauth', supply: 'restricted_mixed', selected: true },
+    { method: 'native-import', supply: 'restricted', selected: false }, { method: 'native-import', supply: 'restricted', selected: true },
+    { method: 'native-import', supply: 'restricted_mixed', selected: false }, { method: 'native-import', supply: 'restricted_mixed', selected: true },
+] as const)('offers no Restricted Machine for $method ($supply, selected: $selected)', ({ method, supply, selected }) => withPortableSheetBrowser(async () => {
+    const fixture = await restoreClaudeBrowserMachineFixture(supply, 'add');
+    const { getServerProfileById, resolveServerProfileScopeId } = await import('@/sync/domains/server/serverProfiles');
+    const profile = getServerProfileById(fixture.serverId);
+    if (!profile) throw new Error('Missing fixture Home');
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={claude} connectSheet
+        initialTarget={selected ? { serverIdentityId: resolveServerProfileScopeId(profile), machineId: 'online-controller-b' } : null} onCancel={() => {}} />);
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId(`connected-service-setup:method:${method}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`connected-service-setup:method:${method}`);
+        const restricted = t('connectedServices.errors.signInMachineRestricted');
+        // With a usable Machine still to choose, the step asks for it; a Restricted one that is all there is, or chosen, explains itself.
+        const explains = supply === 'restricted' || selected;
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findHostByTestId('connected-service-setup-target.chip')).not.toBeNull();
+            if (explains) expect(screen.getTextContent()).toContain(restricted);
+            else expect(screen.getTextContent()).not.toContain(restricted);
+        }, { timeout: 10_000 });
+        expect(screen.findHostByTestId('connected-account-add-machine') !== null).toBe(supply === 'restricted');
+        expect(screen.getTextContent()).not.toContain(t('connectedServices.errors.browserSignInMachineUpdateRequired'));
+        expect(fixture.transactions.size).toBe(0);
+        expect(fixture.machineRpcMethods.filter(rpc => rpc.endsWith(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD)
+            || rpc.endsWith(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD))).toEqual([]);
+        await openMachineChoices(screen);
+        const disabled = (id: string) => {
+            const option = screen.findHostByTestId(`connected-service-setup-target.picker-option:${id}`);
+            expect(option).not.toBeNull();
+            return (option?.props.disabled ?? option?.props.accessibilityState?.disabled ?? option?.props['aria-disabled']) === true;
+        };
+        await vi.waitFor(() => {
+            expect(disabled('online-controller-b')).toBe(true);
+            expect(disabled('online-controller-a')).toBe(supply === 'restricted');
+        });
+        expect(screen.getTextContent()).toContain(t('errors.restrictedMachineOperationUnsupported'));
     } finally { await screen.unmount(); }
 }));
 

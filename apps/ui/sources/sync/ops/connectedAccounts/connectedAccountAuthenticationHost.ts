@@ -11,7 +11,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { publishQualifiedAccountQuotaObservation } from '@/sync/api/account/apiProviderAccountUsage';
 import { readQualifiedAccountQuotaConsent } from './connectedAccountQuotaConsent';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
+import { readConnectedAccountModePlacement, readConnectedAccountSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { readUiAccountConnectedServiceDeclarations, type AccountConnectedServiceDeclaration } from '@/sync/domains/connectedServices/accountDeclarations';
 import { getConnectedAccountAuthentication, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -119,10 +119,10 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
         runConnectedAccountControlCommand({ serverId: account.serverId, machineId, command, signal, requestId,
             assertCurrent: account.assertCurrent,
             readAdmission: createUiConnectedAccountNativeConfigurationReadAdmission(account, machineId, command) });
-    const readBrowserSignInMachineSupport = (machineId: string) => {
+    const readSignInMachineSupport = (machineId: string, browserRequired: boolean) => {
         account.assertCurrent();
         const machine = resolveMachineForActiveServerFromState(getStorage().getState(), machineId, account.accountLifetime.scope);
-        return readConnectedAccountBrowserSignInMachineSupport(machine);
+        return readConnectedAccountSignInMachineSupport(machine, browserRequired);
     };
     const describeService = async (service: Service, machineId?: string): Promise<Readonly<{
         description: ConnectedAccountDaemonControlResponse | null;
@@ -141,7 +141,7 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
             || accountAuthenticationModes.status === 'available' && !accountAuthenticationModes.modeIds.length)) {
             if (accountAuthenticationModes.status === 'available' && accountAuthenticationModes.machineRequiredModeIds?.length) {
                 const requiresBrowser = Boolean(accountAuthenticationModes.browserRequiredModeIds?.length);
-                const support = requiresBrowser ? readBrowserSignInMachineSupport(machineId) : 'supported';
+                const support = readSignInMachineSupport(machineId, requiresBrowser);
                 if (support !== 'supported') return { description: unavailable(support), accountAuthenticationModes };
             }
             const description = await nativeControl(machineId, buildConnectedAccountListDescriptionCommand(service));
@@ -167,16 +167,18 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
                 const service = command.operation === 'beginConnect' ? command.service : command.account.service;
                 const authentication = authenticationDeclaration(service, machineId);
                 if (!authentication?.account) {
-                    return machineId ? runConnectedAccountAuthenticationCommand({ serverId: account.serverId,
-                        accountId: account.accountId, machineId, command, signal, requestId, assertCurrent: account.assertCurrent })
-                        : unavailable('connected_account_authentication_mode_unavailable');
+                    if (!machineId) return unavailable('connected_account_authentication_mode_unavailable');
+                    const support = readSignInMachineSupport(machineId, false);
+                    if (support !== 'supported') return unavailable(support);
+                    return runConnectedAccountAuthenticationCommand({ serverId: account.serverId,
+                        accountId: account.accountId, machineId, command, signal, requestId, assertCurrent: account.assertCurrent });
                 }
                 const modeId = command.operation === 'beginConnect' ? command.modeId
                     : (await persistence.accounts.readExact(command.account))?.authenticationModeId;
                 const placement = await modePlacement(authentication);
                 if (modeId && placement.machineRequiredModeIds?.includes(modeId)) {
-                    if (machineId && placement.browserRequiredModeIds?.includes(modeId)) {
-                        const support = readBrowserSignInMachineSupport(machineId);
+                    if (machineId) {
+                        const support = readSignInMachineSupport(machineId, placement.browserRequiredModeIds?.includes(modeId) === true);
                         if (support !== 'supported') return unavailable(support);
                     }
                     return machineId ? runConnectedAccountAuthenticationCommand({ serverId: account.serverId,

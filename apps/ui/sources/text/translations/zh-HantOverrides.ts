@@ -3826,6 +3826,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             browserSignInMachineUpdateRequired: "請更新要用於此次登入的機器上的 Happier，或使用 Happier 手機或桌面應用程式登入。",
             browserSignInMachineReconnecting: "這部機器正在重新連線。恢復後，登入會在此繼續。",
             browserSignInMachineCustodianRequired: "只有機器的擁有者才能在這台機器上登入",
+            signInMachineRestricted: "無法在受限機器上登入。請選擇擁有完整帳戶存取權的機器，或新增一台。",
             accountAuthenticationUnavailable: "登入服務暫時無法使用。請稍後再試。",
             accountAppServiceUnavailable: "應用程式中暫時無法使用此登入服務。請檢查外掛設定，然後重新整理此頁面。",
             accountServiceUnavailable: "所選機器上無法使用此連線操作。請檢查那裡的服務和外掛設定，然後重新整理此頁面。",

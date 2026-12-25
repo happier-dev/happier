@@ -36,7 +36,7 @@ import {
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { MachineAdministrationTargetSelector, type MachineAdministrationTargetSelectorProps } from '@/components/settings/machines/MachineAdministrationTargetSelector';
 import { readConnectedAccountHomeOAuthClientState, startsConnectedAccountSignInOnHome, usesConnectedAccountHomeOAuthClient } from '@/sync/domains/connectedServices/connectedAccountHomeOAuthClient';
-import { BROWSER_SIGN_IN_MACHINE_RECONNECTING, readConnectedAccountBrowserSignInMachineSupport } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
+import { BROWSER_SIGN_IN_MACHINE_RECONNECTING, readConnectedAccountSignInMachineSupport, SIGN_IN_MACHINE_RESTRICTED } from '@/sync/domains/connectedServices/connectedAccountBrowserSignInMachineSupport';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isMachineAdministrationCandidateSelectable, machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
@@ -587,10 +587,13 @@ const ConnectedAccountServiceController = React.memo(
     const selectedModeIsPortable = selectedAuthenticationModeId !== null && accountModeIds?.includes(selectedAuthenticationModeId) === true;
     const browserRequiresMachine = selectedAuthenticationModeId !== null && accountAuthenticationModes?.status === 'available'
         && accountAuthenticationModes.browserRequiredModeIds?.includes(selectedAuthenticationModeId) === true;
+    const signInRunsOnMachine = browserRequiresMachine || machineRequired;
     const resolveBrowserMachineAvailability = React.useCallback<NonNullable<MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']>>((candidate) => {
-        if (!browserRequiresMachine) return undefined;
+        if (!signInRunsOnMachine) return undefined;
         const row = targetSelection.pickerRows.find(value => machineAdministrationTargetsEqual(value.candidate.target, candidate.target));
-        const support = readConnectedAccountBrowserSignInMachineSupport(row?.machine);
+        const support = readConnectedAccountSignInMachineSupport(row?.machine, browserRequiresMachine);
+        // Coming back online doesn't change a Restricted Machine, so its row says this even while it is offline.
+        if (support === SIGN_IN_MACHINE_RESTRICTED) return { detail: t('errors.restrictedMachineOperationUnsupported'), selectable: false };
         if (support === 'custodian_only') return {
             detail: t('connectedServices.errors.browserSignInMachineCustodianRequired'),
             selectable: false,
@@ -602,23 +605,26 @@ const ConnectedAccountServiceController = React.memo(
                 : support === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? t('connectionStatus.summary.reconnecting') : resolveConnectedServiceSettingsErrorMessage({ code: support }),
             selectable: false,
         };
-    }, [browserRequiresMachine, targetSelection.pickerRows]);
-    const browserMachineAvailability = browserRequiresMachine ? resolveBrowserMachineAvailability : undefined;
-    const onlineBrowserMachineSupports = browserRequiresMachine ? targetSelection.pickerRows
+    }, [browserRequiresMachine, signInRunsOnMachine, targetSelection.pickerRows]);
+    const browserMachineAvailability = signInRunsOnMachine ? resolveBrowserMachineAvailability : undefined;
+    const onlineBrowserMachineSupports = signInRunsOnMachine ? targetSelection.pickerRows
         .filter(row => isMachineAdministrationCandidateSelectable(row.candidate))
-        .map(row => readConnectedAccountBrowserSignInMachineSupport(row.machine)).filter(support => support !== 'custodian_only') : [];
+        .map(row => readConnectedAccountSignInMachineSupport(row.machine, browserRequiresMachine)).filter(support => support !== 'custodian_only') : [];
     const hasOnlineBrowserMachine = onlineBrowserMachineSupports.length > 0;
+    const onlyRestrictedMachinesOnline = onlineBrowserMachineSupports.every(support => support === SIGN_IN_MACHINE_RESTRICTED);
     const hasSupportedBrowserMachine = onlineBrowserMachineSupports.includes('supported');
     const selectedExecutionTarget = targetSelection.resolveExecutionTarget();
     const executionTarget = machineRequired ? selectedExecutionTarget : null;
-    const selectedBrowserMachineSupport = browserRequiresMachine && executionTarget !== null
-        ? readConnectedAccountBrowserSignInMachineSupport(executionTarget.machine) : null;
+    const selectedBrowserMachineSupport = signInRunsOnMachine && executionTarget !== null
+        ? readConnectedAccountSignInMachineSupport(executionTarget.machine, browserRequiresMachine) : null;
     // An online Machine that can't run the sign-in is reconnecting or too old: the chosen one speaks for itself, and
     // with none chosen a reconnecting one is worth waiting for. The sign-in goes on once its support is published.
     const waitingBrowserMachineSupport = selectedBrowserMachineSupport === 'cli_update_required'
-        || selectedBrowserMachineSupport === BROWSER_SIGN_IN_MACHINE_RECONNECTING ? selectedBrowserMachineSupport
+        || selectedBrowserMachineSupport === BROWSER_SIGN_IN_MACHINE_RECONNECTING
+        || selectedBrowserMachineSupport === SIGN_IN_MACHINE_RESTRICTED ? selectedBrowserMachineSupport
         : hasOnlineBrowserMachine && !hasSupportedBrowserMachine
-            ? onlineBrowserMachineSupports.includes(BROWSER_SIGN_IN_MACHINE_RECONNECTING) ? BROWSER_SIGN_IN_MACHINE_RECONNECTING : 'cli_update_required'
+            ? onlineBrowserMachineSupports.includes(BROWSER_SIGN_IN_MACHINE_RECONNECTING) ? BROWSER_SIGN_IN_MACHINE_RECONNECTING
+                : onlyRestrictedMachinesOnline ? SIGN_IN_MACHINE_RESTRICTED : 'cli_update_required'
             : undefined;
     const selectedMachineId = targetSelection.selectedTargetServerMatchesActiveAccount
         && selectedExecutionTarget?.target.serverIdentityId === targetSelection.selectedTarget?.serverIdentityId
@@ -629,8 +635,8 @@ const ConnectedAccountServiceController = React.memo(
     const browserMachineInventoryLoading = browserRequiresMachine && !machineId && !attempt && !configuration
         && !hasSupportedBrowserMachine && targetSelection.inventoryStatus === 'loading';
     const browserMachineUnavailableCode = !browserMachineInventoryLoading && !machineId && !attempt && !configuration
-        && browserRequiresMachine && accountAuthenticationModes?.status === 'available'
-        ? waitingBrowserMachineSupport ?? accountAuthenticationModes.machineUnavailableCode : undefined;
+        && signInRunsOnMachine && accountAuthenticationModes?.status === 'available'
+        ? waitingBrowserMachineSupport ?? (browserRequiresMachine ? accountAuthenticationModes.machineUnavailableCode : undefined) : undefined;
     // A Machine change retires native work, but cannot retire a portable Account attempt.
     const nativeMachineId = machineRequired ? targetSelection.selectedTarget?.machineId : undefined;
     const nativeServerIdentityId = machineRequired ? targetSelection.selectedTarget?.serverIdentityId : undefined;
@@ -2218,9 +2224,10 @@ const ConnectedAccountServiceController = React.memo(
         const machineFieldMode = descriptorModes.find(mode => mode.id === selectedAuthenticationModeId);
         const machineFieldLabel = machineFieldMode?.kind === 'manual' && machineFieldMode.credentialOrigin === 'native_import'
             ? t('connectedServicesSetup.importFrom') : t('connectedServicesSetup.signInOn');
+        // Only another Machine helps an Account whose online ones, if any, are all Restricted.
         // This Account has no Machine at all, so a chooser or a second method would offer nothing: the one notice and
         // "Add a machine" are the whole step.
-        const addMachineOffered = browserMachineUnavailableCode !== undefined && !hasOnlineBrowserMachine;
+        const addMachineOffered = browserMachineUnavailableCode !== undefined && onlyRestrictedMachinesOnline;
         const noMachineToSignInOn = addMachineOffered && !hasPortableAuthenticationModes && targetSelection.pickerRows.length === 0;
         const machineField = machineFieldHost && (machineRequired || machineInstallationPending) && !noMachineToSignInOn ? {
             label: machineFieldLabel,

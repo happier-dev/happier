@@ -5633,6 +5633,7 @@ export const zhHans: TranslationStructure = {
       browserSignInMachineUpdateRequired: "请更新要用于此次登录的机器上的 Happier，或使用 Happier 手机或桌面应用登录。",
       browserSignInMachineReconnecting: "这台机器正在重新连接。恢复后，登录会在此继续。",
       browserSignInMachineCustodianRequired: "只有机器的所有者才能在这台机器上登录",
+      signInMachineRestricted: "无法在受限机器上登录。请选择拥有完整账户访问权限的机器，或添加一台。",
       accountAuthenticationUnavailable: "登录服务暂时不可用。请稍后重试。",
       accountAppServiceUnavailable: "应用中暂时无法使用此登录服务。请检查插件设置，然后刷新此页面。",
       accountServiceUnavailable: "所选机器上无法使用此连接操作。请检查那里的服务和插件设置，然后刷新此页面。",

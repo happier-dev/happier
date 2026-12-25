@@ -6,6 +6,7 @@ import { getVersionSupportState, MINIMUM_CLI_BROWSER_SIGN_IN_VERSION } from '@/u
 
 export const BROWSER_SIGN_IN_MACHINE_UNAVAILABLE = 'connected_account_browser_sign_in_machine_unavailable';
 export const BROWSER_SIGN_IN_MACHINE_RECONNECTING = 'connected_account_browser_sign_in_machine_reconnecting';
+export const SIGN_IN_MACHINE_RESTRICTED = 'connected_account_sign_in_machine_restricted';
 
 /**
  * A Machine publishes this support again on every connect, so its absence alone says only that the Machine has not
@@ -21,6 +22,18 @@ export function readConnectedAccountBrowserSignInMachineSupport(
     if (supportsMachineOperationProtocolCapabilityV1(machine.operationProtocolCapabilities, 'connectedAccountAuthentication')) return 'supported';
     return getVersionSupportState(machine.metadata?.happyCliVersion ?? undefined, MINIMUM_CLI_BROWSER_SIGN_IN_VERSION) === 'unsupported'
         ? 'cli_update_required' : BROWSER_SIGN_IN_MACHINE_RECONNECTING;
+}
+
+/**
+ * Whether a sign-in that runs on a Machine can run on this one. A Restricted Machine never can: Home gives it neither
+ * the sign-in's steps nor the saved account, for a browser sign-in and an imported login alike.
+ */
+export function readConnectedAccountSignInMachineSupport(
+    machine: (Parameters<typeof readConnectedAccountBrowserSignInMachineSupport>[0] & Pick<Machine, 'accessClass'>) | null | undefined,
+    browserRequired: boolean,
+): ReturnType<typeof readConnectedAccountBrowserSignInMachineSupport> | typeof SIGN_IN_MACHINE_RESTRICTED {
+    if (machine?.accessClass === 'restricted' && !machine.isShared) return SIGN_IN_MACHINE_RESTRICTED;
+    return browserRequired ? readConnectedAccountBrowserSignInMachineSupport(machine) : 'supported';
 }
 
 /**

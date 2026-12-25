@@ -5328,6 +5328,7 @@ const enConnectedServices = {
     browserSignInMachineUpdateRequired: "Update Happier on the Machine you want to use for this sign-in, or sign in using the Happier phone or desktop app.",
     browserSignInMachineReconnecting: "This Machine is reconnecting. The sign-in continues here as soon as it's back.",
     browserSignInMachineCustodianRequired: "Only the Machine's owner can sign in on it",
+    signInMachineRestricted: "You can't sign in on a Restricted Machine. Choose a Machine with full Account access, or add one.",
     accountAuthenticationUnavailable: "The sign-in service is temporarily unavailable. Try again in a moment.",
     accountAppServiceUnavailable: "This sign-in service is unavailable in the app. Check its plugin settings, then refresh this page.",
     accountServiceUnavailable:

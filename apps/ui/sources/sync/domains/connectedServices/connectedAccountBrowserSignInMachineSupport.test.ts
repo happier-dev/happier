@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
 
-import { connectedAccountSignInNeedsMachine, readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement } from './connectedAccountBrowserSignInMachineSupport';
+import { connectedAccountSignInNeedsMachine, readConnectedAccountBrowserSignInMachineSupport, readConnectedAccountModePlacement, readConnectedAccountSignInMachineSupport } from './connectedAccountBrowserSignInMachineSupport';
 
 // Only the fields the placement owner reads; the protocol resolver decides from them.
 const mode = (id: string, extra: object): PluginConnectedAccountAuthenticationModeV2 =>
@@ -22,6 +22,24 @@ describe('connected account browser sign-in Machine support', () => {
     }
     expect(readConnectedAccountBrowserSignInMachineSupport(machine('0.3.0', {
       operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } }))).toBe('supported');
+  });
+});
+
+describe('connected account sign-in on a Restricted Machine', () => {
+  const capable = { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } } };
+
+  it.each([true, false])('names the Restricted Machine whatever else it supports (browser method: %s)', browserRequired => {
+    for (const extra of [capable, { operationProtocolCapabilities: {} }]) {
+      expect(readConnectedAccountSignInMachineSupport(createMachineFixture({ ...extra, accessClass: 'restricted' }), browserRequired))
+        .toBe('connected_account_sign_in_machine_restricted');
+    }
+    expect(readConnectedAccountSignInMachineSupport(createMachineFixture({ ...capable, accessClass: 'full' }), browserRequired)).toBe('supported');
+  });
+
+  it('asks only a browser method for browser sign-in support', () => {
+    const quiet = createMachineFixture({ operationProtocolCapabilities: {} });
+    expect(readConnectedAccountSignInMachineSupport(quiet, false)).toBe('supported');
+    expect(readConnectedAccountSignInMachineSupport(quiet, true)).not.toBe('supported');
   });
 });
 

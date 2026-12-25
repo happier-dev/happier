@@ -41,6 +41,13 @@ describe('machine display renderables', () => {
         expect(readConnectedAccountBrowserSignInMachineSupport(withdrawn)).toBe('cli_update_required');
         expect(areMachineDisplaySemanticsEqual(capable, withdrawn)).toBe(false);
     });
+    it('publishes a changed access class through the Machine display projection', () => {
+        const machine = createMachineFixture({ accessClass: 'full' });
+        const full = buildMachineDisplayRenderableFromMachine(machine);
+        const restricted = buildMachineDisplayRenderableFromMachine({ ...machine, accessClass: 'restricted' });
+        expect(restricted.accessClass).toBe('restricted');
+        expect(areMachineDisplaySemanticsEqual(full, restricted)).toBe(false);
+    });
     it('retains each immutable Machine display and projects a new heartbeat record', () => {
         const machine = createMachineFixture({ activeAt: 10, updatedAt: 10 });
         const first = buildMachineDisplayRenderableFromMachine(machine);

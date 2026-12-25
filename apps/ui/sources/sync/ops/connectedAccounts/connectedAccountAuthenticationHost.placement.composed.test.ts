@@ -136,7 +136,7 @@ afterEach(async () => {
 
 async function restorePlacementAccount(input: Readonly<{
     service?: typeof service; modeId?: string; kind?: 'manual';
-    machineId?: string; supportsAuthentication?: boolean; guestRole?: 'use' | 'manage';
+    machineId?: string; supportsAuthentication?: boolean; guestRole?: 'use' | 'manage'; restricted?: boolean;
     deferAvailability?: boolean;
     credentialValues?: Readonly<Record<string, string>>;
     cursorIdentityOrigin?: string;
@@ -163,7 +163,8 @@ async function restorePlacementAccount(input: Readonly<{
         ...(input.supportsAuthentication ? {} : { machine: createMachineFixture({ id: input.machineId, activeAt: Date.now(),
             metadata: createMachineMetadataFixture({ happyCliVersion: '0.2.29' }) }) }) }),
         ...(input.supportsAuthentication ? { operationProtocolCapabilities: { connectedAccountAuthentication: { protocolVersions: [1] } },
-            operationProtocolCapabilitiesRevision: 1 } : {}) } : null;
+            operationProtocolCapabilitiesRevision: 1 } : {}),
+        ...(input.restricted ? { accessClass: 'restricted' as const } : {}) } : null;
     if (publishedMachine && input.guestRole) {
         publishedMachine.access = { custodian: { accountId: 'machine-custodian', displayName: 'Machine custodian' },
             role: input.guestRole, resourceMode: 'plain', accessState: 'ready' };
@@ -437,6 +438,18 @@ it.each([
     expect(fixture.transactions.size).toBe(0);
     expect(fixture.vendorRequests()).toBe(0);
     expect(fixture.machineReads()).toBe(0);
+});
+
+it.each(['oauth', 'native-import'])('refuses Claude %s on a Restricted Machine before dispatch and says why', async modeId => {
+    const machineId = 'restricted-executor';
+    const fixture = await restorePlacementAccount({ machineId, supportsAuthentication: true, restricted: true });
+    const result = await createDefaultActionExecutor().execute('connectedServices.authentication.beginConnect',
+        { service, modeId, machineId }, fixture.context);
+    if (!result.ok || !result.result || typeof result.result !== 'object') throw new Error('Expected authentication outcome');
+    expect(result.result).toMatchObject({ status: 'unavailable', code: 'connected_account_sign_in_machine_restricted' });
+    expect(resolveConnectedServiceSettingsErrorMessage(result.result)).toBe(t('connectedServices.errors.signInMachineRestricted'));
+    expect(fixture.outgoing).toEqual([]);
+    expect(fixture.transactions.size).toBe(0);
 });
 
 it.each([
