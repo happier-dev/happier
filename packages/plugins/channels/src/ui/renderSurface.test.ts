@@ -12361,12 +12361,12 @@ describe('Channels page (the one owner of linked conversations)', () => {
       });
       // A link cannot succeed without a connection, so no (disabled) link button is offered.
       expect(document.querySelector('[data-testid="channels-binding-create-open"]')).toBeNull();
-      // Nothing connected yet: the invitation and the apps lead the page.
-      const connections = document.querySelector('[data-testid="channels-connections-empty"]');
+      // Nothing connected yet: the apps lead the page.
+      const connections = document.querySelector('[data-testid^="channels-provider-setup"]');
       const linked = document.querySelector('[data-testid="channels-settings-conversations"]');
       expect(connections).not.toBeNull();
       expect(linked).not.toBeNull();
-      // The page's identity (its connections) comes before what depends on them.
+      // What can be connected comes before what depends on it.
       expect(connections!.compareDocumentPosition(linked!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     } finally {
       await fixture.dispose();

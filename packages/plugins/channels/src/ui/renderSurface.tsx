@@ -48,7 +48,6 @@ import {
   ErrorState,
   FlowSheet,
   Form,
-  HAPPIER_COLLECTION_LIST_METRICS,
   FreshnessLine,
   HappierRadioChoiceList,
   HappierRadioMark,
@@ -74,7 +73,6 @@ import {
   ScrollArea,
   Stack,
   Status,
-  Step,
   type ListProps,
   type ListSectionData,
   Text,
@@ -3446,33 +3444,26 @@ function ConversationsEmptyPage(props: Readonly<{
     );
   }
   return (
-    <Stack gap="large" testID="channels-page-no-conversations">
-      <EmptyState
-        layout="page"
-        icon="send"
-        title={t('plugins.channels.page.noConversationsTitle', 'Link a conversation to a session')}
-        description={bots.length === 1
-          ? t('plugins.channels.page.noConversationsOneBot', '{bot} is connected. Choose a chat and the session it should talk to.', {
-            bot: connectionLabel(bots[0]!),
-          })
-          : t('plugins.channels.page.noConversationsDescription', 'Your bots are connected. Choose a chat and the session it should talk to.')}
-        resourceError={props.resourceError}
-        action={(
-          <Button
-            testID="channels-page-link"
-            variant="primary"
-            title={t('plugins.channels.column.link', 'Link a conversation')}
-            onPress={props.onLink}
-          />
-        )}
-      />
-      <Stack gap="small">
-        <Step marker={{ kind: 'number', value: 1 }} title={t('plugins.channels.page.linkStepConversation', 'Choose the conversation and who may talk in it.')} />
-        {/* A pairing code is not a step every provider has: the link journey asks for one only when the
-            provider requires it (a mailbox already knows who wrote), so the overview never promises it. */}
-        <Step marker={{ kind: 'number', value: 2 }} title={t('plugins.channels.page.linkStepTarget', 'Choose the session, review, and turn it on.')} />
-      </Stack>
-    </Stack>
+    <EmptyState
+      testID="channels-page-no-conversations"
+      layout="page"
+      icon="send"
+      title={t('plugins.channels.page.noConversationsTitle', 'Link a conversation to a session')}
+      description={bots.length === 1
+        ? t('plugins.channels.page.noConversationsOneBot', '{bot} is connected. Choose a chat and the session it should talk to.', {
+          bot: connectionLabel(bots[0]!),
+        })
+        : t('plugins.channels.page.noConversationsDescription', 'Your bots are connected. Choose a chat and the session it should talk to.')}
+      resourceError={props.resourceError}
+      action={(
+        <Button
+          testID="channels-page-link"
+          variant="primary"
+          title={t('plugins.channels.column.link', 'Link a conversation')}
+          onPress={props.onLink}
+        />
+      )}
+    />
   );
 }
 
@@ -3493,7 +3484,6 @@ function ConversationsIndexPage(props: Readonly<{
   presentations: readonly BindingPresentation[];
   connections: readonly ChannelsConnection[];
   onOpen: (bindingId: string) => void;
-  onLink?: () => void;
   onOpenSettings: () => void;
   operation: BindingEnablementOperation;
   deleteOperation?: BindingDeleteOperation;
@@ -3534,20 +3524,6 @@ function ConversationsIndexPage(props: Readonly<{
   ), [locale, onOpen, t]);
   return (
     <Stack gap="large" testID="channels-page-index">
-      <PageHeader
-        title={t('plugins.channels.page.title', 'Channels')}
-        description={t('plugins.channels.page.description', 'Chats, mailboxes and issues that talk to your sessions.')}
-        {...(props.onLink === undefined ? {} : {
-          actions: (
-            <Button
-              testID="channels-page-link"
-              variant="secondary"
-              title={t('plugins.channels.column.link', 'Link a conversation')}
-              onPress={props.onLink}
-            />
-          ),
-        })}
-      />
       <MountedConversationSessionsProvider>
         <List sections={sections} keyForItem={conversationIndexRowKey} pageLayout={conversationIndexPageLayout} renderItem={renderRow}
           accessibilityLabel={t('plugins.channels.session.title', 'External conversations')} accessibilityPattern="grid"
@@ -9187,7 +9163,6 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
           testID="channels-page-no-selection"
           layout="page"
           title={props.t('plugins.channels.surface.bindingCreateEndpoint', 'Choose a conversation')}
-          description={props.t('plugins.channels.page.description', 'Chats, mailboxes and issues that talk to your sessions.')}
         />
       );
     }
@@ -9201,17 +9176,41 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
         connections={props.connections}
         onOpen={navigation.openConversation}
         onOpenSettings={() => navigation.openSettings()}
-        {...(liveBots && props.bindingCreateContent !== undefined ? { onLink: navigation.openLink } : {})}
         t={props.t}
       />
     );
   })();
 
+  // The page's own top level names itself in every state, so nothing moves when conversations arrive. A conversation
+  // and the link journey open with their own header; the first run says the purpose itself (as Design's does).
+  const topLevel = props.location.step !== 'link' && props.location.bindingId === undefined;
+  const listed = sectionState.kind === 'ready' && props.presentations.length > 0;
+  const linkInHeader = listed && surface.page?.columnVisible !== true && liveBots && props.bindingCreateContent !== undefined;
+
   return (
     <Screen testID="channels-surface" safeArea>
-      {/* The page column owns the side edge; a plugin-drawn gutter would sit a second edge beside the host's. */}
-      <ScrollArea contentContainerStyle={{ paddingTop: theme.spacing.large, paddingBottom: theme.spacing.large * 2 }}>
-        <Stack gap="large" testID="channels-bindings-content">
+      {/* The page column owns the side and top edge; a plugin-drawn gutter would sit a second edge beside the host's. */}
+      <ScrollArea contentContainerStyle={{ paddingBottom: theme.spacing.large * 2 }}>
+        <Stack gap={listed ? 'large' : 'medium'} testID="channels-bindings-content">
+          {topLevel ? (
+            <PageHeader
+              testID="channels-page-header"
+              title={props.t('plugins.channels.page.title', 'Channels')}
+              {...(listed ? {
+                description: props.t('plugins.channels.page.description', 'Chats, mailboxes and issues that talk to your sessions.'),
+              } : {})}
+              {...(linkInHeader ? {
+                actions: (
+                  <Button
+                    testID="channels-page-link"
+                    variant="secondary"
+                    title={props.t('plugins.channels.column.link', 'Link a conversation')}
+                    onPress={navigation.openLink}
+                  />
+                ),
+              } : {})}
+            />
+          ) : null}
           {resourceFreshnessNoticeApplies(props.resource) ? (
             <ResourceFreshnessNotice
               resource={props.resource}
@@ -10382,13 +10381,10 @@ function ConnectionListRow(props: Readonly<{
       title={label}
       {...(props.selection !== undefined || cause === undefined ? { subtitle: props.selection === undefined ? facts : subtitle } : {})}
       {...(detail === '' ? {} : { detail })}
-      {...(props.selection === undefined ? { rowRole: 'catalogRow' as const } : {})}
       icon={(
         <BrandMark
           pluginId={props.connection.providerPluginId}
-          {...(props.selection === undefined
-            ? { pixelSize: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx }
-            : { size: 'small' as const })}
+          size="small"
           externallyLabelled
           testID={props.selection === undefined
             ? `channels-provider-brand-${props.connection.connectionId}`
@@ -13010,19 +13006,22 @@ function ProviderSetupButton(props: Readonly<{
   busy: boolean;
   disabled: boolean;
   onPress: (choice: ProviderSetupChoice) => Promise<void>;
+  /** Handed down by the section, which rules every row but its last. */
+  showDivider?: boolean;
   t: Translate;
 }>): React.ReactElement {
   const { title: providerDisplayName, description, testIdSuffix } = useProviderSetupChoicePresentation(props.t)(props.choice);
-  // An app not connected yet: its mark, name and what it needs first, with Connect at the row's end.
+  // An app not connected yet: its mark, name and what it needs first, with Connect at the row's end, the same row the
+  // PRs & Issues first run draws for a source.
   return (
     <Item
+      showDivider={props.showDivider}
       title={providerDisplayName}
       {...(description === undefined ? {} : { subtitle: description })}
-      rowRole="catalogRow"
       icon={(
         <BrandMark
           pluginId={props.choice.operation.contributor.pluginId}
-          pixelSize={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx}
+          size="small"
           externallyLabelled
           testID={`channels-provider-setup-brand-${testIdSuffix}`}
         />
@@ -13032,6 +13031,7 @@ function ProviderSetupButton(props: Readonly<{
         <Button
           testID={`channels-provider-setup-${testIdSuffix}`}
           variant="secondary"
+          size="small"
           title={props.t('plugins.channels.surface.providerConnect', 'Connect')}
           accessibilityLabel={`${props.t('plugins.channels.surface.providerConnect', 'Connect')} ${providerDisplayName}`}
           busy={props.busy}
@@ -14024,13 +14024,13 @@ function ProviderSetupPicker(props: Readonly<{
               'A second {apps} connection, such as another bot or workspace.',
               { apps: connectedProviderNames },
             )}
-            rowRole="catalogRow"
             icon={<Icon name="add" />}
             accessoryOutsidePressable
             accessory={(
               <Button
                 testID="channels-provider-setup-another"
                 variant="secondary"
+                size="small"
                 title={props.t('plugins.channels.surface.anotherConnectionAction', 'Add…')}
                 disabled={actionUnavailable}
                 onPress={() => props.connectSheet?.onOpenChange(true)}
@@ -14198,7 +14198,7 @@ function ProviderSetupPicker(props: Readonly<{
         />
       ) : null}
       {preparedConnection !== undefined ? (
-        <Stack gap="small" testID="channels-provider-setup-connection-form">
+        <Stack gap="medium" testID="channels-provider-setup-connection-form">
           <ConnectionPreparationReview
             presentation={preparedConnection.presentation}
             accountEncryptionMode={surface.accountEncryptionMode}
@@ -14435,11 +14435,13 @@ function ProviderSetupGuidanceSteps(props: Readonly<{
       title: readConversationProviderText(t, step.title) ?? '',
       ...(step.copyableValues === undefined ? {} : {
         body: (
-          <Stack gap="xsmall">
+          // The step lays its body out as a wrapping row: the values take the whole line instead of their own length.
+          <Stack gap="medium" style={{ width: '100%' }}>
             {step.copyableValues.map((copyable) => (
               <CodeBlock
                 key={copyable.value}
                 code={copyable.value}
+                wrap
                 copyLabel={t('plugins.channels.surface.setupGuidanceCopyValue', 'Copy {label}', {
                   label: readConversationProviderText(t, copyable.label) ?? '',
                 })}
@@ -14616,7 +14618,7 @@ function ConnectionsContent(props: Readonly<{
   }, [pendingDeletedConnectionId, props.connections, props.resource]);
 
   // The page's identity leads: the Account's connections, with "+" opening the Connect sheet; "Connect an app"
-  // follows at the foot. With nothing connected yet the apps are the page, under one invitation.
+  // follows at the foot. With nothing connected yet the apps lead: the page's header already says what they are for.
   const nothingConnected = props.connectionState === 'ready' && props.connections.length === 0;
   const canConnect = props.targetPluginId !== undefined;
   return (
@@ -14633,7 +14635,7 @@ function ConnectionsContent(props: Readonly<{
         />
       ) : null}
       {nothingConnected && canConnect ? (
-        <Stack gap="medium">
+        <>
           {announceDeletedConnection ? (
             <Status
               testID="channels-connection-deleted-announcement"
@@ -14642,13 +14644,10 @@ function ConnectionsContent(props: Readonly<{
             />
           ) : null}
           <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
-          <ConnectionsInvitation testID="channels-connections-empty" t={props.t} />
-        </Stack>
+        </>
       ) : (
       <ItemGroup
         testID="channels-connections-section"
-        // A section that indexes connections is flat (DESIGN "Materials"; lab r4 ch-list), in every state.
-        surface="none"
         title={props.t('plugins.channels.surface.connections', 'Connections')}
         description={props.t('plugins.channels.surface.connectionsDescription', 'Apps and accounts Happier can talk through')}
         // A lone "+" stays at the title line's end on a phone (shared section-action rule).
@@ -14751,7 +14750,7 @@ function ConnectionsContent(props: Readonly<{
         </Stack>
       )}
 
-      {/* Nothing connected: the apps lead and Conversations follows them (lab r4 ch-empty); otherwise Conversations
+      {/* Nothing connected: the apps lead and Conversations follows them (as on PRs & Issues); otherwise Conversations
           comes first and "Connect an app" sits at the foot (ch-list). */}
       {nothingConnected ? null : props.beforeConnectApp}
 
@@ -14759,7 +14758,6 @@ function ConnectionsContent(props: Readonly<{
         // Which apps are left depends on the list, so the section keeps its place with rows still to come.
         <ItemGroup
           testID="channels-provider-setup-loading"
-          surface="none"
           title={props.t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
         >
           <PageLoadingRows
@@ -14780,33 +14778,6 @@ function ConnectionsContent(props: Readonly<{
         />
       )}
       {nothingConnected ? props.beforeConnectApp : null}
-    </Stack>
-  );
-}
-
-/** Nothing connected yet: the apps people already use, and what linking one does. "Connect an app" follows. */
-function ConnectionsInvitation(props: Readonly<{ testID: string; t: Translate }>): React.ReactElement {
-  const surface = useSurfaceContext();
-  const providerPluginIds = React.useMemo(() => currentProviderSetupOperations(
-    surface.targetedContributions,
-    surface.targetedContributions?.target.pluginId ?? '',
-  ).map((operation) => operation.contributor.pluginId), [surface.targetedContributions]);
-  return (
-    <Stack gap="small" testID={props.testID}>
-      {providerPluginIds.length === 0 ? null : (
-        <Row gap="medium" justify="center">
-          {providerPluginIds.map((pluginId) => (
-            <BrandMark key={pluginId} pluginId={pluginId} size="medium" externallyLabelled />
-          ))}
-        </Row>
-      )}
-      <EmptyState
-        title={props.t('plugins.channels.surface.inviteTitle', 'Talk to your sessions from the apps your team already uses')}
-        description={props.t(
-          'plugins.channels.surface.inviteDescription',
-          'Link a chat, a mailbox, a channel or an issue to a session. People there ask the agent and get its replies.',
-        )}
-      />
     </Stack>
   );
 }
