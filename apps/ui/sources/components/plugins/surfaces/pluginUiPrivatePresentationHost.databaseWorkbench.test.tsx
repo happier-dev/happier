@@ -173,7 +173,8 @@ describe('mounted database workbench host owners', () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected an active Account');
-        const belongsTo = (accountId: string) => ({ role: 'manage' as const, custodian: { accountId, displayName: null } });
+        const belongsTo = (accountId: string) => ({ role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const,
+            custodian: { accountId, displayName: 'Owner' } });
         storage.getState().applyMachines([
             createMachineFixture({ id: 'own', active: true, access: belongsTo('viewer') }),
             createMachineFixture({ id: 'theirs', active: true, access: belongsTo('owner') }),
