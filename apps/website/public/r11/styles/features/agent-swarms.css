@@ -1,0 +1,77 @@
+/* Agent swarms only: the hero's tree on the shared .aui sheet. Wide: cards under the card they report to. Phone: the same
+   tree as an indented list, as the app draws it. Every state keeps its size; the hairlines are drawn by the list items. */
+.ed--agent-swarms .ed-hero__stage { display: grid; justify-items: center; width: 100%; }
+.ed--agent-swarms .sw { --sw-line: color-mix(in srgb, var(--fg) 24%, var(--bg-1)); --sw-gap: 26px; position: relative; display: grid; justify-items: center; width: min(100%, 1000px); padding: 24px; overflow: hidden; text-align: left; }
+.ed--agent-swarms .sw ul { width: 100%; list-style: none; }
+.ed--agent-swarms .sw-you { display: flex; align-items: center; gap: 20px; width: min(100%, 580px); min-height: 68px; padding: 12px 14px 12px 18px; border-radius: 14px; background: var(--aui-fill); transition: background-color .3s ease-out; }
+.ed--agent-swarms .sw-you[data-tone="needs"] { background: color-mix(in srgb, var(--sun) 13%, transparent); }
+.ed--agent-swarms .sw-you:focus { outline: none; }
+.ed--agent-swarms .sw-you p { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.ed--agent-swarms .sw-you small { font-size: 12.5px; line-height: 1.35; color: var(--fg-2); }
+.ed--agent-swarms .sw-you b { font-size: 15px; font-weight: 600; line-height: 1.35; color: var(--fg); text-wrap: balance; }
+.ed--agent-swarms .sw-you__a { display: flex; flex: none; gap: 8px; }
+.ed--agent-swarms .sw-you__a[hidden] { display: none; }
+.ed--agent-swarms .sw-b { position: relative; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; font: 500 13.5px/1 var(--sans); color: var(--fg); white-space: nowrap; background: var(--aui-fill-2); cursor: pointer; transition: transform .12s ease-out; }
+.ed--agent-swarms .sw-b::after { content: ""; position: absolute; inset: -4px 0; }
+.ed--agent-swarms .sw-b--on { color: var(--bg); background: var(--fg); }
+.ed--agent-swarms .sw-b:active { transform: scale(.97); }
+.ed--agent-swarms .sw-b:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+
+.ed--agent-swarms .sw-card { position: relative; display: grid; grid-template-columns: 17px minmax(0, 1fr) auto; gap: 0 10px; width: 100%; padding: 12px 14px; border-radius: 12px; background: var(--aui-bg); box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.ed--agent-swarms .sw-card__m { margin-top: 1px; }
+.ed--agent-swarms .sw-card__t { display: contents; }
+.ed--agent-swarms .sw-card__t b { font-size: 14px; font-weight: 600; line-height: 1.35; color: var(--fg); }
+.ed--agent-swarms .sw-card__t > span { grid-column: 2 / -1; margin-top: 2px; font-size: 13px; line-height: 1.35; color: var(--fg-2); }
+.ed--agent-swarms .sw-card__t small { grid-column: 2 / -1; margin-top: 2px; font-size: 12px; line-height: 1.35; color: var(--fg-3); }
+.ed--agent-swarms .sw-say { grid-row: 1; grid-column: 3; display: inline-flex; align-items: center; gap: 5px; height: 19px; font-size: 12px; font-style: normal; font-weight: 500; color: var(--fg-3); white-space: nowrap; }
+.ed--agent-swarms .sw-say[data-tone="work"] { color: var(--fg-2); }
+.ed--agent-swarms .sw-say[data-tone="work"] .aui-spin { animation: aui-breathe 1.3s ease-in-out infinite; }
+.ed--agent-swarms .sw-say[data-tone="needs"] { color: var(--attention); }
+.ed--agent-swarms .sw-say[data-tone="done"] { color: var(--fg); }
+.ed--agent-swarms .sw-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ed--agent-swarms .sw-go { position: absolute; top: -4px; left: -4px; z-index: 2; width: 8px; height: 8px; border-radius: 50%; background: var(--fg); pointer-events: none; }
+.ed--agent-swarms .sw-go[data-tone="needs"] { background: var(--sun); }
+
+@media (min-width: 721px) {
+  .ed--agent-swarms .sw > .sw-card { width: 320px; margin-top: var(--sw-gap); }
+  .ed--agent-swarms .sw > .sw-card::before { content: ""; position: absolute; left: 50%; bottom: 100%; height: var(--sw-gap); border-left: 1px solid var(--sw-line); }
+  .ed--agent-swarms .sw-crews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: var(--sw-gap) !important; }
+  .ed--agent-swarms .sw-crew { position: relative; display: grid; justify-items: center; padding: 14px; border-radius: 16px; background: var(--aui-fill); }
+  .ed--agent-swarms .sw-crew__n { display: flex; justify-content: space-between; gap: 10px; width: 100%; margin-bottom: 14px !important; padding: 0 2px !important; font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--fg); }
+  .ed--agent-swarms .sw-crew__n small { font-size: 12px; font-weight: 400; color: var(--fg-3); }
+  .ed--agent-swarms .sw-crew > .sw-card { width: min(100%, 270px); }
+  .ed--agent-swarms .sw-kids { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: var(--sw-gap) !important; }
+  .ed--agent-swarms .sw-kids > li { position: relative; }
+  /* One corner per child: from the parent's middle out to the child's middle, then down. */
+  .ed--agent-swarms :is(.sw-crew, .sw-kids > li)::before { content: ""; position: absolute; bottom: 100%; height: 13px; border-top: 1px solid var(--sw-line); }
+  .ed--agent-swarms .sw-crew:first-child::before { left: 50%; right: -10px; border-left: 1px solid var(--sw-line); border-top-left-radius: 10px; }
+  .ed--agent-swarms .sw-crew:last-child::before { right: 50%; left: -10px; border-right: 1px solid var(--sw-line); border-top-right-radius: 10px; }
+  .ed--agent-swarms .sw-kids > li:first-child::before { left: 50%; right: -6px; border-left: 1px solid var(--sw-line); border-top-left-radius: 10px; }
+  .ed--agent-swarms .sw-kids > li:last-child::before { right: 50%; left: -6px; border-right: 1px solid var(--sw-line); border-top-right-radius: 10px; }
+  .ed--agent-swarms :is(.sw > .sw-card, .sw-crew > .sw-card)::after { content: ""; position: absolute; top: 100%; left: 50%; height: 13px; border-left: 1px solid var(--sw-line); }
+}
+@media (max-width: 960px) and (min-width: 721px) {
+  .ed--agent-swarms .sw { padding: 16px; }
+  .ed--agent-swarms .sw-crew { padding: 10px; }
+}
+@media (max-width: 720px) {
+  .ed--agent-swarms { --hero-band: 362px; }
+  .ed--agent-swarms .sw { padding: 10px; justify-items: stretch; }
+  .ed--agent-swarms .sw-you { flex-direction: column; align-items: stretch; gap: 10px; width: 100%; min-height: 102px; padding: 9px 10px 10px; }
+  .ed--agent-swarms .sw-you b { font-size: 14px; }
+  .ed--agent-swarms .sw-b { flex: 1; min-height: 34px; }
+  .ed--agent-swarms .sw-card { gap: 0 8px; padding: 6px 10px; align-items: center; background: none; box-shadow: none; }
+  .ed--agent-swarms .sw-card__t { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 7px; min-width: 0; }
+  .ed--agent-swarms .sw-card__t small { grid-column: 2; margin: 0; }
+  .ed--agent-swarms :is(.sw-by, .sw > .sw-card small) { display: none; }
+  .ed--agent-swarms .sw-card__t b { font-size: 13.5px; white-space: nowrap; }
+  .ed--agent-swarms .sw-card__t > span, .ed--agent-swarms .sw-crew__n { display: none; }
+  .ed--agent-swarms .sw-card__t small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ed--agent-swarms .sw > .sw-card { margin-top: 4px; }
+  .ed--agent-swarms :is(.sw-crew, .sw-kids > li) { position: relative; padding-left: 20px; }
+  .ed--agent-swarms :is(.sw-crew, .sw-kids > li)::before { content: ""; position: absolute; top: -3px; left: 18px; width: 9px; height: 19px; border: solid var(--sw-line); border-width: 0 0 1px 1px; border-bottom-left-radius: 6px; }
+  .ed--agent-swarms :is(.sw-crew, .sw-kids > li):not(:last-child)::after { content: ""; position: absolute; top: 0; bottom: -4px; left: 18px; border-left: 1px solid var(--sw-line); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed--agent-swarms .sw-say[data-tone="work"] .aui-spin { animation: none; }
+}

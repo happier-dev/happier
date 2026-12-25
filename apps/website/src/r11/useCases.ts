@@ -1770,10 +1770,16 @@ export const USE_CASES: UseCaseRecord[] = [
         ],
         usedFeatures: [
             {
+                slug: '/features/agent-swarms',
+                label: 'Agent swarms',
+                why: 'Give the lead crews of its own, mix agents and computers, and stop one branch at a time.',
+                icon: 'subagents',
+            },
+            {
                 slug: '/features/agents',
                 label: 'Agents & subagents',
                 why: 'Run workers on Claude Code, Codex, OpenCode, and other agents under one lead session.',
-                icon: 'subagents',
+                icon: 'agent',
             },
             {
                 slug: '/features/sessions',

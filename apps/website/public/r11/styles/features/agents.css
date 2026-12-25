@@ -593,10 +593,3 @@
   .sw__stage { padding: 12px 10px 14px; }
   .sw__feed { height: 284px; }
 }
-
-/* ── #orchestrate's question stops (Lead answers, You reply): app cards on the shared .aui look; on phones they tighten
-   their padding so they fit the loop's phone frame. ──────────────────────────────────────────────────────────────────── */
-@media (max-width: 720px) {
-  .ed--agents .qc .aui-head { padding: 11px 14px 6px; }
-  .ed--agents .qc .aui-body { gap: 12px; padding: 4px 14px 14px; }
-}

@@ -109,9 +109,10 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         say: 'Agents, Bots and Workflows that plan, build and review the work.',
         lead: ['sessions', 'design'],
         items: [
-            { slug: 'agents', href: '/features/agents', icon: 'subagents', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
+            { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
+            { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
             { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },
-            { slug: 'decisions', href: '/features/decisions', icon: 'inbox', label: 'Decisions inbox', hint: 'Answer every waiting agent at once' },
+            { slug: 'decisions', href: '/features/decisions', icon: 'inbox', label: 'Decisions inbox', hint: 'See who waits, answer them together' },
             { slug: 'actions', href: '/features/actions', icon: 'lock', label: 'Actions & approvals', hint: 'Decide what agents may do' },
             { slug: 'bots', href: '/features/bots', icon: 'bot', label: 'Bots', hint: 'Teammates on schedules & in chat' },
             { slug: 'workflows', href: '/features/workflows', icon: 'workflow', label: 'Workflows', hint: 'Repeat a job on demand or trigger' },

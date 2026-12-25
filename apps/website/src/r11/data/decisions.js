@@ -200,6 +200,7 @@ export default {
             '<span><b>Correct it later</b>. Send the right answer, see which commits it affects, and narrow what may be answered next time.</span>',
             '<span><b>Approvals stay separate</b>. Answering questions never grants permission to run a tool.</span>',
           ],
+          link: { href: '/features/agent-swarms#questions', label: 'How questions climb through a swarm →' },
           pic: { r11: 'decisions/auto-correct', size: FULL, crop: [1516, 84, DETAIL_W, 1000], alt: 'Round refunds half-even? The lead’s answer beside your correction, Half-up for refunds, and a note that two commits rest on the old answer. Send correction.' },
         },
         {

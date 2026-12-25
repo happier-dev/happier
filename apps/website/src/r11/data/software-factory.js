@@ -189,6 +189,7 @@ export default {
             '<span><b>Mix models across roles</b>. Plan with Claude Code, build parallel lanes with Codex and Antigravity, and verify with a fresh reviewer.</span>',
             '<span><b>Built-in Work › Tasks view</b>. Open any lead or Bot\'s Work tab to see the exact Tasks it currently holds.</span>',
           ],
+          link: { href: '/features/agent-swarms', label: 'Crews inside crews: see Agent swarms →' },
           // The lead session and its Work pane, without the sidebar; phones show the worker's report, then Work.
           pic: {
             r11: 'software-factory/worker-report',

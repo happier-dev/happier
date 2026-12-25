@@ -29,7 +29,7 @@ import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 // with its checkpoint and session menus open (checkpoints, fork-share), notch ntconvo T (its open notch screen, cropped),
 // screen-capture an AN, bulk-compose results partial and compose perm, composer-references crpick P1, ideas-1118-picker r3
 // many, walkthrough wt5 R1 (review).
-import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, event as auiEvent, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, seg as auiSeg, field as auiField } from '../engines/aui.js';
+import { icon as auiIcon, mark as auiMark, spin as auiSpin, state as auiState, head as auiHead, you as auiYou, say as auiSay, ok as auiOk, tools as auiTools, digest as auiDigest, composer as auiComposer, pop as auiPop, run as auiRun, tabs as auiTabs, step as auiStep, row as auiRow, group as auiGroup, toggle as auiToggle, btn as auiBtn, seg as auiSeg, field as auiField } from '../engines/aui.js';
 import R10_AGENTS from '../engines/diagram/agents.data.js';
 import { deviceHTML, screenOf } from '../engines/phone.js';
 import { theme } from '../engines/runtime.ts';
@@ -891,31 +891,6 @@ function mountSubagents(sec) {
 
 /* ── Code Mode for agents (#code-mode): engines/code-mode.js, shared with /features/plugins. ───────────────────────────── */
 
-/* ── Questions up the chain, inside #orchestrate ──────────────────────────────────────────────────────────────────────
-   Two stops of the orchestrate loop that no capture shows yet: the lead answering a worker from the brief, and your reply
-   landing in the worker that asked (the pass-up itself is the real Needs you capture between them). App recreations on the
-   shared .aui primitives, on the loop's Ship Channels v2 fixture. Truth: Orchestrator role
-   (sessions/work/roles/SessionRolesSection.tsx), Put under (sessions/work/putSessionUnderLead.ts), manager answers and
-   pass-up (cli agent/permissions/BasePermissionHandler.ts handleManagerQuestionResponse), question contract (protocol
-   sessions/permissions/questionV1.ts). */
-const QC_LEAD = { mark: 'm:claude', title: 'Ship Channels v2', sub: 'Orchestrator · Claude Code' };
-const qcCard = (h, body, label) => `<div class="aui qc" role="img" aria-label="${esc(label)}">${auiHead({ ...h, more: false })}<div class="aui-body">${body}</div></div>`;
-const QC = {
-  answer: qcCard(
-    QC_LEAD,
-    `${auiYou('Should the rate-limit test replay the recorded 429 responses or call Discord?', 'From Discord rate limits')}
-     ${auiSay('Replay the recorded responses in <code>fixtures/discord-429.json</code>. The brief keeps tests offline.')}
-     ${auiEvent({ text: 'Answered from the brief', detail: 'Nothing reached you.' })}`,
-    'The Discord rate limits worker asks the lead Ship Channels v2 which responses its test should use; the lead answers from the brief and nothing reaches you.',
-  ),
-  reply: qcCard(
-    { mark: 'm:codex', title: 'Slack thread replies', sub: 'Worker of Ship Channels v2', pill: { tone: 'work', text: 'Working' } },
-    `${auiYou('Keep channel replies for existing bindings. Only new bindings reply in threads.', 'From you · answered on your phone')}
-     ${auiSay('Got it. Existing bindings keep channel replies and new ones reply in threads. Adding a test for both.')}`,
-    'Your answer lands in the Slack thread replies worker, which keeps working: existing bindings keep channel replies, new ones reply in threads.',
-  ),
-};
-
 /* ── Orchestration setup (#orchestration-setup): Make coordinator and Put under on an existing session, then a saved Launch
    Profile and a reusable Role with a per-session override. Shared .aui sheet rows (ItemGroup + Item, segmented, switch, field). ── */
 const coordinatorHTML = `<div class="aui aui--sheet" role="img" aria-label="Make coordinator on the release-train session: Project scope, it answers routine worker questions, and two existing sessions are put under it.">
@@ -1007,7 +982,8 @@ export default {
         { icon: 'folder', href: '#bring-sessions', title: 'Bring your existing sessions', text: 'Open or import the Claude, Codex and OpenCode sessions you started elsewhere.' },
         { icon: 'terminal', href: '#terminal-mirror', title: 'Start in the terminal, steer from your phone', text: 'Run happier claude or happier codex, or attach to a running session.' },
         // Delegate
-        { icon: 'subagents', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
+        { icon: 'subagents', href: '/features/agent-swarms', title: 'Agent swarms', text: 'One lead with crews below it, across agents, accounts and computers, and one report back.' },
+        { icon: 'branch', href: '#subagents-vs-sessions', title: 'Cross-engine subagents', text: 'Claude Code runs a Codex, Antigravity or OpenCode subagent inside the same session.' },
         { icon: 'terminal', href: '/features/plugins#code-mode', title: 'Code Mode', text: 'Your agent chains MCP tools and Happier Actions in one script instead of many round-trips.' },
         { icon: 'machines', href: '/features/remote-workspaces#worker-pool', title: 'Workspace sync & remote command pools', text: 'Sync your repo across machines and offload heavy tests, typechecks, builds, and searches to a pool of worker machines.' },
         { icon: 'plan', href: '#orchestrate', title: 'Approve the plan first', text: 'Nothing runs until you approve the task list.' },
@@ -1074,15 +1050,13 @@ export default {
       id: 'orchestrate',
       eyebrow: 'ORCHESTRATOR SESSIONS',
       title: 'Approve the plan first. Let subagents build in&nbsp;parallel.',
-      lede: 'Give one session the Orchestrator role and split independent tracks across separate Git worktrees. The lead delegates with workspace writes off by default, answers routine worker questions itself, and passes up only the decisions that belong to you. <a href="/features/sessions#agent-questions">See blocking and async questions →</a>',
+      lede: 'Give one session the Orchestrator role and a job that splits. The lead hands out the work, and each worker reports back to it. For crews inside crews, see <a href="/features/agent-swarms">Agent swarms →</a>',
       gateLabel: 'Wait for me at this step',
       stops: [
         { id: 'plan', label: 'Plan', icon: 'plan', title: 'The lead proposes a plan', text: 'It reads the code and issues, then splits the work into ordered tasks, each with an agent and a worktree. Nothing starts yet.', pic: { r11: 'agents/plan-P1-open', size: DESK, crop: [748, 536, 1114, 690], alt: 'A plan of four tasks for Channels v2: Discord and Slack start now, Telegram after Discord, docs last.' } },
         { id: 'approve', label: 'Approve & start', icon: 'check', gateDefault: true, title: 'You approve and start', text: 'Approve and start, request changes or reject. Hands-off by default: the lead waits here until you decide.' },
-        { id: 'workers', label: 'Workers', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Parallel workers in worktrees', text: 'Each task runs as its own session on Claude Code, Codex or Antigravity, in its own git worktree, never above the lead’s permissions. <b>Make coordinator</b> and <b>Put under</b> organize existing sessions into one work tree. <a href="/use-cases/orchestration">See the orchestration walkthrough →</a>', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [740, 820, 1130, 580], alt: 'Four worker sessions under the lead: Slack thread replies, Discord rate limits, Telegram media uploads and Email threading.' } },
-        { id: 'answers', label: 'Lead answers', icon: 'chat', title: 'The lead answers what it can', text: 'When a worker asks something the brief or the code settles, the lead answers it and the worker keeps moving. Nothing reaches you.', html: QC.answer },
-        { id: 'questions', label: 'Needs you', icon: 'bell', title: 'Your decisions pass up to you', text: 'A choice that belongs to you, or one the lead cannot answer, passes up to the next lead or to you. It waits in Needs you: answer in the Work tab, the Inbox or on your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
-        { id: 'reply', label: 'You reply', icon: 'phone', title: 'Your answer goes back to the worker', text: 'Your reply lands in the worker that asked, with its context intact, and it carries on.', html: QC.reply },
+        { id: 'workers', label: 'Workers', icon: 'subagents', marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }], title: 'Workers build side by side', text: 'Each task runs as its own session on Claude Code, Codex or Antigravity, never above the lead’s permissions. Independent changes get their own Git worktrees, or let workers share a folder. <b>Make coordinator</b> and <b>Put under</b> organize existing sessions into one work tree. <a href="/use-cases/orchestration">See the orchestration walkthrough →</a>', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [740, 820, 1130, 580], alt: 'Four worker sessions under the lead: Slack thread replies, Discord rate limits, Telegram media uploads and Email threading.' } },
+        { id: 'questions', label: 'Needs you', icon: 'bell', title: 'The lead answers what it can', text: 'If you let it, the lead answers routine questions from its brief and passes the rest up. Lasting decisions come to you: answer on the worker’s row in Agents, in <a href="/features/decisions">Decisions</a> or on your phone.', pic: { r11: 'agents/work-W2-top', size: DESK, crop: [1916, 444, 844, 856], alt: 'Needs you in the Work tab: the Slack worker asks whether existing bindings keep channel replies or move to threads.' } },
         { id: 'report', label: 'Report', icon: 'file', title: 'A report, then your review', text: 'Each worker hands back checks run, the PR, screenshots, a preview link and any deviation from the plan. When all are done, the lead marks the work ready for your review. <a href="/features/software-factory">Automate the loop in Software Factory →</a>', pic: { r11: 'agents/report-R1-lead', size: DESK, crop: [1072, 224, 1348, 1030], alt: 'Discord rate limits finished: 64 tests passed, PR #2493 with checks passed, two screenshots, a preview link and one deviation from the plan.' } },
       ],
     },
@@ -1100,8 +1074,8 @@ export default {
           text: 'Choose <b>Make coordinator</b> on any session, pick Project or Home scope, then <b>Put under</b> the sessions it should run. They keep their machine and transcript.',
           points: [
             '<b>Routine answers stay with the lead.</b> It replies to questions the brief settles; your decisions still reach you.',
-            '<b>One work tree.</b> Every worker shows under its lead in Work, on desktop and phone.',
-            '<b>Reuse a Crew.</b> Save the lead, the Sessions it can steer, and the Subagents it can call, even across different engines. Set defaults by account, Team or Project, adjust an ad hoc Crew, and reuse it in a Bot.',
+            '<b>One tree.</b> Open Agents to see every worker under its lead, as a list or a map, on desktop and phone.',
+            '<b>Reuse a Crew.</b> Save the lead and everyone under it, and start them together next time. <a href="/features/agent-swarms#crew-shape">See how crews nest</a>.',
             '<b>Consult a specialist.</b> Ask a specialist for a second opinion, inspect what they used, and save the useful method or role instructions for later.',
           ],
           link: { href: '/use-cases/orchestration', label: 'Follow the orchestration walkthrough →' },
@@ -1396,12 +1370,12 @@ export default {
         ['Can I bring my existing Claude Code or Codex sessions?', 'Yes. Happier lists the Claude Code, Codex and OpenCode sessions you started outside it. Open one directly, import it to keep it in sync, take over one still running in a terminal, or start a new Happier session from any Resume ID.'],
         ['Can I undo what an agent changed?', 'Yes. Roll code back to a checkpoint, roll a Codex conversation back to an earlier message (it returns as an editable draft), use Claude’s own /checkpoints and /rewind, fork at any message, or discard a single change.'],
         ['Can Claude Code delegate work to Codex or Antigravity?', 'Yes. Open Work in the session and use + to Review, Plan, Delegate or get a Second opinion with a compatible agent on a reachable machine. Open the work row to follow its progress and results.'],
-        ['What’s the difference between a subagent and a separate session?', 'A separate Session is a full conversation of its own, with its own transcript and worktree, on any of your machines. Sessions can message each other, and an Orchestrator session runs its workers this way. A Happier native subagent lives inside the session that launched it: it runs beside the lead, stays within its permissions, and reports back to the lead’s thread without opening another conversation. You can stop an individual supported native subagent or finish the turn and stop its children, see the model and effort that actually ran, and recover a background Run after a usage limit.'],
+        ['What’s the difference between a subagent and a separate session?', 'A Session is a full conversation of its own that you open and steer, on any of your machines. A Happier Subagent takes one task, with another agent, model or account if you like, and reports its result back; follow it in Agents. Your agent’s own subagents need no setup: they run inside its conversation and show up under it. <a href="/features/agent-swarms">Put them together in a swarm</a>.'],
         ['Can an agent run a whole multi-step job with several agents?', 'Yes. An agent in any session can start a one-off Workflow on the fly: research with Claude Code, implement, then have Codex and Antigravity review side by side and verify the fix. It starts under your usual approval rules, and the results come back to the session. <a href="/features/workflows#in-session">See one-off Workflows</a>.'],
         ['Does it use the MCP servers and skills I already have?', 'Yes. Happier finds the MCP servers and skills already configured for your agents on each machine. Adopt one, choose where it runs and which compatible sessions get it, and set per-tool Off, Ask or Allow.'],
         ['What happens when my Claude or Codex account hits its usage limit?', 'New pools switch accounts automatically before the active account hits its limit, at 15% remaining by default, as long as another account in the pool still has quota. The request in flight finishes, and the next request continues the same turn on that account without a restart. A plain rate limit waits for its reset instead of switching, and if every account runs out, the session can wait for a reset.'],
         ['Will I get notified when an agent needs me?', 'Yes. Happier sends a notification when an agent finishes, asks a question or needs approval, and collects open questions in Needs you. Answer from the iOS, Android, web or desktop app, or inline from the desktop notch.'],
-        ['Can an agent run on a teammate’s computer?', 'Yes, with a temporary computer. Your teammate reviews and approves a verified Happier Runner, and one session runs on their machine. When it ends, the Runner stops with it.'],
+        ['Can an agent run on a teammate’s computer?', 'Yes. Your teammate can join with their own session or crew, share a machine with you, or approve a temporary Runner for one session of yours. When that session ends, the Runner stops with it.'],
         ['Is it safe to let agents spawn subagents?', 'Subagents never exceed their lead’s permission ceiling, agent-started work is depth-capped, and anything set to ask first waits for your approval. Agents run on your own machines and transcripts are end-to-end encrypted.'],
       ],
     },

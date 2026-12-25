@@ -10,6 +10,7 @@ import type { ReactElement } from 'react';
 import { EditorialFeaturePage } from './components/EditorialFeaturePage';
 
 import actionsData from './data/actions.js';
+import agentSwarmsData from './data/agent-swarms.js';
 import agentsData from './data/agents.js';
 import appTestingData from './data/app-testing.js';
 import artifactsData from './data/artifacts.js';
@@ -74,6 +75,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Switch models mid-session, spawn parallel subagents, and keep sessions running across laptops, servers and cloud sandboxes.',
         data: agentsData,
+    },
+    {
+        slug: 'agent-swarms',
+        title: 'Agent swarms — one lead, crews of agents | Happier',
+        description:
+            'Run a swarm of coding agents: one lead, crews inside crews, different agents and computers. Results come back up, and you can step in anywhere.',
+        ogTitle: 'One lead, a whole swarm of coding agents',
+        ogDescription:
+            'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop any branch you like.',
+        data: agentSwarmsData,
     },
     {
         slug: 'boards',

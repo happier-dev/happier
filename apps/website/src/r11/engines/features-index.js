@@ -18,6 +18,7 @@ const A = 'lanes/features-a-people-agents.md', B = 'lanes/features-b-machines-in
 
 const PAGES = {
   agents:              { palette: 'aurora', sky: 'warm', brief: 'r9 page-data.js chapter "together"', related: ['sessions', 'bots', 'workflows'] },
+  'agent-swarms':      { palette: 'indigo', sky: 'dawn', brief: 'Swarms and crews (.project/plans/2026-12-20-goal-directed-work COORDINATION.md, 2026-12-11-presets-and-crews)', related: ['agents', 'software-factory', 'decisions'] },
   sessions:            { palette: 'glacier', sky: 'warm', brief: 'R11 Sessions', related: ['agents', 'actions', 'boards'] },
   decisions:           { palette: 'orchid', sky: 'dawn', brief: 'Decisions and Inbox (.project/plans/2026-12-24-decisions-inbox)', related: ['sessions', 'actions', 'mobile'] },
   actions:             { palette: 'daybreak', sky: 'warm', brief: 'R11 Actions & Approvals', related: ['workflows', 'cli-sdk', 'teams'] },
