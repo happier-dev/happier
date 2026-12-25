@@ -6064,7 +6064,7 @@ export async function startDaemonSessionControlRuntime(
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
   const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | null | undefined,
-    onlyRequest?: Readonly<{ requestId: string; requestedAt: number }>): Promise<void> => await (async () => {
+    onlyRequest?: Readonly<{ requestId: string; requestedAt?: number }>): Promise<void> => await (async () => {
     // Without the person's sign-in only the start their Home signed can read and answer the message.
     if (startsOnlyByItsPerson(tracked)) return await reportScopedSessionGivenUp({ token: params.credentials.token, serverId: params.serverId,
       machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId, onlyRequest);
@@ -8911,11 +8911,12 @@ export async function startDaemonSessionControlRuntime(
             // While the daemon goes down, the runner may end for that alone; the next daemon asks again.
             const { happySessionId: ended, spawnOptions } = trackedBeforeExit;
             const reopened = spawnOptions?.scopedSessionReopen;
-            const ownRequest = reopened ? { requestId: reopened.waitingMessageId, requestedAt: reopened.requestedAt } : spawnOptions?.executionAuthorization;
+            const reopenedFor = reopened && { requestId: reopened.waitingMessageId, requestedAt: reopened.requestedAt };
+            const ownRequest = reopenedFor ?? spawnOptions?.executionAuthorization;
             void (async () => {
               if (!ownRequest) logger.infoFile('[DAEMON RUN] The ended runner was started for no message', { sessionId: ended });
               else if (!isRuntimePublicationQuiescing()) await reportGivenUpStart(ended, trackedBeforeExit, ownRequest);
-              await params.recoverWaitingSessionStart?.(ended, reopened && ownRequest);
+              await params.recoverWaitingSessionStart?.(ended, reopenedFor);
             })().catch(error => logger.warn(
               '[DAEMON RUN] Messages waiting for a start could not be checked after a runner ended', {
                 sessionId: trackedBeforeExit.happySessionId, error: serializeAxiosErrorForLog(error) }));

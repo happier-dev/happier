@@ -78,7 +78,8 @@ export async function reopenEndedScopedSession(host: ScopedReopenHost, sessionId
 }
 
 /** This Machine starts the Session no more, or not for `onlyRequest`: a message that still waits for its start says so, and can be sent again. */
-export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessionId: string, onlyRequest?: ScopedReopenRequest): Promise<void> {
+export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessionId: string,
+  onlyRequest?: Readonly<{ requestId: string; requestedAt?: number }>): Promise<void> {
   const stopped = await readKeptScopedSession(sessionId);
   if (stopped?.scopedSessionRequester.attribution.machineId !== host.machineId) return;
   await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
