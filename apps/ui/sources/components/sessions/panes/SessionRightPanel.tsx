@@ -1080,11 +1080,11 @@ export const SessionActionRail = React.memo(function SessionActionRail() {
     const workSources = useSessionWorkSources();
     const workProjection = workSources?.projection;
     const workStatus = workProjection ? readWorkSummaryPresentation(workProjection.summary) : null;
-    const workAttention = workStatus?.bucket === 'needs_you' || workStatus?.bucket === 'offline' ? workStatus : null;
+    const workAttentionBucket = workStatus?.bucket === 'needs_you' || workStatus?.bucket === 'offline' ? workStatus.bucket : null;
     return <SessionActionRailView
         runningWorkCount={workSources?.runningWorkCount ?? 0}
-        workAttentionBucket={workAttention?.bucket ?? null}
-        workAttentionCount={workAttention?.count ?? 0}
+        workAttentionBucket={workAttentionBucket}
+        workAttentionCount={workAttentionBucket ? workStatus?.count ?? 0 : 0}
         // Scripts counts this Session's own finite runs that are still working (the same Work operations).
         runningScripts={workProjection ? workProjection.projectCommands.filter((item) => item.status.bucket === 'working').length : null}
     />;

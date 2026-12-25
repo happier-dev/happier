@@ -61,6 +61,7 @@ export type RunPageTranslations = Readonly<{
         findingsCount: (params: Count) => string;
         highCount: (params: Count) => string;
         severity: Readonly<{ blocker: string; high: string; medium: string; low: string; nit: string }>;
+        severityGroup: Readonly<{ blockers: string; shouldFix: string; nits: string }>;
         triageLabel: string;
         reviewerAsks: string;
         answer: string;

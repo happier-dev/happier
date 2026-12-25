@@ -867,7 +867,7 @@ function hasMeaningfulContent(
 }
 
 /** Opener context for a New Session that was never authored or sent (see `seededContext`). */
-function isUnauthoredNewSessionContext(replica: Pick<PersistedReplica, 'address' | 'materialized' | 'baseRevision' | 'deleteWhenEmpty'> | undefined): boolean {
+function isUnauthoredNewSessionContext(replica: Pick<PersistedReplica, 'address' | 'materialized' | 'baseRevision' | 'deleteWhenEmpty'> | null | undefined): boolean {
     return replica?.address.kind === 'newSession' && !replica.materialized
         && replica.baseRevision === 'absent' && !replica.deleteWhenEmpty;
 }

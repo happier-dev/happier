@@ -1,7 +1,7 @@
 import { MarkdownSpan } from './parseMarkdown';
 import { Link } from 'expo-router';
 import * as React from 'react';
-import { Platform, type GestureResponderEvent } from 'react-native';
+import { Platform } from 'react-native';
 import { Text } from '../ui/text/Text';
 import { StreamingTextReveal } from './streaming/StreamingTextReveal';
 import { isStreamingIncompleteLinkHref } from './streaming/streamingMarkdownRepairConfig';
@@ -96,7 +96,7 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                             // On web, avoid `asChild` so Expo Router can forward `href`/`target`/`rel` to an anchor-like
                             // element (RN Web `hrefAttrs`). On native, use `asChild` so selection works reliably.
                             asChild={!isWeb}
-                            onPress={props.onLinkPress ? (event: GestureResponderEvent) => {
+                            onPress={props.onLinkPress ? (event: Readonly<{ preventDefault: () => void }>) => {
                                 // The browser keeps "open in a new tab"; a plain press goes to the caller.
                                 if (isWeb && isModifiedLinkClick(event)) return;
                                 event.preventDefault();

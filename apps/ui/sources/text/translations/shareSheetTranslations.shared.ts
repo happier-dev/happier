@@ -110,7 +110,7 @@ export type ShareSheetTranslations = Readonly<{
         shareTitle: (params: Readonly<{ name: string }>) => string;
         publishDescription: string;
         /** The People tab's same-Home link row: its name, and the state line under it. */
-        signedInLink: Readonly<{ title: string; off: string; on: string }>;
+        signedInLink: Readonly<{ title: string; off: string; on: string; replace: string }>;
         /** The People summary's facts: the live item, and its sealing for an end-to-end encrypted item. */
         summary: Readonly<{ live: string; sealed: string }>;
         /** A Design Work's Link tab before any frozen preview exists. */

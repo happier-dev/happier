@@ -100,7 +100,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
     /** A save refused because a newer version was saved meanwhile (`version_mismatch`). */
     conflict: Readonly<{ title: string; body: string }>;
     /** An encrypted item whose key a manager still has to pass on. */
-    locked: Readonly<{ title: string; body: string; deleteTitle: string; deleteBody: string }>;
+    locked: Readonly<{ title: string; body: string; deleteTitle: string; deleteBody: string; questionTitle: string; questionBody: string }>;
     open: Readonly<{
         document: string;
         prompt: string;

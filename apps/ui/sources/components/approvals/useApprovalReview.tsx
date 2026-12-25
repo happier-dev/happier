@@ -291,7 +291,9 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         ?? ''
       : '';
   // An agent can ask about another Session: `sessionId` is then that Session, and this is who asked.
-  const askingSessionId = (parsed?.kind === 'built_in' || parsed?.kind === 'target' ? readApprovalAskingSessionIdV1(parsed.request) : null) ?? sessionId;
+  const requestWithOrigin = parsed?.kind === 'target' ? parsed.request
+    : parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+  const askingSessionId = readApprovalAskingSessionIdV1(requestWithOrigin) ?? sessionId;
   const { replayRoute } = useApprovalHome(
     { id: artifact?.id ?? props.artifactId, header: artifact?.header ?? null },
     parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null,

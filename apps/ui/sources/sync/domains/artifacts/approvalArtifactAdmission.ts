@@ -83,9 +83,11 @@ export function collectApprovalLinkedSessionReferences(
         addSessionReference(references, parsed?.family === 'built_in' ? parsed.request.createdBy.sessionId : null,
             readString(snapshot.header.serverIdentityId) ?? readString(snapshot.header.serverId));
     }
-    if (parsed?.family === 'target_action' || (parsed?.family === 'built_in' && parsed.request.v === 2)) {
-        const origin = parsed.request.executionOriginV1;
-        addSessionReference(references, readApprovalAskingSessionIdV1(parsed.request), origin?.serverIdentityId ?? origin?.serverId);
+    const requestWithOrigin = parsed?.family === 'target_action' ? parsed.request
+        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+    if (requestWithOrigin) {
+        const origin = requestWithOrigin.executionOriginV1;
+        addSessionReference(references, readApprovalAskingSessionIdV1(requestWithOrigin), origin?.serverIdentityId ?? origin?.serverId);
     }
     return [...references.values()].flatMap(sessions => [...sessions.values()]);
 }
