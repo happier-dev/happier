@@ -63,9 +63,10 @@ describe('persistent secondary socket retry', () => {
         const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
         try {
             await h.start();
-            await vi.waitFor(() => expect(dialTimes).toHaveLength(1));
+            // The one fast retry follows the first refusal at once; every later one backs off.
+            await vi.waitFor(() => expect(dialTimes).toHaveLength(2));
             await vi.advanceTimersByTimeAsync(25);
-            for (const delay of [250, 2000, 4000, 8000, 16000]) {
+            for (const delay of [2000, 4000, 8000, 16000]) {
                 const before = dialTimes.length;
                 // Startup's waitFor advances its clock synchronously. Observe
                 // each backoff in two phases after draining refusal delivery.
@@ -96,9 +97,8 @@ describe('persistent secondary socket retry', () => {
             await h.ready();
             h.socket().trigger('disconnect', 'transport close');
             const connected = dialTimes.length;
-            await vi.advanceTimersByTimeAsync(249);
-            expect(dialTimes).toHaveLength(connected);
-            await vi.advanceTimersByTimeAsync(1);
+            // A held connection starts the steps again: its first retry follows the close at once.
+            await vi.advanceTimersByTimeAsync(25);
             expect(dialTimes).toHaveLength(connected + 1);
             h.stopConcurrentSessionCacheSync();
             const stopped = dialTimes.length;

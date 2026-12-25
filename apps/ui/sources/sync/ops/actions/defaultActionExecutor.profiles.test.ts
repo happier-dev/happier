@@ -1082,7 +1082,9 @@ describe('UI Profile Action front door', () => {
         f.seedGrantedProfile('view', true);
         await f.mountHome();
         const before = f.profileRows();
-        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 4,
+        // The Home's start converts the stored stack once; the edit itself must write nothing.
+        const written = f.profileMutations.length;
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: before[0]!.revision,
             expectedArtifactRevision: { headerVersion: 3, bodyVersion: 5 } }, f.context);
         expect(result).toMatchObject({ ok: true });
         if (!result.ok) throw new Error('View-only body grant was not a typed editor refusal');
@@ -1091,7 +1093,7 @@ describe('UI Profile Action front door', () => {
         else expect(refused.status).toBe('unavailable');
         expect(f.navigation.push).not.toHaveBeenCalled();
         expect(f.profileRows()).toEqual(before);
-        expect(f.profileMutations).toEqual([]);
+        expect(f.profileMutations).toHaveLength(written);
         expect(f.settingsMutations).toEqual([]);
     });
     it('requires a body revision pin even when an editable Artifact already has private Profile membership', async () => {
@@ -1099,11 +1101,13 @@ describe('UI Profile Action front door', () => {
         f.seedGrantedProfile('edit', true);
         await f.mountHome();
         const before = f.profileRows();
-        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: 4 }, f.context);
+        // The Home's start converts the stored stack once; the edit itself must write nothing.
+        const written = f.profileMutations.length;
+        const result = await f.executor.execute('launch_profiles.edit', { id: 'granted', expectedRevision: before[0]!.revision }, f.context);
         expect(result).toMatchObject({ ok: true, result: { status: 'unavailable' } });
         expect(f.navigation.push).not.toHaveBeenCalled();
         expect(f.profileRows()).toEqual(before);
-        expect(f.profileMutations).toEqual([]);
+        expect(f.profileMutations).toHaveLength(written);
         expect(f.settingsMutations).toEqual([]);
     });
     it('discards only real mounted editor state and retires its address on unmount', async () => {
@@ -1241,7 +1245,7 @@ describe('UI Profile Action front door', () => {
         vi.mocked(Modal.alert).mockClear();
         confirmation.settle(false);
         await act(async () => { await saving; });
-        expect(screen.findByTestId('settings.profiles.detail.saveRefusal-diagnostic-approval_canceled')).not.toBeNull();
+        expect(screen.findByTestId('settings.profiles.detail.saveRefusal')).not.toBeNull();
         expect(Modal.alert).not.toHaveBeenCalled();
         expect(f.profileMutations).toEqual([]);
         expect(nameField()?.props.value).toBe('Reviewed draft');

@@ -9,11 +9,13 @@ import type { Socket } from 'socket.io-client';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { ScmWorkspaceWatchRequestSchema } from '@happier-dev/protocol/scm';
 import { act } from 'react-test-renderer';
 import { createElement } from 'react';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -45,23 +47,27 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime/plumbing/machineCarrie
         : ({
         kind: 'iroh_peer', serverId, carrierKind: 'browser_stream',
         acquire: async () => {
-            return { kind: 'browser_stream', release: async () => {}, request: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const finiteAdmission = { homeId: 'srv_filesystem_action', accountId: 'account-a', grantId: 'verified-carrier-grant' };
+            let sender: Awaited<ReturnType<typeof import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption')['startFiniteTransfer']>> | undefined;
+            return { kind: 'browser_stream', finiteAdmission, release: async () => {}, request: async (input: RequestInfo | URL, init?: RequestInit) => {
                 const path = new URL(String(input)).pathname;
                 const bytes = filesystem.fileBytes;
                 if (!bytes) throw new Error('No fixture bytes');
                 const hash = Buffer.from(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes).buffer)).toString('hex');
                 if (path.endsWith('/open')) {
-                    return Response.json({ transferId: 'bounded-read', totalChunks: Math.ceil(bytes.length / (512 * 1024)), sizeBytes: bytes.length, manifestHash: `sha256:${hash}` });
+                    const { startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+                    sender = await startFiniteTransfer({ context: { ...finiteAdmission, transferId: 'bounded-read', direction: 'download' },
+                        manifest: { transferId: 'bounded-read', totalChunks: Math.ceil(bytes.length / (512 * 1024)), sizeBytes: bytes.length, manifestHash: `sha256:${hash}` },
+                        recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key') ?? '' });
+                    return Response.json(sender.manifest);
                 }
                 const chunkMatch = /\/chunks\/(\d+)$/u.exec(path);
                 if (chunkMatch) {
                     const sequence = Number(chunkMatch[1]);
                     const payload = bytes.slice(sequence * 512 * 1024, (sequence + 1) * 512 * 1024);
-                    const { createEncryptedTransferChunkEnvelope } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
-                    const chunk = await createEncryptedTransferChunkEnvelope({ transferId: 'bounded-read', sequence, payload,
-                        recipientPublicKeyBase64: new Headers(init?.headers).get('x-happier-transfer-recipient-public-key')! });
+                    if (!sender) throw new Error('A chunk was requested before its manifest');
                     filesystem.deliveredBytes += payload.length;
-                    return Response.json({ transferId: 'bounded-read', kind: 'chunk', sequence, ...chunk });
+                    return Response.json({ transferId: 'bounded-read', kind: 'chunk', sequence, payloadBase64: await sender.sealChunk(sequence, payload) });
                 }
                 return Response.json({ success: true });
             } };
@@ -162,18 +168,22 @@ beforeEach(async () => {
     const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
     for (const actionId of ['daemon.filesystem.readFile', 'daemon.filesystem.writeFile', 'daemon.filesystem.createDirectory',
         'daemon.filesystem.rename', 'daemon.filesystem.delete', 'daemon.filesystem.listDirectory',
-        'daemon.filesystem.getDirectoryTree', 'daemon.filesystem.upload', 'daemon.filesystem.download'] as const) {
+        'daemon.filesystem.getDirectoryTree', 'daemon.filesystem.upload', 'daemon.filesystem.download', FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles, 'projects.open'] as const) {
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://filesystem-action.test',
             serverIdentityId: 'srv_filesystem_action', accountId: 'account-a', machineId: 'machine-a', actionId, tokenEpoch: 0,
+            ...(actionId === 'projects.open' ? { requesterInvocation: 'optional' as const } : {}),
             failure: result => {
                 const failure = ActionExecuteFailureSchema.safeParse(result);
                 return failure.success ? failure.data : null;
             },
             execute: async (input, context) => {
-                expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
-                return await receiveFilesystemRequest({ method: getActionSpec(actionId).bindings!.rpcMethod!,
+                if (actionId !== 'projects.open') expect(context.invocation).toMatchObject({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } });
+                return await receiveFilesystemRequest({ method: getActionSpec(actionId).bindings?.rpcMethod ?? actionId,
                     requestId: context.requestId, serverId, accountId: 'account-a', machineId: 'machine-a',
-                    signal: context.signal, payload: input as FilesystemBoundaryRequest['payload'] }, context.invocation);
+                    signal: context.signal, payload: input as FilesystemBoundaryRequest['payload'] }, context.invocation)
+                    // The receiving daemon reports its RPC failure as the Action's execution failure.
+                    .catch((error: unknown) => ({ ok: false, errorCode: readRpcErrorCode(error) ?? 'action_failed',
+                        error: error instanceof Error ? error.message : String(error) }));
             },
         });
         homes.answer(serverId, '/v1/machines', { body: [boundary.machine] });
@@ -396,8 +406,8 @@ describe('shared workspace filesystem Action admission', () => {
         const headOid = 'a'.repeat(40);
         const now = Date.now();
         const before = { status: 'running' as const, runtimeId: 'previous-runtime', pid: 1, startedAt: now - 1000 };
-        const machine = createMachineFixture({ id: machineId, active: true, activeAt: now,
-            installationId: workspace.controller.installationId, daemonState: before, daemonStateVersion: 1, presenceProtocolVersion: 1 });
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: accountScope.accountId, machine: { active: true, activeAt: now,
+            installationId: workspace.controller.installationId, daemonState: before, daemonStateVersion: 1, presenceProtocolVersion: 1 } });
         storage.getState().applyMachines([machine], false, { sourceServerId: serverId, sourceAccountId: accountScope.accountId });
         expect(apiSocket.getMachineRequestScope()).toMatchObject(accountScope);
         const push = (event: string, data: unknown) => {
@@ -616,7 +626,7 @@ describe('shared workspace filesystem Action admission', () => {
 
     it('preserves a workspace list refusal through search without trying a second filesystem route', async () => {
         const { searchWorkspaceFiles, workspaceFileSearchCache } = await import('@/sync/domains/workspaces/files/workspaceFileSearch');
-        filesystem.response = { ok: false, errorCode: 'filesystem_identity_custody_unavailable',
+        filesystem.response = { ok: false, errorCode: 'filesystem_identity_custody_unavailable', error: 'Filesystem admission refused',
             details: { reason: 'requester_identity_unavailable' } };
         for (const mode of [undefined, 'glob'] as const) {
             workspaceFileSearchCache.clearAll();
@@ -1010,7 +1020,6 @@ describe('shared workspace filesystem Action admission', () => {
     });
     it('Project Open preserves native approval custody through its ordinary Machine RPC', async () => {
         filesystem.nativeAsk = true;
-        homes.answer(serverId, '/v1/machines', { body: [createPlainMachineRowFixture({ id: target.machineId, accountId: 'account-a' })] });
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const result = await createDefaultActionExecutor().execute('projects.open', {
             serverId, machineId: target.machineId, source: { kind: 'folder', path: target.rootPath },
