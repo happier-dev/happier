@@ -1,6 +1,7 @@
 import { chmodSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { describe, expect, it } from 'vitest';
 
 import { readFileEventually, writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
@@ -10,6 +11,7 @@ import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { Credentials } from '@/persistence';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createResolvedContributionRegistry } from '../../../plugins/projection/registry/createResolvedContributionRegistry';
@@ -136,6 +138,9 @@ describe('engineRegistry (OhMyPi runtimeCore)', () => {
             source: `#!${process.execPath}\n${agentSource}`,
           });
       chmodSync(systemToolExecutablePath, 0o755);
+      const executableOverride = resolveAgentCliOverrideEnvKey(OH_MY_PI_AGENT_ID);
+      const envScope = createEnvKeyScope([executableOverride]);
+      envScope.patch({ [executableOverride]: systemToolExecutablePath });
 
       let admittedRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
       try {
@@ -257,13 +262,14 @@ describe('engineRegistry (OhMyPi runtimeCore)', () => {
             args: string[];
             mcpServers: unknown;
           };
-          expect(capture.args).toEqual(['--mode', 'acp']);
+          expect(capture.args).toEqual(['acp', '--approval-mode', 'write']);
           expect(capture.mcpServers).toEqual([]);
         } finally {
           await created.operations.resetOrDisposeRuntime();
         }
       } finally {
         await admittedRuntime?.dispose();
+        envScope.restore();
       }
     });
   });

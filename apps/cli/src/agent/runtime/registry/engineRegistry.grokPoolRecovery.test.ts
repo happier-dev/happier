@@ -266,7 +266,9 @@ it.each(['session', 'run'] as const)('uses the backup Grok account in the origin
         primary.send('plain 429', 1);
         await expect.poll(() => primary.mutations.mock.calls.filter(([mutation]) => mutation.action === 'fail').length).toBe(1);
         expect(commits).toEqual([]);
-        expect(notify).not.toHaveBeenCalled();
+        // The computer decides whether a pool pays for the model; without one it leaves this failure alone.
+        expect(notify.mock.calls.map(([report]) => report)).toEqual([{ sessionId: expect.any(String), reportId: expect.any(String),
+          modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) } }]);
         primary.send('Exhaust primary', 2);
         await expect.poll(() => commits).toEqual(['backup']);
         await primary.close();

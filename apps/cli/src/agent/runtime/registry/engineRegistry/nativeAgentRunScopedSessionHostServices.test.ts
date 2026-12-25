@@ -131,6 +131,7 @@ describe('createNativeAgentExecutionRunHostServices', () => {
                 'features',
                 'fileFollow',
                 'hooks',
+                'inputFiles',
                 'mcp',
                 'toolExecution',
             ]);

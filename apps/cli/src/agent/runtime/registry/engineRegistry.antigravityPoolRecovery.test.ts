@@ -298,7 +298,9 @@ it.each(['session', 'run'] as const)('uses the backup Antigravity account in the
         primary.send('plain 429', 1);
         await expect.poll(() => primary.mutations.mock.calls.filter(([mutation]) => mutation.action === 'fail').length).toBe(1);
         expect(commits).toEqual([]);
-        expect(notify).not.toHaveBeenCalled();
+        // The computer decides whether a pool pays for the model; without one it leaves this failure alone.
+        expect(notify.mock.calls.map(([report]) => report)).toEqual([{ sessionId: expect.any(String), reportId: expect.any(String),
+          modelSourceFailure: { runtimeIssueFingerprint: expect.any(String) } }]);
         const refusals = [
           ['Verification warning', 'authentication_required', 'validation_failed', 'https://accounts.google.com/signin/continue?plt=printed'],
           ['Recorded verification', 'authentication_required', 'validation_failed', 'https://accounts.google.com/signin/continue?plt=recorded'],

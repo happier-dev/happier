@@ -1197,6 +1197,8 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
             return Object.freeze({ status: 'timeout' });
         }
         if (outcome.status === 'rejected') {
+            // The source was replaced underneath it: asking again reaches the new one.
+            if (!params.isCurrent() || params.retirementSignal.aborted) return Object.freeze({ status: 'retired' });
             return Object.freeze({ status: 'rejected', reason: outcome.reason,
                 ...(outcome.retryable ? { retryable: true as const } : {}) });
         }

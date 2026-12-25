@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
 import { AGENT_IDS } from '@happier-dev/agents';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { describe, expect, it } from 'vitest';
 
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
@@ -21,6 +22,7 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
 import { resolveBackendEngineAdapterResolution } from './engineRegistry';
@@ -94,6 +96,9 @@ describe('first-party native Agent production dispatch', () => {
     it('routes every bundled Agent with a declared CLI tool through its primary runtime surface', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-native-agent-dispatch-'));
         const originalPath = process.env.PATH;
+        // The test setup names a stand-in for OpenCode, and a named program wins over a declared one.
+        const openCodePathKey = resolveAgentCliOverrideEnvKey('opencode');
+        const openCodeEnvironment = createEnvKeyScope([openCodePathKey]);
         process.env.PATH = happyHomeDir;
         const builtInContributions = resolveBuiltInContributions();
         // Account-configured ACP commands have no intrinsic executable. Their
@@ -121,6 +126,7 @@ describe('first-party native Agent production dispatch', () => {
                 ] as const;
             })),
         );
+        openCodeEnvironment.patch({ [openCodePathKey]: processBoundaries.get('opencode')?.executablePath });
         const pluginIdByAgentId = new Map(
             builtInContributions.agents.flatMap((agent) => (
                 agent.pluginId ? [[agent.id, agent.pluginId] as const] : []
@@ -417,6 +423,7 @@ describe('first-party native Agent production dispatch', () => {
                 }
             }
         } finally {
+            openCodeEnvironment.restore();
             if (originalPath === undefined) {
                 delete process.env.PATH;
             } else {

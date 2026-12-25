@@ -139,7 +139,7 @@ describe('engineRegistry (auggie runtimeCore)', () => {
         expect(systemToolDefinitions).toEqual([
           expect.objectContaining({
             id: 'auggie-cli',
-            title: 'Auggie CLI',
+            title: { key: 'bundledPlugins.auggie.text.auggieCli', fallback: 'Auggie CLI' },
             executableNames: ['auggie'],
           }),
         ]);

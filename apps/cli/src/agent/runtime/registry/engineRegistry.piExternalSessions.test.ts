@@ -149,7 +149,7 @@ describe('engineRegistry (Pi External Sessions)', () => {
         // Discovery may return explicit index preparation before its published
         // page. Continue through the real owner instead of treating it as empty.
         await vi.waitFor(async () => expect(await queryCandidates()).toEqual({
-          candidates: candidates.candidates.map(({ candidateIndexState: _candidateIndexState, cwd: _cwd, ...candidate }) => ({
+          candidates: candidates.candidates.map(({ candidateIndexState: _candidateIndexState, ...candidate }) => ({
             ...candidate,
             candidateKey: expect.stringMatching(/^[a-f0-9]{64}$/),
           })),
