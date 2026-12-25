@@ -800,6 +800,7 @@ import {
 } from './runtime/sessionRealtimeTranscriptConsumers';
 import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { isSessionMessageRevisionHeld } from '@happier-dev/session-core/transcript';
+import { readTranscriptIndex } from '@happier-dev/session-core/reducer';
 import { resolveSessionListQueryPageDemand, type CompleteSessionListQueryCoverage, type SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
 import { resolveSessionListQueryRowMembership } from './domains/session/listing/sessionListQuerySelection';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
@@ -15035,11 +15036,11 @@ class Sync {
                       targets,
                       shouldStartPage,
                       pageSize: SESSION_MESSAGES_PAGE_SIZE,
-                      isMessageMaterialized: (id, localId) => {
+                      // The transcript index knows every held row by its Home id; `messageIds` leaves out an Agent's text.
+                      isMessageMaterialized: (id) => {
                           const reducerState = storage.getState().sessionMessages[sessionId]?.reducerState;
-                          if (reducerState?.messageIds.has(id)) return true;
-                          const localMessageId = localId ? reducerState?.localIds.get(localId) : undefined;
-                          return localMessageId !== undefined && reducerState?.messages.get(localMessageId)?.realID === id;
+                          return reducerState !== undefined
+                              && (reducerState.messageIds.has(id) || readTranscriptIndex(reducerState).byId.has(id));
                       },
                       getSessionEncryption: (id) => read.encryption?.getSessionEncryption(id) ?? null,
                       isSessionKnown: read.isSessionKnown,

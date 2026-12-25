@@ -435,7 +435,7 @@ export async function runSessionMessagesPagePipeline(params: {
     shouldStartPage?: (isCurrent: () => boolean) => boolean;
     /** Sparse repair admits named rows and already-materialized neighbors, never unseen spill rows. */
     messageIds?: ReadonlySet<string>;
-    isMessageMaterialized?: (messageId: string, localId: string | null) => boolean;
+    isMessageMaterialized?: (messageId: string) => boolean;
     /** Exact server rows whose hidden message-updated event authorized replacement. */
     authoritativeUpdateMessageIds?: ReadonlySet<string>;
     request: (path: string) => Promise<Response>;
@@ -494,7 +494,7 @@ export async function runSessionMessagesPagePipeline(params: {
             params.messageIds
             && !params.messageIds.has(msg.id)
             && !existingMessages?.has(msg.id)
-            && params.isMessageMaterialized?.(msg.id, msg.localId ?? null) !== true
+            && params.isMessageMaterialized?.(msg.id) !== true
         ) {
             continue;
         }
@@ -611,7 +611,10 @@ export async function runSessionMessagesPagePipeline(params: {
                 });
                 // A strictly newer revision of a row this reader already holds is an update of it, whether
                 // or not a hint named the row. Unmarked it would advance the watermark and change nothing.
-                const isNewerRevision = currentUpdatedAt !== undefined && inputUpdatedAt > currentUpdatedAt;
+                // A row that came live as a new message is held without a recorded revision.
+                const isNewerRevision = currentUpdatedAt !== undefined
+                    ? inputUpdatedAt > currentUpdatedAt
+                    : params.isMessageMaterialized?.(decrypted.id) === true;
                 if (isAuthoritativeUpdate || isNewerRevision || params.authoritativeUpdateMessageIds?.has(normalized.id)) {
                     normalized.isAuthoritativeUpdate = true;
                 }

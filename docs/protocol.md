@@ -391,7 +391,9 @@ at most the last one, and none after a later metadata or lifecycle write. While
 its socket is up a UI has every revision from the live frames. After an outage it
 reads this fact (`readSessionRetainedTranscriptRevisionV1`) and re-reads the held
 end of an open transcript, one page, through the stale-transcript repair; a
-transcript nobody views is read when it is opened. The changes cursor passes the
+transcript nobody views is read when it is opened. That repair updates every row
+the transcript holds, also one that only ever came live and so has no recorded
+revision. The changes cursor passes the
 row only after that read, so a failed one is repeated by the next catch-up. In a
 transcript held further back than one page, an older revised row that the feed no
 longer names stays as it was until the transcript is loaded again.

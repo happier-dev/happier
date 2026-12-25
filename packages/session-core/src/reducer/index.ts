@@ -11,6 +11,7 @@ export * from './helpers/subagentInterruption.js';
 export * from './helpers/thinkingText.js';
 export * from './helpers/toolCallProjection.js';
 export * from './helpers/toolResultUpdateTypes.js';
+export { readTranscriptIndex } from './helpers/transcriptIndex.js';
 export * from './helpers/upsertStreamSegmentSnapshotMessage.js';
 export * from './messageToEvent.js';
 export * from './phases/agentStatePermissions.js';
