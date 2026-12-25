@@ -118,6 +118,28 @@ describe('SessionHandoffProgressModal', () => {
         if (nativeErrorReason) expect(screen.getTextContent()).toContain(nativeErrorReason);
     });
 
+    it.each([['succeeded', 'sessionHandoff.progress.completedMessage'], ['failed', 'session.collaboration.readiness.cause.agentNotInstalled']] as const)(
+        'shows how the move ended (%s) once it is known, after an answer that got lost', async (state, message) => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const operation = (settled: boolean) => ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'handoff-lost-answer', requestId: 'handoff-request', revision: settled ? 3 : 2,
+            actionId: 'session.handoff', state: settled ? state : 'running', scope: { accountId: 'account-1', machineId: 'source-machine' },
+            title: 'Handoff session', createdAt: 1, startedAt: 1, ...(settled ? { settledAt: 3 } : {}), cancellation: 'unsupported',
+            progress: { kind: 'phase', phase: 'resuming_target', label: 'Resuming target session' },
+            ...(settled && state === 'succeeded' ? { result: { handoffId: 'handoff-1', status: { handoffId: 'handoff-1', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'copied', operationId: 'copy-1' } } } : {}),
+            ...(settled && state === 'failed' ? { error: { errorCode: 'agent_cli_missing', error: 'agent_cli_missing' } } : {}),
+        });
+        const modal = (settled: boolean) => <SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()} operation={operation(settled)}
+            requestFailure={{ ok: false, error: 'outcome_unknown', errorCode: 'outcome_unknown' }} />;
+        const screen = await renderScreen(modal(false));
+        const status = () => String(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel);
+        const lost = status();
+        await screen.update(modal(true));
+        expect(status()).not.toBe(lost);
+        expect(status()).toContain(message);
+    });
+
     it('shows how to recover when the receiving Machine requires a sandbox preset', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}
