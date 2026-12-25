@@ -26,7 +26,8 @@ import {
 } from './contributionRegistry';
 import { createConnectedAccountAttemptConfigurationStore, createConnectedAccountConfigurationOwner, type ConnectedAccountConfigurationOwner } from '@happier-dev/cli-common/connectedAccounts';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createQualifiedConnectedAccountAttemptTransactionAdapters as createAttemptAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { anthropicConnectedAccountRuntime, ANTHROPIC_API_KEY_INPUT_SCHEMA } from '../../../../../../packages/plugins/claude/src/connectedAccounts/anthropicRuntime';
 import { createUnavailablePluginServices } from '../invocation/services/unavailable';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -34,6 +35,11 @@ import { resolveHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { createBoundMachineTargetResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createConnectedAccountAttemptTransactionApiBoundary } from '@/testkit/connectedAccountAttemptTransactionApi';
 import type { ConnectedAccountConfigurationRecord } from '@happier-dev/cli-common/connectedAccounts';
+
+/** The Home says which Account mode a saved attempt is sealed for. */
+function createQualifiedConnectedAccountAttemptTransactionAdapters(params: Parameters<typeof createAttemptAdapters>[0]) {
+    return createAttemptAdapters({ ...params, requestCurrentness: createAccountEncryptionCurrentnessRequestFixture(params.credentials) });
+}
 
 const service = Object.freeze({ pluginId: 'acme.accounts', localId: 'work' });
 const accountA = Object.freeze({ service, accountId: 'account-a' });
