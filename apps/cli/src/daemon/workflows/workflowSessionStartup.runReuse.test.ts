@@ -954,7 +954,6 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
         detachedRun: {
           actionExecutor: createActionExecutor({}),
           buildActionContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
-          observeRun: async () => ({ kind: 'failed', code: 'unsupported' }),
         },
       },
     });

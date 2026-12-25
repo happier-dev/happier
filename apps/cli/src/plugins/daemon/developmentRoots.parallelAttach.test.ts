@@ -73,7 +73,6 @@ describe('W8-LOCAL-7: daemon developmentRoots parallel candidate attach and remo
           request: {
             projectRoot: rootPath,
             pluginId: `dev.${rootPath.split('/').pop()}`,
-            sourceKind: 'packageRoot',
             observedRelativePaths: [],
             declaredDependencies: {},
             observedDirectoryPaths: [],

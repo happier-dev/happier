@@ -556,7 +556,7 @@ describe('WorkspaceSyncController selected-path inspection', () => {
 
       const abort = new AbortController();
       let settled = false;
-      const watchPromise = controller.watchStatuses({ sinceRevision: listed.statusRevision, timeoutMs: 2_000 }, abort.signal)
+      const watchPromise = controller.watchStatuses({ sinceRevision: listed.statusRevision }, abort.signal)
         .then((res) => { settled = true; return res; });
       await new Promise((resolve) => setTimeout(resolve, 25));
       expect(settled).toBe(false);

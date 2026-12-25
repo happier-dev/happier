@@ -371,8 +371,8 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
         lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), catalog })).toBe(true);
       const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
         credentials, snapshot, serverHttpBaseUrl: home, isCurrent: async () => true,
-        ...(isGuest ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: ownerId, machineId,
-          installationId: 'shared-machine-installation', role: 'use', encryptionMode: 'plain' } } : {}),
+        ...(isGuest ? { machineAdmission: { actorAccountId: accountId, custodianAccountId: ownerId,
+          role: 'use' } } : {}),
       });
       if (startsDirectly) {
         const executor = createCliActionExecutor({

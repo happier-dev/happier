@@ -103,8 +103,7 @@ describe('executeContributedAction requester Secret custody', () => {
 
         const sessionId = 'c-other-person-agent-session';
         const session = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requester,
-            machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId, role: 'manage',
-                machineId, installationId, encryptionMode: 'plain' },
+            machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId, role: 'manage' },
             attribution: { serverId, accountId: requesterAccountId, machineId, installationId },
             boundary: { serverId, serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir,
                 getObservedServerIdentityId: () => serverIdentityId },

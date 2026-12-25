@@ -163,7 +163,7 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
         } };
         const { teamId: _teamId, ...launchBinding } = binding;
         const metadata = createTestMetadata(buildCommittedLaunchMetadata({ directory: '/repo', options: {
-            directory: '/repo', modelSelection, teamCredentialBindings: [launchBinding],
+            modelSelection, teamCredentialBindings: [launchBinding],
         } }));
         const session = createPlainSessionFixture({ id: 'session-team-startup-cas', metadataLayoutVersion: 1,
             metadataVersion: 4, agentStateVersion: 2, metadata });

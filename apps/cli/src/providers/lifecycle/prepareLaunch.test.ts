@@ -99,7 +99,6 @@ function attempt(
       credentialReference: { kind: 'none' },
       sessionBindingMetadata: binding(bindingOverrides),
     },
-    isAuthorizationCurrent: () => true,
     isRetainedAuthorizationCurrent: () => true,
     revalidateBeforeEffect: vi.fn(async () => ({ ok: true as const })),
     materializeAfterHooks: vi.fn(),

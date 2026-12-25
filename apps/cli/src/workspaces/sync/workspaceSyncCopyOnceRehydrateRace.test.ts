@@ -225,7 +225,6 @@ describe('copyOnce concurrent with rehydrateFromSettings', () => {
         lifecycle: {
           start: vi.fn(async () => undefined),
           stop: vi.fn(async () => undefined),
-          health: vi.fn(() => ({ running: true, pid: 1, endpointPath: '/tmp/broker.sock' })),
         },
         localMachineId: 'm1',
         resolveWorkspaceRef: async id => refs.get(id) ?? null,

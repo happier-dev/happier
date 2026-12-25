@@ -192,7 +192,7 @@ it('reads custodian Muse models for a Team member without impersonating requeste
     })).resolves.toMatchObject({ ok: false, error: { code: 'connected-service-preflight-failed' } });
     // Recipient authority cannot turn a source selector into access to the custodian's private catalog.
     await expect(services.projectModels({ machineId, agentTargetKey: 'agent:happier.agent.pi/pi', sourceCatalog: true,
-      connectedAccountTarget: target }, undefined, { signal: new AbortController().signal,
+      connectedAccountTarget: target }, new AbortController().signal, {
       machineAdmission: { actorAccountId: 'member-b', custodianAccountId: 'owner-a', machineId, installationId: 'install', role: 'use', encryptionMode: 'plain' },
     })).resolves.toMatchObject({ status: 'error', error: { code: 'provider_authorization_changed' } });
     await expect(rpc.invokeLocal(RPC_METHODS.CAPABILITIES_INVOKE, {}, { verifiedPeerAuthority: 'account_automation' }))

@@ -183,7 +183,7 @@ describe('buildCliSessionRowModel', () => {
       ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata),
     } as any;
     const rowModel = buildCliSessionRowModel({
-      credentials: ownerCredentials,
+      credentials: ownerCredentials, accountEncryptionMode: 'plain',
       rawSession,
       contributionRegistry: createContributionRegistry(),
     });
@@ -198,7 +198,7 @@ describe('buildCliSessionRowModel', () => {
     });
 
     const unreadableRowModel = buildCliSessionRowModel({
-      credentials: ownerCredentials,
+      credentials: ownerCredentials, accountEncryptionMode: 'e2ee',
       rawSession: {
         ...rawSession,
         ownerMetadata: {
@@ -590,7 +590,7 @@ describe('buildCliSessionRowModel', () => {
     expect(Object.keys(disabledSettings.backendEnabledByTargetKey)).not.toContain(legacyTargetKey);
 
     expect(buildCliSessionRowModel({
-      credentials: ownerCredentials,
+      credentials: ownerCredentials, accountEncryptionMode: 'plain',
       rawSession,
       contributionRegistry: createContributionRegistry(),
       accountSettings: disabledSettings,
@@ -602,7 +602,7 @@ describe('buildCliSessionRowModel', () => {
     // Positive twin: the same row stays resumable when the user has not
     // disabled the backend, so the check cannot pass by refusing everything.
     expect(buildCliSessionRowModel({
-      credentials: ownerCredentials,
+      credentials: ownerCredentials, accountEncryptionMode: 'plain',
       rawSession,
       contributionRegistry: createContributionRegistry(),
       accountSettings: accountSettingsParse({

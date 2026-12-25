@@ -281,7 +281,7 @@ it.skipIf(process.platform !== 'linux')('admits a member Copilot launch when the
             contributes: createResolvedContributionRegistry({ agents, activationTargets: [] }), pluginIds: [],
         } });
         try {
-            const child = await resolveSpawnChildEnvironment({ agentId: 'copilot', resolvedAgentId: 'copilot',
+            const child = await resolveSpawnChildEnvironment({ resolvedAgentId: 'copilot',
                 options: { directory: home }, pluginRuntimeRegistry: fixture.registry,
                 processEnv: { PATH: '', HOME: owner }, memberAgentCliLaunch: memberLaunch(home),
                 admittedAgentCliLaunch: { ok: true, launchSpec: { source: 'managed', resolvedPath: binary, command: binary, args: [] } },

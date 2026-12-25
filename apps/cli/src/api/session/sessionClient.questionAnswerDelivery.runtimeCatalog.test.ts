@@ -246,7 +246,7 @@ describe('Session-owned question answer return', () => {
 
         const recovered = startHost();
         await recovered.client.rpcHandlerManager.invokeLocal('session.user_action.answer', { id, approved: true, turnId: 'by-itself',
-            answers: { revision: ['Revision 3'] } }, { rpcContext: { signal: new AbortController().signal, authorization: {
+            answers: { revision: ['Revision 3'] } }, { rpcContext: { authorization: {
             kind: 'session.permission.respond', sessionId, actor: { kind: 'accountUser', accountId: 'owner', relationship: 'owner' } } } });
         await vi.waitFor(() => expect(pending).toHaveLength(1));
         const content = pending[0]!.content;

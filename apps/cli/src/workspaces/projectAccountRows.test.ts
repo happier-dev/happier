@@ -830,7 +830,7 @@ describe('Project Account row transport', () => {
             managedId: scenario === 'same guest' ? workspace.managedId : 'other-guest' }),
         ];
         const post = boundary(rows);
-        const mutate = createProjectAccountSnapshotMutation({ credentials, serverId: profile.id, serverHttpBaseUrl: serverUrl });
+        const mutate = createProjectAccountSnapshotMutation({ credentials, serverId: profile.id });
         const outcome = mutate(snapshot => ({ ...snapshot, workspaceRefs: [...snapshot.workspaceRefs, workspace] }));
         if (scenario === 'same guest') {
           await expect(outcome).rejects.toMatchObject({ code: 'project_home_reconciliation_required' });

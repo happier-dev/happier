@@ -285,8 +285,6 @@ describe('CLIProxyAPI composed public managed Provider start', () => {
         expectedConnectionSecurityFingerprint: source.expectedConnectionSecurityFingerprint,
         expectedManagedRuntimeBindingFingerprint: source.expectedManagedRuntimeBindingFingerprint,
         signal: new AbortController().signal, openBroker: async () => opened,
-        // Home admission is the network boundary; broker routing beneath it stays real.
-        admitConsumer: async () => ({ ok: true }),
         openTunnel: async () => ({ localPort: 45124, localCapability: 'c'.repeat(64), observedPath: 'relay',
           retire: async () => {}, close: async () => {} }),
         fetchImpl: async (url, init) => {

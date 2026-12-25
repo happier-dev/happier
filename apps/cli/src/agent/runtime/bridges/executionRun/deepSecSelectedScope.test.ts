@@ -55,7 +55,7 @@ it.each([
         const context: AgentRuntimeContext = { plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
             contribution: { id: 'deepsec', qualifiedId: `${PLUGIN_MANIFEST.id}/agents/deepsec` },
             surface: 'agent', signal, services, agent: { id: 'deepsec' }, protocols: { acp: { open: unused } },
-            ui: { askQuestions: unused, confirm: unused, notify: unused, status: { set: unused }, widget: { set: unused },
+            ui: { present: unused, notify: unused, status: { set: unused }, widget: { set: unused },
                 title: { set: unused }, composer: { replace: unused } } };
         const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
         try {

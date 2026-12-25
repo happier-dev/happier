@@ -31,7 +31,7 @@ describe('Pi native account model publication', () => {
           await listener?.({ type: 'response', id: record.id, command: record.type, success: true,
             data: record.type === 'get_state' ? { sessionId: 'selected-native', model: { provider: 'openai-codex', id: 'selected' } } : { commands: [] } });
         }, dispose },
-      process: { pid: 123, async write() {}, async closeStdin() {}, async waitForExit() { return (await exited).termination; },
+      process: { async write() {}, async closeStdin() {}, async waitForExit() { return (await exited).termination; },
         wait: () => exited, onOutput: () => ({ dispose() {} }), dispose },
       wait: () => exited, dispose,
     };

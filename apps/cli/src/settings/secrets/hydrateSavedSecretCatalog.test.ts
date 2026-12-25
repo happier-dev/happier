@@ -1360,7 +1360,6 @@ describe('Saved Secret catalog hydration', () => {
       accountSettings: refreshed.settings, settingsSecretsReadKeys: [], foregroundSatisfiedSecretRequirementNames: [],
       expectedScopeKey: resolveAccountSettingsScopeKeyForToken(token),
       secretSources: undefined,
-      isCurrent: () => { throw new Error('The admitted materializer owns lifetime'); },
     })).resolves.toEqual({ API_KEY: 'current-value' });
     expect(axios.get).toHaveBeenCalledTimes(2);
   });

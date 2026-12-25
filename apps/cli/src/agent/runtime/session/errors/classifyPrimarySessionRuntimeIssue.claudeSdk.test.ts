@@ -129,7 +129,7 @@ describe('Claude SDK quota failure through the primary runtime issue owner', () 
           pluginId: 'happier.agent.claude', provenance: 'external', source: { kind: 'package' },
         });
         const nativeHome = await resolveNativeAgentSessionNativeHomeService({
-          agent: { ...agent, catalogEntry: { id: 'claude', cliSubcommand: 'claude',
+          agent: { ...agent, catalogEntry: {
             getConnectedServiceStateSharingDescriptor: async () => ({ providerId: 'claude', ...AGENT_STATE_SHARING_DESCRIPTOR }),
           } },
           sourceEnvironment: launchEnv,

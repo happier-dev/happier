@@ -687,7 +687,7 @@ fi
         kind: 'create', sessionId, cwd: directory,
         configuration: { mode: { value: null, updatedAtMs: 0 },
           model: { value: `${provider}/${model}`, updatedAtMs: 1, selectionSource: 'explicit' },
-          modelOverrides: {}, provider: { value: null, updatedAtMs: 0 } },
+          provider: { value: null, updatedAtMs: 0 } },
         // The daemon marks host materialization as explicit child environment;
         // runner dispatch forwards exactly that scope to the shared launch owner.
         launchEnvironment: resolveNativeAgentLaunchEnvironment({ processEnv: child.extraEnvForChild, environmentVariables: scoped?.env }),

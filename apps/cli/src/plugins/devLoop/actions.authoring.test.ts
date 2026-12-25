@@ -68,7 +68,6 @@ function createAgentActionExecutor(params: Readonly<{
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),
     resetGlobalVoiceAgent: async () => {},
-    isActionApprovalRequired: () => false,
     pluginsDevLoopAction: async ({ actionId, input, context }) => await executePluginDevLoopAction({
       actionId,
       input,

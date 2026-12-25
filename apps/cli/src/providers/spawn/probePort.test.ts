@@ -296,11 +296,9 @@ describe('provider probe authorization port', () => {
 
   it('renders only the selected typed destination', () => {
     expect(renderProviderProbeCredential('secret', {
-      id: 'bearer', protocols: ['openai-responses'], uses: ['probe'],
       destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
     })).toEqual({ kind: 'httpHeader', name: 'authorization', value: 'Bearer secret' });
     expect(renderProviderProbeCredential('secret', {
-      id: 'query', protocols: ['openai-responses'], uses: ['probe'],
       destination: { kind: 'queryParam', name: 'key', format: { template: 'token-{secret}' } },
     })).toEqual({ kind: 'queryParam', name: 'key', value: 'token-secret' });
   });

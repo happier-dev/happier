@@ -1128,7 +1128,7 @@ describe('executionRunRegistry', () => {
     const currentPath = join(directory, `state-${createHash('sha256').update(JSON.stringify([state.runId])).digest('hex')}.sealed`);
     await registry.writeExecutionRunMarker({ runId: state.runId, pid: process.pid, happySessionId: null,
       callId: state.callId, sidechainId: state.sidechainId, intent: state.intent,
-      backendId: state.backendId, backendTarget: readBackendTargetRefV2(state.backendTarget), permissionMode: state.permissionMode,
+      backendTarget: readBackendTargetRefV2(state.backendTarget), permissionMode: state.permissionMode,
       retentionPolicy: state.retentionPolicy, runClass: state.runClass, ioMode: state.ioMode,
       status: state.status, startedAtMs: state.startedAtMs, finishedAtMs: state.finishedAtMs, updatedAtMs: 2 });
     const priorMarker = join(directory, `run-${state.runId}.json`);

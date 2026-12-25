@@ -966,7 +966,7 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
     it('names the app and its Environment once, and still names the Environment when the app cannot be read', async () => {
         const http = createHttpHarness(accountId);
         const environment = createDeploymentEnvironmentDetailV1();
-        const read = () => readDeploymentNoticeSubject({ credentials: { token, encryption: null }, serverId: environment.environment.serverId,
+        const read = () => readDeploymentNoticeSubject({ credentials: { token }, serverId: environment.environment.serverId,
             serverHttpBaseUrl }, environment, new AbortController().signal);
         try {
             expect(await read()).toBe(`Field Guide ${environment.content!.name}`);

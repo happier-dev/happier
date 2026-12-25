@@ -280,7 +280,7 @@ describe('current Project setup effect and preparation admission', () => {
             });
             const publication = inspect();
             await started;
-            const admission = prepareProjectSetup({ ...preparation, effectDecision: { authority: 'present_user',
+            const admission = prepareProjectSetup({ ...preparation, effectDecision: {
                 project: preparation.projectAssociation.project, reviewedEffectDigest: direct.reviewedEffectDigest } });
             try {
                 expect(await Promise.race([admission.then(() => 'admitted'), secondStatus])).toBe('admitted');

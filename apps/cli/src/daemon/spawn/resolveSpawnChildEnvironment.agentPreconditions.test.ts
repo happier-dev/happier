@@ -1000,7 +1000,7 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
     const selection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'team-model' } as const;
     const modelSelection = { v: 1 as const, updatedAt: 10, ref: selection };
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
-      metadata: buildCommittedLaunchMetadata({ directory: home, options: { directory: home,
+      metadata: buildCommittedLaunchMetadata({ directory: home, options: {
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' }, modelSelection, teamCredentialBindings: [binding] } }), agentState: null });
     let rawSession = createSessionRecordFixture({ id: 'team-retained', encryptionMode: 'plain', dataEncryptionKey: null, share: null,
       metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,

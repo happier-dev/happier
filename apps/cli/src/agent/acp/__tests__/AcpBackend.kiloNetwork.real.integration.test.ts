@@ -30,7 +30,7 @@ describe.skipIf(!executable)('official Kilo ACP network failure', () => {
         HOME: cwd, XDG_CONFIG_HOME: join(cwd, 'config'), XDG_DATA_HOME: join(cwd, 'data'),
         XDG_CACHE_HOME: join(cwd, 'cache'), XDG_STATE_HOME: join(cwd, 'state'),
         KILO_CONFIG_CONTENT: buildKiloNativeUpstreamConfig({ key: 'fixture', npm: '@ai-sdk/openai-compatible',
-          model: { id: 'gpt-6-luna', name: 'Fixture' }, baseURL: `http://127.0.0.1:${address.port}/v1`, hasCredential: false }),
+          model: { id: 'gpt-6-luna', name: 'Fixture' }, baseURL: `http://127.0.0.1:${address.port}/v1`, apiKeyEnvironmentKey: null }),
         ...buildKiloAcpEnv({ permissionIntent: 'default' }),
       } });
       const messages: AgentMessage[] = [];

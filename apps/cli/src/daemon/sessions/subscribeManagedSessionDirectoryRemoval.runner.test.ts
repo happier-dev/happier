@@ -106,7 +106,6 @@ it.each(['live', 'preparing'] as const)('retires an inactive Session’s %s succ
         },
         onSessionDeletedChange: listener => { deleted = listener; return () => { deleted = undefined; }; },
         onSessionAccessReset: () => () => {},
-        fetchInventoryPage: async () => ({ sessions: [], hasNext: false, nextCursor: null }),
       });
       await deleted!({ sessionId });
       const firstReceipt = { status: successorState === 'live' ? 'stopped' : 'not_found' };

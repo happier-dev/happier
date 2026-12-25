@@ -143,7 +143,7 @@ it('recovers a shared Source under its exact Use admission and refuses a changed
   await f.recover();
   expect(f.adapter.resolvePrivateExecution?.({ relationshipId })).toBeNull();
   expect(await listRequesterSessionCredentialBindings({ happyHomeDir: f.happyHomeDir, serverId: 'home',
-    accountId: 'guest', machineId: 'machine', installationId: 'installation',
+    machineId: 'machine', installationId: 'installation',
     scope: 'workspace_sync_relationship', endpointRole: 'source', sessionId: relationshipId })).toEqual({
     status: 'ready', bindings: [],
   });

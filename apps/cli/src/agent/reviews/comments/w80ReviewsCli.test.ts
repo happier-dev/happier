@@ -51,7 +51,6 @@ describe("W80 CLI Reviews batch concurrency & snapshot hunk indexing cost contra
     const executor = createCliReviewCommentActionExecutorFromCredentials({
       credentials: { token: "tok", encryption: { type: "legacy", secret: new Uint8Array(32) } },
       resolveAccountId: () => "acc-1",
-      resolveAccountEncryptionMode: async () => "plain",
     });
     const batchItems = Array.from({ length: 6 }, (_, i) => ({
       input: {

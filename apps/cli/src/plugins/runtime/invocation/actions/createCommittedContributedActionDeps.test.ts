@@ -433,7 +433,7 @@ it('forwards requesterAccountId and requesterContext.approvalContext when readin
   const result = await deps.readInputTypeResource!({
     type: { identity: { pluginId, localId: 'project-choice' }, occurrenceId: 'occ-1', definition: runtime.contributes.inputTypes[0]!.definition },
     resource: { pluginId, localId: 'target-options' },
-    query: { targetAccount: 'team:res-1' },
+    query: { fieldPath: 'team:res-1' },
     context: externalContext,
   });
 
@@ -448,7 +448,7 @@ it('forwards requesterAccountId and requesterContext.approvalContext when readin
     callerPluginId: pluginId,
     resourceId: 'target-options',
     expectedCallerOccurrenceId: 'occ-1',
-    query: { targetAccount: 'team:res-1' },
+    query: { fieldPath: 'team:res-1' },
   }));
 
   const agentContext = {

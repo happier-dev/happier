@@ -256,7 +256,6 @@ describe('resolveRunnerMcpServers startup cost contracts (CM-B1 / CM-B2)', () =>
         diagnostics: [],
         catalog: {
           v: 1,
-          strictMode: true,
           servers: [{
             id: 'strict_oauth', name: 'strict_oauth', transport: 'http',
             remote: { url: 'https://strict.example.test/mcp', headers: {}, auth: { kind: 'oauth' } },

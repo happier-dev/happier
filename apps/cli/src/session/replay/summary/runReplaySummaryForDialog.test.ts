@@ -31,7 +31,7 @@ describe('Replay summary settings to Run Action', () => {
                 latestToolResult: ' SUMMARY_OK ',
             } }),
         });
-        expect(await runReplaySummaryForDialog({ cwd: '/repo', parentSessionId: 'sess_parent', choice: runner,
+        expect(await runReplaySummaryForDialog({ parentSessionId: 'sess_parent', choice: runner,
             dialog: [{ role: 'User', createdAt: 1, text: 'hello' }, { role: 'Assistant', createdAt: 2, text: 'world' }],
             deps: { executeStart: (input, context) => executor.execute('execution.run.start', input, context),
                 // The machine's Agent catalog; an explicit choice must not depend on it.

@@ -1045,7 +1045,6 @@ it.each([true, false])('G1 projects only the owning Account source and purpose w
         signal: actionContext.signal ?? controller.signal, isCurrent: () => operationContext.isCurrent(actionContext.signal),
       }),
       callMachineAction: async () => foreignServices.projectModels(request, controller.signal, {
-        signal: controller.signal,
         machineAdmission: { actorAccountId: 'requester-a', custodianAccountId: 'worker-b', machineId: fixture.machineId,
           installationId: 'worker-installation', role: 'use', encryptionMode: 'plain' },
       }),

@@ -1907,7 +1907,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         apiMachine: null,
         machineConnectionStateCleanup: null,
         automationWorker: shutdownOwnedWorker,
-        memoryWorker: null,
         voiceInferenceWorker: null,
         trackedSessionCount: 0,
         stopDirectPeerServer: async () => {},

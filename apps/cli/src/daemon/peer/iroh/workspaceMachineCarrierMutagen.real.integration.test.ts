@@ -735,7 +735,6 @@ describe('production handoff -> Mutagen manager -> broker -> controller -> nativ
           }),
           callMachine: callHandoffMachine,
           awaitTargetCustody: async () => ({ type: 'success', sessionId: 'session-production-composed' }),
-          wait: async () => undefined,
           workspaceSyncAdapter: sourceWorkspaceRuntime.handoffAdapter,
         });
         const performanceInitialCopyStartedAt = process.hrtime.bigint();

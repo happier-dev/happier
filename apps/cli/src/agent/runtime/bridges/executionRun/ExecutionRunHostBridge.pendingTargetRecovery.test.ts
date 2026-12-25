@@ -1329,7 +1329,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           requestingAccountId: 'account-1', workerMachineId: 'machine-1', executionRunId,
           expectedIntent: 'review', expectedOccurrenceId: null,
         }, {
-          currentIdentity: { serverIdentityId: 'review-home', accountId: 'account-1', machineId: 'machine-1' },
+          currentIdentity: { serverIdentityId: 'review-home', machineId: 'machine-1' },
           listMarkers: async () => markers,
           isPidAlive: pid => pid === process.pid,
           resolveLiveAuthority: async input => brokerManager!.resolveLiveBrokerAuthority({ v: 1,

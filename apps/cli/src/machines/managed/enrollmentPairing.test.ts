@@ -29,7 +29,7 @@ describe('managed pairing requester custody', () => {
   });
 
   it('binds the final answer to the same task even after the approved guest registers', async () => {
-    const validate = createManagedEnrollmentResponseValidation({ correlation, operationId: 'operation', enrollmentAccountId: 'member',
+    const validate = createManagedEnrollmentResponseValidation({ correlation, operationId: 'operation',
       readTaskId: () => 'task' },
     { kind: 'auth.approveRemoteProvisioning' });
     await expect(validate({ ...authorization, purpose: { ...purpose, taskId: 'other-task', phase: 'answer' } }))

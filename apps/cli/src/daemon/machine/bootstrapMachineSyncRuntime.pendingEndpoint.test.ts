@@ -578,7 +578,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
       };
       const transfer = createDaemonTransferRuntimeStatePublisher({
         initialTransferState: createDaemonTransferRuntimeState({
-          directPeer: { featureEnabled: false, serverEnabled: false, bindHost: '127.0.0.1', bindPort: 0, advertisedHosts: [] },
+          directPeer: { featureEnabled: false, serverEnabled: false },
         }),
       });
       let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;

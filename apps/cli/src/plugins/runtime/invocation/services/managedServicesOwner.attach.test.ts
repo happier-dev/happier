@@ -119,8 +119,8 @@ describe('managed Provider attached endpoint lifetime', () => {
             // Keep their real strict managed transport and HTTP destination.
             const projection = originalProjection;
             consumer = await startManagedProviderConsumerApplication({ signal: lifetime.signal,
-                endpointUrl: `${baseUrl}/v1`, credentialTransport: { id: 'bearer', protocols: ['openai-responses'],
-                    uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
+                endpointUrl: `${baseUrl}/v1`, credentialTransport: {
+                    destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
                 request: async request => ({ ok: true, response: await projection.access.request(request) }),
             });
             const localConsumer = consumer;

@@ -1795,8 +1795,8 @@ describe('finite host operation custody', () => {
     const normalize = async (now: number, modelId = 'gpt-6-luna', effort = 'low') =>
       (await normalizeSessionCreateSpawnRequest({ directory: '/workspace', backendTargetKey: null, modelId,
         configOptions: { reasoning_effort: effort }, initialInput: { text: 'Reply once' } }, {
-        activeServerId: 'home', defaultAgentId: 'codex', readSettings: async () => ({}), readMachineIdForHome: async () => 'guest',
-        readAgentDefinitions: () => readAgentCatalogSnapshot().agentDefinitionsById.values(),
+        activeServerId: 'home', defaultAgentId: 'codex', readMachineIdForHome: async () => 'guest',
+        readAgentDefinitions: () => [...readAgentCatalogSnapshot().agentDefinitionsById.values()],
         now: () => now,
       })).input;
     const invoke = (input: Awaited<ReturnType<typeof normalize>>) => runtime.observeExecution({ actionId: 'session.spawn_new',

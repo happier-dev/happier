@@ -1472,7 +1472,6 @@ describe('reattachTrackedSessionsFromMarkers', () => {
     vi.mocked(findHappyProcessesByPid).mockResolvedValue([{
       pid: 12347,
       type: 'daemon-spawned-session',
-      cwd: '/tmp/project',
       command:
         '/home/guest/.happier/cli-preview/current/happier claude --happy-starting-mode remote --started-by daemon --resume vendor-pid --existing-session session-pid-specific',
     }]);

@@ -36,7 +36,7 @@ it.skipIf(process.platform !== 'linux')('keeps daemon-written direct children pr
         const { writeSettings, writeAccountChangesCursor } = await import('../../persistence');
         await writeSettings({ schemaVersion: 6, onboardingCompleted: true, servers: { home: {
             id: 'home', name: 'Synthetic', serverUrl: 'https://home.test', webappUrl: 'https://home.test',
-            createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+            createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
             homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_security_home', canonicalServerUrl: 'https://home.test',
                 revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] },
         } } });
