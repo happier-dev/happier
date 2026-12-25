@@ -31,7 +31,7 @@ import { buildSessionListCacheEntriesFromRenderables, buildSessionListRenderable
 import { SessionListCacheEntryV1Schema, type SessionListCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { act, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
-import { useSessionDisplayTitles, readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { sessionDisplayTitle, readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
 import { t } from '@/text';
@@ -593,12 +593,13 @@ it('projects Account-opened full-detail owner envelopes through the shared title
     storage.setState({ sessions: { 'named-owner': createSessionFixture({ id: 'named-owner', serverId: 'other-home',
         metadata: { name: 'Wrong Home', host: 'other', path: '/wrong' } }) }, sessionListRowsByServerId: { [home]: projected } });
     const addresses = rows.map(row => ({ serverId: home, sessionId: row.id }));
-    const titles = await renderHook(() => useSessionDisplayTitles(addresses));
-    expect(titles.getCurrent()).toEqual(['Owner release review', t('session.untitled'),
+    const titles = await renderHook(() => useSessionDisplayNameProjections(addresses, sessionDisplayTitle));
+    // Nobody has opened the shared content yet, so a Session without an owner name isn't called untitled.
+    expect(titles.getCurrent()).toEqual(['Owner release review', t('message.provenanceSession'),
         // The last one has no owner title for this viewer and nobody has read its content yet.
         t('session.access.lockedTitleFallback'), t('message.provenanceSession')]);
     const readable = await renderHook(() => useSessionDisplayNameProjections(addresses, readableSessionDisplayTitle));
-    expect(readable.getCurrent()).toEqual(['Owner release review', t('session.untitled'), null, null]);
+    expect(readable.getCurrent()).toEqual(['Owner release review', null, null, null]);
     expect(addresses.map(address => readComposerSessionSuggestionDisplay(address)?.title)).toEqual(titles.getCurrent());
     expect(rows.map(row => encryption.getSessionEncryption(row.id))).toEqual([null, null, null, null]);
     expect(rows.map(row => projected[row.id]!.encryptedContentAvailability)).toEqual([undefined, undefined, 'encrypted_content_unavailable', undefined]);
@@ -618,7 +619,7 @@ it('projects Account-opened full-detail owner envelopes through the shared title
         'named-owner': buildRenderableFromRowAndCache({ ...changedRow, ownerMetadata: ownerEnvelope() }, credentials, currentness, undefined,
             undefined, storage.getState().sessionListRowsByServerId[home]!['named-owner']),
     } } }); });
-    expect(titles.getCurrent()[0]).toBe(t('session.untitled'));
+    expect(titles.getCurrent()[0]).toBe(t('message.provenanceSession'));
 });
 
 it('classifies cold compact visibility without keys and opens explicitly demanded display facts', async () => {

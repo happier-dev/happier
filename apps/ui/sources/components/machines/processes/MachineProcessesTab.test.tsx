@@ -53,6 +53,11 @@ import {
 vi.mock('react', { spy: true });
 
 installDisconnectedServerSocketBoundary();
+// Reading a named Session's content is the network; these tests start no sync runtime.
+vi.mock('@/sync/sync', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  sync: { hydrateSessionListRows: async () => undefined, getAccountEncryptionObservationBinding: () => undefined },
+}));
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 // Only the machine network is replaced; credential binding, the process store, Actions, approval policy and the tab run for real.
 vi.mock(

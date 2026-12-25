@@ -32,6 +32,11 @@ import { createTerminalAttachmentId } from '../../../../../cli/src/terminal/atta
 
 installDisconnectedServerSocketBoundary();
 
+// Reading a named Session's content is the network; these tests start no sync runtime.
+vi.mock('@/sync/sync', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    sync: { hydrateSessionListRows: async () => undefined, getAccountEncryptionObservationBinding: () => undefined },
+}));
 const transport = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');

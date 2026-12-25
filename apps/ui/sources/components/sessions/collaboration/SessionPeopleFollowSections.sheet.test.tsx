@@ -13,6 +13,11 @@ const api = vi.hoisted(() => ({ list: vi.fn(), followers: vi.fn(), remove: vi.fn
 const followState = vi.hoisted(() => ({ rows: {} as Record<string, unknown> }));
 const router = vi.hoisted(() => ({ push: vi.fn() }));
 
+// Reading a named Session's content is the network; these tests start no sync runtime.
+vi.mock('@/sync/sync', async (importOriginal) => ({
+    ...(await importOriginal<Record<string, unknown>>()),
+    sync: { hydrateSessionListRows: async () => undefined },
+}));
 vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => true }));
 vi.mock('@/components/ui/popover', async (importOriginal) => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 vi.mock('@/sync/api/session/sessionFollowSourcesApi', async (importOriginal) => ({

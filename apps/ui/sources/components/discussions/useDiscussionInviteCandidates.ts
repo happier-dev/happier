@@ -12,7 +12,7 @@ import { useSessionListQuerySourceState } from '@/sync/domains/session/listing/u
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
 import { resolveSessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import { useSettlingHomeServerId } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
-import { readableSessionDisplayTitle, useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { readableSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionListRowsByServerId, useSessionDisplayNameProjections, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { getSessionWorkContext, getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
@@ -110,7 +110,7 @@ export function useDiscussionInviteCandidates(input: Readonly<{
     const addresses = React.useMemo(() => (source.byServerId[scope.serverId] ?? []).flatMap(item =>
         item.type === 'session' && isSessionVisible({ serverId: scope.serverId, sessionId: item.sessionId })
             ? [{ serverId: scope.serverId, sessionId: item.sessionId }] : []), [isSessionVisible, scope.serverId, source.byServerId]);
-    const labels = useSessionDisplayTitles(addresses);
+    const labels = useSessionDisplayNameProjections(addresses, sessionDisplayTitle);
     const titleReadability = useSessionDisplayNameProjections(addresses, sessionTitleReadable);
     const contexts = useSessionDisplayNameProjections(addresses, sessionContextLabel);
     const agentIds = useSessionDisplayNameProjections(addresses, sessionAgentId);

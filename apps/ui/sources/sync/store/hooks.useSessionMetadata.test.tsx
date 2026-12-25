@@ -8,7 +8,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { useSessionDisplayNameSource, useSessionDisplayNameProjections } from './hooks';
-import { readableSessionDisplayTitle, useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { readableSessionDisplayTitle, sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
@@ -162,7 +162,7 @@ describe('useSessionDisplayNameSource', () => {
             const row = buildSessionListRenderableFromSession(opened);
             const shell = { ...opened, metadata: null, ownerMetadataView: null, encryptedContentAvailability: 'encrypted_access_pending' as const };
             storage.setState({ sessions: { opened: shell }, sessionListRowsByServerId: { 'home-b': { opened: row } } });
-            const hook = await renderHook(() => useSessionDisplayTitles([{ serverId: 'home-b', sessionId: 'opened' }]));
+            const hook = await renderHook(() => useSessionDisplayNameProjections([{ serverId: 'home-b', sessionId: 'opened' }], sessionDisplayTitle));
             expect(hook.getCurrent()).toEqual([getSessionName(row, 'home-b')]);
             await hook.unmount();
         } finally { storage.setState(previousState); }
@@ -181,7 +181,7 @@ describe('useSessionDisplayNameSource', () => {
             const rows = Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)]));
             storage.setState({ sessions: {}, sessionListRowsByServerId: { 'home-b': rows } });
             const addresses = sessions.map(session => ({ serverId: 'home-b', sessionId: session.id }));
-            const hook = await renderHook(() => useSessionDisplayTitles(addresses));
+            const hook = await renderHook(() => useSessionDisplayNameProjections(addresses, sessionDisplayTitle));
             expect(hook.getCurrent()).toEqual(sessions.map(session => getSessionName(rows[session.id]!, 'home-b')));
             expect(hook.getCurrent()).toEqual(['Review release', 'Shared review', 'Untitled session']);
             // A same-id record on the focused Home must never name the captured Home's row.

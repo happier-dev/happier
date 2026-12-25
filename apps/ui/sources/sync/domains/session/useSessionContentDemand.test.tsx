@@ -10,6 +10,7 @@ const hydrateSessionListRows = vi.hoisted(() => vi.fn(async (_addresses: readonl
 vi.mock('@/sync/sync', () => ({ sync: { hydrateSessionListRows } }));
 
 import { useSessionContentDemand } from './useSessionContentDemand';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 
 const home = 'home-a';
 const address = (sessionId: string): SessionAddress => ({ serverId: home, sessionId });
@@ -69,5 +70,19 @@ describe('useSessionContentDemand', () => {
         await hook.rerender();
         expect(hydrated()).toEqual([['a'], ['a']]);
         await hook.unmount();
+    });
+
+    it('names a shown Session by its title although no list has opened it, and reads the opened ones no more', async () => {
+        seed({ a: 'unsettled', b: 'ready' });
+        const titled = (id: string, title: string) => createSessionListRenderableSessionFixture({ id, encryptionMode: 'e2ee', encryptedContentAvailability: 'ready',
+            metadata: { ...createSessionListRenderableSessionFixture({ id }).metadata!, name: undefined, summaryText: title } });
+        hydrateSessionListRows.mockImplementationOnce(async () => storage.setState(state => ({ sessionListRowsByServerId: { [home]: {
+            ...state.sessionListRowsByServerId[home], a: titled('a', 'Write one line about refunds') } } })));
+        const shown = [address('a'), address('b')];
+        const hook = await renderHook(() => useSessionDisplayTitles(shown));
+        expect(hydrated()).toEqual([['a']]);
+        await vi.waitFor(() => expect(hook.getCurrent()[0]).toBe('Write one line about refunds'));
+        await hook.unmount();
+        expect(isSessionListRowVisible('a', home)).toBe(false);
     });
 });
