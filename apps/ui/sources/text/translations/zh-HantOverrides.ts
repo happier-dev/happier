@@ -2204,6 +2204,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         nit: '小問題',
         inlineComment: '行內留言',
         notPosted: '不發布',
+        published: '已發布',
         includeWalkthrough: '包含逐步解說',
         includeWalkthroughHintOne: '摺疊在摘要下方 · 1 站，含標題和首句',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `摺疊在摘要下方 · ${count} 站，含標題和首句`,

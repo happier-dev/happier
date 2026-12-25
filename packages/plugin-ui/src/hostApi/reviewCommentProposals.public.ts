@@ -23,6 +23,8 @@ export type ReviewCommentProposalReadV1 = Readonly<{
   proposals: readonly ReviewCommentProposalWithBodyV1[];
   /** Requests the next candidate page from the selected Review or linked Sessions. */
   loadMore?: () => void;
+  /** Reads the selected Review's comments again, for a caller that just published some: publishing changes no comment. */
+  refresh?: () => void;
 }>;
 
 export type ReviewCommentProposalQueryV1 = Readonly<{
@@ -174,6 +176,7 @@ export function useReviewCommentProposalsForEntry(
   const resourceLoadMore = React.useCallback(() => {
     void resourceRefresh({ continuation: hasCursor }).catch(() => {});
   }, [hasCursor, resourceRefresh]);
+  const refresh = React.useCallback(() => { void resourceRefresh().catch(() => {}); }, [resourceRefresh]);
   const resourceRead = React.useMemo<ReviewCommentProposalReadV1>(() => {
     const failed = Boolean(resourceError) || window?.status === 'failed' || window?.loadMoreFailed;
     const status: ReviewCommentProposalReadV1['status'] = failed ? 'failed'
@@ -182,9 +185,10 @@ export function useReviewCommentProposalsForEntry(
     return Object.freeze({
       status,
       proposals: resourceProposals,
+      refresh,
       ...(failed || hasCursor ? { loadMore: resourceLoadMore } : {}),
     });
-  }, [hasCursor, resourceError, resourceLoadMore, resourceProposals, window]);
+  }, [hasCursor, refresh, resourceError, resourceLoadMore, resourceProposals, window]);
 
   if (reviewId === undefined) return state;
   if (!exactEntry) return EMPTY_READY_READ;

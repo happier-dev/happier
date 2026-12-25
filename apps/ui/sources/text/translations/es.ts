@@ -4190,6 +4190,7 @@ export const es: TranslationStructure = {
         nit: 'Detalle menor',
         inlineComment: 'comentario en línea',
         notPosted: 'no publicado',
+        published: 'ya publicado',
         includeWalkthrough: 'Incluir la explicación paso a paso',
         includeWalkthroughHintOne: 'Plegada bajo el resumen · 1 parada, su título y primera frase',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `Plegada bajo el resumen · ${count} paradas, títulos y primeras frases`,

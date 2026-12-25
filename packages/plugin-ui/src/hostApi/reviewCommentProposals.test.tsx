@@ -78,6 +78,9 @@ describe('useReviewCommentProposalsForEntry', () => {
       await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({ status: 'ready' }));
       expect(reads.at(-1)?.proposals.map(proposal => proposal.id)).toEqual(['selected-finding', 'already-open']);
       expect(requests).toEqual([{ hostRead: 'reviews.comments.list', input: { reviewId: 'selected-review' } }]);
+      // Publishing changes no comment, so its caller asks for the list again.
+      await act(async () => { reads.at(-1)?.refresh?.(); });
+      await vi.waitFor(() => expect(requests).toHaveLength(2));
     } finally {
       act(() => tree?.unmount());
     }

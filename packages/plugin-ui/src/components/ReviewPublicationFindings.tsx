@@ -67,7 +67,8 @@ const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: R
   const facts = [
     severityLabel(text, props.proposal),
     locationLabel(props.proposal),
-    props.posted ? props.unplaced ? null : text('happier.plugin-ui.reviewPublication.inlineComment', 'inline comment') : text('happier.plugin-ui.reviewPublication.notPosted', 'not posted'),
+    props.proposal.published ? text('happier.plugin-ui.reviewPublication.published', 'already published')
+      : props.posted ? props.unplaced ? null : text('happier.plugin-ui.reviewPublication.inlineComment', 'inline comment') : text('happier.plugin-ui.reviewPublication.notPosted', 'not posted'),
   ];
   const comment = buildReviewCommentPublicationPartsV1(props.proposal);
   return <><Item

@@ -153,9 +153,9 @@ export function ReviewPublicationEntry(props: Readonly<{
   );
 }
 
-/** A proposal the person has not chosen yet starts checked unless it is a nit; one they already accepted is offered unchecked. */
+/** A proposal the person has not chosen yet starts checked unless it is a nit; one they accepted or published is offered unchecked. */
 function includedByDefault(proposal: ReviewCommentProposalWithBodyV1): boolean {
-  return proposal.state === 'proposed' && proposal.finding?.severity !== 'nit';
+  return proposal.state === 'proposed' && proposal.finding?.severity !== 'nit' && !proposal.published;
 }
 
 const INITIAL_SELECTION: Readonly<{ choices: ReadonlyMap<string, boolean>; cleared: boolean }> = {

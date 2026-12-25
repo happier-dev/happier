@@ -4028,6 +4028,7 @@ export const pl: TranslationStructure = {
         nit: 'Drobiazg',
         inlineComment: 'komentarz w kodzie',
         notPosted: 'nieopublikowane',
+        published: 'już opublikowane',
         includeWalkthrough: 'Dołącz omówienie zmian',
         includeWalkthroughHintOne: 'Zwinięte pod podsumowaniem · 1 przystanek, tytuł i pierwsze zdanie',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `Zwinięte pod podsumowaniem · przystanki: ${count}, tytuły i pierwsze zdania`,

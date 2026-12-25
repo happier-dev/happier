@@ -3850,6 +3850,7 @@ export const de: TranslationStructure = {
               nit: 'Kleinigkeit',
               inlineComment: 'Inline-Kommentar',
               notPosted: 'nicht veröffentlicht',
+              published: 'bereits veröffentlicht',
               includeWalkthrough: 'Schritt-für-Schritt-Erklärung einfügen',
               includeWalkthroughHintOne: 'Eingeklappt unter der Zusammenfassung · 1 Station, Titel und erster Satz',
               includeWalkthroughHintMany: ({ count }: { count: string }) => `Eingeklappt unter der Zusammenfassung · ${count} Stationen, Titel und erste Sätze`,

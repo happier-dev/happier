@@ -99,7 +99,20 @@ describe('Review comment audience through authenticated HTTP', () => {
             expect(openReviewCommentPublicationTransportResponseV1({ plan: publication, context: publicationContext,
                 response: replay.json() })).toMatchObject({ publicationPlanId: claim.publicationPlanId,
                 disposition: 'reconcile', instructions: { entries: ['confirmed'], verdict: null } });
+            // A list tells each person what they published themselves, at the comment's current version only.
+            const listed = async (headers: typeof readerHeaders) => (await app.inject({ method: 'GET',
+                url: `/v1/reviews/comments?reviewId=${reviewId}&includeHistory=true`, headers })).json().items
+                .find((item: { id: string }) => item.id === comment.id);
+            expect(await listed(readerHeaders)).toMatchObject({ id: comment.id, published: true });
+            expect(await listed(ownerHeaders)).not.toHaveProperty('published');
+            const stored = await app.inject({ method: 'GET', url: `/v1/reviews/comments?reviewId=${reviewId}&stored=true`, headers: readerHeaders });
+            expect(stored.json().items.filter((item: { structural: { published?: true } }) => item.structural.published)
+                .map((item: { structural: { id: string } }) => item.structural.id)).toEqual([comment.id]);
             expect((await app.inject({ method: 'POST', url: `${url}/transition`, headers: readerHeaders, payload: transition })).json()).toMatchObject({ comment: { state: 'dismissed' } });
+            expect(await listed(readerHeaders)).toMatchObject({ state: 'dismissed', published: true });
+            expect((await app.inject({ method: 'PATCH', url, headers: ownerHeaders, payload: { reviewId, nextBody: 'Owner finding, reworded',
+                expectedBodyVersion: 1, expectedServerRevision: 2, clientMutationId: randomUUID() } })).json()).toMatchObject({ comment: { bodyVersion: 2 } });
+            expect(await listed(readerHeaders)).not.toHaveProperty('published');
             expect(await inTx(tx => removeArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, artifactId: reviewId,
                 principal: { kind: 'account', accountId: reader.id } }))).toMatchObject({ ok: true });
             expect((await app.inject({ method: 'GET', url, headers: readerHeaders })).json()).toMatchObject({ error: 'review_comment_not_found' });

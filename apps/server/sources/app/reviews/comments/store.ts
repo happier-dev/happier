@@ -1139,6 +1139,30 @@ async function sourcesWithAppearances(rows: readonly ReviewCommentRow[]): Promis
         ? { ...source, structural: { ...source.structural, appearances: byComment.get(source.structural.id) ?? [] } } : source);
 }
 
+/** Marks what the reading Account published itself, at the comment's current version, from its own settled dispatches. */
+async function sourcesWithOwnPublications(accountId: string, sources: readonly ReviewCommentStoredSourceV1[]): Promise<ReviewCommentStoredSourceV1[]> {
+    const publishedAt = new Map<string, number>();
+    // One publication writes the same settlement on each of its comments; read it once.
+    const publishedByClaim = new Map<string, ReadonlySet<string>>();
+    for (const chunk of portableQueryChunks({ values: sources.map(source => source.structural.id), bindingsPerValue: 1, fixedBindings: 3 })) {
+        const correlations = await db.reviewCommentPublicationCorrelation.findMany({ where: { accountId, commentId: { in: [...chunk] } },
+            select: { commentId: true, publicationCorrelationId: true, targetJson: true, createdAt: true } });
+        for (const { commentId, publicationCorrelationId, targetJson, createdAt } of correlations) {
+            let published = publishedByClaim.get(targetJson);
+            if (!published) {
+                published = new Set(parseStoredPublicationClaim(targetJson)?.lifecycle?.result?.entries
+                    .filter(entry => entry.outcome.kind === "published").map(entry => entry.publicationCorrelationId));
+                publishedByClaim.set(targetJson, published);
+            }
+            if (published.has(publicationCorrelationId)) {
+                publishedAt.set(commentId!, Math.max(publishedAt.get(commentId!) ?? 0, Number(createdAt)));
+            }
+        }
+    }
+    return sources.map(source => (publishedAt.get(source.structural.id) ?? -1) >= (source.structural.editHistory.at(-1)?.editedAt ?? 0)
+        ? { ...source, structural: { ...source.structural, published: true as const } } : source);
+}
+
 export function createSqlReviewCommentStore(): ReviewCommentStore {
     async function getSources(params: ReviewCommentStoreCommentsParams): Promise<readonly ReviewCommentStoredSourceV1[]> {
         const rows: ReviewCommentRow[] = [];
@@ -1703,7 +1727,7 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
         getSources,
         async listSources(params) {
             if (params.filters.filePath || params.filters.folderPath || params.filters.severity || params.filters.taxonomyIds?.length) throw new ReviewCommentOperationError("review_comment_invalid_filter", "Sensitive filters require client-side opening");
-            const sources = await sourcesWithAppearances(await readCommentRows(params));
+            const sources = await sourcesWithOwnPublications(params.accountId, await sourcesWithAppearances(await readCommentRows(params)));
             const views = sources.map((item) => ({ ...item.structural, anchor: {} }));
             const result = pageReviewCommentListCandidates(views, params.filters);
             const byId = new Map(sources.map((item) => [item.structural.id, item]));
@@ -1746,8 +1770,8 @@ export function createSqlReviewCommentStore(): ReviewCommentStore {
             return row ? openPlainSource((await sourcesWithAppearances([row]))[0]!) : null;
         },
         async list(params) {
-            const rows = await readCommentRows(params);
-            const page = pageReviewCommentListCandidates(await Promise.all((await sourcesWithAppearances(rows)).map(openPlainSource)), params.filters);
+            const sources = await sourcesWithOwnPublications(params.accountId, await sourcesWithAppearances(await readCommentRows(params)));
+            const page = pageReviewCommentListCandidates(await Promise.all(sources.map(openPlainSource)), params.filters);
             return { items: page.items.filter(createReviewCommentListPredicate(params.filters)), cursor: page.cursor };
         },
         async listEvents(params) {

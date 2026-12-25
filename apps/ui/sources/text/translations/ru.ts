@@ -4031,6 +4031,7 @@ export const ru: TranslationStructure = {
         nit: 'Мелочь',
         inlineComment: 'комментарий в коде',
         notPosted: 'не опубликовано',
+        published: 'уже опубликовано',
         includeWalkthrough: 'Включить разбор изменений',
         includeWalkthroughHintOne: 'Свёрнуто под итогом · 1 остановка, заголовок и первое предложение',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `Свёрнуто под итогом · остановок: ${count}, заголовки и первые предложения`,

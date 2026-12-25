@@ -3462,6 +3462,7 @@ const enUi = {
       nit: 'Nit',
       inlineComment: 'inline comment',
       notPosted: 'not posted',
+      published: 'already published',
       includeWalkthrough: 'Include the walkthrough',
       includeWalkthroughHintOne: 'Folded under the summary · 1 stop, its title and first sentence',
       includeWalkthroughHintMany: ({ count }: { count: string }) => `Folded under the summary · ${count} stops, titles and first sentences`,

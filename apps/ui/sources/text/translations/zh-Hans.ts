@@ -3990,6 +3990,7 @@ export const zhHans: TranslationStructure = {
         nit: '小问题',
         inlineComment: '行内评论',
         notPosted: '不发布',
+        published: '已发布',
         includeWalkthrough: '包含逐步讲解',
         includeWalkthroughHintOne: '折叠在摘要下方 · 1 站，含标题和首句',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `折叠在摘要下方 · ${count} 站，含标题和首句`,

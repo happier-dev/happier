@@ -51,6 +51,34 @@ describe('ReviewPublicationSheet', () => {
   });
 });
 
+describe('a comment that is already published', () => {
+  it('starts unchecked, says so, and can still be chosen', () => {
+    const context = createSurfaceContext();
+    const proposals = [{ ...proposal(1), published: true as const }, proposal(2)];
+    let choose: (ids: readonly string[]) => void = () => {};
+    function Draft() {
+      const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
+      choose = setSelectedIds;
+      return <ReviewPublicationSheet forgeName="GitHub" summary={null} preview={null} inlineCommentCount={1} actions={null} blocked={null}
+        verdict={{ options: [{ value: 'comment', label: 'Comment' }], value: 'comment', onChange: () => {} }}
+        proposals={proposals} selectedIds={selectedIds} onSelectedIdsChange={setSelectedIds} onCancel={() => {}} />;
+    }
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProviderInternal context={context} hostApi={createHostApiStub(context)}><Draft /></PluginUiProviderInternal>);
+    try {
+      const row = (id: string) => view.container.querySelector(`[data-testid="review-publication-finding-${id}"]`)!;
+      const checked = (id: string) => row(id).querySelector('[role="checkbox"]')?.getAttribute('aria-checked');
+      expect([checked('proposal-1'), checked('proposal-2')]).toEqual(['false', 'true']);
+      expect(row('proposal-1').textContent).toContain('already published');
+      expect(row('proposal-1').textContent).not.toContain('not posted');
+      act(() => choose(['proposal-1', 'proposal-2']));
+      expect(checked('proposal-1')).toBe('true');
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
 describe('ReviewPublicationSheet rendering cost', () => {
   it('leaves sibling findings untouched while editing the summary or toggling one of 204 proposals', async () => {
     const proposals = Array.from({ length: 204 }, (_, index) => proposal(index));

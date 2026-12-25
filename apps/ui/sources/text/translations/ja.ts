@@ -4168,6 +4168,7 @@ export const ja: TranslationStructure = {
         nit: '細かな点',
         inlineComment: 'インラインコメント',
         notPosted: '投稿しない',
+        published: '投稿済み',
         includeWalkthrough: 'ウォークスルーを含める',
         includeWalkthroughHintOne: '概要の下に折りたたみ · 1 か所、タイトルと最初の一文',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `概要の下に折りたたみ · ${count} か所、タイトルと最初の一文`,

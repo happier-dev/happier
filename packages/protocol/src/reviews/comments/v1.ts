@@ -473,6 +473,8 @@ export const ReviewCommentV1Schema = lazyZodSchema(() => z.strictObject({
   roundOrdinal: z.optional(z.number().check(z.int(), z.positive())),
   /** Read projection of the canonical appearance relation, never client-authored content. */
   appearances: z.optional(z.array(ReviewCommentAppearanceInputV1Schema)),
+  /** List projection of the reading Account's own publications: this version is on its service. Never client-authored. */
+  published: z.optional(z.literal(true)),
   scopeAttribution: z.optional(ReviewFindingScopeAttributionSchema),
   extensions: z.optional(ReviewFindingExtensionsSchema),
   finding: z.optional(ReviewFindingContentSchema),

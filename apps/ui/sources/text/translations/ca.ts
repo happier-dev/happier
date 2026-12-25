@@ -4015,6 +4015,7 @@ export const ca: TranslationStructure = {
                 nit: 'Detall menor',
                 inlineComment: 'comentari en línia',
                 notPosted: 'no publicat',
+                published: 'ja publicat',
                 includeWalkthrough: 'Inclou l’explicació pas a pas',
                 includeWalkthroughHintOne: 'Plegada sota el resum · 1 parada, amb el títol i la primera frase',
                 includeWalkthroughHintMany: ({ count }: { count: string }) => `Plegada sota el resum · ${count} parades, amb els títols i les primeres frases`,

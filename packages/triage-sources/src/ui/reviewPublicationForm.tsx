@@ -256,6 +256,7 @@ export function useTriageReviewPublicationFormV1({
     },
     onPublished: ({ commentIds, verdict: verdictPublished, complete, report }) => {
       uncheck(commentIds);
+      read.refresh?.();
       if (verdictPublished) {
         setVerdict(verdictRequired ? 'comment' : 'none');
         setSummary('');

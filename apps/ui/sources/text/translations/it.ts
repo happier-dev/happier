@@ -4007,6 +4007,7 @@ export const it: TranslationStructure = {
         nit: 'Dettaglio minore',
         inlineComment: 'commento in linea',
         notPosted: 'non pubblicato',
+        published: 'già pubblicato',
         includeWalkthrough: 'Includi la spiegazione passo passo',
         includeWalkthroughHintOne: 'Ripiegata sotto il riepilogo · 1 tappa, con titolo e prima frase',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `Ripiegata sotto il riepilogo · ${count} tappe, con titoli e prime frasi`,

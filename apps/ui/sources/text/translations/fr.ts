@@ -4016,6 +4016,7 @@ export const fr: TranslationStructure = {
         nit: 'Détail',
         inlineComment: 'commentaire en ligne',
         notPosted: 'non publié',
+        published: 'déjà publié',
         includeWalkthrough: 'Inclure le pas-à-pas',
         includeWalkthroughHintOne: 'Replié sous le résumé · 1 étape, son titre et sa première phrase',
         includeWalkthroughHintMany: ({ count }: { count: string }) => `Replié sous le résumé · ${count} étapes, titres et premières phrases`,
