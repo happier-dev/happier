@@ -2506,6 +2506,11 @@ jobs:
       - name: Generate the App files the tests import
         run: node apps/ui/scripts/prepareUiBrowserBundles.mjs
 
+      - name: Build the native programs the unit tests start
+        run: >-
+          node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module
+          -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: false })'
+
       - name: Run unit tests
         run: |
           if [ "${{ matrix.part }}" = "1" ]; then
