@@ -557,7 +557,8 @@ describe('runner Agent daemon-owned facet service', () => {
       }],
       fromCursor: 'cursor-1',
       nextCursor: 'cursor-2',
-    }).then(() => {
+      // Closing the follow may end the producer's wait before it sees the acknowledgement.
+    }).catch(() => undefined).then(() => {
       listenerSettled = true;
     });
     await Promise.resolve();
@@ -942,7 +943,7 @@ describe('runner Agent daemon-owned facet service', () => {
       }],
       fromCursor: null,
       nextCursor: 'cursor-retained',
-    });
+    }).catch(() => undefined);
     const delivered = await fixture.service.dispatch({
       ...direct,
       operation: {

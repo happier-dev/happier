@@ -12,6 +12,7 @@ import {
   verifyRunnerAgentBindingAgainstGeneration,
 } from '@/plugins/runtime/runner/loadRetainedAgentRuntimeLeaf';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { renderBundledDeclarationAsset } from '@/plugins/projection/registry/builtIn/declarationAssets';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import {
@@ -70,7 +71,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
         }),
       );
       await writeFile(join(pluginRoot, '.happier-plugin', 'plugin.json'), declaration);
-      await writeFile(declarationPath, declaration);
+      await writeFile(declarationPath, renderBundledDeclarationAsset(declaration));
       return { runtimeRoot, pluginRoot, declarationPath, declaration };
     };
     try {
@@ -96,7 +97,7 @@ describe('refreshTrackedRunnerAgentRuntimeDaemonServiceAuthority', () => {
       })).resolves.toEqual(binding);
       // A regenerated projection can name a different export even while the
       // daemon and this source tree still provide the originally admitted one.
-      await writeFile(runner.declarationPath, runner.declaration.replace('createRunnerA', 'createUnadmittedRuntime'));
+      await writeFile(runner.declarationPath, renderBundledDeclarationAsset(runner.declaration.replace('createRunnerA', 'createUnadmittedRuntime')));
       await expect(attestFreshRunnerAgentBinding({
         binding, paths: resolvePluginStorePaths({ happyHomeDir }), runnerSnapshotIdentity: runnerIdentity,
       })).resolves.toEqual(binding);

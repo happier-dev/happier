@@ -70,6 +70,7 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import * as installationStore from '@/daemon/identity/store';
 import { RPC_METHODS, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol';
+import { sessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { resolveApprovalExecutor, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { logger } from '@/ui/logger';
@@ -1632,7 +1633,8 @@ describe('daemon Session Account authority', () => {
     const deliveries: ReturnType<typeof UiActionDispatchRequestV1Schema.parse>[] = [];
     let completeClient!: () => void;
     const clientCompleted = new Promise<void>(resolve => { completeClient = resolve; });
-    const clientMethod = RPC_METHODS.UI_ACTION_EXECUTE;
+    // Find acts on the view of the Agent's own Session, so only the App showing it answers.
+    const clientMethod = kind === 'find' ? sessionUiActionClientRpcMethod() : RPC_METHODS.UI_ACTION_EXECUTE;
     const reverse = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === clientMethod,
       // Connected-client RPC is this slice's outer boundary. The paired UI test
