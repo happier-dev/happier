@@ -69,6 +69,9 @@ async function serveMachineAccount() {
         requests: [] as Array<{ path: string; method: string; body: unknown }>,
         onRevoke: undefined as (() => Promise<void>) | undefined,
     };
+    const savedSecretEntry = () => ({ ref: keptSecretRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId, name: 'Kept', kind: 'apiKey',
+        encryptionMode: 'plain', revision: 8, materialStatus: state.secretUsable ? 'ready' : 'access_removed',
+        capabilities: { use: state.secretUsable, rename: true, rotate: true, manageAccess: true, delete: true } });
     const restored = await restoreServerAccountForTest({
         serverUrl: 'https://machine-revoke.example.test', accountId,
         request: async (url, init) => {
@@ -91,13 +94,12 @@ async function serveMachineAccount() {
             if (path.startsWith(`${AUTHORING_MEMORY_ROUTE_V1}/`) && method === 'GET') return Response.json({ status: 'absent' });
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ status: 'listed', rows: [], coverage: 'complete' });
             if (path === '/v2/account/settings/history') return Response.json({ snapshots: [] });
+            if (path === '/v1/account/saved-secrets/resources') return Response.json({ resources: [savedSecretEntry()] });
             if (path === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [{
                 resourceId: 'secret-b', encryptionMode: 'plain', recipientEnvelope: null,
                 storedContent: state.secretUsable
                     ? { t: 'plain', v: { v: 1, name: 'Kept', kind: 'apiKey', value: 'test-credential' } } : null,
-                entry: { ref: keptSecretRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId, name: 'Kept', kind: 'apiKey',
-                    encryptionMode: 'plain', revision: 8, materialStatus: state.secretUsable ? 'ready' : 'access_removed',
-                    capabilities: { use: state.secretUsable, rename: true, rotate: true, manageAccess: true, delete: true } },
+                entry: savedSecretEntry(),
             }] });
             if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) {
                 if (method === 'POST') {

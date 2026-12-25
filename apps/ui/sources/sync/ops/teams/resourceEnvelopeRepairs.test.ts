@@ -73,14 +73,12 @@ describe('repairTeamResourceEnvelopes', () => {
         const run = repairTeamResourceEnvelopes(createBaseParams());
 
         // Allow dynamic imports inside each branch to settle, while all four repairs remain pending.
-        for (let tick = 0; tick < 10; tick++) {
-            await Promise.resolve();
-        }
-
-        expect(repairSavedSecretsMock).toHaveBeenCalledTimes(1);
-        expect(prepareOwedTaskKeysMock).toHaveBeenCalledTimes(1);
-        expect(prepareOwedArtifactRecipientKeysMock).toHaveBeenCalledTimes(1);
-        expect(prepareOwedMachinePresetKeysMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => {
+            expect(repairSavedSecretsMock).toHaveBeenCalledTimes(1);
+            expect(prepareOwedTaskKeysMock).toHaveBeenCalledTimes(1);
+            expect(prepareOwedArtifactRecipientKeysMock).toHaveBeenCalledTimes(1);
+            expect(prepareOwedMachinePresetKeysMock).toHaveBeenCalledTimes(1);
+        });
 
         savedSecrets.resolve();
         tasks.resolve();

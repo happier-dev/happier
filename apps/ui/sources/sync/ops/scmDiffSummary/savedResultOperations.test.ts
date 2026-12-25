@@ -22,6 +22,7 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { createScmDiffSummarySavedResultOperations } = await import('./savedResultOperations');
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const comparisonId = 'a'.repeat(64);
 const listed = { success: true as const, results: [{ cwd: '/repo', sessionId: 'session', resultId: 'saved', revision: 1,
   comparisonId, source: { kind: 'workingTree' as const }, bytes: 12, updatedAtMs: 1 }], count: 1, bytes: 12,
@@ -170,11 +171,16 @@ describe('machine saved result operations', () => {
     rpc.mockImplementation(async () => { current = false; return listed; });
     expect(await ops.list()).toMatchObject({ success: false, errorCode: 'result_unavailable' });
   });
-  it('uses shared Action approval before deletion', async () => {
+  it('asks in place before deletion, and deletes nothing when the person says no', async () => {
     const serverId = await addHome(); await harness.requireUiApproval(serverId, 'scm.diffSummary.result.clear');
     const ops = createScmDiffSummarySavedResultOperations({ machineId: 'machine', serverId, accountId: 'account', shouldContinue: () => true });
-    expect(await ops.clear(input)).toMatchObject({ success: false, errorCode: 'approval_required', approvalArtifactId: expect.any(String) });
+    const question = holdNativeConfirmation();
+    const cleared = ops.clear(input);
+    await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+    expect(rpc).not.toHaveBeenCalled();
+    question.settle(false);
+    expect(await cleared).toMatchObject({ success: false, errorCode: 'approval_canceled' });
     expect(rpc).not.toHaveBeenCalled(); expect(harness.requestsFor('/v1/kv')).toEqual([]);
-    expect(harness.artifacts(serverId).list()).toHaveLength(1);
+    expect(harness.artifacts(serverId).list()).toHaveLength(0);
   });
 });
