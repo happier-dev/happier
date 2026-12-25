@@ -20,6 +20,7 @@ import {
     type AccountEncryptionInconsistencyReason,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { readManagedWakeControllerPublicationAccountIdsInTx } from "@/app/machines/managed/managedWakeAvailability";
+import { readInstalledMachinePublisherAccountIdsInTx } from "@/app/presence/sessionPublisherPresence";
 import { cancelWorkflowRunTx, settleEndedWorkflowRunsWithoutMachineTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
@@ -76,20 +77,24 @@ export type AutomationMachineAssignmentRemovalParams = Readonly<{
      * fence and before any definition or Run mutation.
      */
     markMachineUnavailableTx: (tx: Tx) => Promise<void>;
+    /** This Home, when `markMachineUnavailableTx` also ends the open turns on the Machine: their audience is admitted here. */
+    endsSessionsOfHomeId?: string;
     accountFenceIntent?: "exclusive";
     /** Computers chosen before this transaction for Workflows that start when a stranded Run ends. */
     lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
 }>;
 
 async function machineAssignmentRemovalPublicationScope(tx: Tx,
-    params: Readonly<{ accountId: string; machineId: string }>,
+    params: Readonly<{ accountId: string; machineId: string; endsSessionsOfHomeId?: string }>,
 ): Promise<Readonly<{ scope: WorkflowPublicationScope; contentAccountIds: readonly string[] }>> {
     // Exact assigned definitions and open Runs determine their real content-fence owners.
     const definitions = await tx.automation.findMany({ where: { assignments: { some: { machineId: params.machineId } } },
         select: { id: true, accountId: true } });
     const runs = await tx.automationRun.findMany({ where: { assignments: { some: { machineId: params.machineId } },
         ...automationRunNeedsMachineWhere }, select: { id: true, accountId: true } });
-    const additionalAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]);
+    const additionalAccountIds = [...await readManagedWakeControllerPublicationAccountIdsInTx(tx, [params.machineId]),
+        ...params.endsSessionsOfHomeId === undefined ? [] : await readInstalledMachinePublisherAccountIdsInTx(tx,
+            { homeId: params.endsSessionsOfHomeId, machineId: params.machineId, deleted: true, openTurnsOnly: true })];
     const contentAccountIds = [...new Set([params.accountId, ...definitions.map(row => row.accountId), ...runs.map(row => row.accountId)])].sort();
     return { contentAccountIds, scope: { accountId: params.accountId, additionalAccountIds,
         automationIds: definitions.map(row => row.id), runIds: runs.map(row => row.id),

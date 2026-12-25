@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 
+import { decodeBase64 } from "privacy-kit";
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/machines/machineStoredContent";
 import {
     AutomationTriggerIdSchema,
     serializeAutomationStoredDefinitionExecutionRecipeV1,
@@ -15,6 +17,9 @@ import { removeAutomationMachineAssignmentsTx, settleRunsOfEndedManagedMachineIn
 import { admitSessionLifecycleAutomationRunsTx } from "./automationSessionLifecycleAdmission";
 import { clearAutomationRunHistory, runAutomationNow } from "./automationCrudService";
 import { deleteWorkflowRun } from "@/app/workflows/workflowRunService";
+import { revokeMachineInTx } from "@/app/machines/machineMutations";
+import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 /**
@@ -663,6 +668,62 @@ describe("automation machine-assignment removal (integration)", () => {
             expect(await readRun(runId)).toEqual({ state: "cancelled", revision: 1, workflowCustodyState: "settled",
                 workflowInvocations: [{ lifecycle: "outcome_uncertain" }] });
             await expect(deleteWorkflowRun({ accountId, runId, expectedRevision: 1 })).resolves.toEqual({ deleted: true, runId });
+        });
+
+        it("can be deleted after the removal when the computer went away in the middle of a step's answer", async () => {
+            const accountId = await createAccount();
+            const machineId = await createMachine(accountId);
+            const installationId = randomUUID();
+            await db.machine.update({ where: { id: machineId }, data: { installationId } });
+            const runId = await seedStoppedRun(accountId, [machineId]);
+            const turn = { turnId: randomUUID(), status: "in_progress", startedAt: 1n, updatedAt: 1n };
+            const { id: sessionId } = await db.session.create({ select: { id: true }, data: { accountId, tag: randomUUID(), metadata: "{}",
+                active: false, latestTurnId: turn.turnId, latestTurnStatus: "in_progress", latestTurnStatusObservedAt: 1n,
+                turns: { create: { ...turn, initiator: "workflow", workDepth: 1,
+                    workflowInvocationJson: JSON.stringify({ runId, invocationRecordId: "step" }) } } } });
+            await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                homeId: await getOrCreateServerIdentityId(), accountId, sessionId, machineId, installationId } } });
+
+            await expect(inTx(async (tx) => await revokeMachineInTx(tx, { accountId, machineId }))).resolves.toMatchObject({ ok: true });
+
+            const { revision } = await readRun(runId);
+            await expect(deleteWorkflowRun({ accountId, runId, expectedRevision: revision })).resolves.toEqual({ deleted: true, runId });
+            await expect(db.sessionTurn.findFirstOrThrow({ where: { sessionId }, select: { status: true } }))
+                .resolves.not.toEqual({ status: "in_progress" });
+
+            // The Session itself goes on at another computer.
+            const next = await createMachine(accountId);
+            await db.machine.update({ where: { id: next }, data: { installationId: randomUUID(),
+                metadata: encodePlainMachineStoredContent({ host: "host", platform: "linux", happyCliVersion: "test",
+                    homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+            await db.accessKey.create({ data: { accountId, machineId: next, sessionId, data: "encrypted" } });
+            await expect(createSessionPublisherPresence().registerPublisher({ socket: {}, binding: { accountId, machineId: next, sessionId },
+                completeActivitySnapshot: { state: "idle", activeCount: 0 } })).resolves.toMatchObject({ status: "registered" });
+            const { runtimeMachineTarget } = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { runtimeMachineTarget: true } });
+            expect(runtimeMachineTarget).toMatchObject({ machineId: next });
+            expect(runtimeMachineTarget).not.toHaveProperty("lifecycleStateReason");
+        });
+
+        it("does not keep its computer from being removed when a Session there is finished or an imported copy", async () => {
+            const accountId = await createAccount();
+            const machineId = await createMachine(accountId);
+            const installationId = randomUUID();
+            await db.machine.update({ where: { id: machineId }, data: { installationId } });
+            const homeId = await getOrCreateServerIdentityId();
+            for (const [status, currentStorageState] of [["completed", "hosted"], ["completed", "snapshot_complete"], ["in_progress", "snapshot_complete"]] as const) {
+                const turn = { turnId: randomUUID(), status, startedAt: 1n, updatedAt: 1n };
+                const { id: sessionId } = await db.session.create({ select: { id: true }, data: { accountId, tag: randomUUID(), metadata: "{}",
+                    active: false, currentStorageState, latestTurnId: turn.turnId, latestTurnStatus: status, latestTurnStatusObservedAt: 1n,
+                    turns: { create: turn } } });
+                await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: { homeId, accountId, sessionId, machineId, installationId } } });
+            }
+            const read = async () => await db.session.findMany({ where: { accountId }, orderBy: { id: "asc" },
+                select: { id: true, latestTurnStatus: true, runtimeMachineTarget: true } });
+            const before = await read();
+
+            await expect(inTx(async (tx) => await revokeMachineInTx(tx, { accountId, machineId }))).resolves.toMatchObject({ ok: true });
+            expect(await read()).toEqual(before);
         });
 
         it("goes with the others when the person clears the history", async () => {

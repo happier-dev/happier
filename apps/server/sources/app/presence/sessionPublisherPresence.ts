@@ -753,7 +753,10 @@ async function closeSessionPublisherBindingInTx(
     });
 }
 
-export type InstalledMachinePublisherScope = Readonly<{ homeId: string; machineId: string; deleted?: true }>;
+export type InstalledMachinePublisherScope = Readonly<{ homeId: string; machineId: string; deleted?: true;
+    /** With `deleted`: only the Sessions whose turn nobody can finish any more, not all that ever ran on the Machine. */
+    openTurnsOnly?: true;
+}>;
 export type InstalledMachinePublisher = Readonly<{
     binding: SessionInputMachineTargetV1;
     publisherGeneration: bigint;
@@ -780,7 +783,10 @@ async function readInstalledMachinePublishersInTx(
     };
     const read = (where: Prisma.SessionWhereInput) => tx.session.findMany({ where, select });
     if (scope.deleted) {
-        collect(await read({ runtimeMachineTarget: jsonPathEquals(['machineId'], scope.machineId) }));
+        collect(await read({ runtimeMachineTarget: jsonPathEquals(['machineId'], scope.machineId),
+            // An imported copy takes no turn change, and must not keep its computer from being removed.
+            ...(scope.openTurnsOnly ? { latestTurnStatus: { in: ['in_progress', 'waiting'] },
+                currentStorageState: { in: ['hosted', 'machine_only'] } } : {}) }));
     } else {
         const bindings = await readMachineAccessKeySessionBindingsInTx(tx, { accountId: machine.accountId,
             machineId: scope.machineId }, { activeSessionsOnly: true });

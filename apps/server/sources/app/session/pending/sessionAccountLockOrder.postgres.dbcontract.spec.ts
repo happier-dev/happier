@@ -268,6 +268,30 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("S
         }
     });
 
+    it("ends the open turn of another person's Session when the computer's owner removes it", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const guest = await db.account.create({ data: { encryptionMode: "plain" } });
+        const homeId = `srv_${"f".repeat(32)}`;
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", homeId);
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: "{}", installationId } });
+        const turn = { turnId: randomUUID(), status: "in_progress", startedAt: 1n, updatedAt: 1n };
+        const session = await db.session.create({ data: { accountId: guest.id, tag: randomUUID(), metadata: "{}", active: false,
+            latestTurnId: turn.turnId, latestTurnStatus: "in_progress", latestTurnStatusObservedAt: 1n, turns: { create: turn } } });
+        try {
+            await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId,
+                accountId: guest.id, sessionId: session.id, machineId: machine.id, installationId } } });
+            await expect(inTx(tx => revokeMachineInTx(tx, { accountId: owner.id, machineId: machine.id }))).resolves.toMatchObject({ ok: true });
+            expect((await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { latestTurnStatus: true } })).latestTurnStatus)
+                .not.toBe("in_progress");
+        } finally {
+            vi.unstubAllEnvs();
+            await db.session.deleteMany({ where: { accountId: guest.id } });
+            await db.machine.deleteMany({ where: { accountId: owner.id } });
+            await db.account.deleteMany({ where: { id: { in: [owner.id, guest.id] } } });
+        }
+    });
+
     it("acknowledges unchanged publisher Activity without waiting for an unrelated Account cursor writer", async () => {
         if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
             || process.env.DATABASE_URL !== process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {

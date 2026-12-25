@@ -5,6 +5,7 @@ import { removeMachinePluginDeclarationsInTx } from "@/app/plugins/availability/
 import { linkLegacyPairingToMachineInTx, revokeLegacyMachinePairingsInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
+import { closeInstalledMachinePublishersInTx } from "@/app/presence/sessionPublisherPresence";
 import type { WorkflowLifecyclePoolSelections } from "@/app/automations/automationRunLifecycleAdmission";
 import { type MachineKind, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, isLegacyEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
@@ -510,6 +511,10 @@ export async function revokeMachineInTx(
     const withdrawsContentReader = isPersistentMachine(machine) && !machine.revokedAt && !machine.replacedByMachineId
         && !machine.deploymentAppDeploymentId && !machine.managedResource && !isPlainMachineDataKeyMarker(machine.dataEncryptionKey);
     const revokedAt = machine.revokedAt ?? new Date();
+    // Open turns end with their computer, as when the Home deletes it. A temporary Runner is revoked by its own Session's
+    // end, an App's Machine holds no Session, and a replaced Machine's Sessions go on at its successor.
+    const endsSessionsOfHomeId = isPersistentMachine(machine) && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId
+        ? await readCurrentServerIdentityId(process.env, tx) ?? undefined : undefined;
     let updated: Awaited<ReturnType<Tx["machine"]["update"]>> | undefined;
     let invalidatedSessionBindings: Readonly<{ accountId: string; sessionId: string }>[] = [];
     let deletedAccessKeys = 0;
@@ -521,12 +526,16 @@ export async function revokeMachineInTx(
         accountId: params.accountId,
         machineId: params.machineId,
         lifecyclePoolSelections: params.lifecyclePoolSelections,
+        endsSessionsOfHomeId,
         ...(withdrawsContentReader ? { accountFenceIntent: "exclusive" as const } : {}),
         markMachineUnavailableTx: async (fencedTx) => {
             invalidatedSessionBindings = await readMachineAccessKeySessionBindingsInTx(fencedTx, {
                 accountId: params.accountId,
                 machineId: params.machineId,
             });
+            if (endsSessionsOfHomeId !== undefined) await closeInstalledMachinePublishersInTx(fencedTx, {
+                homeId: endsSessionsOfHomeId, machineId: params.machineId, deleted: true, openTurnsOnly: true,
+                requestId: `machine-removed:${params.machineId}` });
             updated = await fencedTx.machine.update({
                 where: {
                     accountId_id: {
