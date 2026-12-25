@@ -149,7 +149,13 @@ export async function resolveTeamCredentialBrokerMachinePresentInTx(
     endpointAuthority: MachineIrohEndpointAuthorityV1 | null;
 }> | TeamCredentialBrokerMachineRefusal> {
     const eligible = await readEligibleBrokerMachineInTx(tx, params);
-    if (!eligible.ok) return eligible;
+    if (!eligible.ok) {
+        // A computer that stops withdraws what it offers. It is off then, not out of date.
+        return eligible.error === "update_required" && params.brokerMachineId
+            && classifyMachineDaemonPresence(params.presence, params.brokerMachineId) === "disconnected"
+            ? { ok: false, error: "broker_unavailable", refusalReason: "broker_offline" }
+            : eligible;
+    }
     const presence = classifyMachineDaemonPresence(params.presence, eligible.machine.id);
     if (presence !== 'connected') {
         return { ok: false, error: "broker_unavailable", refusalReason: presence === 'unknown' ? "broker_presence_unknown" : "broker_offline" };

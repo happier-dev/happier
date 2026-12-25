@@ -145,6 +145,20 @@ describe("projectTeamCredentialProviderModels", () => {
         expect(projected.models[0]).not.toHaveProperty('experimentalBindingConfirmations');
     });
 
+    // The recipient's computer reads these rows too, and one it can't read costs it every shared account.
+    it("leaves a provider set up by hand without a presentation, as computers have always read it", () => {
+        const observed = response();
+        const byHand = { ...observed, groups: observed.groups.map(group => ({ ...group,
+            sourceAuthority: { connectionSecurityFingerprint: source.connectionSecurityFingerprint } })) };
+        const project = (body: unknown) => projectTeamCredentialProviderModels({
+            response: body, resourceId: 'resource-1', teamId: 'team-1', resourceRevision: 7,
+            agentTargetKey: application.agentTargetKey, application, source, allowedModelIds: null, deliveryMode: 'brokered',
+        });
+        expect(project(byHand)).toMatchObject({ status: 'success', models: [{ availability: 'available' }] });
+        expect(project(byHand)).not.toHaveProperty('sourcePresentation');
+        expect(project(observed)).toMatchObject({ sourcePresentation: { kind: 'provider', provider: { definitionRevision: 1 } } });
+    });
+
     it("keeps a malformed or denied source projection distinct from a current empty catalog", () => {
         const input = {
             resourceId: "resource-1", teamId: "team-1", resourceRevision: 7,

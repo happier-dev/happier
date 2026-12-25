@@ -3079,6 +3079,29 @@ describe("Team credential resource routes (SQLite integration)", () => {
             });
         }
 
+        // A computer that stops withdraws what it offers. It is off then, not out of date.
+        const connectedPresence = app.machineDaemonPresence;
+        const setOffered = (protocolVersions: number[]) => db.machine.update({ where: { id: online.id },
+            data: { operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions } } } });
+        await setOffered([]);
+        app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [] }) };
+        try {
+            for (const viewer of [custodian, manager]) {
+                const off = await post("/v1/teams/credential-resources/get", viewer.id, { resourceId: resource.id });
+                expect(off.statusCode, off.body).toBe(200);
+                expect(off.json()).toMatchObject({
+                    readiness: { kind: "broker_unavailable" }, recoveryAction: "retry",
+                    ...(viewer.id === custodian.id ? { brokerPresentation: { selectedTarget: { machineId: online.id, availability: "offline" } } } : {}),
+                });
+            }
+            app.machineDaemonPresence = connectedPresence;
+            const outdated = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: resource.id });
+            expect(outdated.json()).toMatchObject({ readiness: { kind: "update_required" }, recoveryAction: "update_required" });
+        } finally {
+            app.machineDaemonPresence = connectedPresence;
+            await setOffered([1]);
+        }
+
         for (const driftedConnections of [
             [{ ...providerConnection, teamCredentialSourceOffer: {
                 ...providerConnection.teamCredentialSourceOffer,

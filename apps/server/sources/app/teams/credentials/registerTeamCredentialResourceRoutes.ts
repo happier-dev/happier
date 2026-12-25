@@ -132,10 +132,12 @@ function projectTeamCredentialBrokerTargets(
 ): BrokerPresentation['eligibleTargets'] {
     return targets.map(({ machineId, displayName, availability }) => {
         const target = { machineId, displayName };
+        const state = classifyMachineDaemonPresence(presence, machineId);
+        // A computer that stops withdraws what it offers. It is off then, not out of date.
+        if (state === 'disconnected') return { ...target, availability: 'offline' };
         if (availability === 'update_required') return { ...target, availability };
-        switch (classifyMachineDaemonPresence(presence, machineId)) {
+        switch (state) {
             case 'connected': return { ...target, availability: 'available' };
-            case 'disconnected': return { ...target, availability: 'offline' };
             case 'unknown': return { ...target, availability: 'not_verified', reason: 'broker_presence_unknown' };
         }
     });
@@ -770,7 +772,7 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
                 ? placementReadiness.get(resource.id)!
             : brokerReady && (source.kind !== 'provider_connection' || providerSourceState === 'current')
                 ? { kind: 'available' as const }
-                : resource.readiness.kind === 'update_required'
+                : resource.readiness.kind === 'update_required' && selectedTarget?.availability !== 'offline'
                     ? resource.readiness
                     : {
                         kind: 'broker_unavailable' as const,

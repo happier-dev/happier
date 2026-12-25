@@ -229,8 +229,9 @@ export function projectAdmittedTeamCredentialProviderModels(
                     : "available",
             });
             if (!candidate.success) return [];
-            // Only a provider a plugin declares has an identity; one set up by hand is as present without it.
-            if (authority) sourcePresentation ??= { kind: 'provider', provider: authority.provider ?? null };
+            // Computers read these rows too, and an older one refuses the whole list over a provider without an
+            // identity. A row with models needs no presentation, so one set up by hand carries none here.
+            if (authority?.provider) sourcePresentation ??= { kind: 'provider', provider: authority.provider };
             return [candidate.data];
     });
     if (admitted.rows.length > 0 && sourceRowCount === 0) {
