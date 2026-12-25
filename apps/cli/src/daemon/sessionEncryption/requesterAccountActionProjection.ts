@@ -1677,6 +1677,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
         effectActionId: input.authorization.binding.actionId, target: input.authorization.binding.target,
         installationId: installation.installationId, privateKey: installation.privateKey,
         serverHttpBaseUrl: input.serverHttpBaseUrl,
+        // A replayed Ask uses the check that admitted the replay; another purpose would ask the Home again.
+        ...(input.approvedAskReplay ? { approvedAskReplay: input.approvedAskReplay } : {}),
         ...(input.purpose.kind === 'managed_finite_wake' ? { managedFiniteWakeTarget: input.purpose.target } : {}),
         ...(input.signal ? { signal: input.signal } : {}) }));
     }, createExecutor: admitted => input.createExecutor(admitted, installation),
