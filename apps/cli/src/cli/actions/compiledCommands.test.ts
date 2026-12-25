@@ -148,7 +148,7 @@ it.each([
   };
   expect(compose(input)).toMatchObject({ ok: true, input });
   const incomplete = Object.fromEntries(Object.entries(input).filter(([key]) => key !== missing));
-  expect(compose(incomplete)).toMatchObject({ ok: false, code: 'invalid_arguments',
+  expect(compose(incomplete)).toMatchObject({ ok: false, code: 'invalid_parameters',
     message: expect.stringContaining(missing), details: { issues: expect.arrayContaining([
       expect.objectContaining({ code: actionId === 'deployments.teardown' ? 'invalid_value' : 'invalid_type', path: [missing] }),
     ]) } });
@@ -163,7 +163,7 @@ it('keeps nested union repair paths when JSON is composed with friendly flags', 
     parsed: { ok: true, canonicalBase: { choice: {} }, callerOverlay: { note: 'continue' } },
     canonicalSchema: schema, callerSchema: schema,
     context: { actionId: 'deployments.rollback', invocationId: 'partial-diagnostics' },
-  })).toMatchObject({ ok: false, code: 'invalid_arguments', message: expect.stringContaining('choice.id'),
+  })).toMatchObject({ ok: false, code: 'invalid_parameters', message: expect.stringContaining('choice.id'),
     details: { issues: expect.arrayContaining([expect.objectContaining({ code: 'invalid_type', path: ['choice', 'id'] })]) } });
 });
 
@@ -1152,7 +1152,7 @@ describe('parseActionCliInput without a declared command path', () => {
     // An empty JSON base must not switch that rule off: the list binder drops
     // `activeOnly` once it builds the Team query, so no later check could see it.
     expect(composeCompiled(['session', 'list'], ['--input-json', '{}', '--active', '--team', 'team1']))
-      .toMatchObject({ ok: false, code: 'invalid_arguments' });
+      .toMatchObject({ ok: false, code: 'invalid_parameters' });
     // A valid partial composition still completes from both sources.
     const partial = composeCompiled(['session', 'send'], ['--input-json', '{"sessionId":"sess-1"}', '--message', 'Hello']);
     expect(partial, JSON.stringify(partial))
@@ -1162,12 +1162,12 @@ describe('parseActionCliInput without a declared command path', () => {
     expect(composeCompiled(['session', 'send'], [
       '--input-json', JSON.stringify({ sessionId: 'sess-1', source: { sourceRef: 'private-source' } }),
       '--message', 'Hello',
-    ])).toMatchObject({ ok: false, code: 'invalid_arguments' });
+    ])).toMatchObject({ ok: false, code: 'invalid_parameters' });
     // Completion still enforces the canonical cross-field Provider rule.
     expect(composeCompiled(['session', 'send'], [
       '--input-json', JSON.stringify({ sessionId: 'sess-1', modelOverride: null, providerConnectionId: 'connection-1' }),
       '--message', 'Hello',
-    ])).toMatchObject({ ok: false, code: 'invalid_arguments' });
+    ])).toMatchObject({ ok: false, code: 'invalid_parameters' });
   });
 
   it.each([
@@ -1175,13 +1175,13 @@ describe('parseActionCliInput without a declared command path', () => {
     ['inherited constructor instead of a declared field', '{"sessionId":"sess-1","constructor":{}}'],
   ])('rejects %s in a composed public Session input', (_case, inputJson) => {
     expect(composeCompiled(['session', 'send'], ['--input-json', inputJson, '--message', 'Hello']))
-      .toMatchObject({ ok: false, code: 'invalid_arguments' });
+      .toMatchObject({ ok: false, code: 'invalid_parameters' });
   });
 
   it('rejects inherited fields in a composed single-object settings input without throwing', () => {
     expect(composeCompiled(['settings', 'set'], [
       '--input-json', '{"anchor":"appearance.density","constructor":{}}', '--value-json', '"compact"',
-    ])).toMatchObject({ ok: false, code: 'invalid_arguments' });
+    ])).toMatchObject({ ok: false, code: 'invalid_parameters' });
   });
 
   it('preserves a canonical field a binder would only have defaulted, and refuses one the caller typed', () => {
@@ -1228,7 +1228,7 @@ describe('parseActionCliInput without a declared command path', () => {
       bindInput,
       context,
     });
-    expect(invalidBase).toMatchObject({ ok: false, code: 'invalid_arguments' });
+    expect(invalidBase).toMatchObject({ ok: false, code: 'invalid_parameters' });
 
     const collision = composeActionCliInput({
       parsed: {

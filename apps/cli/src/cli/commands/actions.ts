@@ -186,7 +186,7 @@ export function resolveInvokeActionInput(
       },
     });
     if (!composed.ok) throwActionFailure({ ok: false,
-      errorCode: (parsed.canonicalBase !== null ? composed.actionErrorCode : undefined) ?? composed.code,
+      errorCode: composed.code,
       error: `${composed.message}\n${invokeUsage(supportsWait)}`, ...(composed.details === undefined ? {} : { details: composed.details }) });
     return composed.input;
   }

@@ -15,8 +15,8 @@ import type { ActionCliField, CompiledActionCliCommand } from './compileSingleCo
 
 export type ActionCliParseFailure = Readonly<{
   ok: false;
-  code: 'invalid_arguments' | 'invitation_token_expected';
-  /** Canonical Action refusal for callers submitting a whole Action input. */
+  code: 'invalid_arguments' | ReturnType<typeof actionInputValidationFailure>['errorCode'];
+  /** The Action's own code, which `composeActionCliInput` answers with for whole-input JSON. */
   actionErrorCode?: ReturnType<typeof actionInputValidationFailure>['errorCode'];
   message: string;
   details?: unknown;
@@ -251,8 +251,18 @@ function readObjectLevelChecks(schema: z.ZodMiniType): readonly z.core.$ZodCheck
  * is canonical already; only the friendly overlay reaches the caller binder.
  * Both the friendly command dispatcher and generic built-in Action invocation
  * consume this owner so the two entry points cannot drift.
+ *
+ * An Action refuses whole-input JSON with the code every other caller of that
+ * Action gets; typed arguments keep the command line's own code.
  */
-export function composeActionCliInput(params: Readonly<{
+export function composeActionCliInput(params: ComposeActionCliInputParams): ComposedActionCliInput {
+  const composed = composeInput(params);
+  return !composed.ok && params.parsed.canonicalBase !== null && composed.actionErrorCode !== undefined
+    ? { ...composed, code: composed.actionErrorCode }
+    : composed;
+}
+
+type ComposeActionCliInputParams = Readonly<{
   parsed: ActionCliParseSuccess;
   canonicalSchema: z.ZodMiniType;
   wholeInputSchema?: z.ZodMiniType;
@@ -261,7 +271,9 @@ export function composeActionCliInput(params: Readonly<{
   deferServerId?: boolean;
   context: ActionCliBindContext;
   secretInput?: SecretInputDeclaration;
-}>): ComposedActionCliInput {
+}>;
+
+function composeInput(params: ComposeActionCliInputParams): ComposedActionCliInput {
   // With no whole-input JSON, an empty argv is still the friendly caller shape:
   // binders may own established defaults (for example list page size). When a
   // canonical base is present, an empty overlay must not run the friendly binder

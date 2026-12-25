@@ -81,7 +81,7 @@ describe('dispatchCli compiled Action entrypoint', () => {
     expect(execute).toHaveBeenNthCalledWith(
       1,
       'action.spec.get',
-      { id: 'acme.notes/actions/create', includeOutputSchema: true },
+      { id: 'acme.notes/actions/create', includeOutputSchema: false },
       expect.objectContaining({ surface: 'cli' }),
     );
     expect(execute).toHaveBeenNthCalledWith(
@@ -170,7 +170,7 @@ describe('dispatchCli compiled Action entrypoint', () => {
         await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
         expect(createExecutor).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
-        expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_parameters' } });
       } finally {
         output.restore();
       }
@@ -274,7 +274,7 @@ describe('dispatchCli compiled Action entrypoint', () => {
       await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
       expect(createExecutor).not.toHaveBeenCalled();
       expect(execute).not.toHaveBeenCalled();
-      expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+      expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_parameters' } });
     } finally {
       output.restore();
     }

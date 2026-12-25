@@ -7521,8 +7521,9 @@ Input precedence has one rule: `--input-json` supplies the base object, distinct
 field flags and positionals overlay it, and a second source for the same field is
 rejected in either order rather than silently winning.
 
-When `actions invoke --input-json` receives a JSON object rejected by the
-Action schema, its JSON failure carries the Action error code and repair details.
+When `--input-json` receives a JSON object rejected by the Action schema, the
+JSON failure carries the Action error code and repair details, for a named command
+as for `actions invoke`.
 CLI syntax failures use `invalid_arguments`.
 
 In current 0.3 development source, generic `actions invoke` accepts the CLI-owned
