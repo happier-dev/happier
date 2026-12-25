@@ -308,6 +308,11 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
     const noFolderSelected = noFolderOption?.selected === true;
     const onSelectNoFolder = noFolderOption?.onSelect;
     const modalPortalTarget = useModalPortalTarget();
+    // With no saved folder at all, a history has nothing to show: the picker opens with the folder's own list.
+    // Decided once when it opens, so a folder starred while browsing doesn't close the list under the person.
+    const [listsFolderAtOpen] = React.useState(() => (
+        favorites.length + recents.length + projects.length + (leadingSections?.length ?? 0) === 0
+    ));
 
     const [inputValue, setInputValue] = React.useState(() => resolvePathSelectionInitialInputValue({
         initialValue,
@@ -592,8 +597,10 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 // falls back to the i18n-keyed `selectionList.dynamicSectionError`.
                 throw new Error('');
             }
-            const options: SelectionListOption[] = result.entries
-                .filter((entry) => entry.type === 'directory')
+            const folders = result.entries.filter((entry) => entry.type === 'directory');
+            // A folder to work in is rarely a dot-folder: those follow the others.
+            const isHidden = (entry: Readonly<{ name: string }>) => entry.name.startsWith('.');
+            const options: SelectionListOption[] = [...folders.filter((entry) => !isHidden(entry)), ...folders.filter(isHidden)]
                 .map((entry) => toFolderOption(entry.name, entry.path));
             if (result.truncated) {
                 // The page is capped: typed names in this folder are looked up on the Machine from now on.
@@ -661,7 +668,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                         inputValue: input,
                         targetPlatform: machinePlatform,
                         initialSuggestionMode,
-                        inputActivated: hasUserEditedInput,
+                        inputActivated: hasUserEditedInput || listsFolderAtOpen,
                     }),
                 // Auto-virtualize when the directory has many children.
                 virtualization: 'auto',
@@ -724,6 +731,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         initialSuggestionMode,
         initialValue,
         machineHomeDir,
+        listsFolderAtOpen,
         machineId,
         machinePlatform,
         onCommit,

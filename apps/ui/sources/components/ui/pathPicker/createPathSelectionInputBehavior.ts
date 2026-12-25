@@ -79,7 +79,7 @@ export function createPathSelectionInputBehavior(
             return pathBehavior.getFilterQueryFromInput?.(input) ?? input;
         },
         getDynamicSectionSeed: (input) => {
-            if (isHistoryPlainInput(input, options)) {
+            if (isInactiveHistory || isHistoryPlainInput(input, options)) {
                 return resolveHistoryBrowseSeed(options.initialValue, options.machineHomeDir);
             }
             return pathBehavior.getDynamicSectionSeed?.(input) ?? input;

@@ -1451,6 +1451,12 @@ describe('MachinePathBrowserModal', () => {
         expect(onResolve).toHaveBeenCalledWith('/Users/leeroy', 'machine-1');
     });
 
+    it('opens on the home folder a picker names with ~', async () => {
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1" initialPath="~/" onResolve={vi.fn()} onClose={vi.fn()} />);
+
+        expect(await waitForTestId(screen, getPathBrowserRowTestId('/Users/leeroy'))).toBeTruthy();
+    });
+
     it('shows the selected path once, relative to the machine home', async () => {
 
         const screen = await renderInModalChrome(<MachinePathBrowserModal

@@ -351,7 +351,11 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     const [showHidden, setShowHidden] = React.useState(() => !workspace);
     const [treeRead, setTreeRead] = React.useState(() => ({ nonce: 0, callerContext: props.callerContext }));
     const [queryRead, setQueryRead] = React.useState(() => ({ nonce: 0, callerContext: props.callerContext }));
-    const initialPath = React.useMemo(() => normalizeAbsolutePath(props.initialPath ?? null), [props.initialPath]);
+    const machineHomeDir = useServerScopedMachine(props.serverId, props.machineId)?.metadata?.homeDir ?? undefined;
+    const initialPath = React.useMemo(
+        () => normalizeAbsolutePath(resolveAbsolutePath(props.initialPath ?? '', workspace ? undefined : machineHomeDir)),
+        [machineHomeDir, props.initialPath, workspace],
+    );
     const includeFiles = props.includeFiles === true || props.selectionMode === 'file';
     const selectionMode = props.selectionMode ?? 'directory';
     const variant = props.variant ?? 'modal';
@@ -373,7 +377,6 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
     }] : null), [rootDirectoryPath, workspace]);
     const initialSelectionCandidates = React.useMemo(() => initialExpandedPaths.slice().reverse(), [initialExpandedPaths]);
     const [pickedPath, setSelectedPath] = React.useState<string | null>(null);
-    const machineHomeDir = useServerScopedMachine(props.serverId, props.machineId)?.metadata?.homeDir ?? undefined;
     const [expandedPaths, setExpandedPaths] = React.useState<string[]>(() => initialExpandedPaths);
     const shouldAutoSelectInitialPathRef = React.useRef(true);
     const [isCreatingFolder, setIsCreatingFolder] = React.useState(false);
