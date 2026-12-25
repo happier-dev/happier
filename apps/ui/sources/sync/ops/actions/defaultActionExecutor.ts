@@ -4408,7 +4408,10 @@ function deferActionPort<T>(create: () => T): () => T {
       if (!sid || !tid) return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters' };
 
       const movedByRecap = accountContext && await moveOwnSessionByRecap(accountContext, { sessionId: sid, targetMachineId: tid,
-        targetPath, workspaceAction, requestId: actionRequestId ?? randomUUID(), signal }, context ?? {});
+        targetPath, workspaceAction, requestId: actionRequestId ?? randomUUID(), signal }, context ?? {}).catch(error => {
+        if (!(error instanceof SessionSnapshotReadError)) throw error;
+        return { ok: false as const, errorCode: error.errorCode, errorMessage: error.errorCode };
+      });
       if (movedByRecap) return movedByRecap;
       return await startSessionHandoffOp({
         sessionId: sid,

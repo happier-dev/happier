@@ -90,7 +90,7 @@ describe("an encrypted Session moves to another person's computer", () => {
     vi.restoreAllMocks();
   });
 
-  async function world(options: Readonly<{ withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean }> = {}) {
+  async function world(options: Readonly<{ withoutFolder?: boolean; folderThere?: boolean; cancels?: boolean; readRefused?: boolean }> = {}) {
     // Only the native dialog is replaced: it asks once before the first use of somebody else's computer.
     vi.spyOn(Modal, 'alertAsync').mockImplementation(async (_title, _message, buttons) => {
       steps.push('question');
@@ -138,8 +138,10 @@ describe("an encrypted Session moves to another person's computer", () => {
     connection = await restoreServerAccountForTest({ serverUrl: 'https://move.test', accountId: 'ada', serverIdentityId: HOME, credentials,
       request: createSessionReadBatchFetchBoundary(async (url, init) => {
         const target = new URL(String(url));
+        const opensSession = target.pathname.endsWith(`/sessions/${SESSION}`);
+        if (opensSession && options.readRefused) return Response.json({ error: 'forbidden' }, { status: 403 });
         return answerOtherComputerSignInForTests(target, init, 'ada')
-          ?? (target.pathname.endsWith(`/sessions/${SESSION}`) ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
+          ?? (opensSession ? sessions.handle(url, init) : null) ?? await homes.request(url, init);
       }) });
     storage.getState().activateProfileScope({ serverId, accountId: 'ada' });
     const machines = [createMachineFixture({ id: 'machine-own' }), createMachineFixture({ id: BENS, access: bensRow.access })];
@@ -212,6 +214,12 @@ describe("an encrypted Session moves to another person's computer", () => {
     const { move } = await world({ folderThere: false });
     expect(await move()).toMatchObject({ ok: false, errorCode: 'invalid_directory' });
     expect(steps).toEqual(['folder']);
+  });
+
+  it("and keeps running where it is, with the Home's own reason, when the Home does not show it", async () => {
+    const { move } = await world({ readRefused: true });
+    expect(await move()).toMatchObject({ ok: false, errorCode: 'forbidden' });
+    expect(steps).toEqual([]);
   });
 
   it('and keeps running where it is when the person cancels the question', async () => {
