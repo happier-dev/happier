@@ -1082,6 +1082,15 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 requestId: request.envelope.requestId, machineId });
         }
 
+        if (apiTokenStart && 'grant' in request.principal && capturedMachineAdmission?.requesterStart?.placement === 'scoped') {
+            const { principal } = request;
+            const refusal = await runDispatchPhase('execution_authorization', machineId, () => readApiTokenGuestStartRefusal({
+                principal, actionInput: apiTokenStart.input }), request.envelope.requestId);
+            if (refusal.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(refusal),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: refusal });
+            if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
+        }
         if (managedWakeRoot) {
             const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
                 executionAuthorization ??= await mint();
@@ -1102,15 +1111,6 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     ? undefined : readActionFailureCauseV1({ phase: 'machines.managed.wake', errorClass: 'Error', errorCode: 'target_unavailable',
                         nativeErrorReason: finiteWake.reason ?? finiteWake.controllerErrorCode, httpStatus: null })),
             });
-        }
-        if (apiTokenStart && 'grant' in request.principal && capturedMachineAdmission?.requesterStart?.placement === 'scoped') {
-            const { principal } = request;
-            const refusal = await runDispatchPhase('execution_authorization', machineId, () => readApiTokenGuestStartRefusal({
-                principal, actionInput: apiTokenStart.input }), request.envelope.requestId);
-            if (refusal.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(refusal),
-                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: refusal });
-            if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
-                actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
         }
         const authorization = await runDispatchPhase('execution_authorization', machineId, async () => (
             executionAuthorization ?? await mint()
