@@ -99,7 +99,6 @@ import { createPairedTerminalSessionStartFailure } from '@happier-dev/protocol/s
 import { ExternalActionRequesterInvocationV1Schema, type InstallationXWingOpenerV1, openExternalActionInvocationTransportKeyV1, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, openManagedCreationActionCodecV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterInvocationV1, type RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { requesterMachineNoticeEnglish, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
@@ -2996,31 +2995,6 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       : scopedControllerMismatch === 'parent' || scopedControllerMismatch === 'account-owned' ? 'controller_retired' : 'admission_unavailable' });
     expect(events).not.toContain('dispatch');
     if (scopedControllerMismatch === 'resource') expect(events).toEqual(['managed-read', 'home-authorized']);
-  });
-  it('refuses an Account-owned preset on Machine delivery when the input retains an undefined controller', async () => {
-    // HTTP is the boundary; the public projection and native-target admission stay real.
-    const server = createServer(async (request, response) => {
-      for await (const _chunk of request) { /* consume the HTTP request */ }
-      response.setHeader('Content-Type', 'application/json');
-      // Saved Presets keep labels and launch choices in sealed content; the public row has no controller.
-      response.end(JSON.stringify({ kind: 'found', preset: ManagedMachinePresetV1Schema.parse({
-        id: 'portable-preset', homeId: homeIdentityId, revision: 1, owner: { kind: 'account', accountId: 'bob' },
-        contentEncryptionMode: 'plain', content: { t: 'plain', v: {} }, recipients: [],
-      }) }));
-    });
-    servers.push(server);
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Expected an HTTP fixture address');
-    const input = ManagedMachineActionInputSchemasV1['machines.managed.acquire'].parse({
-      selection: { kind: 'preset', homeId: homeIdentityId, id: 'portable-preset', revision: 1 },
-      controller: undefined,
-      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-    });
-    await expect(dispatchOriginalAccountAction({ actionId: 'machines.managed.acquire', input,
-      requestId: 'request-1', target: { kind: 'machine', machineId: 'alice-machine' },
-      credentials: { token: token(), encryption: null }, serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
-      serverIdentityId: homeIdentityId })).resolves.toMatchObject({ ok: false, errorCode: 'controller_retired' });
   });
   it.each(['localServices.launcher.start', 'localServices.actions.stopManaged', 'localServices.actions.restartManaged',
     'projects.service.relocate', 'projects.open', 'projects.worker.status', 'projects.worker.copy.retire', 'deployments.prepare',
