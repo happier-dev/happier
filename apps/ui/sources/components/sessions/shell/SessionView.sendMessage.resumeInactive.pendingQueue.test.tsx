@@ -317,6 +317,7 @@ function configureSocket(socket: Socket) {
         if (call.method === RPC_METHODS.SPAWN_HAPPY_SESSION || call.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
             return { ok: true, result: await resumeResponse(call) };
         }
+        if (call.method === RPC_METHODS.STOP_SESSION) return { ok: true, result: { status: 'stopped' } };
         if (call.method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1) {
             const request = SessionPendingMessageComposerAdmissionPrepareRequestV1Schema.parse(call.payload);
             return { ok: true, result: { ok: true, text: request.text, structuredInput: request.structuredInput, stagedMediaHandles: [] } };
@@ -2343,6 +2344,31 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         await vi.waitFor(() => expect(actionWrites()).toHaveLength(1));
         expect(actionWrites()[0]?.url.pathname).toContain('waiting-row');
         expect(actionWrites()[0]?.body).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false });
+        // No computer is starting anything, so there is nothing to stop.
+        expect(rpcCalls.filter(call => call.method === RPC_METHODS.STOP_SESSION)).toEqual([]);
+        await screen.unmount();
+    });
+
+    it('stops the start that is already on its way when the message is kept queued', async () => {
+        updateSession({ metadataLayoutVersion: 1, ownerMetadataView: readSessionOwnerMetadataView(currentSession())! });
+        const home = createSessionMetadataHttpBoundary(() => ({}));
+        home.replaceSession('s1', SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(currentSession()).session));
+        guestResumeHttp = { machine: ownerMachineRow('m-target'),
+            request: async (input, init) => new URL(String(input)).pathname === '/v2/sessions/s1' ? home.handle(input, init) : null };
+        setMachineOnline(true);
+        const screen = await renderSessionView();
+        await publishDurablePendingState(durablePendingRow('waiting-row'), { requestId: 'waiting-row', requestedAt: 200, status: 'waiting' });
+        await pressQueueLineAction(screen, 'session.pendingActivation.actions.keepQueued');
+        const stops = () => rpcCalls.filter(call => call.method === RPC_METHODS.STOP_SESSION);
+        await vi.waitFor(() => expect(stops()).toHaveLength(1));
+        // The request to start goes first, or the computer could start the Session again after the Stop.
+        expect(actionWrites()).toHaveLength(1);
+        expect(actionWrites()[0]?.body).toMatchObject({ requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: false });
+        expect(stops()[0]).toMatchObject({ targetId: 'm-target', payload: { sessionId: 's1', stopIntent: 'explicit_stop' } });
+        // The Session then stays stopped until its person resumes it.
+        await vi.waitFor(async () => expect((await home.handle('https://home.test/v2/sessions/s1')!.json()).session.ownerMetadata.v.runtime)
+            .toMatchObject({ sessionExplicitStopV1: { cause: 'explicit_stop' } }));
+        expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         await screen.unmount();
     });
 

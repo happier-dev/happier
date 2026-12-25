@@ -6231,6 +6231,30 @@ export function useSessionComposerController({
         const openSessionAccountChooser = useEventCallback(() => {
             if (connectedServicesAuthRecoveryChip) requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key);
         });
+        const mayKeepSessionStopped = React.useMemo(() => !!sessionAccountLifetime && !embedded
+            && isSessionAccessOwner(session.access, session.accessLevel)
+            && createSessionActionTarget({ session, serverId: sessionRouteServerId ?? null }).canStop,
+        [embedded, session, sessionAccountLifetime, sessionRouteServerId]);
+        const keepSessionStopped = useEventCallback(async () => {
+            const lifetime = sessionAccountLifetime;
+            if (!lifetime) return;
+            const shouldContinue = () => lifetime.isCurrent() && composerPresentationMountedRef.current;
+            const stop = async (): Promise<void> => {
+                if (!shouldContinue()) return;
+                try {
+                    await stopSessionAndRunAction({
+                        stopSession: () => executeSessionLifecycleAction('session.stop', sessionId, {
+                            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                            stopIntent: 'explicit_stop',
+                        }),
+                        stopErrorMessage: t('sessionInfo.failedToStopSession'),
+                    });
+                } catch (error) {
+                    presentSessionActionOutcome(error, lifetime, { onRetry: () => { void stop(); }, shouldContinue });
+                }
+            };
+            await stop();
+        });
         const handlePendingQueueAction = React.useCallback(async (action: SessionViewPendingQueueAction) => {
             if (action === 'review_start') openSessionStartApproval();
             else if (action === 'resume' || action === 'retry') await handleResumeSession();
@@ -6245,8 +6269,14 @@ export function useSessionComposerController({
             else if (action === 'choose_account') openSessionAccountChooser();
             // Signing a refused account in again is the existing Connected services recovery.
             else if (action === 'sign_in_again') router.push('/(app)/settings/connected-services');
-            else await handlePendingActivationRequest(action);
-        }, [actionExecutor, handlePendingActivationRequest, handleResumeSession, openSessionAccountChooser, openSessionStartApproval, router,
+            else {
+                // A computer that answers may have the start under way, and a started Agent takes every queued message.
+                const startMayBeRunning = action === 'keep_queued' && isMachineReachable
+                    && (pendingActivationPresentation?.kind === 'waiting' || pendingActivationPresentation?.kind === 'waking');
+                if (await handlePendingActivationRequest(action) && startMayBeRunning && mayKeepSessionStopped) await keepSessionStopped();
+            }
+        }, [actionExecutor, handlePendingActivationRequest, handleResumeSession, isMachineReachable, keepSessionStopped, mayKeepSessionStopped,
+            openSessionAccountChooser, openSessionStartApproval, pendingActivationPresentation, router,
             sessionAccountLifetime, sessionAccountScope, sessionId]);
         // The machine's guard is about to stop this Session, stopped it, or the next message is waking it.
         const guardPresentationKey = JSON.stringify(ownerMetadata?.sessionGuardStateV1 ?? null);
@@ -6351,9 +6381,7 @@ export function useSessionComposerController({
             inactiveStop: messageStartsSession && inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
                 session,
                 wakeOnMessageText: t('sessionInfo.inactiveNextMessageCanRestart'),
-                canStop: !!sessionAccountLifetime && !embedded
-                    && isSessionAccessOwner(session.access, session.accessLevel)
-                    && createSessionActionTarget({ session, serverId: sessionRouteServerId ?? null }).canStop,
+                canStop: mayKeepSessionStopped,
             } : undefined,
             // The inactive cause's explanation rides the line while the composer shows it.
             inactiveDetail: shouldShowInput ? bottomNotice?.body ?? null : null,
@@ -6588,26 +6616,6 @@ export function useSessionComposerController({
             sessionId,
             sessionRouteServerId,
         ]);
-        const keepSessionStopped = useEventCallback(async () => {
-            const lifetime = sessionAccountLifetime;
-            if (!lifetime) return;
-            const shouldContinue = () => lifetime.isCurrent() && composerPresentationMountedRef.current;
-            const stop = async (): Promise<void> => {
-                if (!shouldContinue()) return;
-                try {
-                    await stopSessionAndRunAction({
-                        stopSession: () => executeSessionLifecycleAction('session.stop', sessionId, {
-                            serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                            stopIntent: 'explicit_stop',
-                        }),
-                        stopErrorMessage: t('sessionInfo.failedToStopSession'),
-                    });
-                } catch (error) {
-                    presentSessionActionOutcome(error, lifetime, { onRetry: () => { void stop(); }, shouldContinue });
-                }
-            };
-            await stop();
-        });
         // One object per set of facts: the composer chrome is memoized, so a fresh line with a fresh
         // action closure on every host render would re-render all of it.
         const agentInputConnectionStatus = React.useMemo(() => (
