@@ -1265,8 +1265,8 @@ function buildNativeAgentSessionOpenInputs(
         ), ...replacedAccountKeys, ...(picked ? readProviderNamesOfPickedLaunch([buildOptions.agent], environmentValues) : [])],
     });
     const admittedBinding = providerBindingHandoff?.providerBinding;
-    const providerModelOptions = admittedBinding?.model.modelOptions
-        ?? providerBindingHandoff?.sessionBindingMetadata?.model?.modelOptions;
+    const admittedProviderModel = admittedBinding?.model ?? providerBindingHandoff?.sessionBindingMetadata?.model;
+    const providerModelOptions = admittedProviderModel ? admittedProviderModel.modelOptions ?? null : undefined;
     const workspaceWrites = getWorkspaceWrites ? getWorkspaceWrites() : readSessionWorkspaceWritesV1(metadata);
     const controllerToolPolicy = readSessionTargetWorkspacePlacement(sessionProcessEnvironment())?.controllerWorkspace?.toolPolicy;
     const configuration = projectAgentSessionConfigurationFromMetadataSnapshot({

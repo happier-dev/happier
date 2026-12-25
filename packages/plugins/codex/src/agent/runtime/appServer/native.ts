@@ -903,6 +903,10 @@ function createCodexNativeAppServerConversationRuntime(
             ),
           };
         }
+        if (error && typeof error === 'object'
+          && (error as Readonly<{ code?: unknown }>).code === 'provider_model_config_option_unsupported') {
+          return { status: 'unsupported', diagnostic: diagnostic('provider_model_config_option_unsupported', 'The selected model does not offer this effort.') };
+        }
         return {
           status: 'unavailable',
           diagnostic: diagnostic(

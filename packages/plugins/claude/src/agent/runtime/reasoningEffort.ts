@@ -51,8 +51,7 @@ export function isClaudeEffortSupportedForProviderModel(
     model: ClaudeProviderModel,
     effortRaw: unknown,
 ): boolean {
-    const effort = normalizeClaudeEffortLevel(effortRaw);
-    return effort !== null && resolveClaudeEffortLevelsForProviderModel(model).includes(effort);
+    return resolveClaudeEffortForModel({ modelId: model.id, effort: effortRaw, providerModel: model }) !== null;
 }
 
 export function resolveClaudeEffortLevelsForModelId(modelIdRaw: unknown): readonly ClaudeEffortLevel[] {
@@ -159,9 +158,10 @@ export function resolveClaudeEffortForModel(params: Readonly<{
         if (typeof params.modelId !== 'string' || params.modelId.trim() !== params.providerModel.id) {
             return null;
         }
-        const supportedLevels = resolveClaudeEffortLevelsForProviderModel(params.providerModel);
-        if (!supportedLevels.includes(effort)) return null;
-        return effort;
+        if (params.providerModel.capabilities?.reasoningControls === 'unsupported') return null;
+        // A Provider that lists no efforts leaves the choice to the person; the vendor answers it.
+        if (!resolveProviderEffortOption(params.providerModel)) return effort;
+        return resolveClaudeEffortLevelsForProviderModel(params.providerModel).includes(effort) ? effort : null;
     }
     const supportedLevels = resolveClaudeEffortLevelsForKnownAliasOrModel(params.modelId);
     if (supportedLevels.length === 0) return null;

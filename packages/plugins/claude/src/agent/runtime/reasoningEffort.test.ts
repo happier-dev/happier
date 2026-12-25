@@ -62,6 +62,11 @@ describe('resolveClaudeEffortForModel', () => {
         name: providerModel.name,
         capabilities: { reasoningControls: 'unknown' as const },
       },
+    })).toBe('xhigh');
+    expect(resolveClaudeEffortForModel({
+      modelId: providerModel.id,
+      effort: 'high',
+      providerModel: { id: providerModel.id, name: providerModel.name, capabilities: { reasoningControls: 'unsupported' as const } },
     })).toBeNull();
   });
 });
@@ -158,16 +163,15 @@ describe('buildClaudeEffortCliArgs', () => {
     })).toEqual([]);
   });
 
-  it('does not infer reasoning support from a Claude-looking Provider model id', () => {
-    expect(buildClaudeEffortCliArgs({
-      modelId: 'claude-sonnet-4-6',
-      effort: 'low',
-      providerModel: {
-        id: 'claude-sonnet-4-6',
-        name: 'Gateway model',
-        capabilities: { reasoningControls: 'unknown' },
-      },
-    })).toEqual([]);
+  it('sends the chosen effort without reading a list from a Claude-looking Provider model id', () => {
+    const providerModel = {
+      id: 'claude-sonnet-4-6',
+      name: 'Gateway model',
+      capabilities: { reasoningControls: 'unknown' as const },
+    };
+    // The native model of this name has no xhigh; the Provider's list is unknown.
+    expect(resolveClaudeEffortLevelsForProviderModel(providerModel)).toEqual([]);
+    expect(buildClaudeEffortCliArgs({ modelId: providerModel.id, effort: 'xhigh', providerModel })).toEqual(['--effort', 'xhigh']);
   });
 });
 

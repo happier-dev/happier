@@ -6144,7 +6144,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
-  it.each([true, false])('launches a custom Provider model with effort only when manually declared (%s)', async declared => {
+  it.each([true, false])('launches a custom Provider model with the chosen effort, with or without declared levels (%s)', async declared => {
     const model = mergeProviderCatalogV1({
       staticModels: [],
       manualModels: declared
@@ -6168,8 +6168,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await operations.sendProviderTurnPrompt('first prompt');
       await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
       const args = exec.spawnClient.mock.calls[0]![0].launch.args;
-      if (declared) expect(args).toEqual(expect.arrayContaining(['--effort', 'low']));
-      else expect(args).not.toContain('--effort');
+      expect(args).toEqual(expect.arrayContaining(['--effort', 'low']));
     } finally {
       await operations.disposeProviderSession('test_complete');
     }

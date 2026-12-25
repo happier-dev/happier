@@ -11,12 +11,7 @@ import { parseDeepSeekModels } from '../../../../../deepseek/src/provider/models
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../providerBinding/adapter.js';
 import { withCodexNativeAttachFixture } from './runtime.nativeAttach.test-support.js';
 
-it('retains the DeepSeek Off choice in the Codex Responses turn after reopening', async () => {
-  const { models } = parseDeepSeekModels({ object: 'list', data: [{
-    id: 'deepseek-flash', object: 'model', owned_by: 'deepseek', name: 'DeepSeek V4.1 Flash',
-    effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
-  }] });
-  const model = ProviderModelDescriptorV1Schema.parse(models[0]);
+async function openedOnDeepSeek(model: ReturnType<typeof ProviderModelDescriptorV1Schema.parse>) {
   const configurationFor = (metadata: Record<string, unknown>) => projectAgentSessionConfigurationFromMetadataSnapshot({
     metadata,
     mode: { value: null, updatedAtMs: 1 },
@@ -62,6 +57,58 @@ it('retains the DeepSeek Off choice in the Codex Responses turn after reopening'
       materialization: { v: 1, kind: 'engineConfig', engineConfig: nativeBinding.engineConfig },
     },
   } satisfies NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>;
+  return { fixture, configurationFor, connectionId, readModels: () => readModels?.() };
+}
+
+it('sends the chosen effort for a model whose Provider lists no efforts', async () => {
+  const model = ProviderModelDescriptorV1Schema.parse({ id: 'unlisted-model', name: 'unlisted-model' });
+  const { fixture, configurationFor } = await openedOnDeepSeek(model);
+  await withCodexNativeAttachFixture(async ({ openConfiguredSession, requests }) => {
+    const session = await openConfiguredSession();
+    try {
+      await session.updateConfiguration?.(configurationFor(applyAcpConfigOptionIntentSessionMetadata({}, {
+        v: 1, configId: PROVIDER_REASONING_EFFORT_OPTION_ID, value: 'high', updatedAt: 2,
+      })));
+      await expect(session.send({
+        inputIds: ['one'], input: { text: 'Reply OK.' }, delivery: { kind: 'newTurn', turnId: 'one' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+      expect(requests.find(({ method }) => method === 'turn/start')?.params).toMatchObject({ model: model.id, effort: 'high' });
+    } finally {
+      await session.dispose();
+    }
+  }, fixture);
+});
+
+it('refuses an effort outside the list of the model in a running Session', async () => {
+  const { models } = parseDeepSeekModels({ object: 'list', data: [{
+    id: 'deepseek-flash', object: 'model', owned_by: 'deepseek', name: 'DeepSeek V4.1 Flash',
+    effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+  }] });
+  const model = ProviderModelDescriptorV1Schema.parse(models[0]);
+  const { fixture, configurationFor } = await openedOnDeepSeek(model);
+  const chosen = (value: string, updatedAt: number) => configurationFor(applyAcpConfigOptionIntentSessionMetadata({}, {
+    v: 1, configId: PROVIDER_REASONING_EFFORT_OPTION_ID, value, updatedAt,
+  }));
+  await withCodexNativeAttachFixture(async ({ openConfiguredSession }) => {
+    const session = await openConfiguredSession();
+    try {
+      const refusal = { status: 'unsupported', diagnostic: { code: 'provider_model_config_option_unsupported' } };
+      await expect(session.updateConfiguration?.(chosen('medium', 2))).resolves.toMatchObject(refusal);
+      await expect(session.updateConfiguration?.(chosen('medium', 3))).resolves.toMatchObject(refusal);
+      await expect(session.updateConfiguration?.(chosen('low', 4))).resolves.toMatchObject({ status: 'applied' });
+    } finally {
+      await session.dispose();
+    }
+  }, fixture);
+});
+
+it('retains the DeepSeek Off choice in the Codex Responses turn after reopening', async () => {
+  const { models } = parseDeepSeekModels({ object: 'list', data: [{
+    id: 'deepseek-flash', object: 'model', owned_by: 'deepseek', name: 'DeepSeek V4.1 Flash',
+    effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+  }] });
+  const model = ProviderModelDescriptorV1Schema.parse(models[0]);
+  const { fixture, configurationFor, connectionId, readModels } = await openedOnDeepSeek(model);
 
   await withCodexNativeAttachFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
     const session = await openConfiguredSession();
@@ -85,7 +132,7 @@ it('retains the DeepSeek Off choice in the Codex Responses turn after reopening'
         await vi.waitFor(() => expect(events).toContainEqual(
           expect.objectContaining({ kind: 'turn-complete', turnId: id }),
         ));
-        expect(readModels?.()).toMatchObject({
+        expect(readModels()).toMatchObject({
           currentModelId: model.id,
           currentReasoningEffort: { providerConnectionId: connectionId, modelId: model.id, value: 'none' },
         });

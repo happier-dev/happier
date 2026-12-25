@@ -15,7 +15,7 @@ import {
 } from '@happier-dev/agents/session/state/bindings/metadataKeys';
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
-import { isSessionModelRefSourceBound, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { findReasoningEffortOption, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -65,6 +65,12 @@ export function applyNativeAgentConfigurationUpdate(
         || typeof configOptionValue === 'number'
         || typeof configOptionValue === 'boolean'
     );
+    const nextModel = update.providerBinding?.model;
+    const effort = current.options[PROVIDER_REASONING_EFFORT_OPTION_ID];
+    // An effort chosen for the model before stays only where the next one offers it.
+    const { [PROVIDER_REASONING_EFFORT_OPTION_ID]: _effort, ...otherOptions } = current.options;
+    const options = nextModel && nextModel.id !== currentProviderBinding?.model.id && effort
+        && !offersReasoningEffort(nextModel.modelOptions, effort.value) ? otherOptions : current.options;
     const workspaceWrites = update.workspaceWrites ?? (getWorkspaceWrites ? getWorkspaceWrites() : current.workspaceWrites);
     const snapshot = projectNativeAgentProviderBindingConfiguration(AgentSessionConfigurationSnapshotV1Schema.parse({
         ...(current.allowedTools === undefined ? {} : { allowedTools: current.allowedTools }),
@@ -82,10 +88,10 @@ export function applyNativeAgentConfigurationUpdate(
             : current.permissionIntent,
         options: hasConfigOptionValue
             ? {
-                ...current.options,
+                ...options,
                 [configOptionId]: { value: configOptionValue, updatedAtMs },
             }
-            : current.options,
+            : options,
     }), update.providerBinding ?? currentProviderBinding);
     return {
         snapshot,
@@ -132,6 +138,35 @@ export function diagnosticMessage(diagnostic: Readonly<{ code: string; message?:
 type ConfigOptionValueId = string | number | boolean | null;
 export type ConfigOptionOverrideCandidate = { configId: string; valueId: ConfigOptionValueId; updatedAt: number };
 type ConfigurationModelSelection = SessionModelRef | Pick<ProviderBoundModelRef, 'modelId' | 'providerConnectionId'>;
+
+type ProviderModelOptions = readonly Readonly<{ id: string; options?: readonly Readonly<{ value: string }>[] }>[];
+
+function offersReasoningEffort(options: ProviderModelOptions | null | undefined, value: ConfigOptionValueId): boolean {
+  return options?.find(option => option.id === PROVIDER_REASONING_EFFORT_OPTION_ID)?.options?.some(offered => offered.value === value) === true;
+}
+
+/**
+ * An effort chosen before the Session's Provider model belongs to the model before. It goes along only where
+ * the new model offers it. Without that model's descriptor nothing is known, and the choice stays.
+ */
+function isEffortOfEarlierProviderModel(
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+  candidate: ConfigOptionOverrideCandidate,
+  providerModelOptions: ProviderModelOptions | null | undefined,
+): boolean {
+  if (candidate.configId !== PROVIDER_REASONING_EFFORT_OPTION_ID || candidate.valueId === null) return false;
+  const selected = readSessionModelSelectionV2FromMetadata(metadata);
+  const source = readSessionModelSelectionIntentSourceV1({ canonical: metadata?.modelSelectionIntentV1, legacy: undefined });
+  const earlier = source.status === 'canonical' ? source.intent : null;
+  const chosenAt = selected?.updatedAt ?? earlier?.updatedAt;
+  const ref = selected?.ref ?? earlier?.selection;
+  if (!ref || chosenAt === undefined || candidate.updatedAt >= chosenAt) return false;
+  if (providerModelOptions !== undefined) return !offersReasoningEffort(providerModelOptions, candidate.valueId);
+  const binding = metadata?.providerBindingV1 as SessionOwnerCompatibilityViewV1['providerBindingV1'] | undefined;
+  const connectionId = 'source' in ref ? readSessionModelRefProviderConnectionId(ref) : ref.providerConnectionId;
+  return binding?.model?.id === ref.modelId && binding.connectionId === connectionId
+    && !offersReasoningEffort(binding.model.modelOptions, candidate.valueId);
+}
 
 function normalizeValueId(raw: unknown): ConfigOptionValueId | undefined {
   if (raw === null) return null;
@@ -254,7 +289,7 @@ function resolveApplicableSessionConfigOptionOverrides(
     metadata: Readonly<Record<string, unknown>> | null | undefined;
     modelSelection?: ConfigurationModelSelection | null;
     models?: AgentSessionModelsSnapshot;
-    providerModelOptions?: readonly Readonly<{ id: string }>[],
+    providerModelOptions?: ProviderModelOptions | null;
   }>,
   candidates: readonly ConfigOptionOverrideCandidate[],
 ): ConfigOptionOverrideCandidate[] {
@@ -263,17 +298,18 @@ function resolveApplicableSessionConfigOptionOverrides(
     opts.metadata,
     opts.modelSelection,
     opts.models,
-    opts.providerModelOptions,
+    opts.providerModelOptions ?? undefined,
   );
-  return candidates.filter(candidate => !unavailable.has(candidate.configId));
+  return candidates.filter(candidate => !unavailable.has(candidate.configId)
+    && !isEffortOfEarlierProviderModel(opts.metadata, candidate, opts.providerModelOptions));
 }
 
 export function resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot(opts: Readonly<{
   metadata: Readonly<Record<string, unknown>> | null | undefined;
   modelSelection?: ConfigurationModelSelection | null;
   models?: AgentSessionModelsSnapshot;
-  /** Exact admitted Provider descriptor options; absent remains intentionally unknown. */
-  providerModelOptions?: readonly Readonly<{ id: string }>[],
+  /** Exact admitted Provider descriptor options, null when it lists none; absent remains intentionally unknown. */
+  providerModelOptions?: ProviderModelOptions | null;
 }>): ConfigOptionOverrideCandidate[] {
   const candidates = resolveSessionConfigOptionOverridesFromMetadataSnapshot(opts);
   return resolveApplicableSessionConfigOptionOverrides(opts, candidates);
@@ -309,8 +345,8 @@ export function projectAgentSessionConfigurationFromMetadataSnapshot(opts: Reado
   metadata?: Readonly<Record<string, unknown>> | null;
   modelSelection?: ConfigurationModelSelection | null;
   models?: AgentSessionModelsSnapshot;
-  /** Exact admitted Provider descriptor options; absent remains intentionally unknown. */
-  providerModelOptions?: readonly Readonly<{ id: string }>[],
+  /** Exact admitted Provider descriptor options, null when it lists none; absent remains intentionally unknown. */
+  providerModelOptions?: ProviderModelOptions | null;
   /** Runs use only their admitted overrides; Session projection keeps metadata intent. */
   includeMetadataConfigurationOptions?: boolean;
   configurationOptions?: AcpConfigOptionOverridesV1;

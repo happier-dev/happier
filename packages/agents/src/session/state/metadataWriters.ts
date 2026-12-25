@@ -646,13 +646,16 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
         v: 1, modeId: agentModeId, updatedAt: input.agentModeUpdatedAt ?? Date.now(),
     });
     metadata = applyBirthChoices(metadata, options);
+    const chosenOptions = AcpConfigOptionOverridesV1Schema.safeParse(options.sessionConfigOptionOverrides);
+    // Everything in one start is chosen for its model, whatever times the caller gave.
+    const modelChosenAt = options.modelSelection?.updatedAt ?? 0;
     return applySessionConfigOptionOverridesToMetadata(
         applyInitialSessionCreationFactsToMetadata(metadata, {
             ...options, accountSettings: input.accountSettings,
             initialToolCalls: options.sessionCreationCorrespondence?.recipe.initialToolCalls ?? options.initialToolCalls,
         }),
-        options.sessionConfigOptionOverrides
-            ? (() => { const parsed = AcpConfigOptionOverridesV1Schema.safeParse(options.sessionConfigOptionOverrides); return parsed.success ? parsed.data : null; })() : null,
+        chosenOptions.success ? { ...chosenOptions.data, overrides: Object.fromEntries(Object.entries(chosenOptions.data.overrides)
+            .map(([id, option]) => [id, { ...option, updatedAt: Math.max(option.updatedAt, modelChosenAt) }])) } : null,
     );
 }
 

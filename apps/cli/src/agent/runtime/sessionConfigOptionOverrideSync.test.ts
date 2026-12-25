@@ -123,6 +123,33 @@ describe('createSessionConfigOptionOverrideSynchronizer', () => {
     } })).toEqual([{ configId: 'telemetry', valueId: true, updatedAt: 3 }]);
   });
 
+  it.each([
+    ['chosen for a model without an effort list', 4, undefined, true],
+    ['chosen together with it', 3, undefined, true],
+    ['carried over to a model without an effort list', 2, undefined, false],
+    ['carried over to a model that offers it', 2, ['low', 'high'], true],
+    ['carried over to a model that offers others', 2, ['low'], false],
+    ['chosen for a model that offers others', 4, ['low'], true],
+  ] as const)('keeps only an effort that belongs to the Provider model: %s', (_label, updatedAt, offered, kept) => {
+    const connectionId = ProviderConnectionIdSchema.parse('pc_gateway');
+    const model = { id: 'gateway-model', name: 'Gateway model', ...(offered ? { capabilities: { reasoningControls: 'supported' as const },
+      modelOptions: [{ id: 'reasoning_effort', name: 'Thinking', type: 'select', currentValue: offered[0],
+        options: offered.map(value => ({ value, name: value })) }] } : {}) };
+    const metadata = createTestMetadata({ flavor: 'codex',
+      modelSelectionIntentV1: { v: 1, updatedAt: 3, selection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: connectionId, modelId: model.id } },
+      sessionConfigOptionOverridesV1: { v: 1, updatedAt, overrides: { reasoning_effort: { updatedAt, value: 'high' }, telemetry: { updatedAt: 1, value: true } } },
+    });
+    const ids = (input: Partial<Parameters<typeof resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot>[0]>) =>
+      resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot({ metadata, ...input }).map(option => option.configId).sort();
+    const expected = kept ? ['reasoning_effort', 'telemetry'] : ['telemetry'];
+    // At the open, the admitted descriptor is at hand; afterwards the Session's own binding names it.
+    expect(ids({ providerModelOptions: model.modelOptions ?? null })).toEqual(expected);
+    expect(ids({ metadata: { ...metadata, providerBindingV1: { connectionId, model } } })).toEqual(expected);
+    // The binding of the model before says nothing about this one.
+    expect(ids({ metadata: { ...metadata, providerBindingV1: { connectionId, model: { ...model, id: 'model-before' } } } }))
+      .toEqual(['reasoning_effort', 'telemetry']);
+  });
+
   it('names the effort a Session was given, and drops one its model does not offer', () => {
     const levels = [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }];
     const metadata = createTestMetadata({

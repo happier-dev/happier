@@ -1086,6 +1086,8 @@ export function createCodexAppServerRuntime(
     ? readProviderReasoningEffortOption(params.initialProviderModel)
     : null;
   let currentReasoningEffort: string | null = null;
+  // Every update repeats the options, so only a new choice can be refused.
+  let requestedReasoningEffort: string | null = null;
   let currentServiceTier: string | null = null;
   let modelsSnapshot: AgentSessionModelsSnapshot = { models: null,
     ...(readRuntimeProcessEnv()[CODEX_NATIVE_UPSTREAM_CONFIG_ENV] ? { catalogConfidence: 'account_unverified' as const } : {}) };
@@ -4301,12 +4303,23 @@ export function createCodexAppServerRuntime(
       const configOption = readRecord(update.configOption);
       const configOptionId = normalizeCodexAppServerConfigOptionId(configOption?.id);
       const configOptionValue = trimStringValue(configOption?.value);
+      if (configOptionId === CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID && configOptionValue !== requestedReasoningEffort) {
+        if (threadId && configOptionValue && (providerDisablesReasoning || (providerReasoningEffortOption
+          && !providerReasoningEffortOption.options?.some(option => option.value === configOptionValue)))) {
+          throw Object.assign(new Error('The selected model does not offer this effort.'), {
+            code: 'provider_model_config_option_unsupported',
+          });
+        }
+        requestedReasoningEffort = configOptionValue;
+      }
       if (
         configOptionId === CODEX_APP_SERVER_REASONING_EFFORT_CONFIG_OPTION_ID
         && !providerDisablesReasoning
         && (!params.initialProviderBinding || (
           params.initialProviderModel?.id === currentModelId
-          && providerReasoningEffortOption?.options?.some(option => option.value === configOptionValue)
+          // A Provider that lists no efforts leaves the choice to the person; the vendor answers it.
+          && (!providerReasoningEffortOption
+            || providerReasoningEffortOption.options?.some(option => option.value === configOptionValue))
         ))
       ) {
         currentReasoningEffort = configOptionValue ?? currentReasoningEffort;

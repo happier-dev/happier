@@ -340,6 +340,28 @@ describe('native model selection provenance', () => {
         expect(applyNativeAgentConfigurationUpdate(current, { modelId: 'foreign-model' }).request.model)
             .toMatchObject({ value: 'foreign-model', selectionSource: 'inherited' });
     });
+
+    it.each([
+        ['offers no list', undefined, undefined],
+        ['offers others', ['low'], undefined],
+        ['offers it too', ['low', 'high'], 'high'],
+    ] as const)('leaves a carried-over effort out of a live change to a model that %s', (_label, offered, expected) => {
+        const binding = (id: string, efforts?: readonly string[]) => ({
+            connectionId: 'pc_gateway', upstream: { protocol: 'anthropic', normalizedUrl: 'https://gateway.example.test', credential: 'apiKey' },
+            materialization: { v: 1, kind: 'spawnEnv' },
+            model: { id, name: id, ...(efforts ? { capabilities: { reasoningControls: 'supported' }, modelOptions: [{ id: 'reasoning_effort',
+                name: 'Thinking', type: 'select', currentValue: efforts[0], options: efforts.map(value => ({ value, name: value })) }] } : {}) },
+        }) as unknown as NonNullable<Parameters<typeof applyNativeAgentConfigurationUpdate>[3]>;
+        const before = binding('before', ['low', 'high']);
+        const current: AgentSessionConfigurationSnapshot = {
+            mode: { value: null, updatedAtMs: 0 }, model: { value: 'before', updatedAtMs: 1 },
+            permissionIntent: { value: 'default', updatedAtMs: 0 }, options: { reasoning_effort: { value: 'high', updatedAtMs: 2 } },
+        };
+        const changed = applyNativeAgentConfigurationUpdate(current, { modelId: 'after', providerBinding: binding('after', offered) }, undefined, before);
+        expect(changed.request.options.reasoning_effort?.value).toBe(expected);
+        const chosen = applyNativeAgentConfigurationUpdate(changed.snapshot, { configOption: { id: 'reasoning_effort', value: 'high' } }, undefined, binding('after', offered));
+        expect(chosen.request.options.reasoning_effort?.value).toBe('high');
+    });
 });
 
 describe('the Agent mode a reopened conversation gets', () => {

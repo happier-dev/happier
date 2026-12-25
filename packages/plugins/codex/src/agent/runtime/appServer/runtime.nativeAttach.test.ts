@@ -2146,11 +2146,11 @@ describe('native Codex attachment preparation', () => {
       scope: 'session',
       requested: 'high',
       declared: false,
-      expected: undefined,
+      expected: 'high',
     },
-    { scope: 'run', requested: 'high', declared: false, expected: undefined },
+    { scope: 'run', requested: 'high', declared: false, expected: 'high' },
   ])(
-    'applies declared effort and omits unsupported inherited effort at $scope startup ($requested, declared=$declared)',
+    'applies declared or undeclared effort and omits one outside the declared list at $scope startup ($requested, declared=$declared)',
     async ({ scope, requested, declared, expected }) => {
       await withFixture(
         async ({ openConfiguredSession, openConfiguredRun, requests }) => {

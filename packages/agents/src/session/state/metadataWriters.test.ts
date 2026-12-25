@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as metadataWriters from './metadataWriters.js';
 import { resolvePermissionIntentFromSessionMetadata } from './metadataReaders.js';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 describe('metadataWriters', () => {
@@ -90,6 +91,15 @@ describe('metadataWriters', () => {
     expect(metadataWriters.applySessionStateUpdatesToMetadata(metadata, [{
       fieldId: 'view.transcriptToolCalls', value: 'shown',
     }])).toMatchObject({ work: { viewPreferences: { toolCalls: 'shown' } } });
+  });
+
+  it('saves an effort chosen at the start as no older than its model', () => {
+    const modelSelection = { v: 1 as const, updatedAt: 17, ref: { agentTargetKey: 'agent:happier.agent.codex/codex',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'unlisted-model' } };
+    const birth = (updatedAt: number) => metadataWriters.buildCommittedLaunchMetadata({ options: { modelSelection,
+      sessionConfigOptionOverrides: { v: 1, updatedAt, overrides: { reasoning_effort: { updatedAt, value: 'high' } } } } });
+    expect(birth(1).sessionConfigOptionOverridesV1?.overrides.reasoning_effort).toEqual({ updatedAt: 17, value: 'high' });
+    expect(birth(20).sessionConfigOptionOverridesV1?.overrides.reasoning_effort).toEqual({ updatedAt: 20, value: 'high' });
   });
 
   it('keeps the selected Team model source intact at Session birth', () => {
