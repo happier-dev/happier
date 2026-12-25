@@ -35,6 +35,7 @@ import { useExactSessionSnapshot, type ExactSessionSnapshotState } from './useEx
 import { Item } from '@/components/ui/lists/Item';
 import { Icon } from '@/components/ui/icons/Icon';
 import { showSessionShareSheet } from './showSessionShareSheet';
+import { useSessionSharedPeopleLine } from './useSessionSharedPeopleLine';
 
 const styles = StyleSheet.create((theme) => ({
     surface: { flex: 1, minHeight: 0, minWidth: 0 },
@@ -252,9 +253,12 @@ type PaneProps = Readonly<{
 function SessionCollaborationPane(props: PaneProps & Readonly<{ namedAccess: boolean }>) {
     const { theme } = useUnistyles();
     const maxWidth = useLayoutMaxWidth('reading');
-    // The Team or group it is shared with, as the Session list already knows it. The whole roster is Share's own read.
+    // The Team or group it is shared with, as the Session list already knows it. Single people come from Share's own list.
     const audienceAddresses = React.useMemo(() => [props.target], [props.target]);
     const audience = useSessionAudienceContext(audienceAddresses).presentationsBySessionKey.get(sessionAddressKey(props.target)) ?? null;
+    const access = props.snapshot.session?.access;
+    const sharedPeople = useSessionSharedPeopleLine({ scope: props.scope, sessionId: props.sessionId,
+        enabled: props.namedAccess && audience === null && access?.role === 'owner' && !access.audienceContext });
     const followSections = <>
         <SessionPeopleReadinessSection scope={props.scope} sessionId={props.sessionId} />
         <SessionPeopleFollowSections target={props.target} session={props.snapshot.session} followingAnchorRef={props.refs.followingAnchor}
@@ -271,7 +275,7 @@ function SessionCollaborationPane(props: PaneProps & Readonly<{ namedAccess: boo
             <View testID="session-collaboration-foot">
                 {props.namedAccess ? props.responsibility : null}
                 <Item pressableRef={props.refs.card} testID="session-collaboration-access-card" title={`${t('common.share')}…`}
-                    subtitle={audience ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.label }) : undefined}
+                    subtitle={audience ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.label }) : sharedPeople ?? undefined}
                     icon={<Icon name="share" color={theme.colors.text.secondary} />} onPress={props.openShare} showDivider={false} />
             </View>
         </View>

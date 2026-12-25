@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { SessionAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createCollaborationSessionRecord, createSessionCollaborationHttpBoundary } from '@/dev/testkit/harness/sessionCollaborationNetworkBoundary';
@@ -624,7 +625,9 @@ describe('SessionCollaborationSurface', () => {
                 [active.id]: { 'same-id': session } as unknown as Record<string, SessionListRenderableSession>,
             },
         }));
-        serveSession(active.id, { managePublicLink: false });
+        const record = serveSession(active.id, { managePublicLink: false });
+        homeFor(active.id).sessions.set(record.id, { ...record,
+            effectiveAccess: { ...record.effectiveAccess, audienceContext: { kind: 'team', teamId: 'team-payments' } } });
 
         const screen = await renderScreen(
             <AppPaneProvider>
@@ -660,11 +663,41 @@ describe('SessionCollaborationSurface', () => {
         expect(screen.findByTestId('session-collaboration-mode:access')).toBeNull();
         // The access editor is not built until the card is pressed.
         expect(screen.findByTestId('session-access-editor:collaboration')).toBeNull();
-        // People mounts no full access controller; grants and details are read only after Share opens.
+        // A Team names the audience, so People reads no list of people; details are read only after Share opens.
         expect(transport.requests.filter(request => request.path === '/v2/sessions/access-grants/list')).toHaveLength(0);
         expect(transport.requests.filter(request => request.path.endsWith('/data-key/envelopes')
             || request.path === '/v1/teams/list'
             || request.path === '/v2/sessions/access-candidates/inspect')).toHaveLength(0);
+    });
+
+    it.each([
+        { people: ['Sam'], says: 'Shared with Sam' },
+        { people: ['Sam', 'Kim', 'Lou'], says: 'Shared with Sam +2' },
+        { people: [], says: null },
+    ])('says on Share which people a Session without a Team is shared with, from one read ($people)', async ({ people, says }) => {
+        const active = await upsertServerProfile({ name: 'Shared people Home', serverUrl: `https://shared-people-${people.length}.example.test` });
+        credentials.serverId = active.id;
+        await publishFeatures(active.id, ['sharing.session'], ['sharing.public', 'sessions.conversations']);
+        storage.setState({ profileScope: { serverId: active.id, accountId: credentials.accountId } });
+        const record = serveSession(active.id);
+        homeFor(active.id).accessResponse = () => Response.json(SessionAccessGrantsListResponseV1Schema.parse({ visibility: 'complete',
+            owner: { kind: 'account', accountId: credentials.accountId, firstName: 'Alex', lastName: null, username: 'alex', avatarUrl: null },
+            effectiveAccess: record.effectiveAccess, primaryTeamId: null,
+            grants: people.map((name) => ({
+                grant: { subject: { kind: 'account', accountId: `account-${name}` }, accessLevel: 'edit', canApprovePermissions: false },
+                principal: { kind: 'account', accountId: `account-${name}`, firstName: name, lastName: null, username: name.toLowerCase(), avatarUrl: null },
+                allowedTransitions: { accessLevels: ['view', 'edit'], canChangePermissionDelegation: true, canRemove: true },
+            })) }));
+        const listReads = () => transport.requests.filter(request => request.path === '/v2/sessions/access-grants/list');
+
+        const screen = await renderScreen(<AppPaneProvider>
+            <SessionCollaborationSurface target={{ serverId: active.id, sessionId: 'same-id' }} />
+        </AppPaneProvider>);
+        await vi.waitFor(() => expect(listReads()).toHaveLength(1));
+        if (says) await vi.waitFor(() => expect(screen.getTextContent()).toContain(says));
+        else expect(screen.getTextContent()).not.toContain('Shared with');
+        expect(listReads()).toHaveLength(1);
+        await screen.unmount();
     });
 
     it('lands a Responsible focus request on the Responsible row in the foot block', async () => {
