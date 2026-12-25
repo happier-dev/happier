@@ -26,6 +26,7 @@ import { createAutomationSessionLifecycleFixtureFields } from "@/testkit/automat
 import { updateAutomationTrigger } from "@/app/automations/automationCrudService";
 import { workflowRunAttentionSql, workflowRunAttentionWhere, workflowRunSqlIdentifier } from './workflowRunAttention';
 import { createDbMaintenanceClient, onDbClientQuery, prismaRuntime } from '@/storage/prisma';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { databaseLatch } from '@/testkit/postgresAccountCursorContention';
 
 const provider = process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "postgres";
@@ -456,6 +457,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
         const f = await fixture();
         const source = f.sources[kind === "session" ? 0 : 1];
         const assignment = await db.automationRunAssignment.findFirstOrThrow({ where: { runId: source.run.id } });
+        const serverId = await getOrCreateServerIdentityId();
         const automationId = randomUUID();
         const payload = {
             automationId, name: "Current Workflow trigger", enabled: true,
@@ -463,7 +465,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
             assignments: [{ machineId: assignment.machineId }],
             ...(kind === "session" ? { scopeSessionId: source.session.id, workflowDefinitionId: "builtin:keep-going" } : {}),
             triggers: [{ triggerId: randomUUID(), trigger: kind === "session"
-                ? { kind: "sessionLifecycle", enabled: true, sourceSessionId: source.session.id,
+                ? { kind: "sessionLifecycle", enabled: true, subject: { kind: "session", serverId, sessionId: source.session.id },
                     events: ["parentTurnCompleted"], policy: { kind: "everyMatch" } }
                 : { kind: "runLifecycle", enabled: true, source: { kind: "workflow_run", runId: f.sources[0].run.id },
                     condition: "terminal" } }],
@@ -506,7 +508,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")("Workflow 
             for (let repeat = 0; repeat < 2; repeat++) {
                 const response = await app.inject({ method: "POST", url: "/v3/automations",
                     headers: { "x-test-user-id": source.owner.id }, payload });
-                expect({ statusCode: response.statusCode, conflicts }).toEqual({ statusCode: 200, conflicts: [] });
+                expect({ statusCode: response.statusCode, conflicts }, response.body).toEqual({ statusCode: 200, conflicts: [] });
                 expect(response.json()).toMatchObject({ id: automationId, templateVersion: 1 });
             }
             expect(await db.automation.count({ where: { id: automationId } })).toBe(1);
