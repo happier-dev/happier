@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createTempDirSync, removeTempDirSync } from '../../src/testkit/fs/tempDir';
@@ -206,14 +206,21 @@ describe('bundled plugin preparation', () => {
 });
 
 function markFixtureWorkspaceOutputsCurrent(packageDir: string, dependencyDirs: string[] = []): void {
-  const outputPath = resolve(packageDir, 'dist', 'index.js');
-  writeFileSync(resolve(packageDir, 'dist', '.happier-build-inputs.json'), JSON.stringify({
+  const distDir = resolve(packageDir, 'dist');
+  const recordName = '.happier-build-inputs.json';
+  const files = readdirSync(distDir, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => relative(distDir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+    .filter(path => path !== recordName)
+    .sort();
+  writeFileSync(resolve(distDir, recordName), JSON.stringify({
     version: 2,
     fingerprint: readWorkspacePackageInputFingerprint({ packageDir, dependencyDirs }),
-    outputs: [{
-      path: 'index.js',
-      digest: createHash('sha256').update(readFileSync(outputPath)).digest('hex'),
-    }],
+    files,
+    outputs: files.map(path => ({
+      path,
+      digest: createHash('sha256').update(readFileSync(resolve(distDir, path))).digest('hex'),
+    })),
   }));
 }
 
@@ -466,8 +473,9 @@ describe('buildSharedDeps', () => {
       // preload may hide a missing loader on the publisher's explicit launch.
       symlinkSync(resolve(sourceRoot, 'packages/cli-common'), resolve(repoRoot, 'packages/cli-common'), 'junction');
       symlinkSync(resolve(sourceRoot, 'scripts'), resolve(repoRoot, 'scripts'), 'junction');
-      cpSync(resolve(sourceRoot, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'),
-        resolve(repoRoot, 'apps/stack/bin/localSourceRuntimeBootstrap.mjs'));
+      for (const script of ['localSourceRuntimeBootstrap.mjs', 'localToolingPackagePin.mjs']) {
+        cpSync(resolve(sourceRoot, 'apps/stack/bin', script), resolve(repoRoot, 'apps/stack/bin', script));
+      }
       cpSync(resolve(sourceRoot, 'apps/cli/scripts/withNodeHeapLimit.mjs'), resolve(scriptDir, 'withNodeHeapLimit.mjs'));
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({ type: 'module' }));
       writeFileSync(resolve(conditionalPackageDir, 'package.json'), JSON.stringify({
@@ -2318,8 +2326,8 @@ describe('buildSharedDeps', () => {
 
       expect(events).toEqual(['typescript', 'ui', 'sync:with-ui']);
 
-      markFixtureWorkspaceOutputsCurrent(sourcePackageDir);
       rmSync(resolve(generatedGraphPath, '..'), { recursive: true, force: true });
+      markFixtureWorkspaceOutputsCurrent(sourcePackageDir);
       events.length = 0;
       await syncSharedDepsForSourceDev({
         repoRoot,
@@ -3559,8 +3567,8 @@ describe('buildSharedDeps', () => {
     }
   });
 
-  it('publishes a completed workspace when an unrelated workspace changes during the build', async () => {
-    const repoRoot = createTempDirSync('happy-cli-dev-sync-unrelated-source-changed-during-build-');
+  it('publishes a completed workspace with coherent dependency output when the dependency source changes', async () => {
+    const repoRoot = createTempDirSync('happy-cli-dev-sync-dependency-source-changed-during-build-');
     try {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const pluginSdkDir = resolve(repoRoot, 'packages', 'plugin-sdk');
@@ -3648,7 +3656,7 @@ describe('buildSharedDeps', () => {
       });
       expect(syncDist).toHaveBeenCalledOnce();
       expect(syncDist).toHaveBeenCalledWith(expect.objectContaining({
-        workspaceNames: ['plugins-opencode'],
+        workspaceNames: ['plugins-opencode', 'plugin-sdk'],
       }));
     } finally {
       removeTempDirSync(repoRoot);

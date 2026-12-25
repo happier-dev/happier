@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -29,6 +28,14 @@ import { resolveWorkspacePackageBuildLockPath } from '../../../../scripts/worksp
 import { bundleWorkspacePackageDependencies } from '../../../../scripts/workspaces/bundleWorkspacePackageDependencies.mjs';
 
 const execFileAsync = promisify(execFile);
+
+// The publication fixtures provide built trees. Keep the workspace compiler
+// outside these cases so they exercise the real validation and copying.
+const useFixtureWorkspaceOutputs = async (_repoRoot: string, names: readonly string[]) => ({
+  ok: true,
+  built: [...names],
+  skipped: [] as string[],
+});
 
 describe('bundleWorkspaceDeps', () => {
   it.skipIf(process.platform !== 'linux')('prepares packages unreserved before owning the runtime copy lease', async ({ onTestFailed, onTestFinished }) => {
@@ -336,7 +343,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
       files: { 'dist/index.js': 'export const w = 4;\n' },
     });
 
-      await bundleWorkspaceDeps({ repoRoot, happyCliDir });
+      await bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs });
 
     // Protocol runtime deps should be vendored under the bundled protocol package.
     expect(
@@ -497,7 +504,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
       });
     }
 
-      await bundleWorkspaceDeps({ repoRoot, happyCliDir });
+      await bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs });
 
     // dep-a is vendored because protocol declares it.
     expect(() =>
@@ -553,7 +560,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         bundledDependencies: ['@happier-dev/cli-common'],
       });
 
-      await bundleWorkspaceDeps({ repoRoot, happyCliDir });
+      await bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs });
 
       expect(existsSync(resolve(happyCliDir, 'node_modules', '@happier-dev', 'cli-common', 'package.json'))).toBe(true);
       expect(existsSync(resolve(happyCliDir, 'node_modules', '@happier-dev', 'agents', 'package.json'))).toBe(false);
@@ -583,7 +590,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         },
       });
 
-      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir })).rejects.toThrow(
+      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs })).rejects.toThrow(
         'Missing bundled plugin workspace dependencies',
       );
     } finally {
@@ -611,7 +618,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         },
       });
 
-      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir })).rejects.toThrow(
+      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs })).rejects.toThrow(
         'Missing CLI runtime dependencies for bundled plugin workspaces',
       );
     } finally {
@@ -621,16 +628,6 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
 
   it('materializes Inspector UI artifacts and their internal runtime closure into the artifact tree', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-bundle-plugin-closure-');
-    // This fixture already supplies the complete built package trees. The
-    // contract under test is the host's closure/materialization, not a real
-    // workspace compiler (which is covered by the source-dev integration
-    // boundary that invokes this bundler with its normal builder).
-    const ensureWorkspacePackagesBuiltByName = async (_repoRoot: string, names: readonly string[]) => ({
-      ok: true,
-      built: [...names],
-      skipped: [] as string[],
-    });
-
     try {
       const bundledDependencies = [
         '@happier-dev/plugin-sdk',
@@ -707,14 +704,14 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
       await bundleWorkspaceDeps({
         repoRoot,
         happyCliDir,
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       });
       const bundledScopeDir = resolve(happyCliDir, 'node_modules', '@happier-dev');
       await bundleWorkspaceDeps({
         repoRoot,
         happyCliDir,
         publicationMode: 'artifact',
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       });
 
       expect(existsSync(resolve(bundledScopeDir, 'plugin-sdk', 'dist', 'index.js'))).toBe(true);
@@ -745,12 +742,6 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
 
   it('keeps prepublication package metadata flat in the CLI and materializes an independently installable author tree', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-bundle-prepublication-closure-');
-    const ensureWorkspacePackagesBuiltByName = async (_repoRoot: string, names: readonly string[]) => ({
-      ok: true,
-      built: [...names],
-      skipped: [] as string[],
-    });
-
     try {
       writeCliBundledHostPackage({
         happyCliDir,
@@ -844,7 +835,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         repoRoot,
         happyCliDir,
         publicationMode: 'artifact',
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       });
 
       const bundledScopeDir = resolve(happyCliDir, 'node_modules', '@happier-dev');
@@ -932,20 +923,25 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
       }
       expect(existsSync(resolve(transientUiDir, 'api-declarations.md'))).toBe(false);
 
-      // A detached author package resolves Protocol from the transient SDK closure,
-      // rather than from the CLI's flattened runtime tree.
-      const detachedSdkRequire = createRequire(resolve(transientSdkDir, 'package.json'));
-      expect(detachedSdkRequire.resolve('@happier-dev/protocol/plugins/ui/client')).toBe(
-        realpathSync(resolve(transientSdkDir, 'node_modules', '@happier-dev', 'protocol', 'dist', 'plugins', 'ui', 'client.js')),
-      );
-
-      // The UI package intentionally uses the sibling prepublication SDK instead of
-      // a second nested SDK copy; its manifest still carries the normal dependency edge.
+      // Resolve as a detached author would, outside the test runner's workspace source resolver.
+      // UI intentionally uses the sibling SDK, while SDK has its own nested Protocol.
       expect(existsSync(resolve(transientUiDir, 'node_modules', '@happier-dev', 'plugin-sdk'))).toBe(false);
-      const detachedUiRequire = createRequire(resolve(transientUiDir, 'package.json'));
-      expect(detachedUiRequire.resolve('@happier-dev/plugin-sdk')).toBe(
+      const { stdout } = await execFileAsync(process.execPath, [
+        '--input-type=module',
+        '--eval',
+        `import { createRequire } from 'node:module';
+        const [sdkManifest, uiManifest] = process.argv.slice(1);
+        process.stdout.write(JSON.stringify([
+          createRequire(sdkManifest).resolve('@happier-dev/protocol/plugins/ui/client'),
+          createRequire(uiManifest).resolve('@happier-dev/plugin-sdk'),
+        ]));`,
+        resolve(transientSdkDir, 'package.json'),
+        resolve(transientUiDir, 'package.json'),
+      ], { cwd: happyCliDir, env: { ...process.env, NODE_OPTIONS: '' } });
+      expect(JSON.parse(stdout)).toEqual([
+        realpathSync(resolve(transientSdkDir, 'node_modules', '@happier-dev', 'protocol', 'dist', 'plugins', 'ui', 'client.js')),
         realpathSync(resolve(transientAuthorScopeDir, 'plugin-sdk', 'dist', 'index.js')),
-      );
+      ]);
     } finally {
       cleanup();
     }
@@ -953,12 +949,6 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
 
   it('still rejects a missing ordinary declared file of a public SDK package', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-bundle-missing-declared-file-');
-    const ensureWorkspacePackagesBuiltByName = async (_repoRoot: string, names: readonly string[]) => ({
-      ok: true,
-      built: [...names],
-      skipped: [] as string[],
-    });
-
     try {
       writeCliBundledHostPackage({
         happyCliDir,
@@ -983,7 +973,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         repoRoot,
         happyCliDir,
         publicationMode: 'artifact',
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       })).rejects.toThrow(/declared file is missing: 'API\.md'/u);
     } finally {
       cleanup();
@@ -992,14 +982,6 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
 
   it('publishes a bundled plugin by comparing the current source and prepared package trees directly', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-bundle-plugin-inventory-');
-    // Workspace package building spawns real per-package builds; the inventory binding this
-    // test asserts is decided by the bundled tree, not by that build boundary.
-    const ensureWorkspacePackagesBuiltByName = async (_repoRoot: string, names: readonly string[]) => ({
-      ok: true,
-      built: [...names],
-      skipped: [] as string[],
-    });
-
     try {
       writeCliBundledHostPackage({
         happyCliDir,
@@ -1020,7 +1002,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         repoRoot,
         happyCliDir,
         publicationMode: 'artifact',
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       })).resolves.toBeUndefined();
 
       // Live source-dev publication intentionally retains prior generation targets, so it
@@ -1028,7 +1010,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
       await expect(bundleWorkspaceDeps({
         repoRoot,
         happyCliDir,
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       })).resolves.toBeUndefined();
     } finally {
       cleanup();
@@ -1038,12 +1020,6 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
   it('loads an externalized first-party daemon from the actual prepared CLI workspace closure', async () => {
     const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-bundle-plugin-external-closure-');
     const packageName = '@happier-dev/plugins-grok';
-    const ensureWorkspacePackagesBuiltByName = async (_repoRoot: string, names: readonly string[]) => ({
-      ok: true,
-      built: [...names],
-      skipped: [] as string[],
-    });
-
     try {
       writeCliBundledHostPackage({
         happyCliDir,
@@ -1103,7 +1079,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         repoRoot,
         happyCliDir,
         publicationMode: 'artifact',
-        ensureWorkspacePackagesBuiltByName,
+        ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs,
       });
 
       const daemonPath = resolve(
@@ -1295,7 +1271,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         packageName: '@happier-dev/plugins-_template',
       });
 
-      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir })).resolves.toBeUndefined();
+      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs })).resolves.toBeUndefined();
     } finally {
       cleanup();
     }
@@ -1324,7 +1300,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         },
       });
 
-      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir })).resolves.toBeUndefined();
+      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs })).resolves.toBeUndefined();
     } finally {
       cleanup();
     }
@@ -1351,7 +1327,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         },
       });
 
-      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir })).resolves.toBeUndefined();
+      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs })).resolves.toBeUndefined();
     } finally {
       cleanup();
     }
@@ -1372,7 +1348,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         packageName: '@happier-dev/plugins-acme',
       });
 
-      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir })).rejects.toThrow('Missing required plugin manifest');
+      await expect(bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs })).rejects.toThrow('Missing required plugin manifest');
     } finally {
       cleanup();
     }
@@ -1408,7 +1384,7 @@ await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: 
         },
       });
 
-      await bundleWorkspaceDeps({ repoRoot, happyCliDir });
+      await bundleWorkspaceDeps({ repoRoot, happyCliDir, ensureWorkspacePackagesBuiltByName: useFixtureWorkspaceOutputs });
 
       expect(
         readFileSync(resolve(happyCliDir, 'node_modules', '@happier-dev', 'release-runtime', 'releaseRings.cjs'), 'utf8'),
