@@ -40,7 +40,7 @@ import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionR
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime.js';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.js';
-import { createContextFixture, managedServiceHandle } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
+import { createContextFixture, managedServiceHandle, unsetAccountSettings } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
 import { createExecutionRunProviderRefusal } from './errors';
 import { createNativeAgentSessionInteractionHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
@@ -293,6 +293,7 @@ it('issues one OpenCode server fork through the native Run adapter without prepa
     },
     createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({
       services: { ...services, logger: { debug() {}, info() {}, warn() {}, error() {} },
+        settings: { ...services.settings, ...unsetAccountSettings } as typeof services.settings,
         connectedAccounts: { ...services.connectedAccounts, async getBinding() { return null; },
           watch(_purpose, listen) { listen({ kind: 'resync', authorityChanged: false }); return { dispose() {} }; } },
         managedServices: { ...services.managedServices, supervise: async () => server } },
