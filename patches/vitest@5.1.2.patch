@@ -56,3 +56,16 @@ diff --git a/dist/chunks/index.C7Nn66Gy.js b/dist/chunks/index.C7Nn66Gy.js
  		return warmModules;
  	}
  	// setup files are re-evaluated before every test file, so a reused worker
+diff --git a/dist/chunks/index.6pLw0FLK.js b/dist/chunks/index.6pLw0FLK.js
+--- a/dist/chunks/index.6pLw0FLK.js
++++ b/dist/chunks/index.6pLw0FLK.js
+@@ -997,6 +997,9 @@
+ 			return cachedModule;
+ 		}
+ 		const result = await this.fetchAndProcess(environment, url, importer, moduleGraphModule, options);
++		// Vite read the file again. If it was edited since the key was made, the result does not belong to that key.
++		this.fsCache.invalidateCachePath(environment, moduleGraphModule.id);
++		if (await this.getCachePath(environment, moduleGraphModule) !== cachePath) return result;
+ 		const imports = this.getCachedImports(environment, moduleGraphModule);
+ 		const map = moduleGraphModule.transformResult?.map;
+ 		const mappings = map && !("version" in map) && map.mappings === "";
