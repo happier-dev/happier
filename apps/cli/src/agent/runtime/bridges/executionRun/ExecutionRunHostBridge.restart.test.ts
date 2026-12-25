@@ -24,6 +24,8 @@ import { writeExecutionRunActivityMarker } from './activityMarkers';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { ensureExecutionRun } from './ensureExecutionRun';
+import { AgentProfile } from '@/agent/executionRuns/profiles/agent/AgentProfile';
+import { buildExecutionRunProfileStartParams } from './profileStart';
 import { projectExecutionRunSetupBase } from './executionRunProjectSetup';
 import { createTestExecutionRunHostRuntime } from './testkit';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -341,8 +343,24 @@ describe('execution lifecycle restart recovery', () => {
     expect(restarted.get(run.runId)).toMatchObject({ summary: 'The answer', latestToolResult: output });
   });
 
+  it.each([
+    ['a plain answer', undefined, 'The answer', 'succeeded'],
+    ['an answer of the asked shape that says status failed', { type: 'object' }, '{"status":"failed"}', 'succeeded'],
+    ['an answer that missed the asked shape', { type: 'object' }, 'not JSON', 'failed'],
+  ] as const)('settles a waiting Agent Run by what its turn came to: %s', async (_name, resultSchema, rawText, status) => {
+    const waiting: ExecutionRunState = { ...state('parent-session', 'resumable'), intent: 'agent',
+      ...(resultSchema ? { intentInput: { resultSchema } } : {}) };
+    const turn = await AgentProfile.onTurnComplete!({ start: { ...waiting, ...buildExecutionRunProfileStartParams(waiting) }, rawText, finishedAtMs: 15 } as never);
+    expect(turn?.status).toBe(status);
+    const run: ExecutionRunState = { ...waiting, summary: turn!.summary, latestToolResult: turn!.toolResultOutput,
+      inputTurns: { occurrenceId: 'old-occurrence', last: { turnId: 'old-turn', inputIds: ['exact-input'], state: 'completed' } } };
+    const lost = projectExecutionRunHostLoss({ ownerPid: 1, state: projectRetainedExecutionRunState(run) }, 20).state;
+    expect(lost.status).toBe(status);
+    if (status === 'succeeded') expect(lost).toMatchObject({ summary: turn!.summary, latestToolResult: turn!.toolResultOutput });
+  });
+
   it('does not call a Run finished when its host ended after a failed turn', () => {
-    const waited: ExecutionRunState = { ...state('parent-session', 'resumable'), latestToolResult: { status: 'failed' },
+    const waited: ExecutionRunState = { ...state('parent-session', 'resumable'), intent: 'delegate', latestToolResult: { status: 'failed' },
       inputTurns: { occurrenceId: 'old-occurrence', last: { turnId: 'old-turn', inputIds: ['exact-input'], state: 'completed' } } };
     expect(projectExecutionRunHostLoss({ ownerPid: 1, state: projectRetainedExecutionRunState(waited) }, 20).state)
       .toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
