@@ -2,10 +2,9 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useMachineCliSignIns } from '@/agents/machineAgents/signIn/useAgentSignIn';
-import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { machineSetupItemPresentation } from '@/components/settings/machines/managed/machineSetupItems';
-import { readMachineSetupPresetChoices } from '@/components/settings/machines/managed/machineSetupPresetChoices';
+import { useMachineSetupPresetChoices } from '@/components/settings/machines/managed/machineSetupPresetChoices';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -15,7 +14,7 @@ import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -46,18 +45,18 @@ export function MachineSetupSummarySection(props: Readonly<{
   const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
   const setup = useMachineSetup({ serverId: props.serverId, machineId: props.machineId, active: presented,
     online: props.online, canCheck: canManage });
-  const projection = useAppShellPluginUiDeclarationProjection();
-  const localize = usePluginLocalizedTextResolver({ projection });
   const serverIds = React.useMemo(() => [props.serverId], [props.serverId]);
   const presets = useMachinePresets(serverIds, undefined, { demandContent: false });
   const presetCatalog = presets.presetsByServerId[props.serverId] ?? NO_PRESETS;
-  const presetList = React.useMemo(() => readMachineSetupPresetChoices(presetCatalog, projection, localize),
-    [presetCatalog, projection, localize]);
   const opened = React.useMemo(() => readOpenedMachineSetupSources(setup.sourcePresentations), [setup.sourcePresentations]);
   const recipes = React.useMemo(() => readMachineSetupRecipes(setup.plan, opened, setup.observation),
     [opened, setup.plan, setup.observation]);
   const attached = React.useMemo(() => readAttachedMachineSetupSources(setup.plan?.sources ?? NO_SOURCES, opened),
     [opened, setup.plan?.sources]);
+  const scope = useServerCredentialAccountScopeBinding(props.serverId).binding?.scope ?? null;
+  // Only a preset that came with a plugin needs the plugins' lists, for its name.
+  const { choices: presetList } = useMachineSetupPresetChoices(scope, presetCatalog,
+    presented && attached.some(source => source.reference.kind === 'bundledPreset'));
   const { items: signInRows } = useMachineCliSignIns({ serverId: props.serverId, machineId: props.machineId,
     presented: presented && props.online !== false });
   const toolSignIns = signInRows.filter((row) => row.kind === 'systemTool');

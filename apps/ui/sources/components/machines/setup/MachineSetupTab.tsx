@@ -7,8 +7,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { MachineInstallablesSection } from '@/components/machines/installables/MachineInstallablesSection';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { useMachineToolsSummary } from '@/components/machines/installables/useMachineToolsSummary';
@@ -18,7 +16,7 @@ import { describeMachineToolsSummary } from '@/components/machines/page/machineT
 import { describeMachineSetup } from '@/components/settings/machines/managed/MachineSetupSection';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import type { OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { machineSetupPresetSource, readMachineSetupPresetChoices, type MachineSetupPresetChoice } from '@/components/settings/machines/managed/machineSetupPresetChoices';
+import { machineSetupPresetSource, useMachineSetupPresetChoices, type MachineSetupPresetChoice } from '@/components/settings/machines/managed/machineSetupPresetChoices';
 import { machineSetupSourceName } from '@/components/machines/setup/machineSetupSourceName';
 import { showMachineSavePreset } from '@/components/machines/setup/MachineSavePresetModal';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
@@ -40,7 +38,6 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -135,10 +132,6 @@ function MachineSetupRoot(
   const saveScope = useServerCredentialAccountScopeBinding(props.serverId).binding?.scope ?? null;
   const homeId = getServerProfileById(props.serverId)?.serverIdentityId ?? null;
   const editable = canManage && props.online !== false;
-  // The presets and recipes offered here come from the installed plugins, also while nothing is set up yet.
-  usePluginAccountAvailabilityDemand(saveScope, presented);
-  const projection = useAppShellPluginUiDeclarationProjection();
-  const localize = usePluginLocalizedTextResolver({ projection });
   const serverIds = React.useMemo(() => [props.serverId], [props.serverId]);
   const [attachMenuOpen, setAttachMenuOpen] = React.useState(false);
   const [signInsSettledFor, settleSignIns] = React.useState<string | null>(null);
@@ -151,10 +144,8 @@ function MachineSetupRoot(
     && (setup.observation?.attachedPresets?.length ?? 0) > 0;
   const presets = useMachinePresets(serverIds, undefined, { demandContent: browsePresets || attachMenuOpen || locateMissingAddress });
   const presetCatalog = presets.presetsByServerId[props.serverId] ?? NO_PRESETS;
-  const presetList = React.useMemo(
-    () => readMachineSetupPresetChoices(presetCatalog, projection, localize),
-    [presetCatalog, projection, localize],
-  );
+  // Also while nothing is set up yet: that is when a person needs them.
+  const { choices: presetList, localize } = useMachineSetupPresetChoices(saveScope, presetCatalog, presented);
   const openedSources = React.useMemo(
     () => readOpenedMachineSetupSources(setup.sourcePresentations),
     [setup.sourcePresentations],

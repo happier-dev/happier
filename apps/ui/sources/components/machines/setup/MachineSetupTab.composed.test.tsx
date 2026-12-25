@@ -1,7 +1,7 @@
 import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema,
@@ -43,6 +43,28 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
+
+// What first paint holds of an installed plugin names its families only; the declaration itself is a separate asset.
+const bundledSetupPluginId = 'example.setup';
+const bundledSetupManifest = PluginPortableReleaseManifestV1Schema.parse({
+  schemaVersion: 2, id: bundledSetupPluginId, version: '1.0.0', displayName: 'Setup', runtime: { apiVersion: 1 },
+  entrypoints: { daemon: './dist/index.js' }, hostAccess: { required: [], optional: [] },
+  contributes: {
+    machineRecipes: [{ id: 'journal', revision: '1', title: 'Journal', steps: [],
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false } }],
+    machineSetupPresets: [{ id: 'private-box', revision: '1', title: 'Private box', description: 'Reachable only by you',
+      setup: { items: [{ kind: 'setupRecipe', selection: { ref: { pluginId: bundledSetupPluginId, recipeId: 'journal', revision: '1' }, inputs: {} } }] } }],
+  },
+});
+const bundledSetupDeclaration = { pluginId: bundledSetupPluginId, pluginVersion: bundledSetupManifest.version, packageName: '@test/setup', displayName: 'Setup',
+  entriesById: projectPluginPortableUiDeclarationsV1(bundledSetupManifest), normalizedManifest: bundledSetupManifest };
+// The availability owner reads this inventory when it is first imported.
+afterAll(installBundledPluginUiDeclarationsForTests([{ ...bundledSetupDeclaration, entriesById: {}, normalizedManifest: undefined,
+  presentationManifest: { ...bundledSetupManifest, contributes: { ...bundledSetupManifest.contributes, machineRecipes: [], machineSetupPresets: [] } },
+  hasMachineRecipes: true, loadDeclaration: async () => bundledSetupDeclaration }]));
 
 // Metro's lazy module loader is the boundary here; the real Action front door still executes.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
@@ -1392,6 +1414,49 @@ describe('Machine → Setup tab (P-M1)', () => {
     }
     await screen.unmount();
   });
+  it('lists the presets that come with the App on a machine with nothing set up, before anything else loaded them', async () => {
+    const home = await harness.addHome({
+      name: 'Build', serverUrl: 'https://build.example', serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true,
+    });
+    const serverId = resolveServerProfileScopeIdForIdentifier(home);
+    await publishManagedDevbox(serverId);
+    harness.answer(home, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }) } });
+    harness.answer(home, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+    harness.answer(home, '/v1/actions/machines.setup.plan', { select: async input => {
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+      return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: { ok: true,
+        result: MachineSetupPlanResultV1Schema.parse({ desiredRevision: 0, exclusions: [], support: [],
+          sources: [{ kind: 'direct', setup: {} }] }) } } };
+    } });
+    const [{ AppShellPluginUiProjectionProvider }, { MachineSetupTab }, { InjectedAuthProvider }, { storage }, { getActiveServerSnapshot },
+      { publishAppliedActiveServerSnapshot }, { replacePluginAccountAvailabilityProjection, clearPluginAccountAvailabilityProjection }] = await Promise.all([
+      import('@/components/appShell/plugins/AppShellPluginUiProjection'),
+      import('./MachineSetupTab'),
+      import('@/auth/context/AuthContext'),
+      import('@/sync/domains/state/storage'),
+      import('@/sync/domains/server/serverRuntime'),
+      import('@/sync/runtime/orchestration/appliedActiveServerRuntime'),
+      import('@/sync/domains/plugins/availability/projection'),
+    ]);
+    onTestFinished(clearPluginAccountAvailabilityProjection);
+    const scope = { serverId, accountId: 'owner' };
+    storage.getState().activateProfileScope(scope);
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({
+      features: { plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } },
+      capabilities: { serverIdentity: { serverIdentityId: 'srv_build' } } }) } });
+    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+    const screen = await renderScreen(<InjectedAuthProvider credentials={null}><AppShellPluginUiProjectionProvider>
+      <MachineSetupTab serverId={serverId} machineId="devbox" machineName="devbox" online params={{ id: 'setup' }} setParams={vi.fn()} />
+    </AppShellPluginUiProjectionProvider></InjectedAuthProvider>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-recipes-none')).not.toBeNull());
+    await act(async () => { replacePluginAccountAvailabilityProjection({ scope,
+      snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } }); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`machine-setup-preset-review:${bundledSetupPluginId}/private-box`)).not.toBeNull());
+    await screen.unmount();
+  });
+
   it('lists bundled setup presets beside saved presets and reviews their exact source through the existing tab', async () => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://build.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });

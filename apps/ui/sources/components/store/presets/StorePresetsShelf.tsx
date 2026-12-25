@@ -1,15 +1,13 @@
 import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { readMachineSetupPresetChoices } from '@/components/settings/machines/managed/machineSetupPresetChoices';
+import { useMachineSetupPresetChoices } from '@/components/settings/machines/managed/machineSetupPresetChoices';
 import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
 
 import { Directory, ROW_MARK_PX, type DirectoryRow } from '../StoreKindPage';
@@ -20,6 +18,7 @@ import { showStoreSoftwarePresetReview } from '../StoreSoftwareReview';
 
 const NO_SERVERS: readonly string[] = [];
 const NO_GROUPS: readonly [] = [];
+const NO_SAVED: readonly [] = [];
 /** Rows reach the directory only once read: it never draws its own loading for them. */
 const HELD_LIST = { loading: false, hasNextPage: false } as const;
 
@@ -43,9 +42,7 @@ export function StorePresetsShelf(
     [demanded, serverId],
   );
   const presets = useStorePresets(serverIds);
-  const projection = useAppShellPluginUiDeclarationProjection();
-  const localize = usePluginLocalizedTextResolver({ projection });
-  const bundled = React.useMemo(() => readMachineSetupPresetChoices([], projection, localize), [projection, localize]);
+  const { choices: bundled } = useMachineSetupPresetChoices(scope, NO_SAVED, props.presented);
   const state = serverId ? presets.statesByServerId[serverId] : undefined;
   const query = props.query.trim().toLocaleLowerCase();
   const rows = React.useMemo(

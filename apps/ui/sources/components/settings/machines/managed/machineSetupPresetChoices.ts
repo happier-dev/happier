@@ -1,8 +1,13 @@
+import * as React from 'react';
 import type { MachineSetupSourceApplyEntryV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachinePresetLaunchNameOverrideV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { MachineSetupSourceEntryV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
-import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
+import { useAppShellPluginUiDeclarationProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { usePluginLocalizedTextResolver, type PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
 export type BundledMachineSetupPresetChoice = Extract<MachineSetupSourceEntryV1, { kind: 'bundledPreset' }>
@@ -36,6 +41,23 @@ export function readMachineSetupPresetChoices(
         ...saved.filter(isOpenedManagedMachinePresetV1).filter((preset): preset is SavedMachineSetupPresetChoice => !!preset.setup && preset.archivedAt == null),
         ...Object.values(projection?.machineSetupPresetsById ?? {}).map(entry => readBundledMachineSetupPresetChoice(entry, localize)),
     ];
+}
+
+/**
+ * The setup presets a person can choose. While they are wanted, this asks for the installed plugins and for the
+ * declarations that first paint leaves out: a plugin's setup presets come with its recipes.
+ */
+export function useMachineSetupPresetChoices(scope: ServerAccountScope | null, saved: readonly ManagedMachinePresetListEntryV1[],
+    wanted: boolean): Readonly<{ choices: MachineSetupPresetChoice[]; localize: PluginLocalizedTextResolver }> {
+    const reader = usePluginAccountAvailabilityReader(scope, undefined, { enabled: wanted });
+    React.useEffect(() => {
+        if (wanted && reader) fireAndForget(reader.ensureCurrentAccountExecutionDeclarations({ family: 'machineRecipes' }),
+            { tag: 'machineSetupPresetChoices.declarations' });
+    }, [reader, wanted]);
+    const projection = useAppShellPluginUiDeclarationProjection();
+    const localize = usePluginLocalizedTextResolver({ projection });
+    const choices = React.useMemo(() => readMachineSetupPresetChoices(saved, projection, localize), [saved, projection, localize]);
+    return { choices, localize };
 }
 
 export function machineSetupPresetSource(preset: MachineSetupPresetInput): Exclude<MachineSetupSourceEntryV1, { kind: 'direct' }> {
