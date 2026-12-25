@@ -28,6 +28,8 @@ import { resetTeamActionClientForTests } from '@/sync/ops/teams/teamActionClient
 import { createSavedSecretResource, deleteSavedSecretResource, updateSavedSecretResource } from './savedSecretResourceOperations';
 import { TokenStorage, type AuthCredentials, type HomeCredentialWriteRollback } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
+import { createOwnerRecipientCensusBoundary } from '@/dev/testkit/harness/ownerRecipientCensusBoundary';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -143,8 +145,9 @@ describe('Saved Secret native responsibility review through its real delete owne
         const targetProfile = await upsertServerProfileOnly({ serverUrl: targetUrl, name: 'Encrypted destination' });
         const targetHome = await setServerProfileIdentityForUrl(targetProfile.serverUrl, 'srv_encrypted_secret_target');
         if (!targetHome) throw new Error('Missing encrypted Home identity');
+        const recoverySecret = new Uint8Array(32).fill(13);
         const targetCredentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
-            secret: encodeBase64(new Uint8Array(32).fill(13), 'base64url') };
+            secret: encodeBase64(recoverySecret, 'base64url') };
         const targetEncryption = await createEncryptionFromAuthCredentials(targetCredentials);
         const targetMaterial = resolveAccountScopedCryptoMaterialFromCredentials(targetCredentials);
         if (!targetEncryption || !targetMaterial) throw new Error('Missing genuine destination key material');
@@ -170,6 +173,7 @@ describe('Saved Secret native responsibility review through its real delete owne
         const scope = { serverId: resolveServerProfileScopeIdForIdentifier(targetHome.id), accountId };
         const resourceId = 'resource-cross-home';
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] } });
+        const ownerCensus = createOwnerRecipientCensusBoundary({ homeId: 'srv_encrypted_secret_target', accountId, recoverySecret });
         const writes: { path: string; body: unknown }[] = [];
         setRuntimeFetch(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
@@ -203,6 +207,7 @@ describe('Saved Secret native responsibility review through its real delete owne
                 nextCursor: null, recipients: [{ account: { kind: 'account', accountId: 'ready-recipient', firstName: null, lastName: null, username: null, avatarUrl: null }, envelopeStatus: 'missing',
                     readiness: { status: 'available', contentPublicKey: encodeBase64(targetEncryption.contentDataKey, 'base64'),
                         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(targetEncryption.contentDataKey) } }] });
+            if (url.pathname + url.search === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) return ownerCensus(init);
             if (init?.method === 'POST') {
                 const body: unknown = JSON.parse(String(init.body));
                 writes.push({ path: url.pathname, body });
@@ -210,12 +215,13 @@ describe('Saved Secret native responsibility review through its real delete owne
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
+        // The other recipient has no signed key yet, so their access is still being prepared.
         expect(await updateSavedSecretResource({ scope, resourceId, expectedRevision: 3, toMode: 'e2ee',
-            decryptDataKeyEnvelope: async () => null })).toEqual({ ok: true });
+            decryptDataKeyEnvelope: async () => null })).toEqual({ ok: true, preparation: { status: 'pending' } });
         const write = writes.find(value => value.path.endsWith('/update'));
         expect(write).toBeDefined();
         const mutation = SharedSavedSecretUpdateInputV1Schema.parse(write!.body);
-        const key = await targetEncryption.decryptEncryptionKey(mutation.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: undefined });
+        const key = await targetEncryption.decryptEncryptionKey(mutation.keyEnvelopes![0]!.encryptedDataKey, { ...scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' });
         expect(key).not.toBeNull();
         expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: key!, storedContent: mutation.storedContent })).toMatchObject({ value: 'target-private' });
         expect(getSyncSingleton().encryption).toBeNull();
