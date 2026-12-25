@@ -573,6 +573,11 @@ function createSentAccountCollection<TDefinition extends PluginAccountCollection
             changeRequestPluginRowV1(sent, { collectionId, rowId }, null);
             return Object.freeze({ rowId, revision, deleted: true as const });
         },
+        // The App drops the deletion mark whenever it saves a removed row.
+        async forget(rowId, options) {
+            if (await readRow(rowId, options.signal)) throw dataError(COLLECTION_CONFLICT_CODE, 'Collection forget conflicted with a newer row revision');
+            return Object.freeze({ rowId, forgotten: true as const });
+        },
         // What came along stays as it was sent.
         watch: () => Object.freeze({ dispose() {} }),
         sharing: Object.freeze({ ...closed.sharing, async get({ ownerAccountId, rowId }, options) {
@@ -3187,10 +3192,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                                 return opened.mode === 'e2ee' ? opened : null;
                             },
                         },
-                        createError: (code, outcome) => dataError(
-                            outcome === 'uncertain' ? 'plugin_collection_outcome_unknown' : code,
-                            'Collection sharing operation failed', outcome === 'failed',
-                        ),
+                        // The code alone: a page shows its plugin's text for it.
+                        createError: (code, outcome) => new PluginError({ code: outcome === 'uncertain' ? 'plugin_collection_outcome_unknown' : code,
+                            ...(outcome === 'failed' ? { retryable: true } : {}) }),
                     });
                 };
                 const sharing: PluginCollectionSharing<PluginAccountCollectionValue<TDefinition>> = Object.freeze({

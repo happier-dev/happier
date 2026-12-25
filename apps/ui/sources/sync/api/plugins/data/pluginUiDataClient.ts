@@ -375,6 +375,16 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 deleted: true as const,
             });
         },
+        async forget(rowId: string, options: Readonly<{ expectedRevision: number; signal?: AbortSignal }>) {
+            const active = await resolve<TValue>(requested, options.signal);
+            const outcome = await active.client.forget(rowId, options.expectedRevision, options);
+            if (outcome.status === 'forgotten') return Object.freeze({ rowId, forgotten: true as const });
+            if (outcome.status === 'conflict') {
+                throw dataError(COLLECTION_CONFLICT_CODE, 'Collection forget conflicted with a newer row revision');
+            }
+            if (outcome.status === 'rejected') throw rejectedError(outcome);
+            throw unavailableError(outcome.reason);
+        },
     });
 
     const collection = <TDefinition extends PluginAccountCollectionDefinition>(
@@ -534,16 +544,6 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 throw unavailableError(outcome.reason);
             },
             ...rowWrites<PluginAccountCollectionValue<TDefinition>>(requested),
-            async forget(rowId, options) {
-                const active = await resolve<PluginAccountCollectionValue<TDefinition>>(requested, options.signal);
-                const outcome = await active.client.forget(rowId, options.expectedRevision, options);
-                if (outcome.status === 'forgotten') return Object.freeze({ rowId, forgotten: true as const });
-                if (outcome.status === 'conflict') {
-                    throw dataError(COLLECTION_CONFLICT_CODE, 'Collection forget conflicted with a newer row revision');
-                }
-                if (outcome.status === 'rejected') throw rejectedError(outcome);
-                throw unavailableError(outcome.reason);
-            },
             async query(request, options) {
                 const commitReadBasis = request.cursor === undefined ? captureActivePluginCollectionReadBasis({
                     pluginId: requested.pluginId, collectionId: requested.collectionId,
@@ -638,6 +638,7 @@ function createPluginUiDataBindings(input: PluginUiDataBindingInput) {
                 return await writes.put(value, options);
             },
             delete: writes.delete,
+            forget: writes.forget,
         };
     };
 

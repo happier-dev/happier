@@ -3121,6 +3121,7 @@ describe('Account plugin Data storage host', () => {
             await expect(collection.put({ ...task('task-1', 'x'), status: 'unknown' as 'open' }, { expectedRevision: 4 }))
                 .rejects.toMatchObject({ code: 'plugin_collection_invalid_value' });
             expect(await collection.delete('task-1', { expectedRevision: 4 })).toMatchObject({ rowId: 'task-1', deleted: true });
+            expect(await collection.forget('task-1', { expectedRevision: 5 })).toEqual({ rowId: 'task-1', forgotten: true });
             expect(await collection.get('task-1')).toBeNull();
             expect(readRequestPluginChangesV1([sent])).toEqual([{ pluginId: PLUGIN_ID, kv: [], rows: [
                 { collectionId: COLLECTION_ID, rowId: 'task-2', sentRevision: null, value: task('task-2', 'new') },

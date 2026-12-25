@@ -87,7 +87,9 @@ export async function removeOwnedDatabaseConnection(ref: DatabaseConnectionRefV1
     const { collection, row } = await ownedConnection(ref, context);
     const { teamReadSecretRef } = row.value;
     const teamLogin = teamReadSecretRef ? await retireTeamReadLogin(row.value, teamReadSecretRef, context) : undefined;
-    await collection.delete(ref.connectionId, { expectedRevision: row.revision, signal: context.signal });
+    const removed = await collection.delete(ref.connectionId, { expectedRevision: row.revision, signal: context.signal });
+    // Drop the deletion mark too: connecting the same database with the same login gives the same id again.
+    await collection.forget(ref.connectionId, { expectedRevision: removed.revision, signal: context.signal });
     return { ok: true, ...(teamReadSecretRef && teamLogin ? { sharedSecretRef: teamReadSecretRef, teamLogin } : {}) };
 }
 

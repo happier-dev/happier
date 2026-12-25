@@ -1440,7 +1440,7 @@ export function createActivePluginCollectionClient<
                     return await openItemShareRecord({ accountLifetime: operation.lifetime, credentials, request: operation.authority.request,
                         resolveAccountEncryption: async () => ({ accountMode: operation.encryptionMode, encryption }) }, 'collection', operation.signal);
                 },
-                createError: (code, outcome, details) => new PluginError({ code, message: 'Collection sharing operation failed', details: { ...details, outcome } }),
+                createError: (code, outcome, details) => new PluginError({ code, details: { ...details, outcome } }),
                 isTypedError: isPluginError,
             });
             return await run(client);

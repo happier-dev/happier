@@ -201,7 +201,8 @@ describe('Collection acquisition cursor publication', () => {
                     code: 'collection_quota_incompatible', details: { dimension: 'maxRowEncodedBytes', effectiveMaximum: 4096 } } });
             revoked = true;
             await expect(client.sharing.get({ ownerAccountId: 'bob', rowId: 'link' }))
-                .rejects.toMatchObject({ name: 'PluginError', code: 'collection_access_forbidden',
+                // No sentence of its own: a page shows its plugin's text for the code instead.
+                .rejects.toMatchObject({ name: 'PluginError', code: 'collection_access_forbidden', message: 'collection_access_forbidden',
                     details: { error: 'collection_access_forbidden', outcome: 'refused' } });
             await expect(hostedRead()).resolves.toMatchObject({ kind: 'error', error: { code: 'collection_access_forbidden' } });
             bridge.dispose();

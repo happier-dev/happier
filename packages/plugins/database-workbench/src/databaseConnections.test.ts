@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
 import { promisify } from 'node:util';
-import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -295,8 +295,24 @@ describe('a connection that is already shared with a Team', () => {
             target: { ownerAccountId: 'olivia', connectionId }, id: DATABASE_CONNECTION_SHARED_SECRET_ID,
             purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience: { teamGrants: [...teamGrants] },
         }, invocation);
-        return { kit, saved, teams, connect, share, read: async () => (await collection.get(connectionId))!.value };
+        const forget = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1),
+            { target: { kind: 'connection', ownerAccountId: 'olivia', connectionId } }, invocation);
+        return { kit, saved, teams, connect, forget, share, read: async () => (await collection.get(connectionId))!.value };
     }
+
+    it('connects a removed database again with the same login', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'dbw-removed-again-'));
+        const world = await sharedConnection(directory);
+        try {
+            const before = await world.read();
+            await world.forget();
+            await world.connect();
+            expect(await world.read()).toEqual(before);
+        } finally {
+            await world.kit.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
 
     it('keeps the login the Team reads with when its owner connects the same database again', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-shared-again-'));
