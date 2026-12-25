@@ -686,7 +686,7 @@ describe('Machine current access (real SQLite)', () => {
         }));
         expect(await list({ kind: 'environment', environment: environmentTarget.environment }))
             .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id });
-        expect(await list({ kind: 'worktree' })).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+        expect(await list({ kind: 'worktree' })).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id });
         // The Data page's per-service size read is the same Environment database's stats read; Home
         // places it on the controller itself. A backup read is no database target and keeps Manage.
         const placed = (actionId: string, input: JsonValue) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
@@ -816,6 +816,25 @@ describe('Machine current access (real SQLite)', () => {
         expect(create).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         if (create.kind === 'denied') expect(projectExternalActionMachineAdmissionRefusalCause(create))
             .toMatchObject({ phase: 'execution_authorization', errorCode: 'machine_manage_required' });
+    });
+
+    it('admits the list of the databases a person can reach with Machine Use, as it does each read after it', async () => {
+        const f = await fixture();
+        const guest = await account();
+        const outsider = await account();
+        await grant(f.owner.id, f.machine.id, guest.id, 'view');
+        const list = (actorAccountId: string) =>
+            inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId, machineId: f.machine.id, actionId: 'action.invoke', carrier: 'select',
+                envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },
+                    input: { action: parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!, input: { scope: { kind: 'worktree',
+                        accountId: guest.id, installationId: f.machine.installationId!, projectKey: 'guest-project',
+                        workspace: { serverId: 'home', machineId: f.machine.id, workspaceId: 'guest-worktree' } } } } },
+                authentication: { authenticationAuthority: 'present_user' },
+            }));
+        // Machine Use admits only the carrier; the worktree owner still answers for the requester's own Worktree alone.
+        expect(await list(guest.id)).toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: guest.id, custodianAccountId: f.owner.id });
+        expect(await list(outsider.id)).toEqual({ kind: 'denied', code: 'access_denied' });
     });
 
     it('admits a shared connection recipient’s database structure reads with Machine Use while SQL runs and edits keep Manage', async () => {

@@ -233,7 +233,7 @@ it('admits Can-use executeAction for an Environment database target and for the 
     await expect(database('describe', { operation: 'describe', target: worktree })).resolves.not.toMatchObject(methodRefusal);
     await expect(Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: { pluginId: 'happier.telemetry',
         localId: 'capture/queries/list' }, input: { source: worktree } })))).resolves.not.toMatchObject(methodRefusal);
-    await expect(database('targets/list', { scope: worktree })).resolves.toMatchObject(methodRefusal);
+    await expect(database('targets/list', { scope: worktree })).resolves.not.toMatchObject(methodRefusal);
     await expect(database('edits/apply', { target: worktree })).resolves.toMatchObject(methodRefusal);
     await expect(Promise.resolve(controller.hostApi.handleRequest(request('executeAction', { action: 'install', input: {} }))))
         .resolves.toMatchObject(methodRefusal);

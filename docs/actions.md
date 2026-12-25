@@ -3238,7 +3238,7 @@ contributed Action's declared Machine role through
 own Actions. Database Capture Status and the capture reads (queries, traces,
 logs and endpoints) declare Use, and the Capture handler selects the
 requester's Worktree partition; turning capture on or off and clearing it keep
-Manage. Database Describe, schema and
+Manage. The database list, Describe, schema and
 relation lists, structure read, rows read and cell read declare Use; the
 connection resolver still admits only a connection shared with the requester,
 and the worktree resolver only the requester's own Worktree. Home cannot see a

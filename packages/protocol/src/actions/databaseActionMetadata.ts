@@ -70,7 +70,7 @@ type Metadata = Pick<PluginActionContributionV2,
 
 const read = { dangerLevel: 'safe', readOnly: true, returnsContent: 'none', placementBindings: [] } satisfies Omit<Metadata, 'title'>;
 const write = { dangerLevel: 'writesRemote', readOnly: false } as const;
-/** A read of the selected target or capture source. Machine Use admits only the carrier: the connection, worktree and
+/** A read of the selected target or capture source, or of the requester's own list of targets. Machine Use admits only the carrier: the connection, worktree and
  * capture owners still admit the requester's own grant, Worktree or recorded requests, and Environments keep their own path. */
 const targetRead = { ...read, machineAdmission: 'use' } as const;
 const databaseOperation = { version: 1, visibility: 'activity', progress: 'indeterminate',
@@ -89,7 +89,7 @@ const selectedExport = { ...read, returnsContent: 'download', approvalInputCusto
 
 /** C6's one presentation/classification owner. Missing producers contribute no callable Action. */
 const databaseActionDeclarations = {
-    [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...read, title: { key: 'bundledPlugins.shared.listDatabases', fallback: 'List databases' },
+    [database.DATABASE_TARGETS_LIST_ACTION_ID_V1]: { ...targetRead, title: { key: 'bundledPlugins.shared.listDatabases', fallback: 'List databases' },
         description: 'List the databases you can reach, each with its access level. In a Session, use scope {"kind":"session"} for the databases of this Session\'s Project and {"kind":"catalog"} for saved connections and linked Environments. Pass a result\'s target unchanged to the other database Actions.' },
     [database.DATABASE_TARGETS_CONNECT_ACTION_ID_V1]: {
         ...write, dangerLevel: 'writesLocal', changesAccount: true, databaseAccess: 'read', title: { key: 'bundledPlugins.shared.connectDatabase', fallback: 'Connect database' }, placementBindings: ['primary'],
