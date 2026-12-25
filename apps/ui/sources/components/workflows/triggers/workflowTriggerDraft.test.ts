@@ -3,6 +3,7 @@ import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/auto
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDraftTriggerSnapshotV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
 import {
@@ -15,10 +16,11 @@ import {
     restoreWorkflowTriggerSnapshot,
     saveWorkflowTriggerDraft,
     type WorkflowTriggerDraft,
+    type WorkflowTriggerDraftEdit,
     type WorkflowTriggerWriter,
 } from './workflowTriggerDraft';
 
-const PROJECT = { machineId: 'machine-1', directory: '/src/happier' } as unknown as NonNullable<WorkflowTriggerSetV1['project']>;
+const PROJECT = { machineId: 'machine-1', directory: '/src/happier' } satisfies WorkflowTriggerProjectV1;
 
 function schedule(scheduleExpr: string) {
     return { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: 'Europe/Zurich' } } as const;
@@ -49,15 +51,12 @@ function recordingWriter(options: Readonly<{ failOn?: 'add' | 'update' | 'remove
 describe('workflow trigger draft', () => {
     it.each(['event first', 'schedule first'])('keeps new mixed drafts personal with %s', async order => {
         const { writer, calls } = recordingWriter();
-        const event = { kind: 'action', phase: 'after', actionIds: ['scm.commit.create'], enabled: true } as const;
-        const rows = [
+        const edits: WorkflowTriggerDraftEdit[] = [
             { kind: 'add', clientId: 'schedule', trigger: { ...schedule('0 3 * * *'), enabled: true } },
-            { kind: 'add', clientId: 'event', trigger: event },
-        ] as const;
-        const edits = order === 'event first' ? [...rows].reverse() : rows;
-        const draft = edits.reduce<WorkflowTriggerDraft>((draft, edit) => editWorkflowTriggerDraft(draft, {
-            ...edit, trigger: edit.trigger.kind === 'action' ? { ...edit.trigger, actionIds: [...edit.trigger.actionIds] } : edit.trigger,
-        }), EMPTY_WORKFLOW_TRIGGER_DRAFT);
+            { kind: 'add', clientId: 'event', trigger: { kind: 'action', phase: 'after', actionIds: ['scm.commit.create'], enabled: true } },
+        ];
+        if (order === 'event first') edits.reverse();
+        const draft = edits.reduce(editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT);
         const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'environment' };
         const saved = await saveWorkflowTriggerDraft({ workflow: 'workflow-1', project: PROJECT, set: null, draft, writer,
             scheduleEnvironment: environment });

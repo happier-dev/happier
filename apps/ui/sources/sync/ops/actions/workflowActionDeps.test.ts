@@ -199,16 +199,15 @@ const runtimeFetch = vi.hoisted(() => vi.fn());
 const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
     const original = await importOriginal<typeof import('@/utils/system/runtimeFetch')>();
-    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
-    const mocked = {
+    const request: typeof original.runtimeFetch = (...args) => runtimeFetch(...args);
+    return {
         ...original,
-        runtimeFetch: (...args: unknown[]) => runtimeFetch(...args),
+        runtimeFetch: request,
         // Let the canonical Account connection harness configure this HTTP boundary.
         setRuntimeFetch: (request: NonNullable<Parameters<typeof import('@/utils/system/runtimeFetch').setRuntimeFetch>[0]>) => runtimeFetch.mockImplementation(request),
         resetRuntimeFetch: () => runtimeFetch.mockReset(),
-        get runtimeFetchManualResponse() { return this.runtimeFetch; },
+        runtimeFetchManualResponse: request,
     };
-    return mocked;
 });
 // The machine RPC is the network boundary; projection parsing and cache ownership stay real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({ machineRpcWithServerScope: machineRpc }));
@@ -2407,11 +2406,11 @@ describe('UI Workflow Action front door', () => {
                 execute: (raw) => {
                     const invoked = getActionSpec('action.invoke').inputSchema.parse(raw);
                     if (invoked.action.pluginId !== PLUGIN_MANIFEST.id) throw new Error('Expected an invoked Channels Action');
-                    const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === invoked.action.localId);
+                    const declaration = PLUGIN_MANIFEST.contributes?.actions?.find(action => action.id === invoked.action.localId);
                     if (!declaration?.inputSchema || !declaration.resultSchema) throw new Error('Expected a declared Channels Action contract');
                     const input = invoked.input;
                     if (!isValidPluginJsonSchemaValue(compilePluginJsonSchema(declaration.inputSchema), input)
-                        || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid Channels Action fixture input');
+                        || !input || typeof input !== 'object' || !('kind' in input)) throw new Error('Invalid Channels Action fixture input');
                     let output: unknown;
                     if (input.kind === 'attach') {
                         attachments.push(SessionPullRequestBindingInputV1Schema.parse(input));
@@ -2422,7 +2421,7 @@ describe('UI Workflow Action front door', () => {
                         removals.push(SessionPullRequestBindingInputV1Schema.parse(input));
                         output = { kind: 'removed' };
                     }
-                    else if (input.kind === 'get') output = { kind: 'ready', sessionId: input.sessionId, bindings: pullRequestLinks.map((link, index) => ({
+                    else if (input.kind === 'get' && 'sessionId' in input) output = { kind: 'ready', sessionId: input.sessionId, bindings: pullRequestLinks.map((link, index) => ({
                         bindingId: `binding-${index}`, revision: 1, link,
                         watch: { policy: { mode: 'off', archiveAfterMerge: false }, reason: null,
                             fixAttemptLimit: 3, roundsStarted: 0, watchingMachine: null }, latestUpdate: null,
@@ -3174,7 +3173,9 @@ describe('UI Workflow Action front door', () => {
             expect(payload).not.toHaveProperty('armedWorkflow');
             const opened = openSessionRequesterBootstrapRpcRequestV1({ request: payload, machineId: 'machine-a',
                 installationId: 'test-installation', installationPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey });
-            expect(JSON.stringify(opened)).not.toContain(h.account.credentials.secret);
+            const { credentials } = h.account;
+            if (!('secret' in credentials) || typeof credentials.secret !== 'string') throw new Error('Expected encrypted Account credentials');
+            expect(JSON.stringify(opened)).not.toContain(credentials.secret);
             if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
             const kept = await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
                 holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
