@@ -46,7 +46,7 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
  * names none, the default the guest's device sent along with the Run stands in.
  */
 export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
-  selection: Readonly<{ agentTarget?: AgentExecutionTargetV1; connectedServices?: ConnectedServiceBindingsV2 | null }>): ConnectedServiceBindingsV2 | null | undefined {
+  selection: Readonly<{ agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: ConnectedServiceBindingsV2 | null }>): ConnectedServiceBindingsV2 | null | undefined {
   return selection.connectedServices !== undefined || !selection.agentTarget ? selection.connectedServices
     : credentials?.heldWorkflowRun?.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(selection.agentTarget)];
 }
