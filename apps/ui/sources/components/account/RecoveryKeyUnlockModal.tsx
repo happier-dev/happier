@@ -171,7 +171,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
             <RoundButton testID="recovery-key-unlock-phone" title={t('settingsAccount.unlockWithPhone')}
                 action={submitPhone} display="secondary" size="normal" disabled={pending} />
         ) : null}
-        {phoneFailed ? <Text accessibilityLiveRegion="polite" variant="bodySmall">
+        {phoneFailed ? <Text accessibilityLiveRegion="polite" variant="meta">
             {t('settingsAccount.phoneUnlockFailed')}
         </Text> : null}
     </View>;

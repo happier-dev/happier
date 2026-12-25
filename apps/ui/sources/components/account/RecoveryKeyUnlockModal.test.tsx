@@ -81,6 +81,23 @@ describe('RecoveryKeyUnlockModal', () => {
         expect(screen.getTextContent()).not.toContain(t('settingsAccount.nativePassword.signInFailed'));
     });
 
+    it('says so when the phone could not unlock, and keeps the password ready', async () => {
+        const screen = await renderScreen(<RecoveryKeyUnlockModal
+            email="person@example.test"
+            request={vi.fn()}
+            onUnlocked={vi.fn()}
+            onClose={vi.fn()}
+            readAddress={() => null}
+            unlockWithPhone={async () => 'failed'}
+        />);
+
+        await screen.pressByTestIdAsync('recovery-key-unlock-phone');
+
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('settingsAccount.phoneUnlockFailed'));
+        expect(screen.findByTestId('recovery-key-unlock-password')).not.toBeNull();
+    });
+
     it('clears the recovered bytes after handing a usable view to the disclosure owner', async () => {
         const request = await passwordService(new Uint8Array(32).fill(29));
         // Observe the real return value to verify the caller erases its local secret buffer.
