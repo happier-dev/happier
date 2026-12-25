@@ -4,7 +4,7 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } f
 import { MachineSetupApplyInputV1Schema, MachineSetupCombinedPlanInputV1Schema, MachineSetupCombinedPlanResultV1Schema, MachineSetupPlanResultV1Schema, buildMachineSetupTargetApplyInput, machineSetupPlanInputFromApplyTargetV1, type MachineSetupApplyInputV1, type MachineSetupApplyTargetV1, type MachineSetupCombinedPlanResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveCombinedActionWorkflowHostV1, prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { deriveBackupReceiverSetupRunIdV1, deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
-import type { ActionExecutorContext, ActionExecutorDeps, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionApprovedOperationAdmissionV1, ActionExecutorContext, ActionExecutorDeps, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { selectMachineSetupRecipeItemsV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { MachineSetupPlanResultV1, MachineSetupPlanReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineSetupApplyResultV1Schema, type MachineSetupRetryV1 } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
@@ -56,7 +56,7 @@ export function readMachineSetupAcceptedRunId(context: ActionExecutorContext): s
 
 /** Resolve native placement from the admitted exact leaf or the incumbent Run owner. */
 async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, context: ActionExecutorContext,
-  readDeps: () => ActionExecutorDeps): Promise<boolean> {
+  readDeps: () => ActionExecutorDeps, admitted?: ActionApprovedOperationAdmissionV1): Promise<boolean> {
   const target = input.targets[0];
   if (input.targets.length !== 1 || !target || input.machineId !== target.machineId || input.homeId !== target.homeId)
     return false;
@@ -86,7 +86,8 @@ async function isNativeMachineSetupApply(input: MachineSetupApplyInputV1, contex
   const runId = readMachineSetupAcceptedRunId(context);
   const read = readDeps().readApprovedOperation;
   if (!runId || !read) return false;
-  const approved = await read({ runId, actionId: 'machines.setup.apply', input, context, phase: 'dispatch' }).catch(() => null);
+  // The step's row moves on as soon as this work is accepted, so a second read no longer finds the review.
+  const approved = admitted ?? await read({ runId, actionId: 'machines.setup.apply', input, context, phase: 'dispatch' }).catch(() => null);
   context.signal?.throwIfAborted();
   if (!approved?.steps.some(step => step.actionId === 'machines.setup.apply' && sameStrictJsonValue(step.input, input)))
     return false;
@@ -130,7 +131,7 @@ export function createMachineSetupApplyDispatcher(params: Readonly<{
   compose: NonNullable<ActionExecutorDeps['machineSetupApply']>;
 }>): NonNullable<ActionExecutorDeps['machineSetupApply']> {
   return async request => isBackupReceiverSetupApplyRemoteForward(request.input, request.context, params.localMachineId)
-    || await isNativeMachineSetupApply(request.input, request.context, params.readDeps)
+    || await isNativeMachineSetupApply(request.input, request.context, params.readDeps, request.approvedOperation)
     ? params.native(request) : params.compose(request);
 }
 

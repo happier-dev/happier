@@ -9,7 +9,7 @@ import { ManagedBootstrapFailureDetailsV1Schema, ManagedControllerRequestFailure
 import { normalizeActionExecutorThrownError } from '../resultProjection.js';
 import { ManagedRefusalCodeV1Schema } from '../../../machines/managed/providerFactsV1.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, MachinePresetHttpActionIdV1Schema, type MachinePresetActionInputSchemasV1, type MachinePresetActionInputV1 } from '../../../machines/managed/machinePresetActionsV1.js';
-import type { ActionExecuteResult, ActionExecutorContext } from '../types.js';
+import type { ActionApprovedOperationAdmissionV1, ActionExecuteResult, ActionExecutorContext } from '../types.js';
 import { ManagedMachinePresetGetResultV1Schema, ManagedMachinePresetListResultV1Schema } from '../../../machines/managed/managedMachinePresetV1.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecutorDeps } from '../types.js';
@@ -19,9 +19,10 @@ import type { z } from '../../../zodRuntimePolicy.js';
 
 export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'admittedInput' | 'ctx'> & Readonly<{
   isDeferredApprovalResult: (result: ActionExecuteResult) => boolean;
+  workflowApprovedOperation?: ActionApprovedOperationAdmissionV1 | null;
   retireOpenManagedDeleteApprovals: (input: Readonly<{ homeId: string; managedId: string }>, ctx: ActionExecutorContext) => Promise<void>;
 }>): Promise<ActionExecuteResult | null> {
-  const { actionId, deps, admittedInput, ctx, isDeferredApprovalResult, retireOpenManagedDeleteApprovals } = inv;
+  const { actionId, deps, admittedInput, ctx, isDeferredApprovalResult, workflowApprovedOperation, retireOpenManagedDeleteApprovals } = inv;
 
       const managedMachineActionId = isActionFamilyId(actionId, ManagedMachineActionIdV1Schema) ? actionId : null;
       if (managedMachineActionId !== null) {
@@ -34,7 +35,7 @@ export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId
         if (managedMachineActionId === 'machines.setup.apply') {
           if (!deps.machineSetupApply) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const result = await deps.machineSetupApply({ input: admittedInput as z.infer<(typeof ManagedMachineActionInputSchemasV1)['machines.setup.apply']>,
-            context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            context: ctx, ...(workflowApprovedOperation ? { approvedOperation: workflowApprovedOperation } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
           return readActionFailureEnvelope(result) ?? { ok: true, result };
         }
         if (managedMachineActionId === MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1) {

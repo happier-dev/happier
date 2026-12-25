@@ -7862,7 +7862,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return { ok: true, result };
       }
       const dispatchMachineManagedResult = await dispatchMachineManaged({ actionId, deps, admittedInput,
-        ctx: actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? withOrdinaryChildAction(ctx) : ctx, isDeferredApprovalResult,
+        ctx: actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? withOrdinaryChildAction(ctx) : ctx, isDeferredApprovalResult, workflowApprovedOperation,
         retireOpenManagedDeleteApprovals: (input, context) => retireOpenSubjectApprovals({ kind: 'managedMachine', ...input }, context) });
       if (dispatchMachineManagedResult !== null) return dispatchMachineManagedResult;
 

@@ -4352,6 +4352,8 @@ export type ActionExecutorDeps = Readonly<{
   machineSetupApply?: (args: Readonly<{
     input: import('../../machines/managed/actionsV1.js').MachineSetupApplyInputV1;
     context: ActionExecutorContext;
+    /** What the Run's own review already said yes to for this step, read when the step was admitted. */
+    approvedOperation?: ActionApprovedOperationAdmissionV1;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
 
