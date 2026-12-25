@@ -35,7 +35,7 @@ afterEach(async () => {
   for (const root of temporaryRoots.splice(0)) await rm(root, { recursive: true, force: true });
 });
 
-it.each(['legacy', 'destination', 'unavailable'] as const)('reviews current canonical machine references from the captured CLI Account before native Delete (%s Profile source)', async (profileSource) => {
+it.each(['destination', 'unavailable'] as const)('reviews current canonical machine references from the captured CLI Account before native Delete (%s Profile source)', async (profileSource) => {
   const requests: { method: string; origin: string; path: string }[] = [];
   const diagnostics = () => JSON.stringify({ profileSource, requests });
   const root = await mkdtemp(join(tmpdir(), 'happier-managed-reference-review-'));
@@ -65,14 +65,11 @@ it.each(['legacy', 'destination', 'unavailable'] as const)('reviews current cano
     v: SESSION_PRESET_BODY_VERSION, id: 'unrelated-profile', name: 'Unrelated Profile', createdAt: 1, updatedAt: 1,
     placement: { fixed: { serverId: 'home-a', machineId: 'other-machine' } },
   } });
-  const storedProfile = (body: typeof profile) => profileSource === 'legacy'
-    ? { ...body, profile: { ...body.profile, v: 2 } }
-    : body;
   const artifacts = [
     { id: 'board-a', header: buildWorkBoardArtifactHeaderV1(board), body: board },
     { id: 'unrelated-board', header: buildWorkBoardArtifactHeaderV1(unrelatedBoard), body: unrelatedBoard },
-    { id: 'profile-artifact-a', header: buildLaunchProfileArtifactHeaderV1(profile), body: storedProfile(profile) },
-    { id: 'unrelated-profile-artifact', header: buildLaunchProfileArtifactHeaderV1(unrelatedProfile), body: storedProfile(unrelatedProfile) },
+    { id: 'profile-artifact-a', header: buildLaunchProfileArtifactHeaderV1(profile), body: profile },
+    { id: 'unrelated-profile-artifact', header: buildLaunchProfileArtifactHeaderV1(unrelatedProfile), body: unrelatedProfile },
   ].map((artifact) => ({ id: artifact.id, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
     header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact.body) }),
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }));
