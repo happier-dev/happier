@@ -604,6 +604,12 @@ export async function projectNpmPackageContents(snapshotRoot) {
     ...(manifest.files ? { files: manifest.files.filter((entry) => entry !== 'dist' && !entry.startsWith('dist/')) } : {}),
   }, null, 2)}\n`, 'utf8');
   await projectRuntimePackageContents(snapshotRoot);
+  const irohNative = resolve(snapshotRoot, 'node_modules', '@happier-dev', 'iroh-native', 'native');
+  if (fs.existsSync(irohNative)) {
+    for (const entry of readdirSync(irohNative, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.node')) rmSync(resolve(entry.parentPath, entry.name));
+    }
+  }
   const buildManifestPath = resolve(snapshotRoot, 'package-dist', cliDistBuildManifest.CLI_DIST_BUILD_MANIFEST);
   if (!fs.existsSync(buildManifestPath)) return;
   cliDistBuildManifest.writeCliDistBuildManifest(

@@ -2,13 +2,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { resolveWindowsCommandInvocation } from '../lib/windows/resolveWindowsCommandInvocation.mjs';
+import { listSessionHolderArtifactNames } from '../../../packages/iroh-native/scripts/build-node-addon.mjs';
 import {
   assertCliManagedRuntimeTarballCoherence,
   assertCliManagedRuntimeTarballPublication,
@@ -63,6 +64,7 @@ async function createCliPackFixture({
   extraArchiveName = '',
   extraChecksumName = '',
   realSize = false,
+  omitHolder = false,
 } = {}) {
   const packageRoot = await mkdtemp(join(tmpdir(), 'happier-cli-runtime-tarball-'));
   const archivesDir = join(packageRoot, 'tools', 'archives');
@@ -78,6 +80,8 @@ async function createCliPackFixture({
     await writeFile(join(packageRoot, 'package.json'), `${JSON.stringify({
       name: '@happier-dev/cli',
       version: '0.0.0-test',
+      dependencies: { '@happier-dev/iroh-native': '0.0.0' },
+      bundledDependencies: ['@happier-dev/iroh-native'],
       happier: {
         managedRuntimePublication: {
           v: 1,
@@ -91,6 +95,16 @@ async function createCliPackFixture({
     })}\n`, 'utf8');
     await writeFile(join(packageRoot, '.npmignore'), await readFile(join(cliRoot, '.npmignore'), 'utf8'), 'utf8');
     await mkdir(archivesDir, { recursive: true });
+
+    const nativePackage = join(packageRoot, 'node_modules/@happier-dev/iroh-native');
+    await mkdir(nativePackage, { recursive: true });
+    await writeFile(join(nativePackage, 'package.json'), JSON.stringify({ name: '@happier-dev/iroh-native', version: '0.0.0' }));
+    for (const [index, name] of listSessionHolderArtifactNames().entries()) {
+      if (omitHolder && index === 0) continue;
+      const path = join(nativePackage, 'native', name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, name, { mode: 0o755 });
+    }
 
     for (const runtimeAsset of getNpmCliRuntimeAssetArchiveManifest()) {
       if (runtimeAsset.archiveName === omitArchiveName) continue;
@@ -222,6 +236,22 @@ test('CLI publication validates the real npm packlist of every runtime archive a
     );
     assert.doesNotThrow(() => assertCliManagedRuntimeTarballCoherence(fixture.tarballPath));
     assert.doesNotThrow(() => assertCliManagedRuntimeTarballPublication(fixture.tarballPath));
+    if (process.platform !== 'win32') {
+      execFileSync('tar', ['-xzf', fixture.tarballPath, '-C', fixture.packageRoot]);
+      for (const name of listSessionHolderArtifactNames().filter((name) => !name.endsWith('.exe'))) {
+        const path = join(fixture.packageRoot, 'package/node_modules/@happier-dev/iroh-native/native', name);
+        assert.equal((await stat(path)).mode & 0o111, 0o111, name);
+      }
+    }
+  } finally {
+    await rm(fixture.packageRoot, { recursive: true, force: true });
+  }
+});
+
+test('CLI publication rejects an npm tarball missing its Session holders', async () => {
+  const fixture = await createCliPackFixture({ omitHolder: true });
+  try {
+    assert.throws(() => assertCliManagedRuntimeTarballPublication(fixture.tarballPath), /missing.*Session holder/i);
   } finally {
     await rm(fixture.packageRoot, { recursive: true, force: true });
   }

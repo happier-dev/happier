@@ -1357,14 +1357,24 @@ describe('packTarball (npmExecpath)', () => {
     });
   });
 
-  it('packs a private native inventory expanded by the workspace copier', async () => {
+  it('keeps the host and target Session holders and drops the lifecycle addon from the npm pack', async () => {
     const name = '@happier-dev/iroh-native';
     const { result, spawn } = createArtifactWorkspaceManifestAdmissionAttempt({
-      manifests: { [name]: { name, version: '0.0.0', files: ['dist', 'package.json', 'native/*.node'] } },
-      packageFiles: { [name]: { 'dist/index.js': 'export {};', 'native/linux.node': 'binary' } },
+      manifests: { [name]: { name, version: '0.0.0', files: [
+        'dist', 'package.json', 'native/*.node', 'native/happier-session-holder.*', 'native/targets/happier-session-holder.*',
+      ] } },
+      packageFiles: { [name]: {
+        'dist/index.js': 'export {};',
+        'native/happier-iroh-native-lifecycle.linux-x64.node': 'addon',
+        'native/happier-session-holder.linux-x64': 'host holder',
+        'native/targets/happier-session-holder.linux-arm64-musl': 'target holder',
+      } },
       publishFromSource: true,
       onPackSnapshot(snapshotRoot) {
-        expect(readFileSync(join(snapshotRoot, 'node_modules', name, 'native/linux.node'), 'utf8')).toBe('binary');
+        const native = join(snapshotRoot, 'node_modules', name, 'native');
+        expect(existsSync(join(native, 'happier-iroh-native-lifecycle.linux-x64.node'))).toBe(false);
+        expect(readFileSync(join(native, 'happier-session-holder.linux-x64'), 'utf8')).toBe('host holder');
+        expect(readFileSync(join(native, 'targets/happier-session-holder.linux-arm64-musl'), 'utf8')).toBe('target holder');
       },
     });
     await expect(result).resolves.toMatchObject({ tarballName: 'artifact.tgz' });

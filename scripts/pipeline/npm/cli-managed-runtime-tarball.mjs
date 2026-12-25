@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { listSessionHolderArtifactNames } from '../../../packages/iroh-native/scripts/build-node-addon.mjs';
 
 const requireFromScript = createRequire(import.meta.url);
 const {
@@ -218,4 +219,13 @@ export function assertCliManagedRuntimeTarballPublication(tarballPath) {
   const metadata = validatePublicationMetadata(inspected.metadata);
   assertNoUnpackedRuntime(inspected.entries);
   assertCompleteTarball(tarballPath, { ...inspected, metadata }, getNpmCliRuntimeAssetArchiveManifest());
+  const nativePrefix = `${TAR_PACKAGE_ROOT}/node_modules/@happier-dev/iroh-native/native/`;
+  for (const name of listSessionHolderArtifactNames()) {
+    if (inspected.entryCount(`${nativePrefix}${name}`) !== 1) {
+      throw new Error(`[npm-publish] CLI tarball is missing exactly one Session holder: ${name}`);
+    }
+  }
+  if (inspected.entries.some(entry => entry.startsWith(nativePrefix) && entry.endsWith('.node'))) {
+    throw new Error('[npm-publish] CLI tarball contains a native Iroh addon');
+  }
 }

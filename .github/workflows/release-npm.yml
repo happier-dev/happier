@@ -175,6 +175,48 @@ env:
   HAPPIER_RELEASE_SOURCE_CONTRACTS_RESULT: ${{ inputs.source_contracts_result }}
 
 jobs:
+  build_cli_session_holders:
+    if: inputs.publish_cli
+    name: Build npm Session holders (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+          - { target: darwin-x64, runner: macos-15-intel }
+          - { target: darwin-arm64, runner: macos-15 }
+          - { target: win32-x64, runner: windows-2022 }
+    steps:
+      - name: Checkout the admitted source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.authorized_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+      - name: Build the host Session holder and Linux target holders
+        shell: bash
+        env:
+          AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$AUTHORIZED_SHA"
+          args=(--holder-only)
+          if [[ "$TARGET" == linux-x64 ]]; then args+=(--with-target-holders); fi
+          npm --prefix packages/iroh-native run build:native -- "${args[@]}"
+      - name: Upload Session holders for npm packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cli-session-holders-${{ matrix.target }}
+          path: packages/iroh-native/native/
+          if-no-files-found: error
+          retention-days: 2
+
   build_windows_service_launcher:
     if: ${{ (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id == '' }}
     name: Build Windows service launcher for npm packages
@@ -264,9 +306,10 @@ jobs:
           retention-days: 2
 
   release:
-    if: ${{ !cancelled() && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && (inputs.launcher_run_id != '' || (!inputs.publish_cli && !inputs.publish_stack)))) }}
+    if: ${{ !cancelled() && (!inputs.publish_cli || needs.build_cli_session_holders.result == 'success') && (needs.build_windows_service_launcher.result == 'success' || (needs.build_windows_service_launcher.result == 'skipped' && (inputs.launcher_run_id != '' || (!inputs.publish_cli && !inputs.publish_stack)))) }}
     needs:
       - build_windows_service_launcher
+      - build_cli_session_holders
     permissions:
       contents: read
       actions: read
@@ -472,6 +515,16 @@ jobs:
       - name: Stage process custody archives (cli)
         if: inputs.publish_cli
         run: node apps/cli/scripts/stageManagedRuntimeArchives.mjs
+      - name: Stage Session holders (cli)
+        if: inputs.publish_cli
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: cli-session-holders-*
+          merge-multiple: true
+          path: packages/iroh-native/native
+      - name: Restore Session holder executable modes
+        if: inputs.publish_cli
+        run: chmod 755 packages/iroh-native/native/happier-session-holder.* packages/iroh-native/native/targets/happier-session-holder.*
       - name: npm pack (pipeline)
         if: inputs.publish_cli || inputs.publish_stack || inputs.publish_server || inputs.publish_plugin_sdk || inputs.publish_sdk || inputs.publish_channels_protocol
         env:

@@ -57,6 +57,13 @@ export function resolveSessionHolderArtifactName(platform, arch) {
   return `happier-session-holder.${platform}-${arch}${platform === "win32" ? ".exe" : ""}`;
 }
 
+export function listSessionHolderArtifactNames() {
+  return [
+    ...Object.keys(RUST_TARGETS).map(target => resolveSessionHolderArtifactName(...target.split("-"))),
+    ...Object.keys(SESSION_TARGET_HOLDER_RUST_TARGETS).map(resolveSessionTargetHolderArtifactName),
+  ];
+}
+
 /**
  * `crt-static` makes the gnu/msvc holder self-contained (musl is static by
  * default; macOS links libSystem, which every macOS has). It is passed only to
@@ -281,11 +288,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   try {
     const profile = args.includes("--debug") ? "debug" : "release";
     const musl = args.includes("--musl");
-    const artifact = await buildNodeAddon({ profile, musl,
-      testRelayFixture: args.includes("--test-relay-fixture"), addonOnly: args.includes("--addon-only"), offline: args.includes("--offline") });
+    const offline = args.includes("--offline");
+    const holderOnly = args.includes("--holder-only");
+    const artifact = holderOnly
+      ? await buildSessionHolder({ profile, musl, offline })
+      : await buildNodeAddon({ profile, musl, offline,
+        testRelayFixture: args.includes("--test-relay-fixture"), addonOnly: args.includes("--addon-only") });
     process.stdout.write(`${artifact} (rust target ${resolveRustTarget(process.platform, process.arch, { musl })}, ${profile})\n`);
+    if (holderOnly && args.includes("--with-target-holders")) {
+      for (const target of await buildSessionTargetHolders({ profile, offline })) process.stdout.write(`${target}\n`);
+    }
   } catch (error) {
-    process.stderr.write(`Unable to build the Iroh native addon: ${error.message}\n`);
+    process.stderr.write(`Unable to build Iroh native artifacts: ${error.message}\n`);
     process.exitCode = error.exitCode ?? 1;
   }
 }
