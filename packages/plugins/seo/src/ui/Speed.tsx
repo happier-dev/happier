@@ -5,6 +5,7 @@
  * `speedModel.ts`.
  */
 import { seoSpeedFixWords } from './checkWords.js';
+import { SECTION_INSET } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import * as React from 'react';
@@ -50,8 +51,6 @@ const formFactors = (text: PluginTranslate) => [
   { value: 'DESKTOP', label: text('plugins.seo.ui.desktop', 'Desktop') },
 ];
 const LABEL_WIDTH = 256;
-/** Content that isn't a row lines up with its section's title. */
-const SECTION_INSET = { paddingHorizontal: 16 } as const;
 const LANE_HEIGHT = { rum: 128, crux: 92, lab: 92 } as const;
 
 export type SeoFormFactor = 'PHONE' | 'DESKTOP';

@@ -10,6 +10,9 @@ import {
 } from '@happier-dev/plugin-ui';
 import type { SeoSeverity, SeoStateWord } from './model.js';
 
+/** Content that isn't a row lines up with its section's title. */
+export const SECTION_INSET = { paddingHorizontal: 16 } as const;
+
 export const severityWord = (severity: SeoSeverity, text: PluginTranslate) =>
   severity === 'Critical' ? text('plugins.seo.ui.critical2', 'Critical') : severity === 'Warning' ? text('plugins.seo.ui.warning', 'Warning') : text('plugins.seo.ui.info', 'Info');
 

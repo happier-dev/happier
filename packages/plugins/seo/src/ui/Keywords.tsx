@@ -3,6 +3,7 @@
  * the site's attached lists with this site's target pages, and Search & add keywords with AI, whose result can be
  * undone exactly. Typed props only; the surfaces read and write through `seo/keywords/list|save`.
  */
+import { SECTION_INSET } from './parts.js';
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
 import {
@@ -165,7 +166,7 @@ export function SeoKeywordLibrary(props: SeoKeywordLibraryProps) {
           title={text('plugins.seo.ui.lists', 'Lists')}
           description={text('plugins.seo.ui.startAListByHand', 'Start a list by hand, or let your agent build one from your Search Console queries.')}
         >
-          <Stack style={{ paddingHorizontal: 16 }}>
+          <Stack style={SECTION_INSET}>
             <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.noListsYet', 'No lists yet.')} />
           </Stack>
         </ItemGroup>

@@ -33,6 +33,7 @@ import {
   type SeoInspection,
   type SeoLlmsDocument,
 } from './crawlModel.js';
+import { SECTION_INSET } from './parts.js';
 import { sourceSetup } from './sources.js';
 import type { SeoFailure } from './useSeoRead.js';
 
@@ -116,11 +117,13 @@ export function SeoAiBots(
           testID={`seo-bots-${purpose}`}
         >
           {rows.length === 0 ? (
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={text('plugins.seo.ui.noCrawlerForThisPurpose', 'No crawler for this purpose in this crawl.')}
-            />
+            <Stack style={SECTION_INSET}>
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={text('plugins.seo.ui.noCrawlerForThisPurpose', 'No crawler for this purpose in this crawl.')}
+              />
+            </Stack>
           ) : (
             rows.map((row) => (
               <Item
@@ -384,16 +387,20 @@ export function SeoSearchSources(
             : {})}
         >
           {props.receipts === null ? (
-            <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.readingReceipts', 'Reading receipts')} />
+            <Stack style={SECTION_INSET}>
+              <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.readingReceipts', 'Reading receipts')} />
+            </Stack>
           ) : props.receipts.length === 0 ? (
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={text('plugins.seo.ui.receiptsAppearAfterTheNext', 'Receipts appear after the next deploy.')}
-            />
+            <Stack style={SECTION_INSET}>
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={text('plugins.seo.ui.receiptsAppearAfterTheNext', 'Receipts appear after the next deploy.')}
+              />
+            </Stack>
           ) : (
             props.receipts.map((receipt) => (
-              <Stack key={receipt.deploymentId} gap="xsmall">
+              <Stack key={receipt.deploymentId} gap="xsmall" style={SECTION_INSET}>
                 <Text variant="meta" tone="secondary" value={receipt.label} />
                 {receipt.hosts.length === 0 ? (
                   <Text
