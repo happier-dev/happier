@@ -4,7 +4,7 @@ import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionInputV1 }
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
 import { readManagedMachineCreation, runManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
-import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
+import { confirmManagedMachineDeleteReview, readManagedMachineDeleteSubject } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
@@ -186,7 +186,10 @@ export function startManagedMachinePrewarm(
                 reviewEnrolledDelete: true, signal: controller.signal, isCurrent: () => true,
                 teamCredentialPresentation: input.teamCredentialPresentation,
                 onAcquisitionChange: () => {}, onProgress: () => {}, onApprovalPending: input.onApprovalPending,
-                reviewDelete: async (census, machine) => reviewed = await confirmManagedMachineDeleteReview(draft, scope, census, machine),
+                // The person just chose Delete: ask again only when something there turns out to use the computer.
+                reviewDelete: async (census, machine) => reviewed = census.coverage === 'complete' && census.references.length === 0
+                    && readManagedMachineDeleteSubject(scope, machine).sessionIds.length === 0
+                    || await confirmManagedMachineDeleteReview(draft, scope, census, machine),
             });
             if (deletion.kind === 'failed' && reviewed !== false) throw new Error(deletion.code);
         }).catch(() => {

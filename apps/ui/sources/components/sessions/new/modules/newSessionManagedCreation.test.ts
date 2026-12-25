@@ -410,7 +410,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     agentUpdate?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionAgentUpdateNoticeV1;
     createConfirmation?: boolean; pairingReview?: 'admitted' | 'absent' | 'forged' | 'unrelated';
     machineSetup?: ManagedMachineFullV1['machineSetup'];
-    beforeAcceptance?: () => Promise<void>; settlePrewarm?: boolean;
+    beforeAcceptance?: () => Promise<void>; settlePrewarm?: boolean; unused?: boolean;
     losesAcquireResponse?: 'accepted' | 'absent' | {
         commit: Promise<void>;
         onReadBeforeCommit: () => void;
@@ -481,14 +481,14 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
                     referenceGuardRevision: 'absent', transferControl: { status: 'absent' }, diagnostics: [] }),
                 readReferenceGuard: async () => ({ status: 'ready', revision: 'absent' }),
                 readTransfer: async () => ({ status: 'absent' }), readSource: async () => ({}), signal }),
-            readPools: async () => ({ pools: [MachinePoolViewV1Schema.parse({
+            readPools: async () => ({ pools: input.unused ? [] : [MachinePoolViewV1Schema.parse({
                 pool: { id: '00000000-0000-4000-8000-000000000001', name: 'Guest pool', description: null,
                     revision: 1, createdAt: 1, updatedAt: 1,
                     members: [{ machineId: 'guest', enabled: true, priorityTier: 0, state: 'connected' }] },
                 availability: { state: 'known', connectedCount: 1, enabledCount: 1 },
             })] }),
             readAssignments: async () => ({ automations: [], nextCursor: null }),
-            readDeployments: async () => { throw new Error('deployment_reference_transport_unavailable'); },
+            readDeployments: async page => { if (input.unused) return { homeId: page.homeId, machineId: page.machineId, coverage: 'complete', references: [], nextCursor: null }; throw new Error('deployment_reference_transport_unavailable'); },
         }),
         // These ports are the controller socket and Account HTTP boundaries;
         // real Action admission, strict schemas, output validation and continuation remain active.
@@ -1838,13 +1838,16 @@ describe('composer Sandbox pre-warm', () => {
         } finally { confirm.mockRestore(); alert.mockRestore(); }
     });
 
-    it.each([false, true])('offers Keep or reviewed Delete after enrollment (Delete: %s)', async shouldDelete => {
+    it.each([
+        { shouldDelete: false, unused: true, asked: 1 }, { shouldDelete: true, unused: true, asked: 1 },
+        { shouldDelete: true, unused: false, asked: 2 },
+    ])('offers Keep or Delete once after enrollment, and asks again only when something uses it ($shouldDelete, unused $unused)', async ({ shouldDelete, unused, asked }) => {
         const { Modal } = await import('@/modal');
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(shouldDelete).mockResolvedValueOnce(true);
         const info = vi.spyOn(console, 'info').mockImplementation(() => {});
         const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
         try {
-            const boundary = transport({ enrolled: true, settlePrewarm: true });
+            const boundary = transport({ enrolled: true, settlePrewarm: true, unused });
             const prewarm = startManagedMachinePrewarm({ ...boundary.runInput(), enabled: true });
             expect(await prewarm?.acquisition).toMatchObject({ managedId: 'paid' });
             now.mockReturnValue(15_000);
@@ -1854,6 +1857,7 @@ describe('composer Sandbox pre-warm', () => {
             });
             expect(boundary.actions.filter(value => value.actionId === 'machines.managed.cancel')).toEqual([]);
             expect(boundary.actions.some(value => value.actionId === 'machines.managed.delete')).toBe(shouldDelete);
+            expect(confirm).toHaveBeenCalledTimes(asked);
             expect(boundary.readMachine().enrolledMachineId).toBe(shouldDelete ? undefined : 'guest');
             expect(info).toHaveBeenCalledWith('[managed-sandbox-prewarm]', { abandonedPrewarms: 1, wastedGuestSeconds: 5 });
         } finally { confirm.mockRestore(); info.mockRestore(); now.mockRestore(); }
