@@ -1257,7 +1257,7 @@ async function applyNativeDirectoryFactsInTx(
     const identities: Array<{
         externalUserId: string;
         boundAccountId: string | null;
-        state: string;
+        state: import("@/storage/enums.generated").TeamProvisionedIdentityState;
         teamMembershipId: string | null;
     }> = [];
     for (const userIds of userBatches) {

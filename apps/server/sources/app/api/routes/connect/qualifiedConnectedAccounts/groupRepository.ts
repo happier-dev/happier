@@ -195,7 +195,7 @@ export function toQualifiedConnectedAccountGroup(
     });
     const active = readGroupActiveSelection(row);
     if (active && "connectedAccountId" in active
-        && !members.some(member => member.connectedAccountId === active.connectedAccountId && member.enabled)) {
+        && !members.some(member => "connectedAccountId" in member && member.connectedAccountId === active.connectedAccountId && member.enabled)) {
         throw new Error("Qualified Connected Account group active account is not an enabled member");
     }
     const state = parseStoredJson(QualifiedConnectedAccountGroupStateV4Schema, row.stateJson);

@@ -1,3 +1,4 @@
+/// <reference path="./reactNativeWeb.d.ts" />
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StyleSheet } from 'react-native-web';
