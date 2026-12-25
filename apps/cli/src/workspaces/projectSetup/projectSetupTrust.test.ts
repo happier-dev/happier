@@ -202,6 +202,16 @@ describe('approving-Account Project setup trust', () => {
         await expect(client.captureCheckoutTeardownConsent(project)('effect')).resolves.toMatchObject({ kind: 'pendingApproval' });
     });
 
+    it('sees the yes a person gives while the checkout removal waits for it', async () => {
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
+        const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { status: 'absent' } });
+        const teardown = createProjectSetupTrustClient({ credentials: { token: 'requester', encryption: null }, serverHttpBaseUrl: baseUrl })
+            .captureCheckoutTeardownConsent(project);
+        await expect(teardown('effect')).resolves.toMatchObject({ kind: 'pendingApproval' });
+        post.mockResolvedValue({ status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: grant } } });
+        await expect(teardown('effect')).resolves.toMatchObject({ kind: 'trusted' });
+    });
+
     it.each(['revoke', 'approve'] as const)('retains an unknown %s write outcome after lost or malformed acknowledgements without replay or raw credentials', async operation => {
         vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: plainCurrentness });
         let receipt: 'lost' | 'malformed' = 'lost';

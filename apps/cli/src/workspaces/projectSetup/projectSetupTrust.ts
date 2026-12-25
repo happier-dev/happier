@@ -237,7 +237,10 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
             return async reviewedEffectDigest => {
                 if (!reviewedEffectDigest) return fail('project_setup_effect_unavailable');
                 trust ??= readCheckoutTeardownTrust(project);
-                return resolveProjectTeardownConsent(await trust, reviewedEffectDigest);
+                const consent = resolveProjectTeardownConsent(await trust, reviewedEffectDigest);
+                // A saved yes stays admitted for this removal. Without one the person is asked, and their answer is read next time.
+                if (consent.kind === 'pendingApproval') trust = undefined;
+                return consent;
             };
         },
         async list(project?: QualifiedProjectTrustProjectV1): Promise<Array<Readonly<{ project: QualifiedProjectTrustProjectV1; revision: number; value: ProjectTrustValueV1 }>>> {
