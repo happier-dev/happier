@@ -35,7 +35,7 @@ describe('scmBackendCatalog', () => {
       const registry = await resolveDefaultScmBackendRegistry({ pluginRuntimeRegistry: runtime });
       expect(registry.listBackends().map((backend) => backend.id)).toEqual(['happier.scm.backend.git/git']);
       expect(runtime.activatedPluginIds.has('happier.scm.forge.azure-devops')).toBe(false);
-      expect(runtime.targetActionInvocations?.has('happier.scm.forge.azure-devops', 'triage-list-instances')).toBe(false);
+      expect(runtime.targetActionInvocations?.has('happier.scm.forge.azure-devops', 'triage-prepare-review-workspace')).toBe(false);
       expect(runtime.targetActivationFacts).toEqual(expect.arrayContaining([
         expect.objectContaining({ pluginId: 'happier.scm.forge.azure-devops', status: 'unavailable' }),
       ]));
@@ -56,7 +56,7 @@ describe('scmBackendCatalog', () => {
       expect(registry.listBackends().map((backend) => backend.id)).toEqual(scope === 'selected'
         ? ['happier.scm.backend.git/git']
         : ['happier.scm.backend.git/git', 'happier.scm.backend.sapling/sapling']);
-      expect(runtime.targetActionInvocations?.has('happier.scm.forge.azure-devops', 'triage-list-instances')).toBe(true);
+      expect(runtime.targetActionInvocations?.has('happier.scm.forge.azure-devops', 'triage-prepare-review-workspace')).toBe(true);
       expect(runtime.readPluginSourceCustody?.('happier.scm.forge.azure-devops')).toEqual(expect.objectContaining({ kind: 'development' }));
       expect(runtime.targetActivationFacts).toEqual(expect.arrayContaining([
         expect.objectContaining({
