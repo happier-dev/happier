@@ -28,6 +28,7 @@ import {
   createModelIntentV2MetadataCasCandidate,
 } from '@happier-dev/agents/session/state/metadataWriters';
 
+import { readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
@@ -165,15 +166,24 @@ export function createSessionModelIntentCandidate(
 ) {
   const nowMs = () => Math.max(Date.now(), input.notBefore);
   const { selection, expected, requiredBefore } = input;
-  if ('source' in selection) {
-    return createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: selection }, nowMs });
-  }
-  return createModelIntentMetadataCasCandidate({
-    selection,
-    nowMs,
-    ...(ownerScope ? { ownerScope } : {}),
-    ...(requiredBefore ? { captureBefore: true, requiredBefore } : {}),
-    ...(expected && ownerScope ? { expected: { owner: 'inactive' as const, scope: ownerScope, ...expected } } : {}),
+  const candidate = 'source' in selection
+    ? createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 0, ref: selection }, nowMs })
+    : createModelIntentMetadataCasCandidate({
+      selection,
+      nowMs,
+      ...(ownerScope ? { ownerScope } : {}),
+      ...(requiredBefore ? { captureBefore: true, requiredBefore } : {}),
+    });
+  if (!expected) return candidate;
+  // Each accepted choice has its own later time, so the time alone names the choice this write may
+  // replace, whichever of the two saved forms (personal or account-bound) either choice has.
+  let current = false;
+  return Object.freeze({
+    update<TMetadata extends Parameters<typeof candidate.update>[0]>(metadata: TMetadata): TMetadata {
+      current = readModelIntentUpdatedAtFromMetadata(metadata) === expected.updatedAt;
+      return current ? candidate.update(metadata) : metadata;
+    },
+    readState: () => current ? candidate.readState() : { accepted: false, updatedAt: null },
   });
 }
 

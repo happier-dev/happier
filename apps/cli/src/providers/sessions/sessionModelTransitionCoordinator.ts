@@ -191,11 +191,11 @@ function readTeamRoute(target: AuthorizedSessionModelTransitionTarget) {
   return target.readAppliedTeamCredentialModel ? target.readAppliedTeamCredentialModel() : null;
 }
 
-function readTransitionModelRef(target: AuthorizedSessionModelTransitionTarget): SessionModelRef {
+function readTransitionModelRef(target: AuthorizedSessionModelTransitionTarget, openedTeam?: ReturnType<typeof readTeamRoute>): SessionModelRef {
   // A pool, or a gateway that spends one, stays the choice while a shared account of it pays.
   if (target.connectedAccountSelection) return target.connectedAccountSelection;
   if (target.selection.providerConnectionId !== null) return target.selection;
-  const team = readTeamRoute(target);
+  const team = openedTeam === undefined ? readTeamRoute(target) : openedTeam;
   if (!team) return target.selection;
   const { kind: _kind, ...route } = team;
   return { source: 'team_resource', ...route };
@@ -1296,6 +1296,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         || isDeepStrictEqual(activeTarget.connectedAccountBinding, proposal.connectedAccountBinding));
     // A gateway whose pool runs on a shared Team account opened that account, not itself.
     const activeTeam = readTeamRoute(activeTarget);
+    // Read before anything closes: a closed Agent no longer says which account it had opened.
+    const workingModelRef = readTransitionModelRef(activeTarget, activeTeam ?? null);
     const sharedGatewayId = activeTeam != null ? activeTarget.selection.providerConnectionId : null;
     const staysOnSharedGateway = sharedGatewayId !== null && proposal.selection.providerConnectionId === sharedGatewayId;
     const carriesSharedGateway = staysOnSharedGateway && sameSelection(activeTarget.selection, proposal.selection);
@@ -1749,13 +1751,28 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       let reason = applied.reason;
       let failureCause = applied.failureCause;
       const promptRefused = applied.status !== 'requires_restart' && proposal.source === 'prompt';
-      if (promptRefused && proposal.committedIntentUpdatedAt !== undefined
-        && (replacementLifetimeEnded || (armedSelection && isDeepStrictEqual(armedSelection, proposal.modelRef)))) {
+      if (replacementLifetimeEnded && activeTeam) {
+        // The next reopen returns to the account that worked, until an Agent is open again and names its own.
+        const { readAppliedTeamCredentialModel } = activeTarget;
+        activeTarget = { ...activeTarget, readAppliedTeamCredentialModel: () => {
+          const opened = readAppliedTeamCredentialModel?.();
+          return opened === undefined ? activeTeam : opened;
+        } };
+      }
+      // A choice picked before this message was saved then; this message only carries it.
+      const refusedIntentUpdatedAt = proposal.committedIntentUpdatedAt
+        ?? (promptCarriesDurableIntent ? retainedIntent?.updatedAt : undefined);
+      const refusedAnotherChoice = !carriesActiveTeamSelection && !carriesActiveConnectedAccountSelection
+        && !isDeepStrictEqual(workingModelRef, proposal.modelRef);
+      // A command may instead leave its choice armed for the next message, which then decides.
+      const choiceRefused = promptRefused || (applied.status !== 'requires_restart' && proposal.source === 'command'
+        && !isDeepStrictEqual(armedSelection, proposal.modelRef));
+      if (choiceRefused && refusedAnotherChoice && refusedIntentUpdatedAt !== undefined) {
         try {
-          // This prompt consumed its failed choice. Restore the prior configured
-          // intent only while this proposal still owns the durable selection.
-          const restored = await params.publishIntent(activeTarget.selection, {
-            selection: proposal.selection, updatedAt: proposal.committedIntentUpdatedAt,
+          // The refusal consumed this choice. Put the model and account that worked
+          // back only while this proposal still owns the durable selection.
+          const restored = await params.publishIntent(workingModelRef, {
+            selection: proposal.selection, updatedAt: refusedIntentUpdatedAt,
           });
           if (restored.accepted) armedSelection = null;
         } catch (error) {
