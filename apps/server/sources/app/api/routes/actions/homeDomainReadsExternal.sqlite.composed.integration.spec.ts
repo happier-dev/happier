@@ -96,6 +96,7 @@ import { connect } from '../../../../../../../packages/sdk/src/index.js';
 const devinCredentialBoundary = vi.hoisted(() => ({
     refusal: undefined as 'materialize' | 'refresh' | undefined,
     sendThrows: false,
+    beforeOpen: undefined as (() => Promise<void>) | undefined,
 }));
 
 // Model a plugin author rejecting a real host materialization, after reading the admitted secret.
@@ -108,6 +109,7 @@ vi.mock(import('@happier-dev/plugins-devin/manifest'), async importOriginal => {
                 const runtime = await factory(context);
                 const { sessions } = runtime;
                 return sessions ? { ...runtime, sessions: { ...sessions, async open(request, sessionContext) {
+                    await devinCredentialBoundary.beforeOpen?.();
                     const session = await sessions.open(request, sessionContext);
                     return { ...session, async send(input, options) {
                         if (devinCredentialBoundary.sendThrows) throw new TypeError('Fixture Agent threw while sending');
@@ -330,11 +332,16 @@ describe('External Home-domain reads on an encrypted Account', () => {
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'returns the typed Devin refresh refusal on signed Home reopen', refusal: 'reopen', agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
+        { name: 'recovers another Home Session while one cloud open or observation waits', recovery: true,
+            refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'reopens Droid Cloud on Home', refusal: undefined, agent: 'droid', service: 'factory-cloud',
             environment: 'environment:env-one', origin: 'https://api.factory.ai' },
     ] as const)('$name', async ({ agent, service, environment, origin, refusal, ...delivery }) => {
         const startAnswer = 'start' in delivery ? delivery.start : undefined;
         const sendThrows = 'sendThrows' in delivery && delivery.sendThrows;
+        const recovery = 'recovery' in delivery && delivery.recovery;
+        let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
         const devinReplies: { message: string; createdAt: number }[] = [];
@@ -377,13 +384,22 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             if (method === 'POST' && [devinSessions, vendorPath + '/messages', droidExecute].includes(url.pathname)) {
                 submissions.push(input instanceof Request ? await input.json() : await new Response(init?.body).json());
-                return agent === 'devin' ? Response.json({ ...devin, ...devinState })
+                return agent === 'devin' ? Response.json({
+                    ...devin, ...devinState, ...(recovery ? { session_id: vendorId + '-' + i } : {}),
+                })
                     : Response.json({ sessionId: vendorId, computerId: 'factory-computer', messageId: `prompt-${i + 1}` }, { status: 202 });
             }
             if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
                 return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
             }
             if (!devinAnswers) return new Response(null, { status: 503 });
+            if (recovery && [vendorPath + '-0', vendorPath + '-1'].includes(url.pathname)) {
+                await beforeObservation?.(url.pathname);
+                return Response.json({ ...devin, ...devinState, session_id: url.pathname.split('/').at(-1) });
+            }
+            if (recovery && [vendorPath + '-0/messages', vendorPath + '-1/messages'].includes(url.pathname)) {
+                return Response.json({ items: [], has_next_page: false });
+            }
             if ((startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
             if ((startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
                 items: devinReplies.map(({ message, createdAt }, index) => ({ event_id: `late-${index}`, source: 'devin', message,
@@ -464,7 +480,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             };
             if (refusal === 'start') devinCredentialBoundary.refusal = 'materialize';
             devinCredentialBoundary.sendThrows = sendThrows;
-            const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
+            const startSession = () => invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, {
                 agentTarget: { kind: 'agent', identity: target }, directory: { kind: 'managed' }, sessionPlacement: { kind: 'home' },
                 configuration: {
                     mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
@@ -478,6 +494,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 } },
                 initialInput: { text: 'first prompt' },
             }, headers);
+            const started = await startSession();
             if (refusal === 'start') {
                 expect(submissions).toEqual([]);
                 assertCredentialRefusal(started);
@@ -490,6 +507,63 @@ describe('External Home-domain reads on an encrypted Account', () => {
             })).toBe(true);
             const { sessionId } = SessionSpawnNewHomeActionSuccessV1Schema.parse(execution.result);
             stop = () => invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, headers);
+            if (recovery) {
+                const second = (await startSession()).json().execution;
+                expect(second).toMatchObject({ ok: true });
+                const sessionIds = [sessionId, SessionSpawnNewHomeActionSuccessV1Schema.parse(second.result).sessionId];
+                const latest = () => db.session.findMany({
+                    where: { id: { in: sessionIds } }, select: { latestTurnStatus: true, active: true },
+                });
+                const stopBoth = async () => {
+                    for (const id of sessionIds) {
+                        expect((await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId: id, stopIntent: 'lifecycle_control' }, headers)).json())
+                            .toMatchObject({ execution: { ok: true, result: { stopped: true } } });
+                    }
+                };
+                stop = async () => {
+                    await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId: sessionIds[1] }, headers);
+                    return invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, headers);
+                };
+                await vi.waitFor(async () => expect(await latest()).toEqual(
+                    sessionIds.map(() => ({ active: true, latestTurnStatus: 'in_progress' })),
+                ), { timeout: 10_000 });
+
+                const startsWhileHeld = async (hold: 'observation' | 'open') => {
+                    await stopBoth();
+                    const release = Promise.withResolvers<void>();
+                    let opens = 0;
+                    const observed = new Set<string>();
+                    if (hold === 'open') devinCredentialBoundary.beforeOpen = async () => {
+                        if (++opens === 1) await release.promise;
+                    };
+                    beforeObservation = async path => {
+                        observed.add(path);
+                        if (observed.size === 1 && hold === 'observation') await release.promise;
+                    };
+                    let allOpened = false;
+                    const recoveryRun = homeCloud.takeUpRunningTurns(sessionIds).then(() => { allOpened = true; });
+                    try {
+                        if (hold === 'open') {
+                            await vi.waitFor(() => expect(opens).toBe(2), { timeout: 3_000 });
+                            await vi.waitFor(() => expect(observed.size).toBe(1), { timeout: 16_000 });
+                        } else {
+                            await vi.waitFor(() => expect(observed.size).toBe(2), { timeout: 16_000 });
+                            await vi.waitFor(() => expect(allOpened).toBe(true));
+                        }
+                        return allOpened;
+                    } finally {
+                        release.resolve();
+                        await recoveryRun;
+                        devinCredentialBoundary.beforeOpen = undefined;
+                        beforeObservation = undefined;
+                    }
+                };
+                expect(await startsWhileHeld('observation')).toBe(true);
+                expect(await startsWhileHeld('open')).toBe(false);
+                expect(await latest()).toEqual(sessionIds.map(() => ({ active: true, latestTurnStatus: 'in_progress' })));
+                expect(submissions).toHaveLength(2);
+                return;
+            }
             const compatibility = evaluateAccountStoredContentSocketCompatibility(
                 buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
             ).evaluation;
@@ -778,6 +852,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         } finally {
             devinCredentialBoundary.refusal = undefined;
             devinCredentialBoundary.sendThrows = false;
+            devinCredentialBoundary.beforeOpen = undefined;
             try { await stop?.(); } finally {
                 vi.unstubAllGlobals();
                 vi.unstubAllEnvs();
