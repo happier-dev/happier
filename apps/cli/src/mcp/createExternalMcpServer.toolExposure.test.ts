@@ -8,10 +8,12 @@ import { configuration } from '@/configuration';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 async function listTools(actions: Record<string, unknown>) {
-  vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions }));
+  publishAccountActionSettings('exposure-fixture', { v: 1, actions });
   const { mcp, toolNames } = createExternalMcpServer({ credentials: { token: 'exposure-fixture', encryption: null } });
   const client = new Client({ name: 'standalone-exposure-contract', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -29,15 +31,16 @@ async function listTools(actions: Record<string, unknown>) {
 }
 
 // The full production Action catalog is the scale fixture. Adding ordinary
-// Actions must not grow the default list compiled by every external MCP client.
+// Actions must not grow the default list compiled by every external MCP client:
+// search, describe and execute reach all others.
 const defaultToolNames = [
-  'action_execute', 'action_options_resolve', 'action_spec_get', 'action_spec_search',
-  'change_title', 'execution_run_get', 'execution_run_list', 'execution_run_wait',
-  'plugins_reload', 'session_board_get', 'session_board_item_remove', 'session_board_item_upsert', 'skills_read', 'watch',
+  'action_execute', 'action_spec_get', 'action_spec_search', 'approval_request_decide', 'approval_request_list',
+  'change_title', 'session_activity_get', 'session_list', 'session_message_send', 'session_needs_you_raise',
+  'session_tasks_set', 'watch',
 ].sort();
 
 describe('standalone MCP Action exposure', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => { vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); });
 
   it('lists only the shared direct defaults rather than the full Action inventory', async () => {
     const { listed, registered } = await listTools({});
@@ -51,13 +54,11 @@ describe('standalone MCP Action exposure', () => {
   });
 
   it('removes an allow-listed direct Action for an Account discoverable-only override', async () => {
-    expect((await listTools({ 'execution.run.list': { toolExposureModes: { mcp: 'discoverable_only' } } })).listed)
-      .toEqual(defaultToolNames.filter(name => name !== 'execution_run_list'));
+    expect((await listTools({ 'session.list': { toolExposureModes: { mcp: 'discoverable_only' } } })).listed)
+      .toEqual(defaultToolNames.filter(name => name !== 'session_list'));
   });
 
   it.each(['stored_session', 'api_token'] as const)('keeps standalone %s Session creation authoring terminal for named and generic tools', async credentialProvenance => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1,
-      actions: { 'session.spawn_new': { toolExposureModes: { mcp: 'direct' } } } }));
     const requests: unknown[] = [];
     const unexpected: string[] = [];
     const result = { type: 'success', disposition: 'created', sessionId: 'c1234567890123456789012345',
@@ -90,6 +91,7 @@ describe('standalone MCP Action exposure', () => {
       ? `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`
       : `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    publishAccountActionSettings(token, { v: 1, actions: { 'session.spawn_new': { toolExposureModes: { mcp: 'direct' } } } });
     const { mcp } = runWithServerHttpBaseUrl(endpoint, () => createExternalMcpServer({
       credentials: { token, encryption: null, credentialProvenance }, daemonControlTarget: null,
       machineId: 'selected-machine',
@@ -130,23 +132,23 @@ describe('standalone MCP Action exposure', () => {
           expect(ordinary.isError, text.text).not.toBe(true);
           expect(JSON.parse(text.text)).toEqual(result);
         } else {
-          // The default unbound Account MCP has no creation namespace. Keep
-          // that existing refusal; this task does not grant it person authority.
+          // The signed-in person's creation is admitted and looks for its Machine at Home, which this fixture doesn't have.
           expect(ordinary.isError).toBe(true);
-          expect(JSON.parse(text.text)).toMatchObject({ errorCode: 'invalid_parameters' });
+          expect(JSON.parse(text.text)).toMatchObject({ errorCode: 'target_unavailable' });
+          expect(unexpected).toContain('/v1/machines/selected-machine');
         }
-        const callsBeforeObserver = requests.length;
+        const callsBeforeObserver = requests.length + unexpected.length;
         const observed = await invoke({ ...input, observeSessionCommit: true });
         expect.soft(observed.isError).toBe(true);
         const rejection = observed.content.find(part => part.type === 'text');
         if (!rejection || rejection.type !== 'text') throw new Error('Missing authoring refusal');
         expect.soft(JSON.parse(rejection.text)).toMatchObject({ errorCode: 'invalid_parameters',
           details: { issues: [{ code: 'unrecognized_keys', path: [] }] } });
-        expect.soft(requests).toHaveLength(callsBeforeObserver);
+        expect.soft(requests.length + unexpected.length).toBe(callsBeforeObserver);
       }
       expect.soft(spawn?.inputSchema.properties).not.toHaveProperty('observeSessionCommit');
       expect.soft(requests).toHaveLength(credentialProvenance === 'api_token' ? 3 : 0);
-      expect(unexpected).toEqual([]);
+      if (credentialProvenance === 'api_token') expect(unexpected).toEqual([]);
     } finally {
       await client.close();
       await mcp.close();

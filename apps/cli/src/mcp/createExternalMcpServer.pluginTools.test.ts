@@ -10,10 +10,9 @@ import { configuration, reloadConfiguration } from '@/configuration';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
-import type { PluginActionExecuteRequest } from '@/plugins/daemon/controlRoutes';
 
 const boundary = vi.hoisted(() => ({
-  daemonPost: vi.fn<(path: string, request: PluginActionExecuteRequest) => Promise<unknown>>(),
+  daemonPost: vi.fn<(path: string, request: Readonly<{ actionId: string; input?: unknown }>) => Promise<unknown>>(),
 }));
 
 // Daemon HTTP is the system boundary; retain the real control-client contract.
@@ -21,14 +20,19 @@ vi.mock('@/daemon/controlHttp', () => ({
   daemonPost: boundary.daemonPost,
 }));
 
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExternalMcpServer } from './createExternalMcpServer';
-import { PLUGIN_ACTION_EXECUTE_PATH } from '@/plugins/daemon/controlRoutes';
+import { SIGNED_ROOT_ACTION_EXECUTE_PATH } from '@/daemon/externalActions/signedRootActionPaths';
 
 describe('createExternalMcpServer plugin tools', () => {
   const credentials = {
     token: `header.${Buffer.from(JSON.stringify({ sub: 'machine-tool-owner' })).toString('base64url')}.signature`,
     encryption: null, credentialProvenance: 'stored_session' as const,
   };
+  // The daemon that this computer runs for the same signed-in Account.
+  const daemon = { machineId: 'tool-machine', daemonControlTarget: { pid: process.pid, httpPort: 1, controlToken: 'fixture',
+    machineId: 'tool-machine', accountId: 'machine-tool-owner' } };
   let homeDir: string;
   let app: FastifyInstance;
   let declaredActionInputSchema: ProjectedPluginToolCatalogEntry['inputSchema'];
@@ -46,10 +50,10 @@ describe('createExternalMcpServer plugin tools', () => {
     vi.stubEnv('HAPPIER_WEBAPP_URL', endpoint);
     // This composition exercises plugin inputs. The complete built-in inventory
     // has its own registrar test; use real Account Action policy to select this scenario.
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({
-      v: 1, actions: Object.fromEntries(ACTION_IDS.map(id => [id, { enabled: false }])),
-    }));
     reloadConfiguration();
+    publishAccountActionSettings(credentials.token, {
+      v: 1, actions: Object.fromEntries(ACTION_IDS.map(id => [id, { enabled: false }])),
+    });
     await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
     boundary.daemonPost.mockReset();
     boundary.daemonPost.mockImplementation(async (_path, request) => {
@@ -66,17 +70,18 @@ describe('createExternalMcpServer plugin tools', () => {
       }
       // Mirror final daemon Action admission at this HTTP boundary. The
       // presentation bridge deliberately owns no independent Tool validator.
-      if (!compilePluginJsonSchema(declaredActionInputSchema)(request.input)) {
-        return { matched: true, result: { ok: false,
-          errorCode: 'plugin_action_input_schema_invalid', error: 'plugin_action_input_schema_invalid' } };
+      const { input } = PUBLIC_ACTION_INPUT_SCHEMAS['action.invoke'].parse(request.input);
+      if (!compilePluginJsonSchema(declaredActionInputSchema)(input)) {
+        return { ok: false, errorCode: 'plugin_action_input_schema_invalid', error: 'plugin_action_input_schema_invalid' };
       }
-      admittedInputs.push(request.input);
-      return { matched: true, result: { ok: true, result: { completed: true } } };
+      admittedInputs.push(input);
+      return { ok: true, result: { completed: true } };
     });
   });
   afterEach(async () => {
     await app?.close();
     vi.unstubAllEnvs();
+    resetActiveAccountSettingsSnapshotForTests();
     reloadConfiguration();
     if (homeDir) await removeTempDir(homeDir);
   });
@@ -93,7 +98,7 @@ describe('createExternalMcpServer plugin tools', () => {
     }] } : combinator === 'allOf' ? { allOf: [{ oneOf: branches }] } : { [combinator]: branches };
     declaredActionInputSchema = inputSchema;
     const { mcp } = createExternalMcpServer({
-      credentials,
+      credentials, ...daemon,
       pluginToolCatalog: [{
         toolId: 'acme.union/union-tool', actionId: 'acme.union/actions/read', name: 'acme_union_read',
         title: 'Read variant', description: 'Read either variant', inputSchema, surfaces: ['mcp'],
@@ -117,8 +122,8 @@ describe('createExternalMcpServer plugin tools', () => {
         expect(await client.callTool({ name: advertised.name, arguments: input })).toMatchObject({
           isError: false, content: [{ type: 'text', text: JSON.stringify({ completed: true }) }],
         });
-        expect(boundary.daemonPost).toHaveBeenLastCalledWith(PLUGIN_ACTION_EXECUTE_PATH, expect.objectContaining({
-          actionId: 'acme.union/read', input,
+        expect(boundary.daemonPost).toHaveBeenLastCalledWith(SIGNED_ROOT_ACTION_EXECUTE_PATH, expect.objectContaining({
+          actionId: 'action.invoke', input: { action: { pluginId: 'acme.union', localId: 'read' }, input },
         }), expect.objectContaining({ mutation: true, signal: expect.any(AbortSignal) }));
       }
       boundary.daemonPost.mockClear();
@@ -130,7 +135,7 @@ describe('createExternalMcpServer plugin tools', () => {
         if (content?.type !== 'text') throw new Error('Expected typed Action refusal');
         expect(JSON.parse(content.text)).toMatchObject({ errorCode: 'plugin_action_input_schema_invalid' });
       }
-      expect(await client.callTool({ name: 'acme_union_missing', arguments: { kind: 'text', text: 'wrong route' } })).toMatchObject({ isError: true });
+      await expect(client.callTool({ name: 'acme_union_missing', arguments: { kind: 'text', text: 'wrong route' } })).rejects.toThrow('acme_union_missing');
       // Each call still reads its canonical placement descriptor. Invalid
       // requests reach daemon admission, but never produce a handler effect.
       expect(boundary.daemonPost.mock.calls.filter(([, request]) => request.actionId === 'action.spec.get')
@@ -141,7 +146,7 @@ describe('createExternalMcpServer plugin tools', () => {
 
   it('advertises and dispatches a daemon-projected plugin tool through the MCP SDK boundary', async () => {
     const { mcp, toolNames } = createExternalMcpServer({
-      credentials,
+      credentials, ...daemon,
       pluginToolCatalog: [{
         toolId: 'acme.review.plugin/review-tool',
         actionId: 'acme.review.plugin/actions/review-start',
@@ -191,12 +196,6 @@ describe('createExternalMcpServer plugin tools', () => {
           required: ['scope'],
           additionalProperties: false,
         },
-        outputSchema: {
-          type: 'object',
-          anyOf: expect.arrayContaining([expect.objectContaining({
-            properties: { completed: { type: 'boolean' } }, required: ['completed'], additionalProperties: false,
-          })]),
-        },
         annotations: { destructiveHint: true },
         _meta: {
           'happier.dev/pluginTool': {
@@ -228,13 +227,13 @@ describe('createExternalMcpServer plugin tools', () => {
         structuredContent: { completed: true },
         isError: false,
       });
-      expect(boundary.daemonPost).toHaveBeenCalledWith(PLUGIN_ACTION_EXECUTE_PATH, {
-        actionId: 'acme.review.plugin/review-start',
-        input: { scope: 'diff' },
+      expect(boundary.daemonPost).toHaveBeenCalledWith(SIGNED_ROOT_ACTION_EXECUTE_PATH, expect.objectContaining({
+        actionId: 'action.invoke',
+        input: { action: { pluginId: 'acme.review.plugin', localId: 'review-start' }, input: { scope: 'diff' },
+          expectedContributorOccurrenceId: 'occurrence-g' },
         surface: 'mcp',
-        defaultSessionId: 'cli-global',
-        expectedContributorOccurrenceId: 'occurrence-g',
-      }, expect.objectContaining({ timeoutMs: null, mutation: true, signal: expect.any(AbortSignal) }));
+        target: { kind: 'machine', machineId: 'tool-machine' },
+      }), expect.objectContaining({ timeoutMs: null, mutation: true, signal: expect.any(AbortSignal) }));
     } finally {
       await client.close();
       await mcp.close();

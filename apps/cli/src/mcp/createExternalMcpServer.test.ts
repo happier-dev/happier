@@ -6,16 +6,13 @@ import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { HAPPIER_MCP_ACTION_SPECS_RESOURCE_URI } from '@/mcp/resources/registerHappierMcpResources';
 import { createExternalMcpServer as createExternalMcpServerStatic } from '@/mcp/createExternalMcpServer';
 
-import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 
-function publishActionSettings(actions: Record<string, unknown>) {
-  const rawSettings = { actionsSettingsV1: { v: 1, actions } };
-  setActiveAccountSettingsSnapshot({ scopeKey: resolveAccountSettingsScopeKeyForToken('token'), source: 'network',
-    settingsVersion: 1, settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [], loadedAtMs: 1 });
-}
+const publishActionSettings = (actions: Record<string, unknown>) => publishAccountActionSettings('token', { v: 1, actions });
 const env = process.env;
 
 describe('createExternalMcpServer', () => {
@@ -45,7 +42,7 @@ describe('createExternalMcpServer', () => {
   });
 
   it('advertises server-backed Session Actions only from enabled exact-Home feature snapshots', () => {
-    publishActionSettings({ 'discussion.list': { toolExposureModes: { mcp: 'direct' } } });
+    publishActionSettings({ 'discussion.list': { toolExposureModes: { mcp: 'direct' } }, 'session.board.get': { toolExposureModes: { mcp: 'direct' } } });
     const credentials = {
       token: 'token',
       encryption: { type: 'legacy' as const, secret: new Uint8Array([1, 2, 3, 4]) },

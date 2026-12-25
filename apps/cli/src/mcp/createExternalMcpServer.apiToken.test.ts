@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import Fastify from 'fastify';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
@@ -6,15 +6,17 @@ import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actio
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 describe('createExternalMcpServer with an API token', () => {
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => resetActiveAccountSettingsSnapshotForTests());
 
   it.each([false, true])('executes a discoverable Session Action through the real PAT transport (direct override: %s)', async (direct) => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: direct
-      ? { 'session.status.get': { toolExposureModes: { mcp: 'direct' } } } : {} }));
     const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
+    publishAccountActionSettings(token, { v: 1, actions: direct
+      ? { 'session.status.get': { toolExposureModes: { mcp: 'direct' } } } : {} });
     const sessionId = 'c123456789012345678901234';
     const spec = getActionSpec('session.status.get');
     if (!spec.outputSchema) throw new Error('Session status must declare its public output');

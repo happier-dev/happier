@@ -68,9 +68,7 @@ describe('standalone MCP worker Action composition', () => {
     try {
       const unavailable = CallToolResultSchema.parse(await client.callTool({ name: 'projects_worker_status', arguments: status }));
       expect(unavailable.isError).toBe(true);
-      expect(readToolValue(unavailable)).toMatchObject({
-        errorCode: 'admission_unavailable', error: 'admission_unavailable',
-      });
+      expect(readToolValue(unavailable)).toMatchObject({ errorCode: 'admission_unavailable', error: expect.stringContaining('Home identity') });
       expect(post).not.toHaveBeenCalled();
     } finally {
       await client.close();
@@ -136,7 +134,8 @@ describe('standalone MCP worker Action composition', () => {
           ?? { ok: true, result: statusAction ? statusResponse : preview } }) };
     });
     vi.spyOn(axios, 'request').mockImplementation(async config => {
-      if (config.url === `${serverHttpBaseUrl}/v1/account/encryption`) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (config.url === `${serverHttpBaseUrl}/v1/account/encryption/currentness`) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       expect(config.url).toBe(`${serverHttpBaseUrl}/v1/projects/execution/config/read`);
       expect(config.data).toEqual({ address: workspace });
       return { status: 200, data: { status: 'absent' } };

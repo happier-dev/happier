@@ -31,7 +31,7 @@ async function startActionServer(observed: ObservedRequest[]): Promise<Readonly<
       authorization: readAuthorization(request),
     });
     response.setHeader('content-type', 'application/json');
-    if (request.method === 'GET' && request.url === '/v1/machines') {
+    if (request.method === 'GET' && request.url?.split('?')[0] === '/v1/machines') {
       response.end(JSON.stringify([{
         id: 'machine-selected',
         active: true,

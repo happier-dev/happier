@@ -1,18 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { SessionFollowActionOutputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
 
-const boundary = vi.hoisted(() => ({ request: vi.fn() }));
-vi.mock('axios', () => ({ default: { request: boundary.request } }));
-
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 describe('createExternalMcpServer Session Follow dependencies', () => {
-  beforeEach(() => {
-    boundary.request.mockReset();
-  });
+  afterEach(() => vi.restoreAllMocks());
 
   it('composes the canonical Account Follow dependency for an external MCP Action', async () => {
     const follow = SessionFollowActionOutputSchemasV1['follow.get'].parse({
@@ -21,9 +17,9 @@ describe('createExternalMcpServer Session Follow dependencies', () => {
       capabilities: { manageFollow: true },
       voiceInitialSnapshotPending: false,
     });
-    boundary.request.mockResolvedValueOnce({
-      status: 200,
-      data: follow,
+    const request = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (!config.url?.includes('/v2/sessions/session-1/follow')) throw new Error(`Unexpected Home request: ${config.url}`);
+      return { status: 200, data: follow };
     });
     const { mcp, toolNames } = createExternalMcpServer({
       credentials: {
@@ -51,7 +47,7 @@ describe('createExternalMcpServer Session Follow dependencies', () => {
         arguments: { actionId: 'follow.get', input: { receiver: { kind: 'account' }, source: { kind: 'session', sessionId: 'session-1' } } },
       });
       const response = CallToolResultSchema.parse(result);
-      expect(response.isError).toBe(false);
+      expect(response.isError, JSON.stringify(response)).toBe(false);
       const text = response.content.find((entry) => entry.type === 'text');
       if (!text || text.type !== 'text') throw new Error('Missing Follow text result');
       const followResult = SessionFollowActionOutputSchemasV1['follow.get'].parse(JSON.parse(text.text));
@@ -61,10 +57,11 @@ describe('createExternalMcpServer Session Follow dependencies', () => {
         capabilities: { manageFollow: true },
         voiceInitialSnapshotPending: false,
       });
-      expect(boundary.request).toHaveBeenCalledWith(expect.objectContaining({
+      expect(request).toHaveBeenCalledWith(expect.objectContaining({
         method: 'GET',
         url: expect.stringContaining('/v2/sessions/session-1/follow'),
-        headers: { Authorization: 'Bearer token' },
+        // The assistant acts for the person and never as them.
+        headers: { Authorization: 'Bearer token', 'x-happier-authority-ceiling': 'account_automation' },
       }));
     } finally {
       await client.close();

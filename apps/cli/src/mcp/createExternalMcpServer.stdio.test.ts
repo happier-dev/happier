@@ -25,11 +25,14 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
+import { publishAccountActionSettings } from '@/testkit/accountActionSettings';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createExternalMcpServer } from './createExternalMcpServer';
 
 describe('standalone MCP stdio startup', () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+    resetActiveAccountSettingsSnapshotForTests();
     reloadConfiguration();
   });
 
@@ -91,9 +94,9 @@ describe('standalone MCP stdio startup', () => {
   });
 
   it('initializes and discovers Local Service tools after their shared input has been parsed', async () => {
-    vi.stubEnv('HAPPIER_ACTIONS_SETTINGS_V1', JSON.stringify({ v: 1, actions: {
+    publishAccountActionSettings('stdio-fixture', { v: 1, actions: {
       'localServices.actions.openPreview': { toolExposureModes: { mcp: 'direct' } },
-    } }));
+    } });
     LocalServiceActionRequestV1Schema.parse({ requestId: 'stdio-review', action: 'open_preview',
       target: { kind: 'inventory_entry', inventoryEntryId: 'detected', machineId: 'source' } });
     const { mcp } = createExternalMcpServer({
@@ -179,6 +182,12 @@ describe('standalone MCP stdio startup', () => {
     const list = createDaemonExternalActionContributedDefinitionLister({
       tryAcquireRuntimeRegistryLease: () => pluginReloadController.tryAcquireRuntimeRegistry(),
     });
+    const executor = createActionExecutor({ listContributedActionDefinitions: list,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
+      invokeContributedAction: createDaemonExternalActionContributedInvoker({
+        acquireRuntimeRegistryLease: async () => await pluginReloadController.acquireExecutableRuntimeRegistry(),
+      }),
+    });
     const daemon = createDaemonControlApp({
       controlToken, machineId, getChildren: () => [], requestShutdown: () => {}, onHappySessionWebhook: () => {},
       stopSession: async () => ({ status: 'not_found' }),
@@ -186,12 +195,13 @@ describe('standalone MCP stdio startup', () => {
       externalActionApi: {
         currentAccountId: accountId, currentServerId: configuration.activeServerId,
         verifyPat: async () => { throw new Error('Unexpected PAT verification'); },
-        executor: createActionExecutor({ listContributedActionDefinitions: list,
-          readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
-          invokeContributedAction: createDaemonExternalActionContributedInvoker({
-            acquireRuntimeRegistryLease: async () => await pluginReloadController.acquireExecutableRuntimeRegistry(),
-          }),
-        }),
+        executor,
+        // A plugin Action from the terminal goes through Home; Home hands it back to this daemon's executor.
+        executeOriginalAccountAction: async request => await executor.execute(request.actionId, request.input, {
+          surface: request.surface ?? 'cli', authority: request.authority, actionCaller: { kind: 'host' },
+          serverId: configuration.activeServerId, runtimeAccountId: accountId, executionRunTargetMachineId: machineId,
+          ...(request.actionRequestId ? { actionRequestId: request.actionRequestId } : {}),
+          ...(request.signal ? { signal: request.signal } : {}) }),
         resolvePluginExecutionOriginContext: async () => ({ machineId, serverIdentityId }),
         resolveInstallationId: () => 'stdio-installation',
         resolveTarget: async ({ target }) => target?.kind === 'machine' && target.machineId === machineId ? target : null,
