@@ -396,8 +396,10 @@ describe('workspace sync conflict Action persistence fixture', () => {
       } as unknown as ActionExecutorDeps);
 
       const requested = await executor.execute('workspace.sync.conflict.resolve', actionInput, {
-        surface: 'ui',
-        authority: 'present_user',
+        // An Agent asks and the person decides; a person who presses it in the App answers there at once.
+        surface: 'agent',
+        authority: 'account_automation',
+        actionCaller: { kind: 'host' },
         serverId: 'server-1',
         defaultSessionMachineId: actionInput.controllerMachineId,
         actionRequestId: 'persisted-conflict-request',
@@ -481,8 +483,10 @@ async function resolveConflictThroughApprovedAction(
   } as unknown as ActionExecutorDeps);
 
   const requested = await executor.execute('workspace.sync.conflict.resolve', actionInput, {
-    surface: 'ui',
-    authority: 'present_user',
+    // An Agent asks and the person decides; a person who presses it in the App answers there at once.
+    surface: 'agent',
+    authority: 'account_automation',
+    actionCaller: { kind: 'host' },
     serverId: 'server-1',
     defaultSessionMachineId: actionInput.controllerMachineId,
     actionRequestId: 'live-conflict-request',
