@@ -3469,7 +3469,6 @@ describe('Studio editing commands', () => {
             if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
             if (rejectEdit) throw rejectEdit;
-            expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });
             const action = designActions[DESIGN_ACTION_IDS.edit];
             if (pluginActionRequiresPresentUserIntent(action, 'ui', value, 'present_user') && !await confirm()) {
                 throw new PluginError({ code: PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, message: 'Declined.' });
@@ -3505,6 +3504,10 @@ describe('Studio editing commands', () => {
             return event.defaultPrevented;
         };
         return { host, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
+            editFromAnotherStudio: async (operations: unknown) => designActions[DESIGN_ACTION_IDS.edit].run({
+                ref: { serverId: 'home', artifactId: 'work' }, frameId, expectedRevision: head.revision,
+                expectedFrameRevision: head.work.frames[frameId]!.frameRevision, mutationId: 'other-studio', operations,
+            }, artifactBoundary),
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
             conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
@@ -3629,6 +3632,22 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map([['text/html', '<svg><path d="M0 0" onload="alert(1)"/></svg>']])); });
         expect(f.writes()).toHaveLength(4);
         expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/paste/i));
+    });
+
+    it('reapplies a refused layer edit onto the saved changes from another Studio', async () => {
+        const f = await studio();
+        const otherLayerId = Object.entries(f.nodes()).find(([id, node]) => id !== f.layerId && node.kind === 'element'
+            && !node.children.includes(f.layerId))![0];
+        await f.editFromAnotherStudio([{ op: 'set_styles', nodeId: otherLayerId, styles: { color: '#243b53' } }]);
+        await act(async () => { expect(f.key('Delete')).toBe(true); });
+        expect(f.nodes()[f.layerId]).toBeDefined();
+        expect(f.status).toHaveBeenLastCalledWith(expect.any(String), { label: 'Retry', run: expect.any(Function) });
+
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        await act(async () => retry.run());
+        expect(f.nodes()[f.layerId]).toBeUndefined();
+        expect(f.nodes()[otherLayerId]).toMatchObject({ styles: { color: '#243b53' } });
+        expect(f.status).toHaveBeenLastCalledWith('');
     });
 
     it('says why an edit failed and Retry saves the same edit', async () => {

@@ -2928,9 +2928,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function enqueue(
-    write?: (snapshot: DesignWorkV1, refuse: RefuseSave) => Promise<void>,
+    write?: (snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) => Promise<void>,
     savesRestoredDraft = false,
     onFailure?: (error: unknown) => Promise<void>,
+    retrying = false,
   ) {
     const draft = work;
     input.mountedRender?.retire();
@@ -2944,7 +2945,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (repo?.failure) { refuse(repo.failure.cause); return; }
       if (!committed) await reopen();
       if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft, refuse)) return;
-      if (write && committed) await write(committed, refuse);
+      if (write && committed) await write(committed, refuse, retrying);
     }).catch(async error => {
       refuse(error);
       if (onFailure) return onFailure(error);
@@ -2952,10 +2953,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const message = error instanceof Error && !isPluginError(error) ? error.message
           : await failureText(error, say('plugins.design.ui.theEditWasNotSaved', 'The edit was not saved.'), input.presentFailure, input.signal);
         if (!root || input.signal.aborted) return;
-        // A failed Action can run again; the queue first reads what is saved, so the same edit lands on that.
+        // An explicit Retry can reapply the original operations to the reopened Work.
         const retry = isPluginError(error) && write ? { label: say('plugins.design.ui.retry', 'Retry'), run: async () => {
           input.onStatus('');
-          await enqueue(write);
+          await enqueue(write, savesRestoredDraft, undefined, true);
         } } : undefined;
         if (retry) input.onStatus(message, retry);
         else input.onStatus(message);
@@ -3170,7 +3171,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (entry) layerHistory.record(entry);
     } else {
       if (entry) repo?.pendingEdits.add(entry);
-      enqueue(async (snapshot, refuse) => {
+      enqueue(async (snapshot, refuse, retrying) => {
         if (local && restoredCheckoutDraft()) {
           await saveRestoredCheckoutDraft(draftBasis, refuse, { frameId, operations, revision: draftVersion });
           if (entry) repo?.pendingEdits.delete(entry);
@@ -3181,7 +3182,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           throw new Error(repo ? say('plugins.design.ui.theSelectedFrameIsMissing', 'The selected frame is missing from the checkout.') : say('plugins.design.ui.thisFrameIsNoLongerIn', 'This frame is no longer in the design.'));
         }
         const optimistic = snapshot === draftBasis && (artifact?.revision.bodyVersion ?? previous.frameRevision) + 1 === draftVersion ? local?.work : undefined;
-        await writeLayers(snapshot, frameId, repo ? previous.frameRevision : frame.frameRevision, operations, refuse, { optimistic, allowLocked });
+        await writeLayers(snapshot, frameId, repo || retrying ? previous.frameRevision : frame.frameRevision, operations, refuse, { optimistic, allowLocked });
         if (entry) repo?.pendingEdits.delete(entry);
       }, Boolean(local));
     }
