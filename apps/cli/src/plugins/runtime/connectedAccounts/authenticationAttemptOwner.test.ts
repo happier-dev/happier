@@ -1785,9 +1785,9 @@ describe('ConnectedAccountAuthenticationAttemptOwner', () => {
         expect(h.settle).not.toHaveBeenCalled();
         providerStatus = 200;
         await h.owner.beginConnect({ service, modeId: 'manual' });
-        await expect(h.owner.submitManual({ attemptId: 'attempt-2', fields: { token: 'sk-ant-verified' } })).resolves.toMatchObject({ status: 'connected' });
+        await expect(h.owner.submitManual({ attemptId: 'attempt-2', fields: { token: 'sk-ant-verified' }, savedSecretName: 'Build server' })).resolves.toMatchObject({ status: 'connected' });
         expect(h.settle).toHaveBeenCalledWith(expect.objectContaining({ stagedCredentials: { token: 'sk-ant-verified' },
-            credentialSecretResources: { token: { resourceId: expect.any(String), displayName: 'API key' } },
+            credentialSecretResources: { token: { resourceId: expect.any(String), displayName: 'Build server' } },
         }));
         await h.owner.beginConnect({ service, modeId: 'manual' });
         const selectedSecrets = { token: { ref: 'happier:shared-secret:v1:selected-key', resourceRevision: 1 } };

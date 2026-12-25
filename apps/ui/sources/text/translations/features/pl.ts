@@ -16007,6 +16007,7 @@ const pl: ProviderCollectionCopy = {
             addMoreFamilies: "Dodaj więcej",
             connect: 'Połącz',
             runsOnTitle: 'Działa na',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Przenieść ${gateway} na ${machine}?`,
             runsOnDescription: 'Gdzie bramka się uruchamia, gdy sesja jej potrzebuje. Żądania nadal trafiają do subskrypcji powyżej.',
             runsOnSession: 'Maszyna każdej sesji',
             runsOnChosen: 'Wybrana maszyna',

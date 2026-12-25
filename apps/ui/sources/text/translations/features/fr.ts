@@ -16005,6 +16005,7 @@ const fr: ProviderCollectionCopy = {
             addMoreFamilies: "Ajouter d’autres",
             connect: 'Connecter',
             runsOnTitle: 'S’exécute sur',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Déplacer ${gateway} vers ${machine} ?`,
             runsOnDescription: 'L’endroit où la passerelle démarre quand une session en a besoin. Les requêtes vont toujours aux abonnements ci-dessus.',
             runsOnSession: 'La machine de chaque session',
             runsOnChosen: 'Une machine choisie',

@@ -42,6 +42,7 @@ export const en = {
             addMoreFamilies: "Add more",
             connect: 'Connect',
             runsOnTitle: 'Runs on',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Move ${gateway} to ${machine}?`,
             runsOnDescription: 'Where the gateway starts when a session needs it. Requests still go to the subscriptions above.',
             runsOnSession: 'Each session’s machine',
             runsOnChosen: 'A chosen machine',

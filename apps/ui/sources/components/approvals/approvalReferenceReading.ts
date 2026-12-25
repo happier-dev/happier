@@ -62,6 +62,7 @@ import { readMcpServerCatalogInContext } from '@/sync/api/account/apiMcpServerCa
 import { projectMcpServerCatalogSnapshot } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 import { getPromptLibraryCatalogValue } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { getProviderCatalogSnapshot, readProviderCatalogConnection, readProviderCatalogModel } from '@/sync/store/settings/providerCatalogSnapshot';
+import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { readSavedSecretCatalogName } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getProfileCatalogSnapshot, type ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { readSessionPresetName } from '@/sync/store/useAiLaunchProfiles';
@@ -192,6 +193,11 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     account: LazyActionAccountContext, signal?: AbortSignal): Promise<ApprovalReferenceReading> {
     if (!reference) return { text: '', named: false };
     const scope = { serverId: account.serverId, accountId: account.accountId };
+    if (reference.kind === 'providerConnection' && !reference.displayName) {
+        account.assertCurrent();
+        await readProviderCatalogForAction(scope, signal);
+        account.assertCurrent();
+    }
     const state = storage.getState();
     const projects = readCurrentProjectAccountRows(state);
     const sources: ApprovalReferenceSources = {

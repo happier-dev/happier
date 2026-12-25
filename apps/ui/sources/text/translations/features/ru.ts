@@ -16017,6 +16017,7 @@ const ru: ProviderCollectionCopy = {
             addMoreFamilies: "Добавить ещё",
             connect: 'Подключить',
             runsOnTitle: 'Работает на',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Перенести ${gateway} на ${machine}?`,
             runsOnDescription: 'Где запускается шлюз, когда он нужен сессии. Запросы по-прежнему идут в подписки выше.',
             runsOnSession: 'Машина каждой сессии',
             runsOnChosen: 'Выбранная машина',

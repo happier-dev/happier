@@ -49,6 +49,23 @@ describe('useSessionBoardHostActionBindings', () => {
         await hook.unmount();
     });
 
+    it('reports an empty Commit from a Board item', async () => {
+        storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a' }) } });
+        const execute = vi.fn(async () => ({ ok: true as const, result: {
+            success: false, errorCode: 'COMMIT_REQUIRED', error: 'No included changes to commit',
+        } }));
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+        onTestFinished(() => alert.mockRestore());
+        const hook = await renderHook(() => useSessionBoardHostActionBindings({
+            serverId: 'server-a', sessionId: 'session-a', enabled: true, execute,
+        }));
+        await act(async () => {
+            hook.getCurrent()('item-a').invoke({ actionId: 'scm.commit.create', input: { message: 'Save changes' } });
+        });
+        expect(alert).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/nothing to commit/i), expect.any(Array));
+        await hook.unmount();
+    });
+
     it('says which presses are on an item that another person wrote', async () => {
         storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a', accessLevel: 'owner' }) } });
         const execute = vi.fn(async (..._call: unknown[]) => ({ ok: true as const, result: null }));

@@ -15867,6 +15867,7 @@ const zhHans: ProviderCollectionCopy = {
             addMoreFamilies: "添加更多",
             connect: '连接',
             runsOnTitle: '运行位置',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `将 ${gateway} 移到 ${machine}？`,
             runsOnDescription: '会话需要时网关在哪里启动。请求仍会发送到上方的订阅。',
             runsOnSession: '每个会话所在的机器',
             runsOnChosen: '指定的机器',

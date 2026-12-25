@@ -290,7 +290,7 @@ export async function executeConnectedServiceConfigurationActionV1(
         if (resource && resource.kind !== 'shared_resource') throw new Error('connected_account_credential_secret_unavailable');
         if (!resource && !createResourceId) throw new Error('unsupported_action');
         return { key, held: resource !== null, resourceId: resource?.resourceId ?? createResourceId!(), kind: 'apiKey' as const, value,
-          displayName: (args.displayName ?? title ?? key).slice(0, 100) };
+          displayName: (args.savedSecretName ?? args.displayName ?? title ?? key).slice(0, 100) };
       });
       const secrets = enteredSecrets.filter(secret => !secret.held);
       const rotations = enteredSecrets.filter(secret => secret.held);

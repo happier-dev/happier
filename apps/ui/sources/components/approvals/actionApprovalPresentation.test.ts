@@ -26,6 +26,12 @@ afterEach(() => {
 });
 
 describe('the shared Action approval presentation owner', () => {
+    it('asks where the named gateway should move', () => {
+        const actionId = 'providers.connections.update';
+        const actionArgs = { connectionId: 'pc_gateway', gatewayPlacement: { kind: 'machine', machineId: 'host-1' } };
+        expect(presentActionApproval({ actionId, actionArgs, subject: 'Harbour Gateway', gatewayDestination: 'Studio computer' }).summary)
+            .toBe('Move Harbour Gateway to Studio computer?');
+    });
     it('names a reviewed document once, in its facts rather than the confirmation title', () => {
         const spec = getActionSpec('artifact.public_link.revoke');
         const actionArgs = spec.inputSchema.parse({ artifactId: 'release-notes', shareId: 'link-1' });

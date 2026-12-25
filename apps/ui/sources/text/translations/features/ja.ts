@@ -15927,6 +15927,7 @@ const ja: ProviderCollectionCopy = {
             addMoreFamilies: "さらに追加",
             connect: '接続',
             runsOnTitle: '実行場所',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `${gateway} を ${machine} に移動しますか？`,
             runsOnDescription: 'セッションが必要としたときにゲートウェイを起動する場所です。リクエストは引き続き上のサブスクリプションに送られます。',
             runsOnSession: '各セッションのマシン',
             runsOnChosen: '選んだマシン',

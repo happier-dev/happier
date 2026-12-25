@@ -1,3 +1,4 @@
+import { SCM_OPERATION_ERROR_CODES, ScmCommitCreateResponseSchema } from '@happier-dev/protocol/scm';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
@@ -10,11 +11,16 @@ import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
 import { presentActionExecutionFailure, type FailurePresentationOptions } from './resolveActionExecutionFailureMessage';
 
 /** UI callbacks preserve typed refusals and distinguish pending approval from completion. */
-export function presentActionExecutionResult(result: ActionExecuteResult): void {
+export function presentActionExecutionResult(result: ActionExecuteResult, actionId?: string): void {
     if (!result.ok) {
         alertActionExecutionFailure(result);
     } else if (isDeferredApprovalResult(result)) {
         Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));
+    } else if (actionId === 'scm.commit.create') {
+        const commit = ScmCommitCreateResponseSchema.safeParse(result.result);
+        if (commit.success && !commit.data.success && commit.data.errorCode === SCM_OPERATION_ERROR_CODES.COMMIT_REQUIRED) {
+            alertActionFailure({ code: commit.data.errorCode, reason: t('errors.scmNothingToCommit') });
+        }
     }
 }
 

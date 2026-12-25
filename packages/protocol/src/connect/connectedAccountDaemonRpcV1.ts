@@ -135,6 +135,7 @@ export const ConnectedAccountAuthenticationCommandSchemas = {
       attemptId: BoundedIdentitySchema,
       fields: ManualFieldsSchema,
       selectedSecrets: z.optional(z.record(z.string(), SharedSavedSecretReferenceSelectionV1Schema)),
+      savedSecretName: z.optional(z.string().check(z.trim(), z.minLength(1))),
     })),
     completeOAuth: lazyZodSchema(() => z.strictObject({
       operation: z.literal('completeOAuth'),

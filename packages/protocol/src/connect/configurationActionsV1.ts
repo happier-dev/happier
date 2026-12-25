@@ -85,6 +85,7 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), modeId: ConnectedAccountServiceConfigurationEntryV1Schema.shape.modeId,
     fields: ConnectedAccountAuthenticationCommandSchemas.submitManual.shape.fields,
     selectedSecrets: ConnectedAccountAuthenticationCommandSchemas.submitManual.shape.selectedSecrets,
+    savedSecretName: ConnectedAccountAuthenticationCommandSchemas.submitManual.shape.savedSecretName,
     displayName: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
     /** Convert on edit: replace this exact existing credential with one held by its Saved Secret record. */
     expectedCredentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),

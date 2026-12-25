@@ -77,7 +77,7 @@ it('signs in through the real command with piped stdin and no Machine', async ()
     input.end('portable-manual-fixture-token\n');
     try {
         await runWithServerHttpBaseUrl(origin, () => handleConnectCommand([`${fixture.service.pluginId}/${fixture.service.localId}`]));
-        expect(approvalNotice).toHaveBeenCalledWith(expect.stringContaining('happier actions invoke approval.request.list'));
+        expect(approvalNotice).not.toHaveBeenCalledWith(expect.stringContaining('happier actions invoke approval.request.list'));
         const stored = await fixture.readCredential({ service: fixture.service, accountId: 'example-account' });
         expect(stored).not.toBeNull();
         if (!stored) throw new Error('Command did not settle its credential');

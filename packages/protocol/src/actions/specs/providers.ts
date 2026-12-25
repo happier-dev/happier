@@ -119,6 +119,7 @@ function providerApprovalReference(path: string, value: unknown, rawInput: unkno
     return { kind: 'providerConnection', id: value.trim(), ...(name ? { displayName: name } : {}),
       ...(agentTargetKey ? { agentTargetKey } : {}) };
   }
+  if (path === 'gatewayPlacement.machineId') return { kind: 'machine', id: value.trim(), unavailableWithoutName: true };
   if (path === 'contributionKey') return { kind: 'providerContribution', id: value.trim() };
   if (path === 'modelId' && typeof input.connectionId === 'string'
       && typeof input.agentTargetKey === 'string') {
@@ -204,7 +205,12 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
       { path: 'displayName', title: 'Connection name', widget: 'text' }, { path: 'expectedRevision', title: 'Connection revision', widget: 'text' },
       ...templateFields('template'), deploymentKindField,
       { path: 'deployment.purposeBindingDefaults', title: 'Subscription slots', widget: 'json' },
-      { path: 'gatewayPlacement', title: 'Gateway runs on', widget: 'json' }, { path: 'roleModels', title: 'Additional models', widget: 'json' },
+      { path: 'gatewayPlacement.kind', title: 'Gateway runs on', widget: 'select', options: [
+        { value: 'sessionMachine', label: 'Each session’s machine', labelKey: 'settingsProvidersCollection.gateway.runsOnSession' },
+        { value: 'machine', label: 'A chosen machine', labelKey: 'settingsProvidersCollection.gateway.runsOnChosen' },
+      ] },
+      { path: 'gatewayPlacement.machineId', title: 'Computer', widget: 'text' },
+      { path: 'roleModels', title: 'Additional models', widget: 'json' },
       { path: 'modelSettings', title: 'Model generation settings', widget: 'json' },
     ],
     'providers.connections.endpoint.set': [

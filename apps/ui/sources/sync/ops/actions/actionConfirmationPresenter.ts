@@ -3,7 +3,7 @@ import type { createAccountRoleActionExecutorV1 } from '@happier-dev/protocol/pr
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
-import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readGatewayApprovalMachine, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
 import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
@@ -120,7 +120,11 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const reference = readActionApprovalSubject(presentationInput)
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'
         ? { kind: 'machine' as const, id: context.externalActionTarget.machineId } : undefined);
-    const reading = await readApprovalReferenceForConfirmation(reference, accountContext, context.signal);
+    const destination = readGatewayApprovalMachine(presentationInput);
+    const [reading, machine] = await Promise.all([
+      readApprovalReferenceForConfirmation(reference, accountContext, context.signal),
+      destination ? readApprovalReferenceForConfirmation(destination, accountContext, context.signal) : null,
+    ]);
     const withheld = reading.withholdsApproval ? reading.text : readTeamSeatApprovalWithheld(presentationInput);
     if (withheld) {
       await Modal.alertAsync(presentActionApproval({ ...presentationInput, kind: 'confirmation' }).title ?? t('approvals.untitled'), withheld);
@@ -150,6 +154,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       && getTeamMembersSnapshot(accountContext.accountLifetime.scope, { serverId: accountContext.serverId, teamId: removedMember.data.teamId },
         teamMembersQueryKey('all'))?.data?.some(member => member.id === removedMember.data.membershipId && member.accountId === reading.text) === true;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
+      gatewayDestination: machine?.text || null,
       preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removalNotices: (string | null)[] = [];

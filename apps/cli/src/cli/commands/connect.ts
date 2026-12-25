@@ -106,6 +106,7 @@ async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<Co
       console.error(`Waiting for approval: ${artifactId}`);
       let approve = confirmed;
       if (!approve) {
+        console.error(`Review this request in Happier's Inbox or another terminal using the same Home: ${cmd('happier actions invoke approval.request.list --json')}`);
         try {
           approve = await promptConfirmYesNo('Approve this connected-account operation?', {
             default: 'no', signal: confirmationSignal,
@@ -674,7 +675,6 @@ async function handleConnectTarget(
         service: target.service,
         modeId: nativeImport?.modeId ?? selectConnectMode([{ ...target, descriptor: described.descriptor }], word, options).modeId,
       };
-  console.error(`Connect may require approval before credential entry. Review requests in Happier's Inbox or another terminal using the same Home: ${cmd('happier actions invoke approval.request.list --json')}`);
   const initial =
     intent.kind === 'reconnect'
       ? await client.authenticate({

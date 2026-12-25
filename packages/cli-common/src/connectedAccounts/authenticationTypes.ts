@@ -171,6 +171,7 @@ export type ConnectedAccountManualCompletion = Readonly<{
 /** Host input; plugins receive only the resolved manual fields through their existing ABI. */
 export type ConnectedAccountManualInput = ConnectedAccountManualCompletion & Readonly<{
     selectedSecrets?: Readonly<Record<string, SharedSavedSecretReferenceSelectionV1>>;
+    savedSecretName?: string;
 }>;
 export type ConnectedAccountOAuthBeginResult =
     | Readonly<{

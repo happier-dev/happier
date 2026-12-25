@@ -9,7 +9,7 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
-import { presentActionApproval, readActionApprovalSubject } from './actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 import { readActionApprovalReview } from './actionApprovalReview';
 import { resolveApprovalRequestTitle } from './approvalRequestTitle';
 
@@ -120,6 +120,22 @@ describe('resolveApprovalRequestTitle', () => {
         });
         expect(resolved.title).toBe('Sync workspace now');
         expect(resolved.actionTitle).toBeNull();
+    });
+
+    it('shows a captured Provider address review only in the preview', () => {
+        const actionId = 'providers.connections.endpoint.set';
+        const storedTitle = 'Change the address of Harbour from https://old.example to https://new.example?\n\nAccount request policy';
+        const actionArgs = { action: 'setEndpointOverride', connectionId: 'pc_work', expectedRevision: 1, scope: 'account',
+            endpointTemplateId: 'chat', baseUrl: 'https://new.example' };
+        const layer = (baseUrl: string) => ({ baseUrl, publicHeaders: {}, publicHeaderSources: {} });
+        const preview = { summary: storedTitle, providerEndpointPolicyReview: {
+            connectionName: 'Harbour', before: layer('https://old.example'), after: layer('https://new.example'),
+        } };
+        const previewSummary = readApprovalPreviewSummary(preview, { actionId, actionArgs });
+        const resolved = resolveApprovalRequestTitle({ actionId, actionArgs, storedTitle, preview, previewSummary });
+        const rendered = [resolved.title, resolved.detail, previewSummary].join('\n');
+        expect(rendered.match(/https:\/\/new\.example/g)).toHaveLength(1);
+        expect(rendered.match(/Account request policy/g)).toHaveLength(1);
     });
 
     it('keeps an authored title that differs from the request summary', () => {

@@ -1,7 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
 import { SessionSystemRecordStoredSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 
-import { renderHook } from '@/dev/testkit';
+import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { DEFAULT_PROVIDER_SETTINGS_V1 } from '@happier-dev/protocol/providers/settings/v1';
+import { ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { renderHook, renderScreen } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -15,13 +23,14 @@ installHomeGovernanceBoundaries(homes);
 await loadSyncSingletonForTests();
 const { useSessionBoardItemTabPresentations } = await import('@/components/sessions/board/useSessionBoardItemTitles');
 const { createActionConfirmationPresenter } = await import('./actionConfirmationPresenter');
+const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 
 const sessionId = 'board-delete';
 const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
 
-describe('confirming the deletion of a Board item', () => {
+describe('Action confirmations', () => {
     beforeEach(async () => { await homes.reset(); vi.mocked(Modal.confirm).mockClear(); vi.mocked(Modal.show).mockClear(); });
     afterEach(async () => { await homes.reset(); });
 
@@ -46,6 +55,45 @@ describe('confirming the deletion of a Board item', () => {
             expect(Modal.confirm).toHaveBeenCalledWith(t('artifacts.deleteConfirm', { name: 'Support answers' }), t('approvals.irreversibleNote'),
                 expect.objectContaining({ confirmText: t('sessionBoard.item.actions.remove'), destructive: true }));
         } finally { await board.unmount(); }
+    });
+
+    it('names the gateway and the destination computer in confirmation and Inbox review', async () => {
+        const actionId = 'providers.connections.update';
+        const machine = createMachineFixture({ id: 'machine-provider', metadata: {
+            ...createMachineFixture().metadata!, displayName: 'Studio computer',
+        } });
+        const actionArgs = PROVIDER_ACTION_INPUT_SCHEMAS_V1[actionId].parse({
+            action: 'update', connectionId: 'pc_gateway', expectedRevision: 1,
+            gatewayPlacement: { kind: 'machine', machineId: machine.id },
+        });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog,
+            connections: [{ v: 1, id: actionArgs.connectionId, source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+                role: 'named', displayName: 'Harbour Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }],
+        });
+        const accountFixture = createProviderSettingsAccountHarness();
+        onTestFinished(async () => {
+            await accountFixture.reset();
+            installHomeGovernanceBoundaries(homes);
+        });
+        const { serverId: home } = await accountFixture.restore({ accountId: 'recipient',
+            serverIdentityId: 'srv_approval', currentAccount: true, catalog });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ machineListByServerId: { [home]: [machine] },
+            machineListStatusByServerId: { [home]: 'idle' } });
+        const account = await captureLazyActionAccountContext(home);
+        try {
+            const present = createActionConfirmationPresenter(account);
+            await present({ actionId, input: actionArgs, context: { surface: 'ui', serverId: home } });
+            const sentence = 'Move Harbour Gateway to Studio computer?';
+            expect(vi.mocked(Modal.confirm).mock.calls.at(-1)?.[1]).toContain(sentence);
+            const { ApprovalPreviewSummary } = await import('@/components/approvals/ApprovalPreviewCard');
+            const preview = { summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs) };
+            const screen = await renderScreen(createElement(ApprovalPreviewSummary, { preview,
+                request: { actionId, actionArgs, status: 'open' }, serverId: home }));
+            try {
+                await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(sentence));
+            } finally { await screen.unmount(); }
+        } finally { account.dispose(); }
     });
 
     it('says that the button comes from another person', async () => {

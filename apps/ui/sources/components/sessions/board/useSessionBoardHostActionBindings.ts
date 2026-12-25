@@ -64,7 +64,7 @@ export function useSessionBoardHostActionBindings(input: Readonly<{
                         : latest.current.isFromAnotherPerson?.(itemId) ? { contentFromAnotherPerson: true as const } : {}),
                 }).then((result) => {
                     // The person's own No at the question is an answer, not a failure.
-                    if (result.ok || result.errorCode !== 'approval_canceled') presentActionExecutionResult(result);
+                    if (result.ok || result.errorCode !== 'approval_canceled') presentActionExecutionResult(result, invocation.actionId);
                 }).catch(() => {
                     publishPresentationNotice({
                         key: JSON.stringify([

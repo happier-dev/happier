@@ -336,7 +336,7 @@ type ActiveStoredAttempt = {
     admission: ConnectedAccountAttemptModeAdmission & Readonly<{ modeId: string }>;
     configuration: Extract<ConnectedAccountAttemptConfigurationAdmission, { status: 'ready' }> | null;
     credentials: ReturnType<typeof createAttemptCredentialStore>;
-    selectedSecrets?: NonNullable<ConnectedAccountManualInput['selectedSecrets']>;
+    manualSubmission?: Pick<ConnectedAccountManualInput, 'selectedSecrets' | 'savedSecretName'>;
     pendingDurableOperations: number;
     preparedSettlement: Omit<ConnectedAccountAttemptSettlementRequest, 'completionObservation'> | null;
     completionObservation?: ConnectedAccountAttemptSettlementRequest['completionObservation'];
@@ -2108,7 +2108,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         const secretRefs: Record<string, SharedSavedSecretReferenceSelectionV1> = {};
         for (const [key, fieldId] of secretFields) {
             if (!Object.hasOwn(stagedCredentials, key)) continue;
-            const selected = attempt.selectedSecrets?.[fieldId];
+            const selected = attempt.manualSubmission?.selectedSecrets?.[fieldId];
             if (selected) { secretRefs[key] = selected; continue; }
             if (!params.createSavedSecretResourceId) {
                 const response: AttemptResponse = { status: 'unavailable', attemptId: attempt.id,
@@ -2119,7 +2119,8 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             const field = attempt.admission.descriptor.kind === 'manual'
                 ? attempt.admission.descriptor.fields.find(field => field.id === fieldId) : undefined;
             const title = typeof field?.title === 'string' ? field.title : field?.title?.fallback;
-            secretResources[key] = { resourceId: params.createSavedSecretResourceId(), displayName: (title ?? key).slice(0, 100) };
+            secretResources[key] = { resourceId: params.createSavedSecretResourceId(),
+                displayName: (attempt.manualSubmission?.savedSecretName ?? title ?? key).slice(0, 100) };
         }
         attempt.completionObservation = completionObservation;
         const accessMode = result.accessMode
@@ -2528,7 +2529,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             // A refused candidate leaves the existing form/address available
             // for correction on every host. No credential has settled.
             attempt.credentials.clear();
-            attempt.selectedSecrets = undefined;
+            attempt.manualSubmission = undefined;
             const addressFailure = await acknowledgeAttemptAddress(attempt, 'awaitingManual');
             if (addressFailure) return addressFailure;
             attempt.phase = 'awaitingManual';
@@ -2545,7 +2546,7 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
         attempt: ActiveStoredAttempt,
         operation: ConnectedAccountAttemptProviderOperation,
         signal?: AbortSignal,
-        manualSelections?: ConnectedAccountManualInput['selectedSecrets'],
+        manualSubmission?: ActiveStoredAttempt['manualSubmission'],
     ): Promise<AttemptResponse> {
         if (isAttemptExpired(attempt)) return (await expireAttemptIfNeeded(attempt))!;
         attempt.phase = 'inFlight';
@@ -2573,7 +2574,9 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             await destroyAttempt(attempt, afterAdmissionCurrentness);
             return afterAdmissionCurrentness;
         }
-        if (operation.kind === 'submitManual' && manualSelections && Object.keys(manualSelections).length) {
+        if (operation.kind === 'submitManual') attempt.manualSubmission = manualSubmission;
+        const manualSelections = manualSubmission?.selectedSecrets;
+        if (manualSelections && Object.keys(manualSelections).length && operation.kind === 'submitManual') {
             try {
                 if (!params.readSelectedSecrets || attempt.admission.descriptor.kind !== 'manual') {
                     throw new Error('connected_account_credential_secret_unavailable');
@@ -2585,7 +2588,6 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                     throw new Error('connected_account_credential_secret_unavailable');
                 }
                 operation = { ...operation, fields: Object.freeze({ ...operation.fields, ...selectedFields }) };
-                attempt.selectedSecrets = Object.freeze({ ...manualSelections });
             } catch (error) {
                 const ownershipFailure = attemptOwnershipFailure(attempt);
                 if (ownershipFailure) return ownershipFailure;
@@ -3861,7 +3863,10 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
             return await invoke(attempt, {
                 kind: 'submitManual',
                 fields: Object.freeze({ ...input.fields }),
-            }, input.signal, input.selectedSecrets);
+            }, input.signal, {
+                selectedSecrets: input.selectedSecrets && Object.freeze({ ...input.selectedSecrets }),
+                savedSecretName: input.savedSecretName?.trim() || undefined,
+            });
         },
         async completeOAuth(input) {
             let attempt = readAttempt(input.attemptId);

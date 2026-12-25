@@ -83,6 +83,7 @@ export type ActionApprovalPresentationInput = Readonly<{
     incomingDiscussionNames?: IncomingDiscussionApprovalNames;
     role?: RoleCatalogEntry | null;
     homeLayoutWidgets?: readonly string[];
+    gatewayDestination?: string | null;
     sessionTeamName?: string | null;
     /** The target Machine's readable path form (home-relative), when the presenting app knows its home. */
     formatPath?: ((path: string) => string) | null;
@@ -152,7 +153,7 @@ export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unkn
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
     approval?: ApprovalRequest['approval']; heldByProvider?: boolean }>;
 
-function readCarriedApprovalSummary(preview: unknown): string | null {
+export function readCarriedApprovalSummary(preview: unknown): string | null {
     const { summary } = readRecord(preview);
     return typeof summary === 'string' ? summary.trim() || null : null;
 }
@@ -166,11 +167,11 @@ export function readApprovalCommandStart(request: Readonly<{ actionId: string; a
 
 /** Typed governance can originate a summary. Other families still need the captured preview. */
 export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalSummaryInput, subject?: string | null,
-    homeLayoutWidgets?: readonly string[]): string | null {
+    homeLayoutWidgets?: readonly string[], gatewayDestination?: string | null): string | null {
     const storedSummary = readCarriedApprovalSummary(preview);
     const actionId = request ? ActionIdSchema.safeParse(request.actionId) : null;
     if (!request || !actionId?.success) return storedSummary;
-    const presentationInput = { ...request, preview, subject, homeLayoutWidgets };
+    const presentationInput = { ...request, preview, subject, homeLayoutWidgets, gatewayDestination };
     if (!storedSummary) {
         if (request.actionArgs == null && !request.execution?.ok) return null;
         const presentation = presentActionApproval(presentationInput);
@@ -189,6 +190,13 @@ export function readApprovalPreviewSummary(preview: unknown, request?: ApprovalS
     const authoredSummary = canonical && canonical !== spec.description?.trim() && canonical !== spec.inputHints?.description?.trim()
         ? canonical : storedSummary;
     return presentActionApproval({ ...presentationInput, authoredSummary: captured ? null : authoredSummary }).summary;
+}
+
+/** The review's declared Machine field names where a gateway will run. */
+export function readGatewayApprovalMachine(input: ActionApprovalPresentationInput): ApprovalActionReference | undefined {
+    if (input.actionId !== 'providers.connections.update') return undefined;
+    const field = describeApprovalActionFields({ ...input, actionArgs: input.actionArgs }).rows.find(row => row.path === 'gatewayPlacement.machineId');
+    return field?.kind === 'value' ? field.reference : undefined;
 }
 
 /** Only the Account override Actions name an Account catalog Role. */
@@ -601,9 +609,13 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const addressQuestion = addressChange && addressChange.from !== addressChange.to
         ? [t('settingsProvidersCollection.changeAddressQuestion', addressChange),
             ...(readCarriedApprovalSummary(input.preview)?.split('\n\n').slice(1) ?? [])].join('\n\n') : null;
+    const gatewayMove = spec.id === 'providers.connections.update' && input.gatewayDestination
+        ? t('settingsProvidersCollection.gateway.moveQuestion', {
+            gateway: input.subject || t('common.unavailable'), machine: input.gatewayDestination,
+        }) : null;
     const detectedProvider = spec.id === 'providers.connections.enable_detected' ? readShownDetectedProviderV1(input.preview) : null;
     const detectedQuestion = detectedProvider ? t('settingsProvidersCollection.connectDetectedQuestion', detectedProvider) : null;
-    const visibleSummary = syncConflict?.summary ?? serviceShare?.summary ?? addressQuestion ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
+    const visibleSummary = syncConflict?.summary ?? serviceShare?.summary ?? addressQuestion ?? gatewayMove ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === 'account.credentials.forgetAll' ? [t('settingsAccount.forgetAllCredentialsSubtitle'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')

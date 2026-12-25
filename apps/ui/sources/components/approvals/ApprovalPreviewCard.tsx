@@ -15,7 +15,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { presentUnresolvedMachineSetupSources } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { MachineSetupReviewedStepV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happier-dev/protocol/teams';
-import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary, type ApprovalSummaryInput } from './actionApprovalPresentation';
+import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary, readGatewayApprovalMachine, type ApprovalSummaryInput } from './actionApprovalPresentation';
 import { readSettledSessionTeamApproval, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -61,19 +61,21 @@ export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary
     const settled = React.useMemo(() => request ? readSettledSessionTeamApproval(request) : null, [request]);
     const layoutEffect = React.useMemo(() => request?.actionId === HOME_HUB_LAYOUT_UPDATE_ACTION_ID
         ? readHomeLayoutApprovalEffect(request.actionArgs) : null, [request]);
-    const summary = React.useMemo(() => settled || layoutEffect?.kind === 'groupCreate' ? null : readApprovalPreviewSummary(props.preview, request),
-        [props.preview, request, language, settled, layoutEffect]);
+    const destination = React.useMemo(() => request ? readGatewayApprovalMachine(request) : undefined, [request]);
+    const summary = React.useMemo(() => settled || destination || layoutEffect?.kind === 'groupCreate' ? null : readApprovalPreviewSummary(props.preview, request),
+        [props.preview, request, language, settled, destination, layoutEffect]);
     if (request && settled) {
         return <SettledSessionTeamPreview request={request} approval={settled} serverId={props.serverId ?? null} />;
     }
     if (request && layoutEffect?.kind === 'groupCreate') {
         return <HomeLayoutGroupPreview {...props} request={request} widgetIds={layoutEffect.widgetIds} />;
     }
-    if (props.request?.actionId === 'scm.diffSummary.result.clear') return <ClearApprovalPreview {...props} request={props.request} />;
+    if (request?.actionId === 'scm.diffSummary.result.clear') return <NamedApprovalPreview {...props} request={request} />;
     const profileName = request?.status === 'open' && request.approval?.profile?.status === 'available'
         ? builtInApprovalProfileTitle(request.approval.profile.requestedId)
         : null;
     const profileLine = profileName ? `${t('workflows.triggers.guided.profile.title')} · ${profileName}` : null;
+    if (request && destination) return <NamedApprovalPreview {...props} request={request} destination={destination} profileLine={profileLine} />;
     return <ApprovalPreviewText summary={summary && profileLine ? `${summary}\n${profileLine}` : summary ?? profileLine} />;
 });
 
@@ -256,11 +258,15 @@ function MachineAdminAccessPreview(props: Readonly<{ request?: ApprovalSummaryIn
     );
 }
 
-function ClearApprovalPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null }>) {
+function NamedApprovalPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null;
+    destination?: ReturnType<typeof readGatewayApprovalMachine>; profileLine?: string | null }>) {
     const reference = readActionApprovalSubject(props.request);
     const reading = useApprovalReferenceReading(reference, '', props.serverId ?? null);
     const subject = reading.named && !reading.resolving ? reading.text : null;
-    return <ApprovalPreviewText summary={readApprovalPreviewSummary(props.preview, props.request, subject)} />;
+    const machine = useApprovalReferenceReading(props.destination, '', props.serverId ?? null);
+    const summary = readApprovalPreviewSummary(props.preview, props.request, subject, undefined,
+        props.destination ? machine.text : null);
+    return <ApprovalPreviewText summary={summary && props.profileLine ? `${summary}\n${props.profileLine}` : summary ?? props.profileLine ?? null} />;
 }
 
 function SettledSessionTeamPreview(props: Readonly<{ request: ApprovalSummaryInput; approval: SettledSessionTeamApproval; serverId: string | null }>) {

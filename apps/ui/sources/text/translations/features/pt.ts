@@ -15968,6 +15968,7 @@ const pt: ProviderCollectionCopy = {
             addMoreFamilies: "Adicionar mais",
             connect: 'Conectar',
             runsOnTitle: 'Executa em',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Mover ${gateway} para ${machine}?`,
             runsOnDescription: 'Onde o gateway inicia quando uma sessão precisa dele. As solicitações continuam indo para as assinaturas acima.',
             runsOnSession: 'A máquina de cada sessão',
             runsOnChosen: 'Uma máquina escolhida',

@@ -15974,6 +15974,7 @@ const ca: ProviderCollectionCopy = {
             addMoreFamilies: "Afegeix-ne més",
             connect: 'Connecta',
             runsOnTitle: 'S’executa a',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Vols moure ${gateway} a ${machine}?`,
             runsOnDescription: 'On s’inicia la passarel·la quan una sessió la necessita. Les peticions continuen anant a les subscripcions de dalt.',
             runsOnSession: 'La màquina de cada sessió',
             runsOnChosen: 'Una màquina triada',

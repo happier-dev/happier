@@ -2605,7 +2605,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const keyService = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
         const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse({ ...authentication.modes[0],
             setup: { url: 'https://provider.example/keys', checklist: ['Create a key'] },
-            ...(placement.startsWith('Account-direct') ? { accountDirectSave: true } : {}) });
+            ...(placement.startsWith('Account-direct') ? { accountDirectSave: true } : { credentialFieldKeys: { token: 'token' } }) });
         installDescription({ ...described, service: keyService,
             descriptor: { ...described.descriptor, authentication: { defaultModeId: mode.id, modes: [mode] } } }, 'anthropic');
         installConnectedAccountDescriptorProjection({ scopeKey: account.home.id, status: 'ready', conflicts: [], errorReason: null,
@@ -2625,6 +2625,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 const promotion = SharedSavedSecretPromoteInputV1Schema.parse(JSON.parse(String(init?.body)));
                 const write = promotion.connectedAccountCredentialMutation!;
                 expect(write.metadata).not.toHaveProperty('displayName');
+                expect(promotion.displayName).toBe('Build server');
                 directRef = write.ref;
                 boundary.publishAccount(QualifiedConnectedAccountProfileV4Schema.parse({ ref: write.ref,
                     status: 'connected', authenticationModeId: mode.id, revisionSemantics: 'revisioned', credentialRevision,
@@ -2681,7 +2682,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 v: 1,
                 subject: { kind: 'account', account: directRef ?? { service: keyService, accountId: 'new-key' } }, label: 'Build server',
             }));
-            if (placement === 'Machine') expect(authenticationCommands).toContainEqual({ operation: 'submitManual', attemptId: 'attempt-1', fields: { token: 'sk-ant-secret' } });
+            if (placement === 'Machine') expect(authenticationCommands).toContainEqual({ operation: 'submitManual', attemptId: 'attempt-1', fields: { token: 'sk-ant-secret' }, savedSecretName: 'Build server' });
             else expect(authenticationCommands).toEqual([]);
         } finally { await screen.unmount(); captured.dispose(); }
     });

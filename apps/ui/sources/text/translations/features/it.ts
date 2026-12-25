@@ -15982,6 +15982,7 @@ const it: ProviderCollectionCopy = {
             addMoreFamilies: "Aggiungi altri",
             connect: 'Collega',
             runsOnTitle: 'Viene eseguito su',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `Spostare ${gateway} su ${machine}?`,
             runsOnDescription: 'Dove si avvia il gateway quando una sessione ne ha bisogno. Le richieste vanno comunque agli abbonamenti qui sopra.',
             runsOnSession: 'La macchina di ogni sessione',
             runsOnChosen: 'Una macchina scelta',

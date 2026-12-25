@@ -719,6 +719,7 @@ const ConnectedAccountServiceController = React.memo(
         try {
             const result = await executeAction('connectedServices.accounts.credentials.save', {
                 account: target.account, modeId: accountDirectMode.id, fields: input.fields,
+                ...(displayName ? { savedSecretName: displayName } : {}),
                 ...(input.selectedSecrets ? { selectedSecrets: input.selectedSecrets } : {}),
                 ...(target.expectedCredentialRevision ? { expectedCredentialRevision: target.expectedCredentialRevision } : {}),
             }, { signal: getAccountSignal() });
@@ -1342,6 +1343,17 @@ const ConnectedAccountServiceController = React.memo(
         configuration?.mode ?? (canReadActiveMode ? descriptorModes.find(candidate => candidate.id === activeModeId) : null)
         ?? accountDirectMode ?? (panelIntent?.kind === 'add' ? selectedSetupMode : null);
     const activeModeKind = activeMode?.kind ?? null;
+    const submitManualAuthentication = useEventCallback((
+        attemptId: string,
+        { fields, displayName, selectedSecrets }: Pick<NonNullable<typeof submittedManualDraftRef.current>, 'fields' | 'displayName' | 'selectedSecrets'>,
+    ) => {
+        const savedSecretName = listConnectedAccountSecretCredentialKeysV1(activeMode).size > 0 ? displayName?.trim() : undefined;
+        return runAuthentication({
+            operation: 'submitManual', attemptId, fields,
+            ...(savedSecretName ? { savedSecretName } : {}),
+            ...(selectedSecrets ? { selectedSecrets } : {}),
+        });
+    });
     const flowActive = Boolean(accountDirectMode || attempt || configuration || errorCode
         || panelIntent?.kind === 'add' && activeMode?.kind === 'manual');
 
@@ -1474,14 +1486,12 @@ const ConnectedAccountServiceController = React.memo(
         }
         if (attempt?.status !== 'awaitingManual') return;
         setSubmittedManualDraft({ ...draft, queued: false, configuration: undefined });
-        void runAuthentication({ operation: 'submitManual', attemptId: attempt.attemptId, fields: draft.fields,
-            ...(draft.selectedSecrets ? { selectedSecrets: draft.selectedSecrets } : {}),
-        });
+        void submitManualAuthentication(attempt.attemptId, draft);
     });
     React.useEffect(() => {
         continueSubmittedManualDraft();
     }, [activeMode, attempt, beginIntent, busy, configuration, continueSubmittedManualDraft, description, errorCode, machineId, machineRequired,
-        noPendingAttempt, panelIntent?.kind, pendingIntent, runAuthentication, saveConfiguration, service, targetSelection.selectedTarget]);
+        noPendingAttempt, panelIntent?.kind, pendingIntent, saveConfiguration, service, targetSelection.selectedTarget]);
 
     const attemptPresentation = useLayoutPresentationSignal();
     React.useEffect(() => {
@@ -2035,9 +2045,7 @@ const ConnectedAccountServiceController = React.memo(
                             fields, displayName, selectedSecrets, selectedTarget: targetSelection.selectedTarget,
                             queued: false, descriptorFields: activeMode.fields,
                         });
-                        return runAuthentication({ operation: 'submitManual', attemptId: attempt.attemptId, fields,
-                            ...(selectedSecrets ? { selectedSecrets } : {}),
-                        });
+                        return submitManualAuthentication(attempt.attemptId, { fields, displayName, selectedSecrets });
                     }}
                 />
             ) : null}

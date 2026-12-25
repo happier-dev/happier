@@ -135,6 +135,7 @@ function createSessionBoardActionRun(input: Readonly<{ serverId: string; session
     const run = async (
         actionId: 'session.board.item.upsert' | 'session.board.item.remove' | 'session.board.layout.update',
         actionInput: SessionBoardItemUpsertInput | SessionBoardItemCopyInput | SessionBoardItemRemoveInput | SessionBoardLayoutUpdateInput,
+        presentUserConfirmation?: ActionExecutorContext['presentUserConfirmation'],
     ): Promise<SessionBoardActionOutcome<SessionBoardMutationResult>> => {
         if (!serverId || !sessionId || actionInput.sessionId !== sessionId) {
             return { status: 'refused', error: { error: 'session_board_forbidden' } };
@@ -146,6 +147,7 @@ function createSessionBoardActionRun(input: Readonly<{ serverId: string; session
                 serverId,
                 defaultSessionId: sessionId,
                 surface: 'ui',
+                ...(presentUserConfirmation ? { presentUserConfirmation } : {}),
             });
         } catch {
             return { status: 'unavailable', reason: 'offline' };
@@ -242,5 +244,7 @@ export async function copySessionBoardItemIntoSession(
     destination: Readonly<{ serverId: string; sessionId: string; execute?: SessionBoardActionExecute }>,
     actionInput: SessionBoardItemCopyInput,
 ): Promise<SessionBoardActionOutcome<SessionBoardMutationResult>> {
-    return await createSessionBoardActionRun(destination)('session.board.item.upsert', actionInput);
+    return await createSessionBoardActionRun(destination)('session.board.item.upsert', actionInput, {
+        actionId: 'session.board.item.upsert',
+    });
 }

@@ -53,6 +53,7 @@ export async function executeConnectedAccountAuthenticationCommand(input: Readon
         case 'submitManual':
             return attempts.submitManual({ attemptId: command.attemptId, fields: command.fields,
                 ...(command.selectedSecrets ? { selectedSecrets: command.selectedSecrets } : {}),
+                ...(command.savedSecretName ? { savedSecretName: command.savedSecretName } : {}),
                 ...(input.signal ? { signal: input.signal } : {}) });
         case 'completeOAuth':
             return attempts.completeOAuth({ attemptId: command.attemptId, completion: command.completion,

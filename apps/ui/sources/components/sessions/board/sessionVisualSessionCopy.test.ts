@@ -20,7 +20,7 @@ const copied = {
  * in the chosen Session, through the same `session.board.item.upsert` copySource an agent uses.
  */
 describe('copySessionVisualToSession', () => {
-    it('copies through native confirmation and creates the first Board view in an empty destination', async () => {
+    it('copies after destination selection without a second question', async () => {
         const sourceItem = { v: 1, destination: 'board', title: 'QA visual', frame: 'frameless',
             height: { mode: 'auto', fallback: 'regular' }, source: { kind: 'declarative',
                 document: { version: 1, root: { kind: 'markdown', text: '# REVISION ONE' } } } } as const;
@@ -42,7 +42,7 @@ describe('copySessionVisualToSession', () => {
         };
         const repository = createSessionSystemRecordRepository({ scope, request });
         const executor = createActionExecutor({
-            presentUserActionConfirmation: async () => true,
+            presentUserActionConfirmation: async () => false,
             sessionBoardAction: args => {
                 const { sessionId } = SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1[args.actionId].parse(args.input);
                 return createSessionBoardActionAdapter({ ownsSession: true, scope, request, repository,
@@ -79,7 +79,7 @@ describe('copySessionVisualToSession', () => {
             destination: 'board',
             placement: { tabId: 'overview', tabTitle: '' },
             copySource: { serverId: 'home-a', sessionId: 'session-a', itemId: 'chart', expectedItemRevision: sourceRevision },
-        }, { serverId: 'home-a', defaultSessionId: 'session-b', surface: 'ui' });
+        }, { serverId: 'home-a', defaultSessionId: 'session-b', surface: 'ui', presentUserConfirmation: { actionId: 'session.board.item.upsert' } });
     });
 
     it('reports a copy waiting for approval and a changed source without claiming it was copied', async () => {

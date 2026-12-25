@@ -259,10 +259,12 @@ describe('handleConnectCommand daemon facade', () => {
       });
     promptSecretInputMock.mockResolvedValueOnce('{"client_email":"agent@example.com"}');
     const output = captureConsoleLogAndMuteStdout();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const { handleConnectCommand } = await import('./connect');
       await handleConnectCommand(['github', '--mode', 'service-account']);
 
+      expect(errors.mock.calls.flat().join(' ')).not.toContain('approval');
       expect(authenticateMock).toHaveBeenNthCalledWith(2, {
         operation: 'submitManual',
         attemptId: 'attempt-mode',
@@ -271,6 +273,7 @@ describe('handleConnectCommand daemon facade', () => {
         },
       });
     } finally {
+      errors.mockRestore();
       output.restore();
     }
   });

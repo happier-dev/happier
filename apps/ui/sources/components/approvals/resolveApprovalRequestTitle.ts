@@ -13,6 +13,7 @@ import {
   presentActionApproval,
   readActionApprovalSubject,
   readApprovalPreviewSummary,
+  readCarriedApprovalSummary,
   type ActionApprovalPresentationInput,
 } from './actionApprovalPresentation';
 import { readPluginActionSubjectName, readPluginInstallSourceName } from './pluginInstallApprovalFacts';
@@ -81,13 +82,14 @@ export function resolveApprovalRequestTitle(
   const isRawId =
     firstLine !== '' &&
     (firstLine === actionId || firstLine === qualifiedActionId);
+  const repeatsPreview = rest.length > 0 && input.storedTitle?.trim() === readCarriedApprovalSummary(input.preview);
   let isSpecCopy = false;
   try {
     const spec = getActionSpec(actionId as ActionId);
     isSpecCopy = firstLine === spec.title || firstLine === buildApprovalPreviewSummary(spec, input.actionArgs)
       || (firstLine !== '' && firstLine === input.previewSummary?.trim());
   } catch { /* Authored/plugin requests retain their copy. */ }
-  const generated = isRawId || isSpecCopy || firstLine === '';
+  const generated = isRawId || isSpecCopy || repeatsPreview || firstLine === '';
   // A generated install title names what it installs: the reviewed plugin, else its own source until a review lands.
   // Every other plugin Action names the plugin it acts on, so "Uninstall plugin" says which one.
   const subjectName = actionId === 'plugins.install'
@@ -110,7 +112,7 @@ export function resolveApprovalRequestTitle(
     generated
       ? (presentation.title ?? actionTitle ?? t('inbox.work.rows.approvalUntitled'))
       : firstLine;
-  const detail = rest.join('\n').trim();
+  const detail = repeatsPreview ? null : rest.join('\n').trim();
   // A generated title already identifies the Action, including its named subject.
   // The Inbox facts and page Action row must not repeat it beside that title.
   const titleNamesAction = Boolean(subjectName && actionTitle) || generated;

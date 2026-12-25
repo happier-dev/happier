@@ -15887,6 +15887,7 @@ const zhHant: ProviderCollectionCopy = {
             addMoreFamilies: "新增更多",
             connect: '連線',
             runsOnTitle: '執行位置',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `將 ${gateway} 移到 ${machine}？`,
             runsOnDescription: '工作階段需要時閘道在哪裡啟動。請求仍會傳送到上方的訂閱。',
             runsOnSession: '每個工作階段所在的機器',
             runsOnChosen: '指定的機器',

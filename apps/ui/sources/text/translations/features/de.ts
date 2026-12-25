@@ -15992,6 +15992,7 @@ const de: ProviderCollectionCopy = {
             addMoreFamilies: "Weitere hinzufügen",
             connect: 'Verbinden',
             runsOnTitle: 'Läuft auf',
+            moveQuestion: ({ gateway, machine }: { gateway: string; machine: string }) => `${gateway} auf ${machine} verschieben?`,
             runsOnDescription: 'Wo das Gateway startet, wenn eine Session es braucht. Anfragen gehen weiterhin an die Abos oben.',
             runsOnSession: 'Rechner der jeweiligen Session',
             runsOnChosen: 'Ein gewählter Rechner',
