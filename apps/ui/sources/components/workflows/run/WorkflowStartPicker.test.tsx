@@ -239,6 +239,7 @@ function writes() {
         '/v3/automations/query',
         '/v1/plugins/availability/materializations/read',
         '/v1/plugins/availability/intents/list',
+        '/v1/machines/managed/actions/list',
       ].includes(request.path)
     )
       return false;

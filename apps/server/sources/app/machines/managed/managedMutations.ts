@@ -44,7 +44,7 @@ import {
     requireManagedControllerInTx,
     readManagedMachineInTx,
     type StoredManagedMachine, type ManagedDeclarationBodies,
-    readManagedAdmissionState, readManagedCurrentRequestId, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
+    readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, readManagedEnrollmentAccountId, markManagedBootstrapInstalled,
     requireReviewedManagedOneOffEnrollment,
     readManagedJsonEqualityOperand,
     inManagedMachinePublicationTx,
@@ -464,6 +464,9 @@ export async function admitManagedControl(params: Readonly<{
                             ...(admitted.computeInput && !admitted.homeCreation ? { computeInput: { ...admitted.computeInput, reuse: true } } : {}) };
                         afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: row.admittedActionRequestId }));
                     }
+                    // Whoever turns it off before it started the Run it was pressed for ends that Run as well, so no later Start brings it back.
+                    const heldRun = homePower && data.desired === 'stop' && admitted.homeCreation?.pending && readHeldRunStart(admitted.homeCreation.agentStart);
+                    if (heldRun) data.admittedInput = { ...admitted, currentAdmission, homeCreation: { errorCode: 'creation_canceled', agentStart: admitted.homeCreation!.agentStart } };
                     if (request.input.intent === "delete") data.cleanup = { disposition: "pending", reason: "delete_requested" };
                 }
             } else {

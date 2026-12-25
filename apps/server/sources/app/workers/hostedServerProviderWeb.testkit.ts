@@ -23,7 +23,7 @@ export function createHostedServerProviderWeb(name: HostedServerProviderName, to
     const running = new Map<number, { server: FakeServer; power: 'on' | 'off'; looks: number }>();
     let creates = 0;
     let nextId = 100;
-    const state = { loseCreateAnswer: false };
+    const state = { loseCreateAnswer: false, refuseStart: false };
     /** Servers whose system ignores a request to shut down. */
     const ignoresShutdown = new Set<number>();
     const refused = () => name === 'hetzner' ? Response.json({ error: { code: 'not_found' } }, { status: 404 })
@@ -96,7 +96,7 @@ export function createHostedServerProviderWeb(name: HostedServerProviderName, to
         if (one[2] === '/actions' && method === 'GET') return Response.json({ actions: [{ id: 1, status: 'completed', type: 'create',
             resource_id: server.id, resource_type: 'droplet' }], links: {} });
         const wanted = name === 'hetzner' ? one[2].replace('/actions/', '') : body.type;
-        if (wanted === 'poweron' || wanted === 'power_on') return await act(server, 'on');
+        if (wanted === 'poweron' || wanted === 'power_on') return state.refuseStart ? Response.json({ error: { code: 'forbidden' } }, { status: 403 }) : await act(server, 'on');
         if (wanted === 'shutdown') return await act(server, 'off');
         throw new Error(`Unexpected ${name} request: ${method} ${path}`);
     };

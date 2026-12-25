@@ -389,14 +389,20 @@ describe('useWorkflowRunNowController', () => {
     homes.answer(homeA, '/v1/machines/managed/actions/get', { select: (input) => 'creationRequestId' in (input as object)
       ? { status: 404, body: { code: 'managed_not_found' } }
       : { body: { machine: asleep, presetContent: { content: preset.content, recipientEnvelope: null } } } });
-    executeMock.mockResolvedValue(admitted('created'));
+    const started = createDeferred<unknown>();
+    executeMock.mockReturnValueOnce(started.promise).mockResolvedValue(admitted('created'));
     const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
     const hook = await renderHook(() => useWorkflowRunNowController());
-    let result: unknown;
+    let pressing!: Promise<unknown>;
     await act(async () => {
-      result = await hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
+      pressing = hook.getCurrent().runNow({ runId: RUN_ID, source, refusal: 'inline',
         project: { machineId: 'laptop', directory: '/Users/person/app', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+      await vi.waitFor(() => { expect(executeMock).toHaveBeenCalled(); });
     });
+    // The Home left the Run to this page, so the person hears that it has to stay open until the computer is on.
+    expect(hook.getCurrent().pendingComputer).toMatchObject({ keepOpenFor: 'Image hour' });
+    let result: unknown;
+    await act(async () => { started.resolve(admitted('created')); result = await pressing; });
     expect(result, JSON.stringify(hook.getCurrent().refusal)).toEqual(admitted('created'));
     expect(executeMock.mock.calls.map(([call]) => call.target)).toEqual([
       { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } }]);
@@ -570,7 +576,8 @@ describe('useWorkflowRunNowController', () => {
         executeMock.mockReset();
         executeMock.mockResolvedValueOnce(ends === 'starts' ? admitted('created') : { ok: false, errorCode: 'target_unavailable', error: 'refused' });
         await act(async () => { await hook.getCurrent().runNow({ ...(runId ? { runId } : {}), source, refusal: 'inline', project: { directory: '~', sessionPlacement } }); });
-        const link = hook.getCurrent().refusal?.machineLink?.target.machineId;
+        const target = hook.getCurrent().refusal?.machineLink?.target;
+        const link = target && 'machineId' in target ? target.machineId : undefined;
         return link ?? executeMock.mock.calls[0]?.[0].target.machineId ?? null;
       } };
   }
@@ -622,6 +629,19 @@ describe('useWorkflowRunNowController', () => {
     expect(made).toHaveLength(1);
     await hook.unmount();
   });
+  it('starts nothing when the person stops the sleeping computer that the Home wakes for the Run', async () => {
+    const { press, made, setup, hook } = await openHomeThatMakesComputers();
+    expect(await press(setup, 'starts')).toBe('machine-1');
+    Object.assign(made[0]!.row, { homeCreation: { errorCode: 'creation_canceled' }, desired: 'stop', observation: { availability: 'present', power: 'stopped', storage: 'retained', observedAt: 2 } });
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: () => {
+      const { machine, presetContent } = made[0]!.answer().body;
+      return { body: { machine, presetContent: { content: presetContent.content, recipients: [] }, replayed: false } };
+    } });
+    expect(await press(setup, 'starts')).toBeNull();
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(hook.getCurrent().refusal?.message).toBe('workflows.runState.cancelled');
+    await hook.unmount();
+  });
   it('leaves the Run with the computer the Home makes, and joins the one that computer started', async () => {
     const { press, made, setup, hook } = await openHomeThatMakesComputers();
     expect(await press(setup, 'starts')).toBe('machine-1');
@@ -658,6 +678,32 @@ describe('useWorkflowRunNowController', () => {
     Object.assign(made[0]!.row, { homeCreation: {} });
     expect(await press(setup, 'starts')).toBeNull();
     expect(hook.getCurrent().refusal?.message).not.toBe('managedMachines.creation.stillBeingMade');
+    await hook.unmount();
+  });
+  it('names the Run that the only computer of the setup works for, with a way to it, and never advises to delete the computer', async () => {
+    const { press, made, setup, hook } = await openHomeThatMakesComputers();
+    expect(await press(setup, 'starts')).toBe('machine-1');
+    const busy = createWorkflowRunSummaryFixture({ id: '00000000-0000-4000-8000-0000000000b1', ownerAccountId: 'account-a', state: 'running', machineId: 'machine-1' });
+    const list = (runs: unknown[]) => homes.answer(homeA, '/v3/automations/runs/workflow-storage', { select: value => {
+      const { request } = value as { request?: { machineId?: string } };
+      return { body: { runs: request?.machineId === 'machine-1' ? runs : [], acceptedEnvelopesByRunId: { [busy.id]: null }, keyCensusByRunId: {} } };
+    } });
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
+    homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [made[0]!.answer().body] } }) });
+    list([busy]);
+    await press(setup, 'starts');
+    expect(hook.getCurrent().refusal).toMatchObject({ message: 'workflows.destination.now.presetBusy',
+      machineLink: { label: 'workflows.destination.now.open', target: { serverId: homeA, runId: busy.id } } });
+    // Something else goes on there, for example a Session: no Run is named.
+    list([]);
+    await press(setup, 'starts');
+    expect(hook.getCurrent().refusal?.message).toBe('workflows.destination.now.presetFull');
+    expect(hook.getCurrent().refusal?.machineLink).toBeUndefined();
+    // Woken for another Run that hasn't started yet: that one is named.
+    Object.assign(made[0]!.row, { homeCreation: { pending: true, run: { runId: busy.id, title: 'Weekly checks' } } });
+    await press(setup, 'starts');
+    expect(hook.getCurrent().refusal?.message).toBe('workflows.destination.now.presetBusy');
+    expect(executeMock).not.toHaveBeenCalled();
     await hook.unmount();
   });
   it('names the reason when the Pool itself is gone', async () => {

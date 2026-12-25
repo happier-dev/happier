@@ -72,8 +72,8 @@ export type WorkflowProblemPresentation = Readonly<{
     startRecovery?: 'choose_own_machine';
     /** The Agent the Run's computer didn't have; the Run's page names it with that computer. */
     missingAgentId?: string;
-    /** A refused start's way to the computer it concerns, for whoever draws the refusal. */
-    machineLink?: Readonly<{ label: string; target: Readonly<{ serverId: string; machineId: string }>; page?: 'agents'; agentId?: string }>;
+    /** A refused start's way to the computer it concerns, or to the Run that computer works for, for whoever draws the refusal. */
+    machineLink?: Readonly<{ label: string; target: Readonly<{ serverId: string; machineId: string } | { serverId: string; runId: string }>; page?: 'agents'; agentId?: string }>;
     /** Already-translated label, or `null` when nothing the person presses helps. */
     repairLabel: string | null;
     /**
@@ -83,6 +83,9 @@ export type WorkflowProblemPresentation = Readonly<{
      */
     accessibilitySemantics: 'alert' | 'status';
 }>;
+
+/** What a preset without a free computer says: the Run its computer works for, which may still wait for that computer. */
+export type WorkflowPresetBusyDetails = Readonly<{ serverId?: string; run?: Readonly<{ id: string; title: string; exists: boolean }> }>;
 
 type WorkflowProblemShape = Readonly<{
     titleKey?: TranslationKeyNoParams;
@@ -409,6 +412,14 @@ function resolveWorkflowProblemCopy(
             message: discussionFailureLabel(discussionCode.data),
         };
     }
+    if (code === null && error instanceof WorkflowActionError && error.rawCode === 'preset_limit_reached') {
+        const { run, serverId } = (error.rawDetails ?? {}) as WorkflowPresetBusyDetails;
+        if (serverId) return { ...present(null, { ...GENERIC_SHAPE, repair: 'none' }),
+            message: run ? t('workflows.destination.now.presetBusy', { run: run.title }) : t('workflows.destination.now.presetFull'),
+            ...(run?.exists ? { machineLink: { label: t('workflows.destination.now.open'), target: { serverId, runId: run.id } } } : {}) };
+    }
+    if (code === null && error instanceof WorkflowActionError && error.rawCode === 'creation_canceled')
+        return { ...present(null, { ...GENERIC_SHAPE, repair: 'none', accessibilitySemantics: 'status' }), message: t('workflows.runState.cancelled') };
     const failure = error instanceof WorkflowActionError ? error.failure : null;
     if (failure?.errorCode === 'currentness_conflict' || failure?.errorCode === 'invalid_input') {
         const copy = readWorkflowOperationProblemCopyV1(failure.errorCode, failure.details);

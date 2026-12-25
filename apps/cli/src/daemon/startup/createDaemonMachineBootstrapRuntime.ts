@@ -438,8 +438,8 @@ export function createDaemonMachineBootstrapRuntime(
       observeOperation: request => machine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) });
   };
   let homeCreation: Promise<void> | undefined;
-  /** Asked once the Home can reach this computer; only an attempt that failed is made again on the next connection. */
-  const finishHomeCreationOnce = (machine: ApiMachineClient, machineId: string): void => {
+  /** Asked on every connection: a computer that slept goes on in the same process, and the Home may have woken it for a new Run. */
+  const finishHomeCreationFromHome = (machine: ApiMachineClient, machineId: string): void => {
     if (restrictedMachineScope !== undefined || homeCreation) return;
     const { signal } = workflowRecoveryCancellation;
     homeCreation = (async () => {
@@ -450,9 +450,8 @@ export function createDaemonMachineBootstrapRuntime(
         isCurrent: async () => !signal.aborted && connectedApiMachine === machine && !params.isShuttingDown(),
         finishSetup: requestId => finishCreationSetup(machine, homeId, machineId, requestId, signal) });
     })().catch(error => {
-      homeCreation = undefined;
       if (!signal.aborted) logger.warn('[DAEMON RUN] Could not finish what this computer was made for', serializeAxiosErrorForLog(error));
-    });
+    }).finally(() => { homeCreation = undefined; });
   };
   let workspaceSyncReadiness: WorkspaceSyncRuntimeReadinessV1 | null = null;
   let workspaceSyncPublicationTail = Promise.resolve();
@@ -628,7 +627,7 @@ export function createDaemonMachineBootstrapRuntime(
             acquireServiceExportForward: params.acquireServiceExportForward,
             onMachineControlReadinessChange: ready => {
               params.onMachineControlReadinessChange?.(ready);
-              if (ready) finishHomeCreationOnce(apiMachine, registeredMachine.id);
+              if (ready) finishHomeCreationFromHome(apiMachine, registeredMachine.id);
             },
             ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),
             homeApplicationUrl: params.homeApplicationUrl,

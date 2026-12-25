@@ -1871,6 +1871,31 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     expect(await runtime.createConnectedApiMachine(machine)).toBe(apiMachine);
   });
 
+  it('asks the Home what this computer is to start on every connection, because one that slept goes on in the same process', async () => {
+    const asked = vi.fn();
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
+      expect(new URL(String(url)).pathname).toBe('/v1/machines/managed/home-creation');
+      asked();
+      return { status: 200, data: { creation: null } };
+    });
+    onTestFinished(() => { post.mockRestore(); });
+    const machineSyncClient = vi.fn((..._args: unknown[]) => ({ enqueueSessionPendingByMachine: vi.fn() }));
+    const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
+      api: { machineSyncClient } as never, resolveCurrentServerIdentityId: () => `srv_${'c'.repeat(32)}`,
+    }));
+    await runtime.createConnectedApiMachine({
+      id: 'machine_1', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy' as const,
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+    });
+    const { onMachineControlReadinessChange } = machineSyncClient.mock.calls[0]![2] as { onMachineControlReadinessChange(ready: boolean): void };
+    onMachineControlReadinessChange(true);
+    await vi.waitFor(() => { expect(asked).toHaveBeenCalledTimes(1); });
+    await new Promise(resolve => setImmediate(resolve));
+    onMachineControlReadinessChange(false);
+    onMachineControlReadinessChange(true);
+    await vi.waitFor(() => { expect(asked).toHaveBeenCalledTimes(2); });
+  });
+
   it('publishes the worker to shutdown ownership before downstream bootstrap can continue', async () => {
     const worker: AutomationWorkerHandle = {
       liveWorkProducer: { read: () => ({ coverage: 'complete', items: [] }), subscribe: () => () => {} },

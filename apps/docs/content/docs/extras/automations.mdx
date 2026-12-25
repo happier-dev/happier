@@ -199,21 +199,24 @@ and starts it again if it's stopped. It only makes a new one when all of them ar
 busy. A machine where one of your Sessions is still working counts as busy.
 Machines made for a run come first, then ones your Pool started. A run never takes
 a machine you made yourself. With
-**At most** set, a run waits until one is free. **Run now** works the same way.
+**At most** set, a run waits until one is free. **Run now** picks its machine the
+same way but doesn't wait for a free one: it names the run that has the machine, so
+you can start yours when that one is finished.
 
 While the run waits, its page and the Workflows and Runs lists say what its machine
 is doing, such as the step of a new machine or that a stopped one is starting. When
 **At most** holds it back, they say that it waits for a free place, and the run's
 page has **Open preset** for people who may open that preset.
 
-When you press **Run now** and that makes a new machine, you can close Happier: the
-run starts by itself when the machine is ready. Until then **Runs** and the
+When you press **Run now** and that makes a new machine or starts a stopped one, you
+can close Happier: the run starts by itself when the machine is ready. Until then **Runs** and the
 Workflow's page show it with the machine it waits for and **Stop**, on every device
 you use. If your settings ask before a run starts, the row says so and the question is in
 your Inbox. If the machine can't be made or the run can't start on it, the same row
 says why until you remove the machine. The CLI and Agents find the run once it has started.
 If your Account uses end-to-end encryption, keep the page open until the machine has
-joined; it says so while it waits.
+joined; it says so while it waits. The same goes for a stopped machine that is paid
+with credits.
 
 If the preset has setup steps, such as scripts or software to install, a new
 machine finishes them before its first run starts work. You can follow them on the

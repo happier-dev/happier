@@ -15,7 +15,7 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readHeldRunStart, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { destroyHostedPresetMachine, HostedMachineGoneError, readHostedNativeTarget, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
 import { hasMachineWorkSinceInTx, readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
@@ -88,7 +88,7 @@ type HostedReadyRunGrant = MachineAutomationRunSecretGrantV1 & { originProof?: u
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
-import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
+import { RetentionV1Schema, type RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import {
     MachineProvisionerObservationV1Schema,
@@ -528,11 +528,14 @@ async function withdrawHostedStartInTx(tx: Tx, row: Pick<StoredManagedMachine, '
     wanted: readonly ('start' | 'stop')[] = ['start']): Promise<boolean> {
     const current = await tx.managedMachine.findUnique({ where: { id: row.id }, select: { admittedInput: true } });
     if (!current) return false;
+    const admitted = readManagedAdmissionState(current.admittedInput);
+    // A person pressed for a Run on it: that press ends with the same reason.
+    const agentStart = admitted.homeCreation?.pending && readHeldRunStart(admitted.homeCreation.agentStart) ? admitted.homeCreation.agentStart : undefined;
     const changed = await tx.managedMachine.updateMany({
         where: { id: row.id, desired: { in: [...wanted] }, intentRevision: row.intentRevision, archivedAt: null,
             admittedInput: { equals: readManagedJsonEqualityOperand(current.admittedInput) } },
         data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 }, admittedInput: {
-            ...readManagedAdmissionState(current.admittedInput), refusedStart: { errorCode, intentRevision: row.intentRevision + 1 } } },
+            ...admitted, ...(agentStart === undefined ? {} : { homeCreation: { errorCode, agentStart } }), refusedStart: { errorCode, intentRevision: row.intentRevision + 1 } } },
     });
     if (changed.count === 1) await invalidateManagedMachineInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
     return changed.count === 1;
@@ -749,8 +752,11 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const lease = leaseByManagedId?.get(row.id);
                 // The person's own plan says nothing about a computer that a Team pays for: that one ends when its next hour is refused.
                 const lapseState = isFunded && !lease?.teamId ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
-                const retention = RetentionV1Schema.parse(row.retention);
                 const machine = row.enrolledMachine;
+                // A person waits for a Run on it. Keeping it says nothing about how long they wait for a Happier that doesn't answer.
+                const retention: RetentionV1 = !isFunded && !machine.active && !isNeverReportedMachine(machine)
+                    && admission.homeCreation?.pending && readHeldRunStart(admission.homeCreation.agentStart)
+                    ? { kind: 'unused', afterMs: 0, effect: 'stop' } : RetentionV1Schema.parse(row.retention);
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
                 // start is recorded, and how long it was idle before says nothing about this Run.
                 if (startingRunIds.has(row.admittedActionRequestId)
@@ -841,7 +847,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         };
                     }
                 } else if (!isFunded && row.desired === 'start' && row.desiredWhen === 'now'
-                    && isManagedMachineObservedAsleep(row) && isHomePowerRequest(row)) {
+                    && isManagedMachineObservedAsleep(row) && (isHomePowerRequest(row) || admission.homeCreation?.pending)) {
                     decision = { kind: 'start' };
                 } else if (isFunded && row.desired === 'start' && row.desiredWhen === 'now' && isManagedMachineObservedAsleep(row)
                     && (lease?.status === 'hibernated' || lease?.status === 'reserved') && !runMakesIt) {
@@ -968,8 +974,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     tellPerson: true,
                 });
                 // Nobody is left to do what a person pressed for either. One that reported before gets it when it is started again.
-                if (row.enrolledMachine && isNeverReportedMachine(row.enrolledMachine)
-                    && readManagedAdmissionState(row.admittedInput).homeCreation?.pending) await settleManagedHomeCreationInTx(tx, row.id, errorCode);
+                const { homeCreation } = readManagedAdmissionState(row.admittedInput);
+                if (homeCreation?.pending && (row.enrolledMachine && isNeverReportedMachine(row.enrolledMachine) || readHeldRunStart(homeCreation.agentStart))) await settleManagedHomeCreationInTx(tx, row.id, errorCode);
             };
             if (!await inTx(tx => submitHomeManagedStopInTx(tx, row.id, isFundedHostedMachine(row) ? undefined : row.intentRevision))) return;
             try {

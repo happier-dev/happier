@@ -7,14 +7,17 @@ import { placeWorkflowPoolRunV1, type WorkflowPoolPlacementV1, type WorkflowProj
 
 import { randomUUID } from '@/platform/randomUUID';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
-import { ManagedMachineReadError, readManagedMachineCreation, runManagedMachineCreation, settleEarlierManagedCreation } from '@/components/settings/machines/managed/managedMachineCreation';
+import { isManagedMachineAsleep, ManagedMachineReadError, readManagedMachineCreation, runManagedMachineCreation, settleEarlierManagedCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import type { WorkflowPresetBusyDetails } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { buildWorkflowRunListFilter, listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { MachinePoolActionRefusedError, resolveMachinePool } from '@/sync/ops/machinePools';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { t } from '@/text';
 
 type PresetIdentity = Readonly<{ homeId: string; id: string }>;
 type RunPreset = Awaited<ReturnType<typeof readRunPreset>>;
@@ -108,13 +111,25 @@ function sameRunExceptId(left: ManagedAcquireRunStartV1, right: ManagedAcquireRu
     return sameStrictJsonValue(left, { ...right, workflowRun: { ...right.workflowRun, runId: left.workflowRun.runId } });
 }
 
-/** A press before this one took the Preset's room, and the Home is still making its computer. */
-async function isPresetComputerBeingMade({ homeId, lifetime }: RunComputerPlace, presetId: string): Promise<boolean> {
+/** The Preset has no free computer. Says which Run has the one it made, or that this one is still being made for the press before. */
+async function refuseFullPreset({ homeId, lifetime }: RunComputerPlace, presetId: string): Promise<never> {
     const { scope } = lifetime;
     const listed = await createFrontDoorActionExecute()('machines.managed.list', { homeId },
         { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
     const read = listed.ok ? ManagedMachineActionOutputSchemasV1['machines.managed.list'].safeParse(listed.result) : null;
-    return read?.success === true && read.data.machines.some(({ machine }) => machine.homeCreation?.pending && machine.preset?.id === presetId);
+    const machines = (read?.data?.machines ?? []).map(({ machine }) => machine).filter(machine => machine.preset?.id === presetId && machine.archivedAt === undefined);
+    if (machines.some(machine => machine.homeCreation?.pending && !machine.enrolledMachineId)) refuse('computer_still_being_made');
+    const busy = (run?: WorkflowPresetBusyDetails['run']): never => refuse('preset_limit_reached', { serverId: scope.serverId, ...(run ? { run } : {}) } satisfies WorkflowPresetBusyDetails);
+    for (const { homeCreation, enrolledMachineId } of machines) {
+        // It was woken or made for that Run and has yet to start it.
+        if (homeCreation?.pending && homeCreation.run) busy({ id: homeCreation.run.runId, title: homeCreation.run.title ?? t('workflows.run.untitled'), exists: false });
+        if (!enrolledMachineId) continue;
+        // Why this press is refused is already known, so a list that can't be read only leaves the name out.
+        const page = await listWorkflowRuns({ filter: buildWorkflowRunListFilter(`machine:${enrolledMachineId}`), limit: 1, accountLifetime: lifetime }).catch(() => null);
+        const run = page?.runs[0];
+        if (run) busy({ id: run.id, title: page.metadataByRunId[run.id]?.title ?? t('workflows.run.untitled'), exists: true });
+    }
+    return busy();
 }
 
 /** Asks for the Run's computer, so asking again finds the same one, and waits until it is ready. */
@@ -140,8 +155,11 @@ async function makeRunComputer(preset: RunPreset, pool: Readonly<{ poolId: strin
         onAcquisitionChange: keep, onProgress: () => {}, onApprovalPending: () => refuse('approval_required') }));
     if (made.kind !== 'enrolled') {
         const code = made.kind === 'failed' ? made.code : 'computer_still_being_made';
-        refuse(code === 'preset_limit_reached' && await isPresetComputerBeingMade(place, preset.id) ? 'computer_still_being_made' : code);
+        if (code === 'preset_limit_reached') await refuseFullPreset(place, preset.id);
+        refuse(code);
     }
+    // The Home kept nothing of the Run, so a computer that is still off is woken from this page.
+    if (handed && !made.machine.homeCreation && isManagedMachineAsleep(made.machine)) run.onRequest({ requestId, keepOpenFor: preset.name });
     return bindManagedRunStartV1(start, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId });
 }
 

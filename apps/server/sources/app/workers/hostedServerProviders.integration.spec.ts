@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -793,11 +793,12 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
         return answer!;
     };
     const agentStart = { directory: { kind: 'path', path: '/root/work' }, initialInput: { text: 'Tidy the README' } };
-    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string }> = {}) => {
+    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string; run?: string }> = {}) => {
         const requestId = options.requestId ?? randomUUID();
         const input = { selection: { kind: 'preset', homeId, id: presetId, revision }, ...(options.reuse ? { reuse: options.reuse } : {}) };
         const continuationPresent = options.start !== false;
-        const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, ...(continuationPresent ? { agentStart } : {}) } };
+        const start = options.run ? { workflowRun: { runId: options.run, metadata: { title: 'Nightly tidy' }, source: { kind: 'saved', definitionId: 'nightly-tidy', revision: { headerVersion: 1, bodyVersion: 1 } } } } : agentStart;
+        const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, ...(continuationPresent ? { agentStart: start } : {}) } };
         return { requestId, ...await post(options.token ?? person, '/v1/machines/managed/controller/admit', { input, requestId, continuationPresent,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope }) };
     };
@@ -1012,6 +1013,139 @@ it.each([
         expect(web.creates()).toBe(1);
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
+
+describe('a Run started by hand while the preset\'s own computer sleeps', () => {
+    const openAsleep = async (options?: Parameters<typeof openServerAfterItsRun>[0]) => {
+        const after = await openServerAfterItsRun(options);
+        const opened = await openPress(after);
+        await db.managedMachinePreset.updateMany({ where: { id: after.preset.presetId }, data: { simultaneousMaximum: 1 } });
+        const power = () => [...after.web.servers.values()].map(server => server.power);
+        const stop = async () => {
+            const { id: managedId, intentRevision } = await after.row();
+            await admitManagedControl({ actorAccountId: after.preset.account.id, custodianAccountId: after.preset.account.id, input: {
+                action: 'machines.managed.power.set', requestId: randomUUID(),
+                input: { homeId, managedId, intent: 'stop', when: 'now', expectedRevision: intentRevision } } });
+        };
+        await stop();
+        await vi.waitFor(() => { expect(power()).toEqual(['off']); }, { timeout: 10_000 });
+        await after.worker.settled();
+        const { id } = await after.row();
+        const run = randomUUID();
+        return { ...after, ...opened, id, run, power, stop, byHand: () => opened.press({ reuse: true, run }),
+            creation: async () => (await opened.shown(id)).machine.homeCreation };
+    };
+
+    it('wakes it, and the computer itself starts the Run once', async () => {
+        const { web, ssh, worker, machineId, id, run, power, byHand, creation, joined, press, computers, placed, preset, onError } = await openAsleep();
+        try {
+            const pressed = await byHand();
+            const waiting = { pending: true, run: { runId: run, title: 'Nightly tidy', workflow: 'nightly-tidy' } };
+            expect(pressed).toMatchObject({ status: 200, body: { machine: { id, enrolledMachineId: machineId, homeCreation: { pending: true } } } });
+            // The same press again, for example from the page after a reload, asks for nothing new.
+            expect(await press({ reuse: true, run, requestId: pressed.requestId })).toMatchObject({ status: 200, body: { machine: { id } } });
+            await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
+            await worker.settled();
+            expect(await creation()).toEqual(waiting);
+            // Nobody else gets it meanwhile.
+            expect(await press({ reuse: true, run: randomUUID() })).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+            const guest = await joined(id);
+            expect((await guest.ask()).body.creation).toMatchObject({ requestId: pressed.requestId, agentStart: { workflowRun: { runId: run } } });
+            expect((await guest.ask({ requestId: pressed.requestId })).status).toBe(200);
+            expect((await guest.ask()).body).toEqual({ creation: null });
+            expect(await creation()).toBeUndefined();
+            expect(web.creates()).toBe(1);
+            expect(onError).not.toHaveBeenCalled();
+            // It is the preset's free computer again.
+            await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+            const next = await preset.admitRun();
+            worker.wake();
+            expect(await placed(next.id)).toBe(machineId);
+            expect(await computers()).toHaveLength(1);
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('ends the start when the person stops the computer, and never starts that Run later', async () => {
+        const { ssh, worker, id, power, stop, byHand, creation, joined, preset, row } = await openAsleep();
+        try {
+            await byHand();
+            await stop();
+            await vi.waitFor(async () => { expect(await row()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } }); }, { timeout: 10_000 });
+            await worker.settled();
+            expect(power()).toEqual(['off']);
+            expect(await creation()).toEqual({ errorCode: 'creation_canceled', run: expect.anything() });
+            const { intentRevision } = await row();
+            await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+                action: 'machines.managed.power.set', requestId: randomUUID(),
+                input: { homeId, managedId: id, intent: 'start', when: 'now', expectedRevision: intentRevision } } });
+            await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
+            expect((await (await joined(id)).ask()).body).toEqual({ creation: null });
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('keeps why it could not start for the person, and takes the next press', async () => {
+        const { web, ssh, worker, run, power, byHand, creation, row } = await openAsleep();
+        try {
+            web.state.refuseStart = true;
+            await byHand();
+            await vi.waitFor(async () => { expect(await creation()).toEqual({ errorCode: expect.any(String), run: expect.objectContaining({ runId: run }) }); }, { timeout: 10_000 });
+            await worker.settled();
+            expect(await row()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+            expect(power()).toEqual(['off']);
+            web.state.refuseStart = false;
+            expect(await byHand()).toMatchObject({ status: 200, body: { machine: { homeCreation: { pending: true } } } });
+            await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('tells the person when it is on again and nothing is heard from it', async () => {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 60 * 60_000 });
+        onTestFinished(() => { vi.useRealTimers(); });
+        const { ssh, worker, machineId, run, power, byHand, creation, row } = await openAsleep();
+        try {
+            for (const guest of ssh.guests.values()) guest.service = false;
+            ssh.state.onCommand = step => step === 'service' ? { status: 0, stdout: '{"ok":true}\n' } : undefined;
+            await byHand();
+            await vi.waitFor(() => { expect(power()).toEqual(['on']); }, { timeout: 10_000 });
+            await worker.settled();
+            vi.useRealTimers();
+            emitHostedPresetWake({ kind: 'machine', machineId });
+            await vi.waitFor(async () => { expect(await creation()).toEqual({ errorCode: 'daemon_not_running', run: expect.objectContaining({ runId: run }) }); }, { timeout: 20_000 });
+            await vi.waitFor(async () => { expect(await row()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } }); }, { timeout: 10_000 });
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('leaves one that is paid by credits to the page, which wakes it and starts the Run', async () => {
+        const { ssh, worker, id, run, power, byHand, creation, row, preset } = await openAsleep();
+        try {
+            await worker.stop();
+            const { launch } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.presetId } });
+            const paid = JSON.parse(JSON.stringify(launch));
+            delete paid.content.v.hostedProviderSecretRef;
+            paid.content.v.funding = { kind: 'home', size: 'small' };
+            await db.managedMachinePreset.update({ where: { id: preset.presetId }, data: { launch: paid } });
+            const made = JSON.parse(JSON.stringify((await row()).launch));
+            made.content.v.funding = { kind: 'home' };
+            await db.managedMachine.update({ where: { id }, data: { launch: made, bootstrapCredentialRef: Prisma.DbNull } });
+            expect(await byHand()).toMatchObject({ status: 200, body: { machine: { id, homePower: true, observation: { power: 'stopped' } } } });
+            expect(await creation()).toBeUndefined();
+            expect(await row()).toMatchObject({ desired: 'stop' });
+            expect((await row()).admittedActionRequestId).not.toBe(run);
+            expect(power()).toEqual(['off']);
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+
+    it('gives it to one of two that want it in the same moment, and tells the other', async () => {
+        const { web, ssh, worker, run, byHand, press, creation } = await openAsleep();
+        try {
+            const other = randomUUID();
+            const answers = await Promise.all([byHand(), press({ reuse: true, run: other })]);
+            expect(answers.map(answer => answer.status).sort()).toEqual([200, 409]);
+            expect(answers.find(answer => answer.status === 409)!.body.code).toBe('preset_limit_reached');
+            expect((await creation()).run.runId).toBe(answers[0].status === 200 ? run : other);
+            expect(web.creates()).toBe(1);
+        } finally { await worker.stop(); await ssh.close(); }
+    }, 90_000);
+});
 
 it.each(['a scheduled Run', 'a Run started by hand'])('lets the next Run started by hand finish the one allowed computer that %s could not set up', async first => {
     const tenMinutesAgo = () => { vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 10 * 60_000 }); };

@@ -37,11 +37,13 @@ it('shows a Run from the press until it exists, with its reason when its compute
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, ...over });
     let current = row({});
     const cancelled: unknown[] = [];
+    const stopped: unknown[] = [];
     const homes = await serveAccountHomes({
         homes: [{ key: 'a', serverUrl: 'https://run-starting.test', serverIdentityId: homeId, accountId: 'owner', currentAccount: true }],
         route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [current] })
             : request.path === '/v1/machines/managed/actions/get' ? Response.json('managedIds' in (request.body as object)
                 ? { items: [{ managedId: current.id, read: current }] } : current)
+                : request.path === '/v1/machines/managed/controller/admit-control' ? (stopped.push(request.body), Response.json({ machine: current, replayed: false }))
                 : request.path === '/v1/machines/managed/actions/cancel' ? (cancelled.push(request.body), Response.json({ machine: current }))
                 : undefined,
     });
@@ -76,11 +78,22 @@ it('shows a Run from the press until it exists, with its reason when its compute
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'failed',
             line: t('workflows.destination.now.newComputerAsks'), route: waiting.route }]));
 
+        // Its sleeping computer is woken: Stop turns that computer off again, and never removes it.
+        const known = { enrolledMachineId: 'guest', allocation: 'bound' as const, observation: { availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const, observedAt: 1 },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } }, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' as const } };
+        await push(row(known));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'queued', line: t('managedWake.starting', { machine: 'Always on' }) }]));
+        await act(async () => { all.getCurrent()[0]!.cancel!(); });
+        await waitForHomeGovernance(() => expect(stopped).toMatchObject([{ input: { managedId: 'managed-one', intent: 'stop', when: 'now', expectedRevision: 1 } }]));
+        expect(cancelled).toHaveLength(1);
+        // Whoever stopped it knows that, so nothing is left to say.
+        await push(row({ ...known, desired: 'stop', homeCreation: { errorCode: 'creation_canceled', run } }));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toEqual([]));
+
         // Its computer has not reported yet that it is done, but the Run is there and speaks for itself.
         await push(row({ enrolledMachineId: 'guest', allocation: 'bound',
             resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } }, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' } }));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'queued' }]));
-        expect(all.getCurrent()[0]!.cancel).toBeUndefined();
         await act(async () => { getStorage().setState({ workflowRunsById: { [workflowRunStoreKey(RUN_ID)]:
             workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: RUN_ID, ownerAccountId: 'owner' })) } }); });
         expect(all.getCurrent()).toEqual([]);

@@ -143,15 +143,20 @@ export function isManagedMachineEnrollmentRequester(
     return accountId !== undefined && machine.enrollmentAccountId === accountId && machine.custodianAccountId !== accountId;
 }
 
+export function isManagedMachineAsleep(machine: ManagedMachineReadSnapshotV1): boolean {
+    return machine.enrolledMachineId !== undefined && (machine.observation?.power === 'stopped' || machine.observation?.power === 'suspended');
+}
+
 type ManagedMachineReadContext = NonNullable<Parameters<FrontDoorActionExecute>[2]> & Readonly<{ serverId: string; expectedAccountId: string }>;
 
 /**
  * Why the Home's own creation left no computer to work on. One that never came online can't take a Start. One that did
- * handed it back, and this app sends it, also after it went to sleep.
+ * handed it back, and this app sends it, also after it went to sleep. A sleeping one that the person stopped, or that did
+ * not come back when the Home woke it, handed nothing back.
  */
 function homeCreationFailure(machine: ManagedMachineReadSnapshotV1, serverId: string): string | undefined {
     const errorCode = machine.homeCreation?.errorCode;
-    if (!errorCode || !machine.enrolledMachineId) return errorCode;
+    if (!errorCode || !machine.enrolledMachineId || machine.startRefusal || errorCode === 'creation_canceled' || errorCode === 'daemon_not_running') return errorCode;
     const joined = resolveServerScopedMachine(storage.getState(), serverId, machine.enrolledMachineId);
     return joined && !joined.active && !readObservedMachineDaemonStateVersion(joined) ? errorCode : undefined;
 }

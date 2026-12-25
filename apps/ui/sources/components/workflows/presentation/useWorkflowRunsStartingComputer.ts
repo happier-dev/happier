@@ -1,7 +1,9 @@
 import * as React from 'react';
 import type { ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
+import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { isManagedMachineAsleep } from '@/components/settings/machines/managed/managedMachineCreation';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -18,7 +20,7 @@ import { describeWorkflowRunState } from './workflowLifecyclePresentation';
 import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
 import { useWorkflowReferenceTitles } from './workflowReferenceOptions';
 
-/** A Run started by hand that its new computer starts first. It exists only from then on, so the computer speaks for it. */
+/** A Run started by hand that its computer, new or woken for it, starts first. It exists only from then on, so the computer speaks for it. */
 export type WorkflowRunStartingComputer = Readonly<{
     runId: string;
     title: string;
@@ -27,7 +29,7 @@ export type WorkflowRunStartingComputer = Readonly<{
     line: string;
     /** The computer's page, which also retries, deletes and removes it. */
     route: string;
-    /** Ends the making of the computer, and with it the Run. Absent once there is a computer to decide about. */
+    /** Ends the start: a computer still being made is given up, one that is there is turned off again and stays. */
     cancel?: () => void;
     cancelling: boolean;
 }>;
@@ -35,7 +37,7 @@ export type WorkflowRunStartingComputer = Readonly<{
 function readStartingRun(machine: ManagedMachineReadSnapshotV1) {
     const creation = machine.homeCreation;
     if (!creation?.run || !creation.pending && !creation.errorCode || machine.archivedAt !== undefined || machine.cleanup
-        || machine.creationState !== 'active' || machine.desired === 'delete') return null;
+        || machine.creationState !== 'active' || machine.desired === 'delete' || creation.errorCode === 'creation_canceled') return null;
     return { ...creation.run, errorCode: creation.pending ? undefined : creation.errorCode };
 }
 
@@ -58,9 +60,12 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
         if (cancelling !== null || !serverId) return;
         setCancelling(machine.id);
         try {
-            const outcome = classifyHomeActionOutcome(await createFrontDoorActionExecute().confirmed('machines.managed.cancel',
-                { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision },
-                { surface: 'ui', authority: 'present_user', serverId }));
+            const target = { homeId: machine.homeId, managedId: machine.id };
+            const context = { surface: 'ui', authority: 'present_user', serverId } as const;
+            const execute = createFrontDoorActionExecute();
+            const outcome = classifyHomeActionOutcome(machine.enrolledMachineId
+                ? await execute.confirmed('machines.managed.power.set', { ...target, intent: 'stop', when: 'now', expectedRevision: machine.intentRevision }, context)
+                : await execute.confirmed('machines.managed.cancel', { ...target, expectedIntentRevision: machine.intentRevision }, context));
             if (outcome.kind === 'failed') publishPresentationNotice({ key: `workflow-run-computer-cancel:${machine.id}`, severity: 'error',
                 message: describeFailure(homeDomainFailureCode(outcome.failure)) });
         } finally { setCancelling(null); }
@@ -70,9 +75,10 @@ export function useWorkflowRunsStartingComputer(serverId: string | null | undefi
         return starting.flatMap(({ machine, run }, index): WorkflowRunStartingComputer[] => shown.has(keys[index]!) ? [] : [{
             runId: run.runId, title: run.title ?? (run.workflow ? readTitle(run.workflow) : null) ?? t('workflows.run.untitled'),
             ...(run.errorCode ? { state: 'failed', line: describeFailure(run.errorCode) }
-                : { state: 'queued', line: describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
+                : { state: 'queued', line: (isManagedMachineAsleep(machine) ? t('managedWake.starting', { machine: readManagedLaunchName(machine) ?? t('common.machine') }) : null)
+                    ?? describeComputerStart(machine) ?? describeWorkflowRunState('queued').label }),
             route: `/settings/machines/managed/${encodeURIComponent(machine.id)}?serverId=${encodeURIComponent(serverId!)}`,
-            ...(run.errorCode || machine.enrolledMachineId ? {} : { cancel: () => fireAndForget(cancel(machine), { tag: 'workflowRunComputer.cancel' }) }),
+            ...(run.errorCode ? {} : { cancel: () => fireAndForget(cancel(machine), { tag: 'workflowRunComputer.cancel' }) }),
             cancelling: cancelling === machine.id,
         }]);
     }, [cancel, cancelling, keys, known, readTitle, serverId, starting]);

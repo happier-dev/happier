@@ -7,7 +7,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { canHomeStartManagedMachine, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
+import { canHomeStartManagedMachine, isManagedMachineObservedAsleep, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { homeComputerContent, loadHomeCompute, reserveHomeComputerInTx, selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
@@ -326,13 +326,17 @@ Promise<ManagedAcquireAdmissionResult> {
                         requesterAccountId: params.requesterAccountId, presetId: preset.id, runId: request.requestId });
                     const row = free && await tx.managedMachine.findUniqueOrThrow({ where: { id: free.managedId } });
                     // One paid by credits comes back only with a hold a scheduled Run takes; nobody could wake it here.
-                    if (row && canHomeStartManagedMachine(row) && free.neverReported) {
+                    // Asleep, it starts a Run itself once the Home has woken it, like a new one. One that is on gets the Run from the page at once,
+                    // and one paid by credits once that page has woken it.
+                    if (row && canHomeStartManagedMachine(row) && (free.neverReported
+                        || runStart && free.fundingSource !== 'home_provider' && isManagedMachineObservedAsleep(row))) {
                         // Its setup never ended, so the Home takes it up again for this request.
                         const claimed = await findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId: review.homeId, requesterAccountId: params.requesterAccountId,
                             presetId: preset.id, runId: request.requestId, selection: { ...free.selection, eligible: free.selection.eligible.slice(0, 1) },
                             press: { ...admittedInputIdentity(preset.revision), requestEnvelopeDigest: params.requestEnvelopeDigest, homeCreation } });
                         if (!claimed) throw new ManagedMachineError('request_conflict');
-                        afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: request.requestId }));
+                        afterTx(tx, () => emitHostedPresetWake(free.neverReported ? { kind: 'run', runId: request.requestId }
+                            : { kind: 'machine', machineId: claimed.enrolledMachineId }));
                         const taken = await tx.managedMachine.findUniqueOrThrow({ where: { id: claimed.managedId } });
                         return { machine: projectManagedMachineOpaque(taken), presetContent: readManagedOpaquePresetContent(taken), replayed: false };
                     }
