@@ -175,7 +175,8 @@ describe('authenticated finite Project Action owner', () => {
         const organizationRows: unknown[] = [];
         const organizationHttp = createProjectAccountRowsHttpBoundary(organizationRows);
         let trustContent: ProjectTrustContentV1 | null = null;
-        const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+        const get = vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200,
+            data: String(url).endsWith('/v1/account/encryption/currentness') ? createAccountEncryptionCurrentnessFixture() : { mode: 'plain', updatedAt: 1 } }));
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (String(url).endsWith('/project-rows/mutate')) return organizationHttp(String(url), body);
             if (String(url).endsWith('/project-trust/read')) return { status: 200, data: trustContent
@@ -409,9 +410,9 @@ describe('authenticated finite Project Action owner', () => {
             scripts: { checked: { source: { kind: 'command', command: '/managed/check' } } } },
             null, 'machine', installedToken, 'home', homeId);
         h.allowAdHoc();
-        const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+        const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
         const home = await mkdtemp(join(tmpdir(), 'finite-vault-home-')); roots.push(home);
-        environment.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home' }); reloadConfiguration();
+        environment.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: 'home', HAPPIER_SERVER_URL: 'https://home.example' }); reloadConfiguration();
         await updateSettings(settings => ({ ...settings, activeServerId: 'home', servers: { home: {
             id: 'home', name: 'Home', serverUrl: 'https://home.example', webappUrl: 'https://home.example',
             createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
@@ -464,6 +465,7 @@ describe('authenticated finite Project Action owner', () => {
             }
             if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
             if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             if (String(url).endsWith('/v1/account/saved-secrets/resources/materials')) return { status: 200, data: { resources: [{
                 resourceId: 'finite-credential', encryptionMode: 'plain', recipientEnvelope: null, storedContent,
                 entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'owner', name: 'Finite credential', kind: 'token',
@@ -1602,7 +1604,7 @@ describe('authenticated finite Project Action owner', () => {
             body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'project_setup.v1', manifest }) }),
             publicAudience: 'none', headerVersion: 1, bodyVersion: 2, seq: 1, createdAt: 1, updatedAt: 1,
             dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
-        const source = { id: 'source', revision: 1, name: 'Shared setup', createdByAccountId: 'owner', audience: [],
+        const source = { id: 'source', revision: 1, name: 'Shared setup', owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [],
             attachments: [{ purpose: 'setup', ref: { kind: 'doc', artifactId: 'setup' },
                 contentRevision: { headerVersion: 1, bodyVersion: 2 } }] };
         // Only Home HTTP is substituted; Source/Artifact opening and definition composition stay real.
@@ -2530,6 +2532,7 @@ describe('authenticated finite Project Action owner', () => {
             if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
             if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
             if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
             const published = { ...sourceRow, installationPublicKey: Buffer.from(sourceKeys.publicKey).toString('base64') };
             if (String(url).endsWith('/v1/machines')) return { status: 200, data: [published] };
             if (String(url).endsWith('/v1/machines/source-machine')) return { status: 200, data: { machine: published } };
@@ -2923,7 +2926,8 @@ describe('authenticated finite Project Action owner', () => {
     it.each(['projects.script.run', 'session.spawn_new'] as const)('reuses only the exact finite operation owner, not an outer %s operation', async outerActionId => {
         const h = await harness();
         const input = { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } };
-        const accepted = await h.operationRuntime.observeExecution({ actionId: outerActionId, input: outerActionId === 'projects.script.run' ? input : { creationKey: 'outer' },
+        const accepted = await h.operationRuntime.observeExecution({ actionId: outerActionId, input: outerActionId === 'projects.script.run' ? input : { creationKey: 'outer',
+            executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: h.root }, agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agent', localId: 'coding' } } },
             actionRequestId: 'outer', execute: async operation => {
                 const nested = await h.invoke('projects.script.run', input, { ...h.context, localActionContext: {
                     actionRequestId: operation.actionRequestId, operationAcceptance: operation.operationAcceptance,
@@ -3321,7 +3325,8 @@ describe('authenticated finite Project Action owner', () => {
         });
         const input = { workspace: h.address, selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } };
         expect(await outer.execute('projects.script.run', input, { surface: 'agent', authority: 'account_automation',
-            actionRequestId: 'workflow-leaf', executionRunWorkflowRunId: 'admitted-workflow',
+            // A claimed Run carries its own Machine admission; without one this work enters through the Home.
+            actionRequestId: 'workflow-leaf', executionRunWorkflowRunId: 'admitted-workflow', machineAdmission: h.context.machineAdmission,
             actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'projects.script.run': ['agent'] } }),
         })).toMatchObject({ ok: true, result: { operation: { domainRef: {
             originRun: { kind: 'workflow_run', serverId: 'home', runId: 'admitted-workflow' },
