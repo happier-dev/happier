@@ -922,6 +922,7 @@ function isSessionClientDurableMutationAttemptReason(
         || value === 'delivery_error'
         || value === 'session_turn_mutation_rejected'
         || value === 'metadata_tuple_conflict'
+        || value === 'metadata_field_refused'
         || value === 'turn_progress_policy_refused'
         || value === 'transcript_message_provenance_missing_or_invalid'
         || value === 'transcript_message_invalid_observation'

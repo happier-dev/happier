@@ -561,6 +561,38 @@ describe('createRuntimeSessionClientDurableMutationOutbox', () => {
         await outbox.flush('flush');
         expect(deliveries).toBe(1);
     });
+    it('ends a field this Session may never write with its reason, and delivers what waits behind it', async () => {
+        const attempted: string[] = [];
+        const field = (fieldId: 'intent.role' | 'intent.sessionRoles', value: unknown) =>
+            createRegisteredSessionStateFieldMutation({ sessionId: 'session-1', fieldId, source: 'ui', op: { kind: 'set', value } });
+        const role = field('intent.role', 'builder');
+        const unreachable = field('intent.sessionRoles', { overrides: {}, sessionRoles: {}, notes: '' });
+        const outbox = createRuntimeSessionClientDurableMutationOutbox({ token: 'token', sessionId: 'session-1',
+            flushOnReady: false, getSocket: () => createConnectedSocket(), requestReconnect: () => undefined,
+            deliverRegisteredSessionStateFieldMutation: async mutation => {
+                attempted.push(mutation.fieldId);
+                // The writer of the Session's own key names the fields only the owner's key can write.
+                if (mutation.fieldId === 'intent.role') throw Object.assign(new Error('Session-key writer cannot change owner metadata: work'),
+                    { code: 'metadata_privacy_upgrade_required', retryable: false, unsupportedFields: ['work'] });
+                // The same code without a field says nothing about this entry; it keeps its place.
+                throw Object.assign(new Error('Owner material is unavailable'), { code: 'metadata_privacy_upgrade_required', retryable: false });
+            },
+        });
+        await outbox.awaitReady();
+        const waiter = outbox.enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery(role).catch((error: unknown) => error);
+        await outbox.enqueueRegisteredSessionStateFieldMutation(unreachable);
+        await drainAsyncWork();
+        await outbox.flush('flush');
+        await expect(waiter).resolves.toMatchObject({ unsupportedFields: ['work'] });
+        await outbox.flush('flush');
+        expect(attempted.filter(fieldId => fieldId === 'intent.role')).toHaveLength(1);
+        expect(attempted).toContain('intent.sessionRoles');
+        expect(persistenceMocks.appendDeadLetters.mock.calls.flatMap(call => call[1])).toMatchObject([
+            { mutationId: role.mutationId, reason: 'metadata_field_refused', diagnostic: { fields: ['work'] } },
+        ]);
+        expect(persistenceMocks.save.mock.calls.at(-1)?.[1]).toMatchObject([{ mutationId: unreachable.mutationId }]);
+        await outbox.close();
+    });
     beforeEach(() => {
         persistenceMocks.appendDeadLetters.mockResolvedValue({
             cappedDeadLetterCount: 0,

@@ -541,6 +541,7 @@ type DurableMutationDeliveryOutcome = Readonly<{
     terminalFailureReason?:
         | 'session_turn_mutation_rejected'
         | 'metadata_tuple_conflict'
+        | 'metadata_field_refused'
         | 'turn_progress_policy_refused'
         | 'transcript_message_provenance_missing_or_invalid'
         | 'transcript_message_invalid_observation'
@@ -2861,16 +2862,21 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                         && mutation.payload.deliveryClass === 'durable_best_effort'
                         && code === 'team_seat_required'
                         && readAuthenticationStatus(error) === 403;
+                    // The writer names the fields this Session may not write; trying again never changes that.
+                    const refusedFields = code === 'metadata_privacy_upgrade_required' && error !== null && typeof error === 'object'
+                        && 'unsupportedFields' in error && Array.isArray(error.unsupportedFields) ? error.unsupportedFields : null;
                     if (!turnProgressPolicyRefused && isAuthenticationError(error)) {
                         outcome = {
                             delivered: false,
                             paused: createSessionAuthPause(error, refusalsInARow++, env),
                         };
                     } else if (mutation.kind === 'registered_session_state_field'
-                        && (turnProgressPolicyRefused || code === 'metadata_tuple_conflict')) {
+                        && (turnProgressPolicyRefused || refusedFields || code === 'metadata_tuple_conflict')) {
                         outcome = turnProgressPolicyRefused
                             ? { delivered: false, terminalFailureReason: 'turn_progress_policy_refused',
                                 terminalFailureDiagnostic: { code } }
+                            : refusedFields ? { delivered: false, terminalFailureReason: 'metadata_field_refused',
+                                terminalFailureDiagnostic: { code, fields: refusedFields } }
                             : { delivered: false, terminalFailureReason: 'metadata_tuple_conflict' };
                         const group = registeredFieldSettlements.get(mutation.mutationId);
                         const admissionOrder = readRegisteredFieldAdmissionOrder(mutation);
