@@ -4,7 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { makeExternalSessionHistoricalImportLocalId } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
-import { createDeferred, createRootLayoutFeaturesResponse, findAllHostTestInstances, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createRootLayoutFeaturesResponse, findAllHostTestInstances, flushHookEffects, measureMountedCollections, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
@@ -19,7 +19,8 @@ const boundary = vi.hoisted(() => ({ list: vi.fn(), ensure: vi.fn(), page: vi.fn
 const viewport = vi.hoisted(() => ({ limit: undefined as number | undefined, list: null as CapturingLegendListMockState | null }));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock({ Platform: { OS: 'web' } });
+    const { createCapturingFlatListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return { ...await createReactNativeWebMock({ Platform: { OS: 'web' } }), ...createCapturingFlatListMock().module };
 });
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -750,6 +751,9 @@ describe('activated external conversation results', () => {
         await flushHookEffects({ cycles: 6, turns: 2 });
         expect(boundary.list).toHaveBeenCalledWith(expect.objectContaining(request), expect.objectContaining({ serverId: foreign.id }));
         expect(boundary.list.mock.calls.every((call) => call[1]?.serverId === foreign.id && call[0].source.home === 'user')).toBe(true);
+        // Browse is a table on a desktop page, which draws its rows once it has a size.
+        await measureMountedCollections(screen, { width: 1180 });
+        await flushHookEffects({ cycles: 4, turns: 2 });
         expect(screen.findHostByTestId('external-session-candidate-match:hit')).not.toBeNull();
         await pressTestInstanceAsync(screen.findAllHostsByTestId('direct-session-candidate:hit').at(-1), 'browser content hit');
         await flushHookEffects();
