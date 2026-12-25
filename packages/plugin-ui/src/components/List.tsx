@@ -434,7 +434,13 @@ type VirtualizedListSharedProps<Item> = Readonly<{
    * log keeps the reader's caret in the Find field while the row comes to them. A new request object is a
    * new request even for the same key. Focus-taking reveals stay with `selection.focusRequest`.
    */
-  revealRequest?: Readonly<{ key: string }>;
+  revealRequest?: Readonly<{
+    key: string;
+    /** Preserve a containing page that has already scrolled. */
+    onlyAtStart?: boolean;
+    /** Also called when the request yields to prior scrolling. */
+    onHandled?: () => void;
+  }>;
   children?: never;
 }>;
 
@@ -1452,9 +1458,11 @@ function VirtualizedList<Item>(
     hostVirtualizer ??
     NATIVE_COLLECTION_VIRTUALIZER;
   const virtualizerHandle = useRef<CollectionVirtualizerHandle | null>(null);
+  const tryRevealRequestRef = useRef<(() => void) | null>(null);
   const onVirtualizerHandle = useCallback(
     (handle: CollectionVirtualizerHandle | null) => {
       virtualizerHandle.current = handle;
+      if (handle?.revealReady === true) tryRevealRequestRef.current?.();
     },
     [],
   );
@@ -1587,14 +1595,19 @@ function VirtualizedList<Item>(
       : (collectionControl.focus.request ?? undefined);
   const handledFocusRequest = useRef<typeof authorFocusRequest>(undefined);
   const handledRevealRequest = useRef<typeof props.revealRequest>(undefined);
-  useEffect(() => {
+  const pageTracker = useOptionalPluginUiScrollActivityTracker();
+  const tryRevealRequest = useCallback(() => {
     const request = props.revealRequest;
     if (request === undefined || handledRevealRequest.current === request) return;
     const rowIndex = rowIndexByKey.get(request.key);
-    if (rowIndex === undefined) return;
+    const handle = virtualizerHandle.current;
+    if (rowIndex === undefined || handle === null || handle.revealReady === false) return;
     handledRevealRequest.current = request;
-    revealRow(rowIndex);
-  }, [props.revealRequest, rowIndexByKey, revealRow]);
+    if (!request.onlyAtStart || !pageTracker?.hasScrolled?.()) revealRow(rowIndex);
+    request.onHandled?.();
+  }, [props.revealRequest, rowIndexByKey, revealRow, pageTracker]);
+  tryRevealRequestRef.current = tryRevealRequest;
+  useEffect(tryRevealRequest, [tryRevealRequest]);
   useEffect(() => {
     if (authorFocusRequest === undefined) return;
     if (handledFocusRequest.current === authorFocusRequest) return;
@@ -2009,11 +2022,16 @@ function VirtualizedList<Item>(
   const sectionHeaderStyle = collectionControl?.sectionHeaderStyle ?? defaultSectionHeaderStyle;
   const wrapSectionHeader = collectionControl?.wrapSectionHeader;
   const sectionHeaderAction = collectionControl?.sectionHeaderAction;
-  const pageTracker = useOptionalPluginUiScrollActivityTracker();
   const retainedRowKeys = collectionControl?.retainedRowKeys;
-  const retainedVirtualizerKeys = useMemo(() => (retainedRowKeys === undefined ? undefined
-    : new Set(retainedRowKeys.flatMap(key => visibleSections === undefined ? [key] : [encodeHappierSectionRowCellKey(key)]))),
-  [retainedRowKeys, visibleSections === undefined]);
+  // Give an opening row its physical height before the arrival jump, even when it ends the page.
+  const arrivalKey = props.revealRequest?.onlyAtStart && handledRevealRequest.current !== props.revealRequest
+    ? props.revealRequest.key : undefined;
+  const retainedVirtualizerKeys = useMemo(() => {
+    if (retainedRowKeys === undefined && arrivalKey === undefined) return undefined;
+    const keys = new Set(retainedRowKeys);
+    if (arrivalKey !== undefined) keys.add(arrivalKey);
+    return sectioned ? new Set(Array.from(keys, encodeHappierSectionRowCellKey)) : keys;
+  }, [retainedRowKeys, arrivalKey, sectioned]);
   const pageSheet = pageScroll ? collectionControl?.pageSheet : undefined;
   // Rows exist to sit on it: an empty or still-reading list keeps its own empty state on the page.
   const flatPageSheet = pageSheet !== undefined && visibleSections === undefined && (visibleItems?.length ?? 0) > 0;

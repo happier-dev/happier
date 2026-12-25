@@ -400,6 +400,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
   }, [cellIndex, orderedOffsetAt, position]);
   const requestRef = useRef(request);
   requestRef.current = request;
+  const revealReady = presented && top !== undefined && scrollToOffset !== undefined;
   const handle = useMemo<CollectionVirtualizerHandle>(() => {
     const keyAtLocation = (location: Parameters<CollectionVirtualizerHandle['reveal']>[0]) => {
       if (location.key !== undefined) return location.key;
@@ -409,6 +410,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
       return item === undefined ? undefined : current.keyForItem(item, location.index);
     };
     return {
+      revealReady,
       reveal: location => {
         const key = keyAtLocation(location);
         if (key !== undefined) positionRow(key);
@@ -462,7 +464,7 @@ function PageCollectionWindow<Item>({ request, geometry, tracker, tabStopKey, re
           ...(target.sectionIndex === null ? {} : { sectionIndex: target.sectionIndex }) };
       },
     };
-  }, [cellIndex, cells, orderedOffsetAt, placement, position, positionRow, span?.pinnedHeaderHeight, tracker]);
+  }, [cellIndex, cells, orderedOffsetAt, placement, position, positionRow, revealReady, span?.pinnedHeaderHeight, tracker]);
   useLayoutEffect(() => {
     request.onHandle(handle);
     return () => request.onHandle(null);

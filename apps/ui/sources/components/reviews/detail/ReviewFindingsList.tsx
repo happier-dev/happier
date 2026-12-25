@@ -99,6 +99,7 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
      */
     followsSection?: boolean;
     hasMore?: boolean;
+    revealRequest?: React.ComponentProps<typeof List>['revealRequest'];
     testID?: string;
   }>,
 ): React.ReactElement | null {
@@ -208,11 +209,13 @@ export const ReviewFindingsList = React.memo(function ReviewFindingsList(
       {listSelection ? (
         <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
           accessibilityLabel={t('runPage.review.findings')} accessibilityPattern="grid" density="flush"
+          revealRequest={props.revealRequest}
           selection={listSelection}
           renderItem={renderItem} />
       ) : (
         <List sections={sections} keyForItem={findingRowKey} pageLayout={FINDING_PAGE_LAYOUT}
           accessibilityLabel={t('runPage.review.findings')} density="flush"
+          revealRequest={props.revealRequest}
           renderItem={renderItem} />
       )}
       </CorePluginUiPresentationScope>

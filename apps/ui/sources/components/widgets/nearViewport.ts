@@ -63,6 +63,7 @@ export function isSpanNearViewport(window: NearViewportWindow | null, span: Near
  * each item re-renders only when its own eligibility flips.
  */
 export type NearViewportTracker = Readonly<{
+    hasScrolled(): boolean;
     onScroll: PluginUiScrollActivityTracker['onScroll'];
     onLayout: PluginUiScrollActivityTracker['onLayout'];
     subscribe: (listener: () => void) => () => void;
@@ -111,6 +112,7 @@ export function createNearViewportTracker(input: Readonly<{
 }>): NearViewportTracker {
     let windowTopOffset = 0;
     let visibleTopOffset = 0;
+    let hasScrolled = false;
     let viewportHeight = input.initialViewportHeight;
     let window = resolveNearViewportWindow({ windowTopOffset, viewportHeight, quantum: input.quantum, overscan: input.overscan });
     const listeners = new Set<() => void>();
@@ -166,9 +168,11 @@ export function createNearViewportTracker(input: Readonly<{
         onScroll: (event) => {
             webOrigin = undefined;
             const offset = (event.nativeEvent as NativeScrollEvent).contentOffset[input.axis ?? 'y'];
+            hasScrolled ||= offset !== 0;
             updateVisible(offset, viewportHeight);
             update(quantizeScrollOffset(offset, input.quantum), viewportHeight);
         },
+        hasScrolled: () => hasScrolled,
         onLayout: (event) => {
             webOrigin = undefined;
             const height = input.axis === 'x' ? event.nativeEvent.layout.width : event.nativeEvent.layout.height;

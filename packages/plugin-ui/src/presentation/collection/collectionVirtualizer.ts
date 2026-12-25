@@ -11,6 +11,8 @@ type CollectionRowLocation = Readonly<{
 
 /** Positioning only; logical focus, selection and viewport memory remain with List/Collection. */
 export type CollectionVirtualizerHandle = Readonly<{
+  /** False while an adapter is waiting for the geometry it needs to reveal a row. */
+  revealReady?: boolean;
   reveal(location: CollectionRowLocation): void;
   scrollToOffset(offset: number): void;
   scrollToEnd(): void;

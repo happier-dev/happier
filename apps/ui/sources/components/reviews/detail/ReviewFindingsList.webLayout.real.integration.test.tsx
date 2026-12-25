@@ -6,7 +6,9 @@ import { View } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { createListMultiSelectionStore, HappierReviewFinding } from '@happier-dev/plugin-ui/components';
+import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 
+import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsListRow } from './ReviewFindingsList';
 
@@ -79,6 +81,55 @@ const ROWS: readonly ReviewFindingsListRow[] = [
   { rowId: 'a', title: 'Token refresh races the retry', severity: 'blocker', decision: 'undecided' },
   { rowId: 'b', title: 'Cache key ignores the locale', severity: 'medium', decision: 'accept' },
 ];
+
+it.each([
+  { arrival: 'on the first page', late: false, scrolledFirst: false },
+  { arrival: 'after the first page', late: true, scrolledFirst: false },
+  { arrival: 'after the reader scrolled', late: true, scrolledFirst: true },
+])('reveals an offscreen linked finding once when it arrives $arrival', async ({ late, scrolledFirst }) => {
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  const rows = Array.from({ length: 200 }, (_, index): ReviewFindingsListRow => ({
+    rowId: `finding-${index}`, severity: 'high', decision: 'undecided',
+  }));
+  const linked: ReviewFindingsListRow = { rowId: 'linked', severity: 'nit', decision: 'undecided' };
+  const viewport = createNearViewportTracker({ initialViewportHeight: 320, quantum: 40 });
+  viewport.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 320 } } } as never);
+  const scroll = (offset: number) => {
+    viewport.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } } as never);
+  };
+  const scrollToOffset = vi.fn((offset: number) => {
+    // The expanded row contributes to the physical scroll range before the arrival jump.
+    expect(host!.querySelector('[data-testid="finding:linked"]')).not.toBeNull();
+    scroll(offset);
+  });
+  const tracker: PluginUiScrollActivityTracker = {
+    ...viewport,
+    measureSpan: async () => ({ top: 40 }), scrollToOffset,
+  };
+  const request = { key: linked.rowId, onlyAtStart: true };
+  const render = (items: readonly ReviewFindingsListRow[]) => act(async () => root!.render(
+    <PluginUiScrollActivityProvider tracker={tracker}>
+      <ReviewFindingsList rows={items} embedded revealRequest={request}
+        renderRow={rowId => <View testID={`finding:${rowId}`} />} />
+    </PluginUiScrollActivityProvider>,
+  ));
+
+  await render(late ? rows : [...rows, linked]);
+  expect(host.querySelectorAll('[data-testid^="finding:"]').length).toBeLessThan(rows.length);
+  if (scrolledFirst) {
+    await act(async () => { scroll(240); scroll(0); });
+  }
+  if (late) await render([...rows, linked]);
+  if (!scrolledFirst) expect(host.querySelector('[data-testid="finding:linked"]')).not.toBeNull();
+  expect(scrollToOffset).toHaveBeenCalledTimes(scrolledFirst ? 0 : 1);
+
+  await act(async () => scroll(0));
+  await render([...rows, { ...linked, decision: 'accept' }]);
+  expect(host.querySelector('[data-testid="finding:linked"]')).toBeNull();
+  expect(scrollToOffset).toHaveBeenCalledTimes(scrolledFirst ? 0 : 1);
+});
 
 async function measure(element: React.ReactElement, width: number) {
   host = document.createElement('div');

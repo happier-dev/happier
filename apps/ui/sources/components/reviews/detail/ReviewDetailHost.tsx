@@ -873,6 +873,16 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';
   const pushedFindingId = phone && props.focusThreadId && findingById.has(props.focusThreadId) ? props.focusThreadId : null;
+  const [handledFindingReveal, setHandledFindingReveal] = React.useState<{ key: string }>();
+  const linkedFindingReveal = React.useMemo(() => {
+    if (!props.focusThreadId) return undefined;
+    const request = {
+      key: props.focusThreadId,
+      onlyAtStart: true,
+      onHandled: () => setHandledFindingReveal(request),
+    };
+    return request;
+  }, [artifact.id, props.focusThreadId]);
   const openedFindingRef = React.useRef(openFinding);
   React.useLayoutEffect(() => { openedFindingRef.current = openFinding; }, [openFinding]);
   const toggleFinding = React.useCallback((commentId: string) => {
@@ -1107,6 +1117,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         </ItemGroup> : null}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading embedded={embedded} followsSection={hasQuestions} />
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={hasQuestions} hasMore={comments.cursor != null}
+              revealRequest={!phone && linkedFindingReveal?.key === openFinding && linkedFindingReveal !== handledFindingReveal
+                ? linkedFindingReveal : undefined}
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").

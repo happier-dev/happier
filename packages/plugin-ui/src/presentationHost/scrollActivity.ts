@@ -8,6 +8,8 @@ export type PluginUiScrollActivityTracker = Readonly<{
   onContentSizeChange(width: number, height: number): void;
   subscribe(listener: () => void): () => void;
   getWindow(): Readonly<{ top: number; bottom: number }> | null;
+  /** Whether this physical viewport has already moved since it mounted. */
+  hasScrolled?(): boolean;
   /** Exact physical viewport for running presentation; `getWindow` retains prebuild overscan. */
   getVisibleWindow?(): Readonly<{ top: number; bottom: number }> | null;
   subscribeVisibleWindow?(listener: () => void): () => void;
