@@ -9284,6 +9284,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.account.signIn.facebook-pages'
     | 'plugins.social.account.signIn.instagram'
     | 'plugins.social.account.signIn.linkedin'
+    | 'plugins.social.account.signIn.mastodon'
     | 'plugins.social.account.signIn.threads'
     | 'plugins.social.account.signIn.x'
     | 'plugins.social.action.addAnalytics'
@@ -20982,6 +20983,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.account.signIn.facebook-pages",
   "plugins.social.account.signIn.instagram",
   "plugins.social.account.signIn.linkedin",
+  "plugins.social.account.signIn.mastodon",
   "plugins.social.account.signIn.threads",
   "plugins.social.account.signIn.x",
   "plugins.social.action.addAnalytics",
