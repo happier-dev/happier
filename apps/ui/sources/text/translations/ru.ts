@@ -22784,6 +22784,7 @@ settingsSession: {
         onlyMe: "Только я",
         teamEveryone: ({ team }: { team: string }) => `${team} · все`,
         sharedWithTeam: ({ team }: { team: string }) => `Доступно команде ${team}`,
+        finishMove: 'Завершить перенос',
         addedByYou: "Добавлен вами",
         groupYours: "Ваши",
         groupFrom: ({ team }: { team: string }) => `От ${team}`,

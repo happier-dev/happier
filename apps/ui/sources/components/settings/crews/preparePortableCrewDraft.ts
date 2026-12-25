@@ -7,6 +7,7 @@ import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/r
 import { CREW_CREATE_ACTION_ID_V1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import type { CrewRowV1, CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 
+import type { ArtifactTeamOwner } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { addCreatedRoles } from '@/components/roles/catalog/useRoleCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -14,7 +15,7 @@ import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccoun
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 
-type CrewDraftSave = (crew: CrewArtifactV1) => Promise<ActionExecuteResult>;
+type CrewDraftSave = (crew: CrewArtifactV1, owner?: ArtifactTeamOwner) => Promise<ActionExecuteResult>;
 export type PreparedPortableCrewDraft = Readonly<{
     crew: CrewArtifactV1;
     crewId: string;
@@ -54,13 +55,15 @@ export function preparePortableCrewDraft(
     const execute = scopedHomeActionExecutor(scope);
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 
-    async function save(editedCrew: CrewArtifactV1): Promise<ActionExecuteResult> {
+    async function save(editedCrew: CrewArtifactV1, owner?: ArtifactTeamOwner): Promise<ActionExecuteResult> {
+        // What the crew points at belongs to the same Team, or its members could not open it.
+        const ownedBy = owner ? { owner } : {};
         // The page the draft was opened from is usually closed by now; only the Account has to be the same.
         if (!readCrewDraftAccount(scope)) return failure('account_scope_changed');
         const { roleIds, presetIds } = crewCopiesInUse(editedCrew, presetsById.values());
 
         const roleResults = await Promise.all([...rolesToSave.values()].filter(({ roleId }) => roleIds.has(roleId)).map(async entry => {
-            const result = await execute.confirmed('roles.create', entry, context);
+            const result = await execute.confirmed('roles.create', { ...entry, ...ownedBy }, context);
             if (!result.ok) return result;
             if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== entry.roleId) return failure('invalid_action_output');
             rolesToSave.delete(entry.roleId);
@@ -73,7 +76,7 @@ export function preparePortableCrewDraft(
         for (const id of presetIds) {
             const profile = presetsById.get(id);
             if (!profile || savedPresetIds.has(id)) continue;
-            const result = await savePreset(profile);
+            const result = await savePreset(profile, owner);
             if (!result.ok) return result;
             presetsById.set(id, result.profile);
             savedPresetIds.add(id);
@@ -88,14 +91,14 @@ export function preparePortableCrewDraft(
             ...editedCrew, members: editedCrew.members.map(useSavedPresetName),
             ...(editedCrew.lead ? { lead: useSavedPresetName(editedCrew.lead) } : {}),
         };
-        return execute(CREW_CREATE_ACTION_ID_V1, { crewId, crew,
+        return execute(CREW_CREATE_ACTION_ID_V1, { crewId, crew, ...ownedBy,
             ...(prepared ? { storeCopy: prepared.storeCopy } : {}) }, context);
     }
 
-    async function savePreset(source: LaunchProfileV2) {
+    async function savePreset(source: LaunchProfileV2, owner?: ArtifactTeamOwner) {
         let profile = source;
         for (let copy = 2; ; copy += 1) {
-            const result = await execute.confirmed('launch_profiles.create', { expectedRevision: 'absent', profile }, context);
+            const result = await execute.confirmed('launch_profiles.create', { expectedRevision: 'absent', profile, ...(owner ? { owner } : {}) }, context);
             if (!result.ok) return result;
             const saved = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].parse(result.result);
             if (saved.status === 'invalid' && saved.reason === 'duplicate-name') {

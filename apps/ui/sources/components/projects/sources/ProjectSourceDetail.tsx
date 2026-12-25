@@ -538,6 +538,8 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     }
     return [];
   })();
+  // Its Team has it already: running the move again only finishes what was left behind.
+  const moveTitle = t(current?.owner?.kind === 'team' ? 'projects.sources.finishMove' : 'projects.deployments.move.run');
   const menuActions: readonly PageHeaderMenuAction[] = (() => {
     if (moveTargets.length === 0) return [];
     if (moveTargets.length === 1) {
@@ -545,7 +547,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
       return [{
         id: 'moveToTeam',
         testID: 'projects.sources.detail.moveToTeam',
-        title: t('projects.deployments.move.run'),
+        title: moveTitle,
         subtitle: target.name,
         disabled: saving,
         loading: saving,
@@ -555,7 +557,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     return [{
       id: 'moveToTeam',
       testID: 'projects.sources.detail.moveToTeam',
-      title: t('projects.deployments.move.run'),
+      title: moveTitle,
       disabled: saving,
       loading: saving,
       onSelect: () => {},

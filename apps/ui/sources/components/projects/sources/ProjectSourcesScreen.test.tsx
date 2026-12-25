@@ -20,6 +20,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable,
   publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { t } from '@/text';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1094,6 +1095,12 @@ describe('Projects › Sources', () => {
       id: 'personal-source',
       revision: 3,
       owner: { kind: 'team', teamId: 'team-1' },
+    });
+    // The Team has it now: running the move again finishes what was left, it doesn't move it a second time.
+    await screen.update(renderDetail());
+    const settled = screen.findAllByType(PageHeaderMenu as never).find(node => node.props.testID === 'projects.sources.detail.menu');
+    expect(settled!.props.actions.find((action: { id: string }) => action.id === 'moveToTeam')).toMatchObject({
+      title: t('projects.sources.finishMove'), subtitle: 'Platform',
     });
     await screen.unmount();
     controller.dispose();

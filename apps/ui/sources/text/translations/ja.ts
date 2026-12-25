@@ -22754,6 +22754,7 @@ settingsSession: {
         onlyMe: "自分のみ",
         teamEveryone: ({ team }: { team: string }) => `${team} · 全員`,
         sharedWithTeam: ({ team }: { team: string }) => `${team} と共有`,
+        finishMove: '移動を完了',
         addedByYou: "あなたが追加",
         groupYours: "自分のもの",
         groupFrom: ({ team }: { team: string }) => `${team} から`,

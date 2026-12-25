@@ -405,7 +405,7 @@ function isTechnicalApprovalKey(key: string | undefined): boolean {
   // Every `expected…Revision` or `expectedUpdatedAt` operand is an optimistic-concurrency check (item, layout, metadata, intent…).
   return key === 'v' || (key !== undefined && /^expected(?:[A-Z][A-Za-z]*)?(?:Revisions?|UpdatedAt)$/.test(key))
     // A retry key makes a request idempotent; it says nothing about what the request does.
-    || key === 'creationKey' || key === 'idempotencyKey' || key === 'clientMutationId' || key === 'mutationId';
+    || key === 'creationKey' || key === 'requestKey' || key === 'idempotencyKey' || key === 'clientMutationId' || key === 'mutationId';
 }
 
 /**

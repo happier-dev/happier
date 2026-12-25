@@ -160,6 +160,13 @@ describe('Action arguments read by meaning', () => {
       .toEqual(expect.arrayContaining(['requestKey', 'targetLinkId', 'contentArtifactId', 'contentHeaderVersion', 'contentBodyVersion']));
   });
 
+  it('keeps the retry key of a Source move under Technical details', () => {
+    const presentation = describeApprovalActionFields({ actionId: 'projects.sources.moveToTeam',
+      actionArgs: { serverId: 'server-1', sourceId: 'source-1', expectedRevision: 1, teamId: 'team-1', requestKey: 'move-1' } });
+    expect(presentation.rows.find((row) => row.path === 'requestKey')).toMatchObject({ technical: true });
+    expect(visible(presentation.rows).map((row) => row.path)).toContain('teamId');
+  });
+
   it('reads an Agent install by the Agent it installs and says the install in words, not raw intent and consent', () => {
     const input = { machineId: 'machine-1', agentId: 'muse', intent: 'install', consent: { vendorRecipe: true } };
     const presentation = describeApprovalActionFields({ actionId: 'machines.agents.install', actionArgs: input });

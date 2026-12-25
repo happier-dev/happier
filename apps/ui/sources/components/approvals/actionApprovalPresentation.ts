@@ -23,6 +23,7 @@ import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApproval
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { describeApprovalActionFields, readScmApprovalRepository, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
@@ -577,13 +578,16 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             // The Inbox reads the whole saved summary; a confirmation states the requester disclosure it answers above its facts.
             : input.kind === 'confirmation' ? readNonEmptyString(readRecord(input.preview).requesterDisclosureSummary) ?? null
                 : describeRequesterAppWorkflowStart(input);
+    // The review read the Source; its request carries only an id nobody can recognise.
+    const movedSource = spec.id === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1
+        ? readNonEmptyString(readRecord(readRecord(readRecord(input.preview).moveToTeam).source).name) : undefined;
     const subjectInReview = input.kind === 'confirmation' && input.preview !== undefined
         && readActionApprovalSubject(input) !== undefined;
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
     const title = typeof logoutHomeId === 'string'
         ? t('settingsAccount.logoutHome', { home: resolveHomeSentenceLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
         : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
-            subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
+            subject: movedSource ? movedSource : subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
                 : subject ?? draftSubject ?? null });
     return {
         confirmLabel: usageConsentTitle ?? confirmLabel,

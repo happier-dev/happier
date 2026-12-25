@@ -226,6 +226,27 @@ it('shows six of your crews, and the rest when you ask for them', async () => {
     expect(shelf(screen, 'yours')?.props.browseAll).toBeUndefined();
 });
 
+it('makes a starter a Team’s own when the Team is chosen, with the Roles it brings', async () => {
+    const { screen, serverId, store } = await openCrews([], undefined, true);
+    const makeOwn = () => screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/dev-crew.own'))[0];
+    await vi.waitFor(() => expect(screen.findByTestId('settings.crews.starters')).not.toBeNull());
+    await measureMountedCollections(screen);
+    await vi.waitFor(() => expect(makeOwn()).toBeTruthy());
+    await screen.pressByTestIdAsync(makeOwn()!.props.testID);
+    const { params } = navigation.push.mock.calls.at(-1)![0];
+    const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
+    await vi.waitFor(() => expect(draft.findByTestId('crew.name')?.props.value).toBe('Dev crew'));
+    await draft.pressByTestIdAsync('crew.owner.trigger');
+    const teamOption = `crew.owner:${team.id}`;
+    await vi.waitFor(() => expect(draft.findHostByTestId(teamOption)).not.toBeNull());
+    await draft.pressByTestIdAsync(teamOption);
+    await vi.waitFor(() => expect(draft.findByTestId('crew.owner.trigger')?.props.accessibilityLabel).toContain(team.name));
+    act(() => { void draft.findByTestId('crew.create')!.props.onPress(); });
+    // The three Roles and the crew: a crew its Team can open must not point at Roles only one person has.
+    await vi.waitFor(() => expect(store.list()).toHaveLength(4), { timeout: 20_000 });
+    expect(store.list().map(row => row.owner)).toEqual(Array.from({ length: 4 }, () => ({ kind: 'team', teamId: team.id })));
+});
 it('opens a starter as an unsaved crew of your own, and writes its Roles and the crew only on Create', async () => {
     const { screen, serverId, store, requests, holdLists } = await openCrews([]);
     const starter = 'settings.crews.starter.';

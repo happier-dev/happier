@@ -17206,6 +17206,7 @@ settingsSession: {
             onlyMe: "僅自己",
             teamEveryone: ({ team }: { team: string }) => `${team} · 所有人`,
             sharedWithTeam: ({ team }: { team: string }) => `已與 ${team} 共享`,
+            finishMove: '完成移動',
             addedByYou: "由你新增",
             groupYours: "你的",
             groupFrom: ({ team }: { team: string }) => `來自 ${team}`,

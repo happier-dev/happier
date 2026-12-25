@@ -339,7 +339,7 @@ export function CrewEditor(props: CrewEditorProps) {
                 { key: 'sessions', text: t('crews.sessionCount', { count: sessionCount }) },
                 { key: 'subagents', text: t('crews.subagentCount', { count: subagentCount }) },
                 ...(hasResourceAccessLevelV1(saved.access, 'edit') ? [] : [{ key: 'viewOnly', text: t('crews.viewOnly') }]),
-            ] : [...(!props.scope || props.initial.save ? [{ key: 'owner', text: t('crews.factYours') }] : []),
+            ] : [...(!props.scope || props.initial.storeCopy ? [{ key: 'owner', text: t('crews.factYours') }] : []),
                 { key: 'draft', text: t('crews.notSavedYet') }]), ...listingFact]}
             leading={editable ? <DropdownMenu items={[]} open={iconOpen} onOpenChange={setIconOpen} onSelect={() => {}}
                 matchTriggerWidth={false} trigger={({ toggle }) => <HappierPressable testID="crew.icon" onPress={toggle}
@@ -353,7 +353,7 @@ export function CrewEditor(props: CrewEditorProps) {
                         void model.commit('identity', current => current.icon === icon ? current : { ...current, icon });
                     }} />} /> : mark}
             actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
-        {creating && props.scope && !props.initial.save && !defaultSubagents ? <ArtifactCreateOwnerField testID="crew.owner"
+        {creating && props.scope && !props.initial.storeCopy && !defaultSubagents ? <ArtifactCreateOwnerField testID="crew.owner"
             serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable} /> : null}
         {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t('memoryContext.memory.offlineHeld')} /> : null}

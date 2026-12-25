@@ -357,6 +357,12 @@ describe('the shared Action approval presentation owner', () => {
         expect(presentActionApproval({ actionId: 'example.plugin.action', authoredTitle: 'Publish report', kind: 'confirmation' }).confirmLabel)
             .toBe('Publish report');
     });
+    it('names the Source a move to a Team moves', () => {
+        const presentation = presentActionApproval({ actionId: 'projects.sources.moveToTeam', kind: 'confirmation',
+            actionArgs: { serverId: 'home', sourceId: 'source-1', expectedRevision: 1, teamId: 'team-1', requestKey: 'move-1' },
+            preview: { moveToTeam: { teamId: 'team-1', source: { id: 'source-1', name: 'Ferry' } } } });
+        expect(presentation.title).toContain('Ferry');
+    });
     it('names the operation-read Action before its Machine subject', () => {
         const spec = getActionSpec('action.operations.get');
         const presentation = presentActionApproval({ actionId: spec.id, subject: 'NLDW6-3-11-20',

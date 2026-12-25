@@ -144,7 +144,7 @@ export function useCrewEditor(
         }
         const body = !base.save && owner && prepareCreate ? await prepareCreate(candidate.data, owner) : candidate.data;
         if (!body || !active.current) return;
-        const result = base.save ? readCrewCreation(await base.save(body))
+        const result = base.save ? readCrewCreation(await base.save(body, owner))
             : owner ? await api.create(body, owner) : await api.create(body);
         if (!result.ok) {
             showRefusal('identity', { result });

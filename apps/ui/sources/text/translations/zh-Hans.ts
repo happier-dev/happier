@@ -22465,6 +22465,7 @@ settingsSession: {
         onlyMe: "仅自己",
         teamEveryone: ({ team }: { team: string }) => `${team} · 所有人`,
         sharedWithTeam: ({ team }: { team: string }) => `已与 ${team} 共享`,
+        finishMove: '完成移动',
         addedByYou: "由你添加",
         groupYours: "你的",
         groupFrom: ({ team }: { team: string }) => `来自 ${team}`,

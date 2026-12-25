@@ -22718,6 +22718,7 @@ settingsSession: {
         onlyMe: "Moi seulement",
         teamEveryone: ({ team }: { team: string }) => `${team} · tout le monde`,
         sharedWithTeam: ({ team }: { team: string }) => `Partagée avec ${team}`,
+        finishMove: 'Terminer le déplacement',
         addedByYou: "Ajoutée par toi",
         groupYours: "Les tiennes",
         groupFrom: ({ team }: { team: string }) => `De ${team}`,

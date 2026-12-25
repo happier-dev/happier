@@ -25251,6 +25251,7 @@ const enProjects = {
     onlyMe: 'Only me',
     teamEveryone: ({ team }: { team: string }) => `${team} · everyone`,
     sharedWithTeam: ({ team }: { team: string }) => `Shared with ${team}`,
+    finishMove: 'Finish moving',
     addedByYou: 'Added by you',
     groupYours: 'Yours',
     groupFrom: ({ team }: { team: string }) => `From ${team}`,
