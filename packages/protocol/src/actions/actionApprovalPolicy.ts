@@ -516,14 +516,19 @@ type SessionAttentionTriggerTarget = Readonly<{
   requestId?: string;
 }>;
 
-function readSessionAttentionTriggerCause(
-  ctx: ResolveActionApprovalRoutingArgs['context'],
-) {
-  const cause = ctx?.actionCaller?.kind === 'automationRun'
+/** What started the Run this call belongs to; undefined outside a Run. */
+function readRunCause(ctx: ResolveActionApprovalRoutingArgs['context']) {
+  return ctx?.actionCaller?.kind === 'automationRun'
     ? ctx.actionCaller.cause
     : ctx?.actionCaller?.kind === 'workflowRun'
       ? ctx.actionCaller.automation?.cause ?? ctx.workflowAutomationCause
       : ctx?.workflowAutomationCause;
+}
+
+function readSessionAttentionTriggerCause(
+  ctx: ResolveActionApprovalRoutingArgs['context'],
+) {
+  const cause = readRunCause(ctx);
   if (
     cause?.kind === 'trigger'
     && cause.triggerKind === 'sessionLifecycle'
@@ -800,8 +805,10 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ? readSessionAttentionTriggerCause(args.context)?.evidence
     : undefined;
   const attentionKind = attentionTriggerEvidence?.attentionKind;
+  // The bounds say what a trigger may answer. By hand, Run now or an Agent follows the ordinary rules.
   const isUnattendedSessionAttentionInvocation = Boolean(
     sessionAttentionActionId
+    && readRunCause(args.context)?.kind === 'trigger'
     && !args.approvalReplay
     && !directReviewInvocation
     && !args.reviewAdmitted
@@ -812,17 +819,17 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   );
   let effectiveRequiredByPolicy = requiredByPolicy;
   if (isUnattendedSessionAttentionInvocation && sessionAttentionActionId) {
-    // Unattended attention responses require an explicit matching sessionAttention rule;
-    // generic surface waivers never bypass missing or mismatched bounds.
-    if (
-      !sessionAttentionBounds ||
+    const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
+    if (!sessionAttentionBounds) {
+      // A waiting Session started this Run. The ordinary rules decide, but a waiver never gives a dangerous answer: that takes `allowDanger`.
+      effectiveRequiredByPolicy = requiredByPolicy || effectiveSafety === 'danger';
+    } else if (
       !attentionTriggerEvidence ||
       attentionKind === undefined ||
       !matchesSessionAttentionTriggerTarget(attentionTriggerEvidence, args.input, args.context ?? {})
     ) {
       effectiveRequiredByPolicy = true;
     } else {
-      const effectiveSafety = args.spec.safetyForInput?.(args.input) ?? args.defaultSafety ?? args.spec.safety;
       const decision = evaluateApprovalProfileSessionAttentionAutoDecisionV1({
         profile: boundProfile,
         actionId: sessionAttentionActionId,
@@ -836,7 +843,9 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         effectiveRequiredByPolicy = true;
       } else if (!credentialRequiresApproval && !args.context?.approvalProfileTeamOrGroupDerived && !isExternalRestricted
         && args.requiredByPolicy !== true) {
-        effectiveRequiredByPolicy = false;
+        // The bounds answer the product's own question, never an Ask that somebody chose.
+        effectiveRequiredByPolicy = requiredByPolicy && (args.externalRequesterPolicy?.approvalRequired === true
+          || settings != null && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true);
       }
     }
   }

@@ -482,18 +482,20 @@ describe('profile and admitted target inputs at the approval router', () => {
       },
     })).toMatchObject({ required: true });
 
-    // D3-C2-R002: generic surface waivers CANNOT bypass missing sessionAttention bounds.
-    expect(resolveActionApprovalRouting({
-      actionId: answerActionId,
-      spec: answerSpec,
-      input: safeAnswerInput,
-      settings: waivedAccountSettings,
-      context: {
-        surface: 'agent',
-        authority: 'account_automation',
-        workflowAutomationCause: makeAttentionCause('decision'),
-      },
-    })).toMatchObject({ required: true });
+    // Without bounds the ordinary rules decide; a waiver never lets a trigger give a dangerous answer.
+    for (const [input, required] of [[safeAnswerInput, false], [dangerAnswerInput, true]] as const) {
+      expect(resolveActionApprovalRouting({
+        actionId: answerActionId,
+        spec: answerSpec,
+        input,
+        settings: waivedAccountSettings,
+        context: {
+          surface: 'agent',
+          authority: 'account_automation',
+          workflowAutomationCause: makeAttentionCause('decision'),
+        },
+      })).toMatchObject({ required });
+    }
 
     // Older queued occurrences can have exact request identity without an attention kind.
     const predecessorCause = makeAttentionCause('approval');
@@ -610,5 +612,87 @@ describe('profile and admitted target inputs at the approval router', () => {
         authority: 'account_automation',
       },
     })).toMatchObject({ required: false });
+  });
+
+  describe('an answer to a waiting Session under one approval profile', () => {
+    const answerActionId = 'session.user_action.answer' as const;
+    const answer = { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', answers: [{ question: 'Pick', values: ['A'] }] };
+    const approve = { sessionId: 'sess-1', requestId: 'req-1', turnId: 'turn-1', decision: 'approve' };
+    const needsYou = {
+      kind: 'trigger' as const, triggerId: 'trig-1', triggerRevision: 1, triggerKind: 'sessionLifecycle' as const,
+      occurrenceKey: 'A'.repeat(43), occurredAt: 1000,
+      evidence: { event: 'userActionRequired' as const, sourceSessionId: 'sess-1', sourceTurnId: 'turn-1', requestId: 'req-1',
+        requestKind: 'user_action' as const, attentionKind: 'decision' as const, policy: { kind: 'everyMatch' as const } },
+    };
+    const schedule = {
+      kind: 'trigger' as const, triggerId: 'trig-2', triggerRevision: 1, triggerKind: 'schedule' as const,
+      occurrenceKey: 'A'.repeat(43), occurredAt: 1000, evidence: { scheduledFor: 1000 },
+    };
+    const starts = {
+      hand: {},
+      runNow: { workflowAutomationCause: { kind: 'manual' as const } },
+      trigger: { workflowAutomationCause: needsYou },
+      schedule: { workflowAutomationCause: schedule },
+    };
+    const bounds = {
+      match: { allowedAttentionKinds: ['decision' as const] },
+      matchDanger: { allowedAttentionKinds: ['decision' as const], allowDanger: true },
+      other: { allowedAttentionKinds: ['blocked' as const] },
+      none: undefined,
+    };
+    const route = (start: keyof typeof starts, bound: keyof typeof bounds, saved: 'default' | 'waived' | 'ask', input: unknown = answer,
+      extra: Partial<Parameters<typeof resolveActionApprovalRouting>[0]> = {}) => {
+      const sessionAttention = bounds[bound];
+      const picked: BoundApprovalProfileV1 = {
+        profile: { id: 'picked', name: 'Picked',
+          actions: { [answerActionId]: { ...(sessionAttention ? { sessionAttention } : {}),
+            ...(saved === 'ask' ? { approvalRequiredSurfaces: ['agent'] } : {}) } },
+          ...(saved === 'waived' ? { approvalWaivedSurfaces: { [answerActionId]: ['agent'] } } : {}) },
+        resolution: { status: 'available', requestedId: 'picked' },
+      };
+      return resolveActionApprovalRouting({ actionId: answerActionId, spec: getActionSpec(answerActionId), input,
+        settings: normalizeActionsSettingsV1({ v: 1, actions: {} }), ...extra,
+        context: { surface: 'agent', authority: 'account_automation', approvalProfileId: 'picked', approvalProfile: picked, ...starts[start] },
+      }).required;
+    };
+
+    it.each(['hand', 'runNow'] as const)('follows the ordinary rules whatever a trigger may answer (%s)', (start) => {
+      for (const bound of ['match', 'matchDanger', 'other', 'none'] as const) for (const input of [answer, approve]) {
+        expect([bound, route(start, bound, 'waived', input)]).toEqual([bound, false]);
+        expect([bound, route(start, bound, 'default', input)]).toEqual([bound, true]);
+        expect([bound, route(start, bound, 'ask', input)]).toEqual([bound, true]);
+      }
+    });
+
+    it('lets a trigger answer what its bounds allow, and only that', () => {
+      expect(route('trigger', 'match', 'default')).toBe(false);
+      expect(route('trigger', 'match', 'default', approve)).toBe(true);
+      expect(route('trigger', 'matchDanger', 'default', approve)).toBe(false);
+      for (const saved of ['default', 'waived', 'ask'] as const) {
+        expect(route('trigger', 'other', saved)).toBe(true);
+        expect(route('trigger', 'match', saved, { ...answer, sessionId: 'sess-other' })).toBe(true);
+        expect(route('schedule', 'match', saved)).toBe(true);
+      }
+    });
+
+    it('keeps an Ask somebody chose, also inside the bounds', () => {
+      expect(route('trigger', 'match', 'ask')).toBe(true);
+      expect(route('trigger', 'matchDanger', 'ask', approve)).toBe(true);
+      expect(route('trigger', 'match', 'default', answer, { requiredByPolicy: true })).toBe(true);
+      expect(route('trigger', 'match', 'default', answer, { externalRequesterPolicy: { approvalRequired: true } })).toBe(true);
+    });
+
+    it('reads the picked profile where the Account asks: its row for an Action replaces the row of the Account', () => {
+      const settings = normalizeActionsSettingsV1({ v: 1, actions: { [answerActionId]: { approvalRequiredSurfaces: ['agent'] } } });
+      expect(route('trigger', 'match', 'default', answer, { settings })).toBe(false);
+      expect(route('trigger', 'other', 'default', answer, { settings })).toBe(true);
+    });
+
+    it('decides by the ordinary rules without bounds, but never gives a dangerous answer unasked', () => {
+      expect(route('trigger', 'none', 'waived')).toBe(false);
+      expect(route('trigger', 'none', 'default')).toBe(true);
+      expect(route('trigger', 'none', 'ask')).toBe(true);
+      expect(route('trigger', 'none', 'waived', approve)).toBe(true);
+    });
   });
 });

@@ -11977,7 +11977,16 @@ Rows for `session.permission.respond` and `session.user_action.answer` can also
 store `sessionAttention` bounds for unattended responses to an exact admitted
 request. `allowedAttentionKinds` limits the admitted attention kind and
 `allowedProjectIds` limits the source Project. `allowDanger` defaults to `false`.
-A missing or mismatched rule requires approval for the unattended response.
+The bounds count only for what a trigger started. A mismatched rule asks, and a
+matching one answers the product's default question, never an Ask that somebody
+chose (in the profile, for this Session, or by the owner of a shared computer).
+Without bounds the ordinary rules decide. When a waiting Session started the Run,
+a dangerous answer still asks. Calls by hand, by Run now or by an Agent no trigger started follow the ordinary
+rules and ignore the bounds.
+
+A picked profile's row for an Action replaces the Account's row for it, so an Ask
+saved only in the Account doesn't count for that Action. A profile inherited from
+a Team or Group only adds questions.
 
 Placements and tool exposure stay Account settings. A Blank profile equals
 Account settings. External / Restricted is a built-in profile that requires
