@@ -349,6 +349,34 @@ describe('mounted Board recovery navigation', () => {
         expect(harness.recordLists).toBe(readsAfterOpen);
     });
 
+    it('keeps the Note draft and disables Save only while its Home is confirmed offline', async () => {
+        const screen = await renderScreen(<AuthorizedBoard>
+            <ControllerProbe />
+            <SessionBoardPane sessionId="session-1" serverId={harness.homeId} host="details"
+                density="full" layout="grid" />
+        </AuthorizedBoard>);
+        const title = () => screen.findByTestId('session-board-note-editor-title');
+        const save = () => screen.findByTestId('session-board-note-editor-save');
+        try {
+            await vi.waitFor(() => expect(observedController?.supports('add')).toBe(true));
+            await act(async () => { await observedController?.run({ kind: 'add', intent: 'note' }); });
+            await act(async () => { title()?.props.onChangeText('Unsaved release note'); });
+            expect(title()?.props.value).toBe('Unsaved release note');
+            expect(save()?.props.disabled).toBe(false);
+
+            // Deliver the existing supervisor verdict with the same retained records.
+            await act(async () => { storage.setState({ endpointStatus: 'offline', endpointReason: null }); });
+            expect(title()?.props.value).toBe('Unsaved release note');
+            expect(save()?.props.disabled).toBe(true);
+
+            await act(async () => { storage.setState({ endpointStatus: 'online', endpointReason: null }); });
+            expect(title()?.props.value).toBe('Unsaved release note');
+            expect(save()?.props.disabled).toBe(false);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('does not use a different mounted Session to reveal an item', async () => {
         const applierRef: React.MutableRefObject<SessionPresentationIntentApplier | null> = { current: null };
         const paneRef: React.MutableRefObject<AppPaneScopeApi | null> = { current: null };

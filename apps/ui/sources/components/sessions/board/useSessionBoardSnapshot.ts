@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { projectSessionBoard } from '@/sync/domains/session/board';
 import { useSessionSystemRecordBinding } from '@/sync/domains/sessionSystemRecords/useSessionSystemRecordBinding';
 import { observeSessionBoard, type SessionBoardBinding } from './observeSessionBoard';
@@ -19,15 +20,23 @@ const LOADING = Object.freeze({ status: 'ready' as const, snapshot: projectSessi
 
 /** The Board's single binding to exact-Home, Account-owned Session records. */
 export function useSessionBoardSnapshot(input: SessionBoardSnapshotInput): SessionBoardSnapshotBinding {
+    const enabled = input.boardFeatureEnabled && input.demanded !== false;
+    const homeOffline = useScopedHomeEndpointStatus(enabled ? input.serverId : null) === 'offline';
     const observed = useSessionSystemRecordBinding<Extract<SessionBoardBinding, { status: 'ready' }>, 'board_feature_disabled'>({
         serverId: input.serverId,
         sessionId: input.sessionId,
-        enabled: input.boardFeatureEnabled && input.demanded !== false,
+        enabled,
         loading: LOADING,
         observe: observeSessionBoard,
     });
     const disabled = !input.boardFeatureEnabled;
-    return React.useMemo(() => disabled
-        ? { status: 'unavailable' as const, reason: 'board_feature_disabled' as const, refresh: observed.refresh }
-        : observed, [disabled, observed]);
+    return React.useMemo(() => {
+        if (disabled) {
+            return { status: 'unavailable' as const, reason: 'board_feature_disabled' as const, refresh: observed.refresh };
+        }
+        if (homeOffline && observed.status === 'ready' && observed.snapshot.reachability !== 'offline') {
+            return { ...observed, snapshot: { ...observed.snapshot, reachability: 'offline' as const } };
+        }
+        return observed;
+    }, [disabled, homeOffline, observed]);
 }

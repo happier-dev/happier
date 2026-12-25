@@ -214,7 +214,7 @@ describe('Board body reads', () => {
         }
     });
 
-    it('reads an unreadable Board once while its page swaps scenes, and again on Retry', async () => {
+    it.each(['Retry', 'reconnect'] as const)('reads an unreadable Board once while its page swaps scenes, and again on %s', async (recovery) => {
         const id = '22222222-2222-4222-8222-222222222229';
         const path = `/v1/artifacts/${id}`;
         expect(await createDefaultActionExecutor().execute('boards.apply', { intent: { kind: 'create', board: { id, name: 'Unreadable' } } },
@@ -239,8 +239,24 @@ describe('Board body reads', () => {
             expect(reads()).toBe(settled);
             expect(read!.status).toBe('error');
             unreadable.delete(path);
-            await act(async () => { await read.retry(); });
+            requests.length = 0;
+            if (recovery === 'Retry') {
+                await act(async () => { await read.retry(); });
+            } else {
+                const socket = homeSockets.at(-1);
+                if (!socket) throw new Error('Expected the Home Account transport');
+                await act(async () => {
+                    socket.connected = false;
+                    for (const listener of socket.listeners('disconnect')) listener('transport close');
+                    socket.connected = true;
+                    for (const listener of socket.listeners('connect')) listener();
+                });
+            }
             await vi.waitFor(() => expect(read.status).toBe('ready'), { timeout: 5_000 });
+            if (recovery === 'reconnect') {
+                expect(requests.filter(request => request.startsWith('GET /v1/artifacts')
+                    && !request.endsWith('/access/grants'))).toEqual([`GET ${path}`]);
+            }
         } finally {
             unreadable.delete(path);
             await screen.unmount();

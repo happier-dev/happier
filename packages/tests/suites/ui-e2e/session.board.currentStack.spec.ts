@@ -356,8 +356,10 @@ test.describe('current managed Stack Session Board', () => {
       await noteBodyInput(second).fill(conflictingEdit);
       await second.getByTestId('session-board-note-editor-save').click();
       await expect(second.getByTestId('session-board-note-editor-notice')).toBeVisible({ timeout: 120_000 });
-      await second.getByTestId('session-board-note-editor-review-latest').click();
-      await expect(second.getByTestId('session-board-note-editor-review')).toBeVisible();
+      const review = second.getByTestId('session-board-note-editor-review');
+      await expect(review).toBeVisible();
+      await expect(review).toContainText('writer one');
+      await expect(noteBodyInput(second)).toHaveValue(conflictingEdit);
       await second.getByTestId('session-board-note-editor-save').click();
       await expect(second.getByTestId('session-board-note-editor')).toHaveCount(0, { timeout: 120_000 });
       await expect(second.getByTestId(`session-board-item-${itemId}-body`)).toContainText('writer two wins after review');
