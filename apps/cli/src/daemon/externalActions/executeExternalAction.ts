@@ -535,6 +535,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }); } catch { /* File diagnostics cannot change custody. */ }
   };
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
+    // A Restricted computer holds nobody's sign-in, its owner's included: their start runs without one, like a guest's.
+    && !matchesInstalledRestrictedSpawnScope(undefined, executionAuthorization.data)
     && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isRetainedSessionAccountActionCustody(executionAuthorization.data.binding)
       || isGuestApiTokenActionCustody(executionAuthorization.data.binding)

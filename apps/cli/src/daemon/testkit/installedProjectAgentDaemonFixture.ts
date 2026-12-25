@@ -62,6 +62,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
     & Pick<NonNullable<Parameters<typeof createInstalledProjectAgentLaunchFixture>[0]>, 'machineAccess' | 'accountActionCredentials' | 'serverId' | 'serverUrl' | 'homeServerIdentityId' | 'accountSettings' | 'machineRpcMethods' | 'agentIsolationEnabled' | 'mcpCatalog' | 'homeFeatures' | 'readAdditionalHttpResponse'>
     & { additionalPluginIds?: readonly string[]; requesterCredentials?: StoredCredentials;
       freshRequesterCustody?: true;
+      /** The sign-in this installation itself holds, when that isn't the person's own. */
+      installedSignIn?: (installationId: string) => StoredCredentials;
       getOrCreateSession?: Parameters<typeof startDaemonSessionControlRuntime>[0]['api']['getOrCreateSession'];
       /** Authored runtime options, such as the Machine origin a daemon-placed Action needs. */
       pluginRuntimeOptions?: Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]['runtimeOptions']; ordinaryAccountSession?: boolean; retainIncompleteRequesterCustody?: boolean;
@@ -110,7 +112,8 @@ export async function createInstalledProjectAgentDaemonFixture(readControl: () =
   expect((await readStoredCredentialsForServerId(serverId))?.token === accountActionCredentials.token,
     'The Account Action fixture must retain its canonical Home credentials').toBe(true);
   if (requesterOptions?.ordinaryAccountSession) {
-    daemonCredentials = (await readStoredCredentialsForServerId(serverId))!;
+    daemonCredentials = requesterOptions.installedSignIn?.(f.installation.installationId)
+      ?? (await readStoredCredentialsForServerId(serverId))!;
   }
   const plugin = bundledAgentId ? await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory,
     controller: runtimeController, runtimeOptions: { ...requesterOptions?.pluginRuntimeOptions, pluginIds: [`happier.agent.${bundledAgentId}`, ...(requesterOptions?.additionalPluginIds ?? [])] } })

@@ -81,6 +81,9 @@ it.each([
   const serverUrl = 'https://session-home.test';
   const ownerCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
     provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
+  const restrictedSignIn = (installationId: string) => ({ encryption: null, token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester',
+    sid: 'restricted-sign-in', provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+    restrictedMachine: { v: 1, homeId, machineId: 'machine', installationId } })).toString('base64url')}.signature` });
   let machine: ApiMachineClient | undefined;
   const byApiToken = surface === 'api';
   const byTerminal = byApiToken || 'terminal' in row;
@@ -99,6 +102,7 @@ it.each([
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     requesterCredentials: ownerCredentials, accountActionCredentials: ownerCredentials,
     externalActionAccountId: 'requester', ordinaryAccountSession: true, homeServerIdentityId: homeId,
+    ...(receiving === 'Restricted' ? { installedSignIn: restrictedSignIn } : {}),
     accountSettings: { actionsSettingsV1: { v: 1, actions: { 'session.spawn_new': { enabled: false } } } },
     machineRpcMethods: [RPC_METHODS.CAPABILITIES_DETECT],
     agentIsolationEnabled: false, machineAccess: { custodianAccountId: 'requester', role: 'manage' },
@@ -206,10 +210,8 @@ it.each([
     installationXWing: { publicKey: Buffer.from(await readInstallationXWingPublicKey(h.f.installation), 'base64url'),
       kem: await loadXWingDraft11() } });
 
-  // The installed Machine client answers on a Restricted computer; its sign-in is that computer's own.
-  if (receiving === 'Restricted') Reflect.set(h.machine, 'token', `e30.${Buffer.from(JSON.stringify({ sub: 'requester', sid: 'restricted-sign-in',
-    provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
-    restrictedMachine: { v: 1, homeId, machineId: 'machine', installationId } })).toString('base64url')}.signature`);
+  // On a Restricted computer the daemon and its Machine client hold the same sign-in: that computer's own.
+  if (receiving === 'Restricted') Reflect.set(h.machine, 'token', restrictedSignIn(installationId).token);
   // On a Full one, the same registration the Machine client builds from this ingress owner.
   const handlers = new Map<string, RpcHandler>();
   registerExternalActionRpcHandler({ registerHandler(method, handler) { handlers.set(method, handler); } }, {
