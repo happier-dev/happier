@@ -63,10 +63,10 @@ describe('Details tab body spacing', () => {
     }
   });
 
-  it('leaves the page top inset between the tab strip and each tab body', async () => {
+  it('leaves the page top inset between the tab strip and each page, and none above a browser, which starts with its toolbar', async () => {
     const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
     const pane = { setActiveDetailsTab: vi.fn(), pinDetailsTab: vi.fn(), unpinDetailsTab: vi.fn(), closeDetailsTab: vi.fn() } as unknown as PanelProps['pane'];
-    const tabs = ['sql', 'file'].map(kind => ({ key: kind, kind, title: kind, resource: null, isPinned: true, isPreview: false }));
+    const tabs = ['sql', 'file', 'browser-view'].map(kind => ({ key: kind, kind, title: kind, resource: null, isPinned: true, isPreview: false }));
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -75,8 +75,8 @@ describe('Details tab body spacing', () => {
         group={{ id: 'group', tabKeys: tabs.map(tab => tab.key), activeTabKey: 'sql', tabs, isFocused: true }}
         renderTabContent={tab => <View testID={`body-${tab.key}`} />} />));
       const panels = container.querySelectorAll<HTMLElement>('[role=tabpanel]');
-      expect(panels).toHaveLength(2);
-      for (const panel of panels) expect(Number.parseFloat(getComputedStyle(panel).paddingTop)).toBe(HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx);
+      const inset = HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx;
+      expect([...panels].map(panel => Number.parseFloat(getComputedStyle(panel).paddingTop))).toEqual([inset, inset, 0]);
     } finally {
       await act(async () => root.unmount());
       container.remove();

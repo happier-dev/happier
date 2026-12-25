@@ -3520,6 +3520,24 @@ describe('BrowserShell', () => {
     expect(onContextStateChange).not.toHaveBeenCalled();
   });
 
+  it('gives the address its room in a narrow pane: Attach page moves from the row into the menu', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const state = await createAnnotationCapableShellState();
+    const screen = await renderScreen(
+      <BrowserShell browserSessionId="browser_session_1" platform="web" state={state} onCommand={vi.fn()}
+        browserContext={{ state: createBrowserContextState(), contextCapabilities, attachmentsUploadsEnabled: true,
+          onStateChange: vi.fn(), nowMs: () => 8_000 }} testID="browser-shell" />,
+    );
+    const layout = async (width: number) => act(async () => { screen.findByTestId('browser-shell')!.props.onLayout({ nativeEvent: { layout: { width, height: 700 } } }); });
+    await layout(560);
+    expect(screen.findByTestId('browser-shell-attach-page')).toBeTruthy();
+    await layout(369);
+    expect(screen.findByTestId('browser-shell-attach-page')).toBeNull();
+    expect(screen.findByTestId('browser-shell-overflow')).toBeTruthy();
+    await screen.pressByTestIdAsync('browser-shell-overflow');
+    expect(screen.getTextContent()).toContain('browserContext.composer.attachPageReference');
+  });
+
   it('keeps Attach page in the chrome row at a 390px mobile width and offers no Mark up it cannot fulfil', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const state = await createAnnotationCapableShellState();

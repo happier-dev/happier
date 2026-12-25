@@ -34,6 +34,12 @@ export type BrowserChromeDensity = 'phone' | 'pane' | 'wide';
 const BROWSER_CHROME_WIDE_MIN_PX = 600;
 
 /**
+ * Below this a pane's row can't carry the page's own tools beside a readable address, so they join its
+ * page size in the ⋯: navigation (106), four more controls with their gaps (4 × 32), the address floor (240).
+ */
+const BROWSER_PAGE_TOOLS_MIN_PX = 474;
+
+/**
  * The chrome's width scale.
  *
  * Replaces eight unrelated `maxWidth` literals (160/180/220/240/320/360/400/520) that had no shared
@@ -138,6 +144,8 @@ export type BrowserChromeDensityHandle = Readonly<{
     onLayout: (event: LayoutChangeEvent) => void;
     /** Convenience: `phone` or `pane` (Attach page folds to its glyph). */
     collapsed: boolean;
+    /** A narrow pane: Mark up and Attach page are rows of the ⋯, and the address keeps its room. */
+    pageToolsInMenu: boolean;
 }>;
 
 export function useBrowserChromeDensity(): BrowserChromeDensityHandle {
@@ -166,5 +174,6 @@ export function useBrowserChromeDensity(): BrowserChromeDensityHandle {
         containerHeightPx: size?.height ?? null,
         onLayout,
         collapsed: density !== 'wide',
+        pageToolsInMenu: density === 'pane' && size !== null && size.width < BROWSER_PAGE_TOOLS_MIN_PX,
     }), [density, onLayout, size]);
 }

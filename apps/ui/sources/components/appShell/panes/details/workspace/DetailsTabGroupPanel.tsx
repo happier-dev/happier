@@ -25,6 +25,7 @@ import { t } from '@/text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { motionTokens } from '@/components/ui/motion';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { BROWSER_VIEW_DETAILS_TAB_KIND } from '@/components/browser/surfaces/browserSurfaceDetailsTabModel';
 import type { DetailsTabState, DetailsWorkspaceGroupView } from './detailsWorkspaceTypes';
 import {
     DetailsTabStrip,
@@ -87,6 +88,8 @@ const DetailsTabSurface = React.memo((props: Readonly<{
     isActive: boolean;
     /** Whether the group's strip draws this tab, so the panel can name it (C77 F3). */
     stripShown: boolean;
+    /** The body is a page, which starts at the page inset. A browser starts with its own toolbar, right under the strip. */
+    page: boolean;
     /** Mounted in place of a tab that just left this group (`replaceTab`): it fades in. */
     replacing?: boolean;
     children: React.ReactNode;
@@ -124,7 +127,7 @@ const DetailsTabSurface = React.memo((props: Readonly<{
                 left: 0,
                 minHeight: 0,
                 minWidth: 0,
-                paddingTop: props.stripShown ? HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx : 0,
+                paddingTop: props.stripShown && props.page ? HAPPIER_PAGE_METRICS.pageHeaderPaddingTopPx : 0,
                 opacity: props.isActive ? 1 : 0,
                 display: 'flex',
                 ...(Platform.OS === 'web' ? { visibility: props.isActive ? 'visible' : 'hidden' } : null),
@@ -437,6 +440,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                                 publishTitle={publishTitle}
                                 isActive={isActive}
                                 stripShown={showStrip && tab.key !== railTabKey}
+                                page={tab.kind !== BROWSER_VIEW_DETAILS_TAB_KIND}
                                 replacing={tab.key === replacingKey}
                             >
                                 <RetainedPanelSurface isActive={presented} mode="flow">

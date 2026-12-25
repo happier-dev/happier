@@ -691,30 +691,6 @@ export function BrowserShell(props: Readonly<{
             emulation,
         });
     }, [props.onCommand, viewportView]);
-    const pageMenuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
-        if (!viewportInMenu) return overflowItems;
-        const selectedId = selectedBrowserViewportChoiceId(viewportEmulation ?? { kind: 'fitViewer' });
-        const group = { id: 'browser-viewport', title: t('browserShell.viewport.title') };
-        return [...overflowItems, ...browserViewportChoices().map((choice): BrowserToolbarOverflowItem => ({
-            id: `browser-viewport:${choice.id}`,
-            iconName: 'device-mobile',
-            label: choice.title,
-            subtitle: choice.subtitle,
-            selected: choice.id === selectedId,
-            group,
-            onPress: () => selectViewport(choice.emulation),
-        }))];
-    }, [overflowItems, selectViewport, viewportEmulation, viewportInMenu]);
-    const menuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
-        const rows = phoneChrome ? lentRows : null;
-        if (!rows || rows.length === 0) return pageMenuItems;
-        // A lending group always lends a close (its own row, or the pane's close among its controls), and that
-        // close also ends the pane with its last page: it stands in for the page's own Close tab.
-        return [...pageMenuItems.filter(item => item.id !== 'close-tab'), ...rows.map((row): BrowserToolbarOverflowItem => ({
-            id: row.id, iconName: row.iconName, label: row.title, disabled: row.disabled,
-            onPress: row.onSelect,
-        }))];
-    }, [lentRows, pageMenuItems, phoneChrome]);
     // While the agent drives its own (daemon) browser the page is moving under it: the page tools
     // step out of the chrome until the person has the page (lab `browser` A/H). The controller is the
     // daemon's, already in the view state.
@@ -742,7 +718,41 @@ export function BrowserShell(props: Readonly<{
     const toggleMarkUp = React.useCallback(() => {
         if (!annotation.capturePending) annotation.start();
     }, [annotation]);
-
+    const attachPageOffered = browserContextPresent && pageShown;
+    const pageToolsInMenu = chromeDensity.pageToolsInMenu;
+    const pageMenuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
+        const items: readonly BrowserToolbarOverflowItem[] = pageToolsInMenu ? [
+            ...(markUpOffered ? [{ id: 'mark-up', iconName: 'pencil-circle' as const, label: t('browserContext.composer.startAnnotation'),
+                onPress: toggleMarkUp, disabled: markUpDisabledReason !== null, disabledReason: markUpDisabledReason }] : []),
+            ...(attachPageOffered ? [{ id: 'attach-page', iconName: 'paperclip' as const, label: t('browserContext.composer.attachPageReference'),
+                onPress: annotation.attachPageReference, disabled: annotation.contextButtonDisabled,
+                disabledReason: annotation.contextDisabledReason }] : []),
+            ...overflowItems,
+        ] : overflowItems;
+        if (!viewportInMenu) return items;
+        const selectedId = selectedBrowserViewportChoiceId(viewportEmulation ?? { kind: 'fitViewer' });
+        const group = { id: 'browser-viewport', title: t('browserShell.viewport.title') };
+        return [...items, ...browserViewportChoices().map((choice): BrowserToolbarOverflowItem => ({
+            id: `browser-viewport:${choice.id}`,
+            iconName: 'device-mobile',
+            label: choice.title,
+            subtitle: choice.subtitle,
+            selected: choice.id === selectedId,
+            group,
+            onPress: () => selectViewport(choice.emulation),
+        }))];
+    }, [annotation, attachPageOffered, markUpDisabledReason, markUpOffered, overflowItems, pageToolsInMenu, selectViewport, toggleMarkUp,
+        viewportEmulation, viewportInMenu]);
+    const menuItems = React.useMemo((): readonly BrowserToolbarOverflowItem[] => {
+        const rows = phoneChrome ? lentRows : null;
+        if (!rows || rows.length === 0) return pageMenuItems;
+        // A lending group always lends a close (its own row, or the pane's close among its controls), and that
+        // close also ends the pane with its last page: it stands in for the page's own Close tab.
+        return [...pageMenuItems.filter(item => item.id !== 'close-tab'), ...rows.map((row): BrowserToolbarOverflowItem => ({
+            id: row.id, iconName: row.iconName, label: row.title, disabled: row.disabled,
+            onPress: row.onSelect,
+        }))];
+    }, [lentRows, pageMenuItems, phoneChrome]);
     // UB-6: browser chrome shortcuts, owned by the app's one keyboard-command registry. Each is
     // registered only while the active engine can fulfil it, so a key is never swallowed by a
     // control the toolbar itself hides.
@@ -847,7 +857,7 @@ export function BrowserShell(props: Readonly<{
             onStop={recordingModel?.onStopRecording}
         />
     ) : null;
-    const markUpButton = markUpOffered ? (
+    const markUpButton = markUpOffered && !pageToolsInMenu ? (
         <IconButton
             testID={`${testID}-mark-up`}
             {...(annotation.capturePending ? { icon: <BrowserAnnotatorPendingGlyph /> } : { iconName: 'pencil-circle' as const })}
@@ -863,7 +873,7 @@ export function BrowserShell(props: Readonly<{
             onPress={toggleMarkUp}
         />
     ) : null;
-    const attachPageButton = browserContextPresent && pageShown ? (
+    const attachPageButton = attachPageOffered && !pageToolsInMenu ? (
         chromeDensity.collapsed ? (
             <IconButton
                 testID={`${testID}-attach-page`}
