@@ -150,7 +150,6 @@ export const OH_MY_PI_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'ohMyPiAgentDir',
               nativeImportFrom: [ohMyPiNativeImportFormat],

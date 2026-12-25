@@ -161,9 +161,6 @@ function externalSessionManifest(
                     ? {
                         surfaces: {
                             externalSession: {
-                                externalLinkedTakeover: {
-                                    writerSafety: 'unsupported',
-                                },
                                 sources: [{
                                     sourceKind: 'fixture',
                                     schema: {

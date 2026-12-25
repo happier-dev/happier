@@ -487,7 +487,6 @@ export const CLAUDE_PLUGIN = definePlugin({
           reasoningEffortValues: [...ANTHROPIC_EFFORT_LEVELS],
         },
         surfaces: { externalSession: {
-          externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{
             sourceKind: 'claudeConfig',
             contentSearch: true,

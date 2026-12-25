@@ -190,7 +190,6 @@ function projectAgentExternalSessions(
     const surfaces = definition?.capabilities.surfaces ?? [];
     const externalSession = definition?.surfaces?.externalSession;
     const sources = externalSession?.sources ?? [];
-    const takeover = externalSession?.externalLinkedTakeover;
     if (
         !identity
         || !surfaces.includes('externalSessions')
@@ -201,7 +200,6 @@ function projectAgentExternalSessions(
     return {
         agent: identity,
         generation,
-        ...(takeover ? { writerSafety: takeover.writerSafety } : {}),
         operations: {
             listCandidates: true,
             resolveLinkIdentity: true,

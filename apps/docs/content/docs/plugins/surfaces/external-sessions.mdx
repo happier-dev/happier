@@ -60,7 +60,6 @@ export const { manifest, activate } = definePlugin({
         },
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'exampleReviewHome',
               schema: {
@@ -698,7 +697,6 @@ const reviewerDeclaration = {
   },
   surfaces: {
     externalSession: {
-      externalLinkedTakeover: { writerSafety: 'unsupported' },
       sources: [{
         sourceKind: 'exampleReviewHome',
         schema: {
@@ -888,7 +886,6 @@ const reviewerDeclaration = {
   },
   surfaces: {
     externalSession: {
-      externalLinkedTakeover: { writerSafety: 'unsupported' },
       sources: [{
         sourceKind: 'exampleReviewHome',
         schema: {
@@ -1028,11 +1025,6 @@ modes, with and without an import. When your Agent can't go on without an import
 answer `{ ok: false, code: 'unsupported' }` from `resolveLaunch` for
 `transcriptStorage: 'direct'`; Happier then offers only the import.
 
-The manifest still requires
-`surfaces.externalSession.externalLinkedTakeover.writerSafety`
-(`unsupported` or `native_prevention`). In 0.3 development builds it no longer
-decides anything.
-
 ## Optional observation facet
 
 An Agent with the six-method contribution may also provide one
@@ -1106,7 +1098,6 @@ const reviewerDeclaration = {
   },
   surfaces: {
     externalSession: {
-      externalLinkedTakeover: { writerSafety: 'unsupported' },
       sources: [{
         sourceKind: 'exampleReviewHome',
         schema: {

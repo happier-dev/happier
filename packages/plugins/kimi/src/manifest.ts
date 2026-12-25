@@ -161,7 +161,6 @@ export const KIMI_PLUGIN = definePlugin({
         },
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'kimiCodeHome',
               contentSearch: true,

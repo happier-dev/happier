@@ -116,7 +116,6 @@ export const COPILOT_PLUGIN = definePlugin({
           },
         }),
         surfaces: { externalSession: {
-          externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{ sourceKind: 'copilotHome', contentSearch: true,
             schema: { fields: [
               { kind: 'literal', name: 'kind', value: 'copilotHome' },

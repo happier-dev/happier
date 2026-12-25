@@ -408,7 +408,6 @@ export const CODEX_PLUGIN = definePlugin({
           supportsReasoningEffort: true,
         },
         surfaces: { externalSession: {
-          externalLinkedTakeover: { writerSafety: 'native_prevention' },
           sources: [{
             sourceKind: 'codexHome',
             nativeImportFrom: codexNativeImportFormats.map(({ agent, sourceKind }) => ({ agent, sourceKind })),

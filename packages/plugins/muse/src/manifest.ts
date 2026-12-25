@@ -81,7 +81,6 @@ export const MUSE_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'museNative',
               schema: { fields: [

@@ -153,7 +153,6 @@ export const GEMINI_PLUGIN = definePlugin({
         }],
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'geminiConfigDir',
               contentSearch: true,

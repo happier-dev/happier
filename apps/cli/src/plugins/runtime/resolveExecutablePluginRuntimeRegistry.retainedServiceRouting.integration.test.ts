@@ -390,9 +390,6 @@ function pluginManifest(input: Readonly<{
                 },
                 surfaces: {
                     externalSession: {
-                        externalLinkedTakeover: {
-                            writerSafety: 'unsupported',
-                        },
                         sources: [{
                             sourceKind: SOURCE.kind,
                             terminalFollow: {

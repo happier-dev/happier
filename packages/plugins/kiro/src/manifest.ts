@@ -105,7 +105,6 @@ export const KIRO_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: KIRO_LOCAL_ACP_HISTORY.sourceKind,
               schema: { fields: [

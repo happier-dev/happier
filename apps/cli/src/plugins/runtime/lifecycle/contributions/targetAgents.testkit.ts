@@ -192,7 +192,7 @@ function authoredPlugin(params: Readonly<{
             },
             ...(value.externalSessions ? {
                 surfaces: { ...('surfaces' in declared ? declared.surfaces : undefined), externalSession: {
-                    externalLinkedTakeover: { writerSafety: 'unsupported' }, sources: [SOURCE_DECLARATION],
+                    sources: [SOURCE_DECLARATION],
                 } },
             } : {}),
         };

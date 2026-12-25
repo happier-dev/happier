@@ -38,7 +38,6 @@ describe('Kimi plugin manifest', () => {
     const agent = PLUGIN_MANIFEST.contributes.agents[0];
     expect(agent.capabilities.surfaces).toContain('externalSessions');
     expect(agent.surfaces?.externalSession).toEqual({
-      externalLinkedTakeover: { writerSafety: 'unsupported' },
       sources: [{
         sourceKind: 'kimiCodeHome',
         contentSearch: true,

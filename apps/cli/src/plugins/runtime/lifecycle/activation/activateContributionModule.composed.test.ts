@@ -846,7 +846,6 @@ describe('contribution module activation publication lifetime', () => {
                 },
                 surfaces: {
                     externalSession: {
-                        externalLinkedTakeover: { writerSafety: 'unsupported' },
                         sources: [{
                             sourceKind: 'fixture',
                             schema: {

@@ -74,7 +74,6 @@ export const AUGGIE_PLUGIN = definePlugin({
           },
         }),
         surfaces: { externalSession: {
-          externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{ sourceKind: 'auggieHome', contentSearch: true,
             schema: { fields: [
               { kind: 'literal', name: 'kind', value: 'auggieHome' },

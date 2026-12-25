@@ -86,7 +86,6 @@ export const DROID_PLUGIN = definePlugin({
         },
       }),
       surfaces: { externalSession: {
-        externalLinkedTakeover: { writerSafety: 'unsupported' },
         sources: [{ sourceKind: 'droidFactoryDir', contentSearch: true,
           schema: { fields: [
             { kind: 'literal', name: 'kind', value: 'droidFactoryDir' },

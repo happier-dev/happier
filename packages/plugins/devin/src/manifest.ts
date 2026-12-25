@@ -218,7 +218,6 @@ export const DEVIN_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'devinHome',
               contentSearch: true,

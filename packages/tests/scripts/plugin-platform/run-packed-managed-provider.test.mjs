@@ -453,10 +453,6 @@ test('uses one packed Agent declaration for the manifest, runtime facets, and pa
     declaration,
     /surfaces: \['terminal', 'externalSessions'\]/u,
   );
-  assert.match(
-    declaration,
-    /externalLinkedTakeover: \{ writerSafety: 'native_prevention' \}/u,
-  );
   assert.equal(
     (declaration.match(/sourceKind: 'packedCandidate'/gu) ?? []).length,
     1,

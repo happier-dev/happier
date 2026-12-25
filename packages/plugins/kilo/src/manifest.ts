@@ -164,7 +164,6 @@ export const KILO_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{ sourceKind: 'kiloStorage', contentSearch: true,
               nativeImportFrom: kiloNativeImportFormats.map(({ agent, sourceKind }) => ({ agent, sourceKind })),
               schema: { fields: [

@@ -76,7 +76,6 @@ export const CODEBUDDY_PLUGIN = definePlugin({
         },
       }),
       surfaces: { externalSession: {
-        externalLinkedTakeover: { writerSafety: 'unsupported' },
         sources: [{ sourceKind: 'codebuddyHome', contentSearch: true,
           schema: { fields: [
             { kind: 'literal', name: 'kind', value: 'codebuddyHome' },

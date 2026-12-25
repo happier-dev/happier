@@ -31,7 +31,6 @@ async function writeAnnotationAgentFixture(pluginRoot: string): Promise<void> {
                 sessions: { open: ['create'], delivery: ['newTurn'], cancel: true },
             },
             surfaces: { externalSession: {
-                externalLinkedTakeover: { writerSafety: 'unsupported' },
                 sources: [{ sourceKind: 'annotationCorpus',
                     schema: { fields: [{ kind: 'literal', name: 'kind', value: 'annotationCorpus' }] },
                     key: { segments: [{ kind: 'literal', value: 'annotationCorpus' }] },

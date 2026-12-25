@@ -215,7 +215,6 @@ export const CURSOR_PLUGIN = definePlugin({
           cloudModes: CURSOR_CLOUD_MODES,
         },
         surfaces: { externalSession: {
-          externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{ sourceKind: 'cursorHome', contentSearch: true,
             nativeImportExcludedLinkData: CURSOR_CLI_NATIVE_IMPORT_EXCLUSION,
             schema: { fields: [

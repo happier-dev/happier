@@ -192,7 +192,6 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'antigravityCliPrint',
               contentSearch: true,

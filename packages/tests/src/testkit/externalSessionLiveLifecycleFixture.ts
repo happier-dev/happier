@@ -736,7 +736,6 @@ export async function writeInstrumentedExternalSessionLivePlugin(
         capabilities: { surfaces: ['externalSessions'] },
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'fixtureLive',
               schema: {

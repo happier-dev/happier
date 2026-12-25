@@ -59,8 +59,7 @@ describe('Antigravity plugin manifest', () => {
         { purpose: 'gemini-api-key', required: false, materializationKinds: ['environment', 'files'], credentialKinds: ['token'] },
       ],
       capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn', 'steer'], cancel: true, executionRunContext: { versions: [1] } } },
-      surfaces: { externalSession: { externalLinkedTakeover: { writerSafety: 'unsupported' },
-        sources: [expect.objectContaining({ sourceKind: 'antigravityCliPrint', contentSearch: true })] } },
+      surfaces: { externalSession: { sources: [expect.objectContaining({ sourceKind: 'antigravityCliPrint', contentSearch: true })] } },
     });
   });
 

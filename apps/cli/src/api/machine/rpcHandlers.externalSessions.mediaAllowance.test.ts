@@ -172,7 +172,6 @@ describe('external session transcript media read allowance', () => {
                 },
                 instances: [{ kind: 'default', constants: { baseUrl: 'http://127.0.0.1:4096', directory: providerDirectory } }],
               }],
-              externalLinkedTakeover: { writerSafety: 'unsupported' },
             },
           },
           }] },

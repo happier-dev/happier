@@ -165,9 +165,6 @@ async function writeExternalSessionsPlugin(input: Readonly<{
                     },
                     surfaces: {
                         externalSession: {
-                            externalLinkedTakeover: {
-                                writerSafety: 'unsupported',
-                            },
                             sources: [{
                                 sourceKind: SOURCE_KIND,
                                 terminalFollow: {

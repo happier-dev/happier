@@ -28,9 +28,6 @@ describe('Pi plugin manifest', () => {
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: {
-              writerSafety: 'unsupported',
-            },
             sources: [{
               sourceKind: 'piAgentDir',
               contentSearch: true,

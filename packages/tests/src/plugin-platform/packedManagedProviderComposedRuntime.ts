@@ -302,7 +302,6 @@ const candidateHandoffAgentDeclaration = Object.freeze({
   },
   surfaces: {
     externalSession: {
-      externalLinkedTakeover: { writerSafety: 'native_prevention' },
       sources: [{
         sourceKind: 'packedCandidate',
         schema: {

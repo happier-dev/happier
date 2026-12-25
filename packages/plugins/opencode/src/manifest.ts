@@ -215,7 +215,6 @@ export const OPENCODE_PLUGIN = definePlugin({
           supportsThinkingControl: true,
         },
         surfaces: { externalSession: {
-          externalLinkedTakeover: { writerSafety: 'unsupported' },
           sources: [{
             sourceKind: 'opencodeServer',
             contentSearch: true,

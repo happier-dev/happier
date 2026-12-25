@@ -156,7 +156,6 @@ export const PI_PLUGIN = definePlugin({
         }),
         surfaces: {
           externalSession: {
-            externalLinkedTakeover: { writerSafety: 'unsupported' },
             sources: [{
               sourceKind: 'piAgentDir',
               contentSearch: true,
