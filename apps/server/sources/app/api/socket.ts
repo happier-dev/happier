@@ -1405,7 +1405,8 @@ export function startSocket(app: Fastify, options: Readonly<{
         // A connect becomes an observation only after final currentness and all
         // handlers are installed. Disconnect does not invent a new last-seen;
         // the observation's existing deadline remains its owner.
-        if (connection.connectionType === 'machine-scoped' && !ephemeralRunnerAdmission) {
+        if (connection.connectionType === 'machine-scoped'
+            && (!ephemeralRunnerAdmission || ephemeralRunnerAdmission.kind === 'restricted-machine')) {
             try {
                 // The daemon says while connecting since when it is unused; a connection loss is no use of it.
                 const alive: { time?: unknown; managedActivity?: unknown } | undefined = socket.handshake.auth.machineAlive;

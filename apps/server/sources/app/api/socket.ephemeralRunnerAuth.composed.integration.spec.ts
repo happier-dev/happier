@@ -794,8 +794,14 @@ describe("ephemeral Runner socket admission", () => {
                 await expect(waitForConnection(connect(attempt))).resolves.toBe("rejected");
             }
 
+            const watcher = connect({ clientType: "user-scoped", token: accountToken });
+            await expect(waitForConnection(watcher)).resolves.toBe("connected");
+            const announced: unknown[] = [];
+            watcher.on("ephemeral", payload => { if (payload?.type === "machine-activity") announced.push(payload); });
             const daemon = connect({ clientType: "machine-scoped", machineId, ...installation });
             await expect(waitForConnection(daemon)).resolves.toBe("connected");
+            // Open Apps show a computer as unreachable until the Home says that it connected again.
+            await expect.poll(() => announced).toContainEqual(expect.objectContaining({ id: machineId, active: true, reconnected: true }));
             const readLastActiveAt = async () =>
                 (await db.machine.findUniqueOrThrow({ where: { id: machineId } })).lastActiveAt.getTime();
             await daemon.timeout(5_000).emitWithAck("ping");
