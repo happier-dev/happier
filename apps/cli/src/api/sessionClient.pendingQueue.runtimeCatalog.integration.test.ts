@@ -20,7 +20,7 @@ import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/sessi
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionInputRequestV1Schema, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
-import { SessionPendingExecutionRunAcceptedRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import { SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, SessionPendingExecutionRunAcceptedRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
@@ -443,6 +443,53 @@ describe('ApiSessionClient pending queue materialization', () => {
         expect(sessionSocket.emitWithAck.mock.calls.some(([event]) => event === 'session-pending-execution-run-delivery-accepted-v2')).toBe(false);
         replacement.dispose();
         await expect(replacement.materializeNextPendingMessageSafely!()).resolves.toMatchObject({ type: 'no_pending' });
+    });
+
+    it.each(['the same runtime', 'the reopened run'] as const)('hands a refused target message to %s when it is sent again', async (next) => {
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+            ...currentFeatures,
+            capabilities: { session: { ...currentFeatures.capabilities.session, pendingInput: { protocolVersion: 3 } } },
+        }), { status: 200 })));
+        const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
+        const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event) => {
+            if (event === 'session-pending-execution-run-materialize-next-v2') return {
+                v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId: 'chain-a', authorAccountId: null,
+                message: { id: null, seq: null, localId: 'sent-again', createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Please go on' } } },
+                    providerAction: 'send', requestedAction: { v: 1, kind: 'enqueue' }, inputAdmissionReceipt: null,
+                },
+                deliveryState: { mode: 'provider', unresolved: true }, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+            };
+            if (event === SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2) return { v: 2, recipient, localId: 'sent-again', result: {
+                ok: true, didUpdate: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2,
+            } };
+            return { ok: true };
+        } });
+        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub() });
+        const client = createTestApiSessionClient(ApiSessionClient, 'fake-token', createMockSession({ encryptionMode: 'plain' }), {
+            localMachineId: 'test-machine', durableMutationDeliveryInitiallyActive: false,
+        });
+        clients.add(client);
+        await waitForPendingInputContract(client, 3);
+        const received: unknown[] = [];
+        const binding = {
+            recipient, sidechainId: 'chain-a', isCurrent: () => true, foregroundState: () => 'ready' as const,
+            getMetadataSnapshot: () => client.getMetadataSnapshot(),
+            consume: (input: unknown) => { received.push(input); return true; },
+        };
+        const first = client.bindExecutionRunPendingInput(binding);
+        await first.materializeNextPendingMessageSafely!();
+        await first.observeProviderInputSettlement({ kind: 'rejected_before_effect', localId: 'sent-again', userMessageSeq: null,
+            reason: 'provider_unavailable_before_acceptance', retryable: true,
+            diagnostic: { code: 'execution_run_connected_service_generation_refresh_required', severity: 'error' } });
+        let target = first;
+        if (next === 'the reopened run') {
+            first.dispose();
+            target = client.bindExecutionRunPendingInput(binding);
+        }
+        await expect(target.materializeNextPendingMessageSafely!()).resolves.toMatchObject({ type: 'materialized', localId: 'sent-again' });
+        expect(received).toMatchObject([{ localId: 'sent-again' }, { localId: 'sent-again' }]);
+        target.dispose();
     });
 
     it('popPendingMessage uses pending-materialize-next and returns true when server materializes', async () => {

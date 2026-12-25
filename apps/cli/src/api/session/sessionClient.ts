@@ -6957,8 +6957,10 @@ export class ApiSessionClient extends EventEmitter {
             this.terminalPendingSettlementLocalIds.delete(localId);
             this.materializationRuntime.clearAgentQueueEchoSuppressedLocalId(localId);
         }
+        // A Run can be reopened with a new binding, so its refused message is new work when it is sent again.
         if (outcome.kind === 'rejected_before_effect' && (
-            !isReversibleSessionProviderInputBlockReason(outcome.reason)
+            executionRun !== undefined
+            || !isReversibleSessionProviderInputBlockReason(outcome.reason)
             || outcome.retireLocalCustodyAfterDurableBlock === true
         )) {
             this.deletePendingProviderInputLocalState(localId);
