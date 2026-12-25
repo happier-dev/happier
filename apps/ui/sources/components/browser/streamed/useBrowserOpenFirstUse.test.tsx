@@ -4,6 +4,8 @@ import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationSnapshotV1Schema } from
 
 import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { useActionOperationsHaveUnseenTerminal } from '@/sync/domains/actionOperations/useActionOperations';
 import { storage } from '@/sync/domains/state/storageStore';
 
 // The Machine RPC transport is the only boundary: `get` answers like the daemon, with the result a list omits.
@@ -93,6 +95,18 @@ describe('the Session Browser first-use state', () => {
         } finally {
             await hook.unmount();
         }
+    });
+
+    it('counts a failure the Browser shows as seen, and leaves one in another Session under "Needs you"', async () => {
+        const failed = (operationId: string, sessionId: string) => open({ operationId, revision: 2, state: 'failed', settledAt: 3,
+            error: { errorCode: 'sandbox_unavailable', error: 'sandbox' }, scope: { accountId: scope.accountId, machineId: scope.machineId, sessionId } });
+        actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [failed('elsewhere', 'other-session')] });
+        const hook = await renderHook(() => ({ firstUse: useBrowserOpenFirstUse(scope), needsYou: useActionOperationsHaveUnseenTerminal() }));
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [failed('open-1', scope.sessionId)] }));
+        expect(hook.getCurrent()).toMatchObject({ firstUse: { kind: 'sandboxUnavailable' }, needsYou: true });
+        const seen = [...actionOperationStore.getSnapshot().seenAtByOperationKey.keys()];
+        expect(seen).toEqual([actionOperationAddressKey({ serverId: scope.serverId, operationId: 'open-1' })]);
+        await hook.unmount();
     });
 
     it('recovers a settled open\'s sandbox result after a reload and never calls get for a live open', async () => {

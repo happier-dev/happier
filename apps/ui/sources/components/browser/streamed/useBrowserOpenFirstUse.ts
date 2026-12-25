@@ -1,6 +1,8 @@
 import * as React from 'react';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import {
@@ -71,6 +73,12 @@ export function useBrowserOpenFirstUse(scope: BrowserOpenFirstUseScope | null): 
         () => (bound ? readBrowserOpenFirstUse(actionOperationStore.getSnapshot(), bound, recovered) : null),
         [latest, recovered, serverId, accountId, machineId, sessionId],
     );
+    // The Browser on screen names the failure and offers its fix, so the same open doesn't also wait under "Needs you".
+    const onScreen = useLayoutPresentationActive();
+    const shownFailure = onScreen && (firstUse?.kind === 'installFailed' || firstUse?.kind === 'sandboxUnavailable') ? latest : null;
+    React.useEffect(() => {
+        if (shownFailure && serverId) acknowledgeActionOperationPresented(shownFailure, serverId);
+    }, [shownFailure, serverId]);
     return React.useMemo(() => (firstUse && targetUrl ? { ...firstUse, targetUrl } : firstUse), [firstUse, targetUrl]);
 }
 
