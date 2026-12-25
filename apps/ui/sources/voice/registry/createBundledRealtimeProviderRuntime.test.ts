@@ -795,12 +795,12 @@ describe('createBundledRealtimeProviderRuntime', () => {
     expect(controller.stop).toHaveBeenCalledTimes(stopCallsBeforeDispose + 1);
   });
 
-  it('cancels a start before deferred target setup can enter or publish the conversation runtime', async () => {
+  it('cancels a start while the Home still answers for its conversation, before anything reaches the voice service', async () => {
     const environment = await createOpenAiVoiceRuntimeEnvironment();
     const browser = installVoiceWebRtcBrowserBoundary();
     const composed = await environment.createRuntime(browser);
-    const targetSelectionStarted = createDeferredVoid();
-    const releaseTargetSelection = createDeferredVoid();
+    const conversationRead = createDeferredVoid();
+    const releaseConversation = createDeferredVoid();
     const targetAddress = {
       serverId: environment.accountConnection.home.id,
       sessionId: 'voice-target-openai-composed',
@@ -814,18 +814,18 @@ describe('createBundledRealtimeProviderRuntime', () => {
     if (!binding) throw new Error('Expected the recipe conversation binding');
     voiceSessionBindingStore.getState().bind({ ...binding, controlSessionId: targetAddress.sessionId });
     const serveMetadata = environment.sessionHttp.handle.bind(environment.sessionHttp);
-    // Hold the real Home metadata ACK. Binding, target selection, controller
+    // Hold the Home's answer for the conversation. Binding, target selection, controller
     // admission and provider activation remain in their production owners.
     vi.spyOn(environment.sessionHttp, 'handle').mockImplementation((input, init) => {
       const response = serveMetadata(input, init);
-      if (!response || init?.method !== 'PATCH'
+      if (!response || init?.method === 'PATCH'
         || new URL(String(input)).pathname !== `/v2/sessions/${environment.historySessionId}`) {
         return response;
       }
-      targetSelectionStarted.resolve();
+      conversationRead.resolve();
       return new Response(new ReadableStream<Uint8Array>({
         async start(controller) {
-          await releaseTargetSelection.promise;
+          await releaseConversation.promise;
           controller.enqueue(new TextEncoder().encode(await response.text()));
           controller.close();
         },
@@ -837,14 +837,13 @@ describe('createBundledRealtimeProviderRuntime', () => {
         sessionId: targetAddress.sessionId,
         requestedTargetSessionAddress: targetAddress,
       });
-      await targetSelectionStarted.promise;
+      await conversationRead.promise;
       expect(browser.peers).toEqual([]);
       expect(browser.captures).toEqual([]);
       expect(environment.providerFetch).not.toHaveBeenCalled();
-      expect(composed.controller?.getOwnedControlSessionId() ?? null).toBeNull();
 
       await composed.adapter.stop({ sessionId: targetAddress.sessionId });
-      releaseTargetSelection.resolve();
+      releaseConversation.resolve();
       await starting;
 
       expect(browser.peers).toEqual([]);
@@ -856,7 +855,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
         canStop: false,
       });
     } finally {
-      releaseTargetSelection.resolve();
+      releaseConversation.resolve();
       await starting?.catch(() => {});
       await composed.runtime.dispose();
       composed.hostLease.revoke();

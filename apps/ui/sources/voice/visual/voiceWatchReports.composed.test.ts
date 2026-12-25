@@ -58,7 +58,7 @@ class HostedVoiceSocket extends XaiVoiceWebSocket {
         if (this.announcedSession || JSON.parse(frame).type !== 'session.update') return;
         this.announcedSession = true;
         this.emit('message', { data: JSON.stringify({
-            type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true },
+            type: 'session.created', event_id: 'accepted', session: { id: 'sess_hosted', happier_image_tool_results: true, happier_exact_speech: true },
         }) });
     }
 }
@@ -227,10 +227,6 @@ describe('a watch started by speaking', () => {
             call.endReply('no_share');
             const viewer = await openSharedViewer(share);
             try {
-                expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', region)).toMatchObject({ ok: false, errorCode: 'voice_watch_mark_required' });
-                call.beginReply('no_mark');
-                call.endReply('no_mark');
-                await settled();
                 const picture = { id: 'held', image: { width: 3, height: 3, scale: 1 }, uri: viewer.raster.uri };
                 viewer.binding.marks.present(picture);
                 viewer.binding.marks.update(picture, 'person', [{ id: 'marked', kind: 'rectangle', color: 'red', size: 's',
@@ -262,6 +258,50 @@ describe('a watch started by speaking', () => {
                 share.abort();
                 await viewer.screen.unmount();
             }
+        });
+    });
+
+    it('watches the whole shared picture when the person marked nothing', async () => {
+        const share = new AbortController();
+        await withCall(async call => {
+            const reports = () => call.spokenTexts().filter(text => text?.includes(t('voicePresence.heldPicture.changed')));
+            const viewer = await openSharedViewer(share);
+            try {
+                expect(await call.askFor('Tell me when the number of boxes changes', 'startVoiceWatch', { target: { kind: 'marked_region' } }))
+                    .toMatchObject({ status: 'completed' });
+                call.beginReply('confirmed');
+                call.endReply('confirmed');
+                await vi.waitFor(() => expect(viewer.watching()).toBe(1));
+                const decode = vi.spyOn(globalThis, 'createImageBitmap');
+                await viewer.show(viewer.raster.uri);
+                await vi.waitFor(() => expect(decode).toHaveBeenCalled());
+                await settled();
+                expect(reports()).toEqual([]);
+                await viewer.show(viewer.raster.picture('#00ff00'));
+                await vi.waitFor(() => expect(reports()).toHaveLength(1));
+            } finally {
+                share.abort();
+                await viewer.screen.unmount();
+            }
+        });
+    });
+
+    it('says aloud, once, that a reply failed after the last tool step', async () => {
+        const failure = t('settingsVoice.local.machineErrors.voice_response_incomplete');
+        await withCall(async call => {
+            const said = () => call.sent().filter(event => event.item?.type === 'force_message' && event.item.content[0].text === failure);
+            const failReply = (id: string) => {
+                call.beginReply(id);
+                call.emit({ type: 'response.done', response: { id, status: 'failed', output: [] } });
+            };
+            expect(await call.askFor('Tell me when this changes', 'startVoiceWatch', { target: { kind: 'marked_region' } })).toMatchObject({ ok: false });
+            failReply('after_the_tool');
+            await vi.waitFor(() => expect(said()).toHaveLength(1));
+            // The voice service refuses that sentence too: nothing goes round, and the call goes on.
+            failReply('the_sentence');
+            await settled();
+            expect(said()).toHaveLength(1);
+            expect(getVoiceSessionSnapshot().status).toBe('connected');
         });
     });
 

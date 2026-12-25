@@ -215,8 +215,20 @@ it('ends a region watch when Voice stops sharing the computer or the frame sourc
     expect(release).toHaveBeenCalledTimes(2);
 });
 
-it('offers no region watch before a picture is held', () => {
+it('watches the whole shared picture when nothing was held or marked, and offers no watch after sharing ended', () => {
     const share = new AbortController();
     const binding = { signal: share.signal, marks: createVoicePictureMarks(share.signal) } as unknown as VoiceVisualComputerBinding;
+    const publish = vi.fn();
+    let deliver!: (next: VoiceVisualComputerFrame) => void;
+    const source = createComputerRegionWatchSource(binding, receive => { deliver = receive; return () => {}; });
+    if (!source) throw new Error('Expected the shared picture');
+    createVoiceWatch(new AbortController().signal)(publish, vi.fn()).start(source);
+    deliver(frame(3));
+    deliver(frame(3));
+    expect(publish.mock.calls.flat()).toEqual([{ kind: 'region', status: 'watching' }]);
+    deliver(frame(7));
+    expect(publish).toHaveBeenLastCalledWith({ kind: 'region', status: 'changed' });
+
+    share.abort();
     expect(createComputerRegionWatchSource(binding, () => () => {})).toBeNull();
 });

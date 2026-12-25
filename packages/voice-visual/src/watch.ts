@@ -53,8 +53,9 @@ export function readHeldRegion(document: ImageMarksDocumentV1): Region {
     return clamp({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y });
 }
 
-/** Address the held region in the live frame without copying its pixels. */
-function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, image: ImageMarksImageV1, region: Region): RegionPixels {
+/** Address the region in the live frame without copying its pixels; without a held picture that is the whole frame. */
+function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, held: Readonly<{ image: ImageMarksImageV1; region: Region }> | null): RegionPixels {
+    const { image, region } = held ?? { image: frame, region: { x: 0, y: 0, width: frame.width, height: frame.height } };
     const scaleX = frame.width / image.width;
     const scaleY = frame.height / image.height;
     const x0 = Math.max(0, Math.floor(region.x * scaleX));
@@ -71,7 +72,7 @@ function frameRegion(frame: Extract<ComputerFrame, { status: 'frame' }>, image: 
 }
 
 /**
- * Watch the region a person marked on the held Computer picture in the share's live frames. The share's lifetime ends the
+ * Watch what the person marked on the held Computer picture, else the whole picture, in the share's live frames. The share's lifetime ends the
  * watch on Stop sharing, retirement or disconnect; an unavailable frame (stream ended, hidden source) ends it with its code.
  */
 export function createComputerRegionWatchSource(
@@ -79,10 +80,9 @@ export function createComputerRegionWatchSource(
     subscribeFrames: (receive: (frame: ComputerFrame) => void, signal: AbortSignal) => () => void,
     continueOnChange = false,
 ): WatchSource<'region'> | null {
-    const held = binding.marks.read();
-    if (!held?.picture.uri || binding.signal.aborted) return null;
-    const { image } = held.picture;
-    const region = readHeldRegion(held.person);
+    if (binding.signal.aborted) return null;
+    const marked = binding.marks.read();
+    const held = marked && { image: marked.picture.image, region: readHeldRegion(marked.person) };
     return {
         kind: 'region',
         signal: binding.signal,
@@ -97,7 +97,7 @@ export function createComputerRegionWatchSource(
                     receive(frame);
                     return;
                 }
-                const sample = frameRegion(frame, image, region);
+                const sample = frameRegion(frame, held);
                 const current = baseline;
                 if (current && (rowBytes !== sample.rowBytes || rows !== sample.rows)) {
                     receive({ status: 'unavailable', code: 'region_geometry_changed' });

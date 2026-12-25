@@ -128,8 +128,8 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
         readSpoken(): boolean;
         /** The viewer of this share is the one that can open its frames; Voice starts the same watch through it. */
         offer(binding: VoiceVisualComputerBinding, start: () => void): void;
-        /** Start watching what the person marked in the current share; a code says why it could not. */
-        startMarked(): 'voice_watch_share_required' | 'voice_watch_mark_required' | 'voice_watch_unavailable' | null;
+        /** Start watching the current share: what the person marked there, else all of it. A code says why it could not. */
+        startShared(): 'voice_watch_share_required' | 'voice_watch_unavailable' | null;
     }>;
     /** What Voice may look at now. It says so too when that is nothing, so a missing window, picture or clip is never a guess. */
     readSharedContext(): string;
@@ -768,11 +768,9 @@ export async function registerVoiceVisualFeature(
             },
             readSpoken: () => regionWatchSpoken,
             offer(binding, start) { offeredRegionWatch = { binding, start }; },
-            startMarked() {
+            startShared() {
                 const share = registered.readComputerShare();
                 if (!share || share.signal.aborted) return 'voice_watch_share_required';
-                const held = share.marks.read();
-                if (!held?.picture.uri || (!held.person.marks.length && !held.person.crop)) return 'voice_watch_mark_required';
                 if (offeredRegionWatch?.binding !== share) return 'voice_watch_unavailable';
                 offeredRegionWatch.start();
                 return null;

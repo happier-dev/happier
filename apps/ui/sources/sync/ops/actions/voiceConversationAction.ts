@@ -244,7 +244,7 @@ export async function executeVoiceConversationAction(
         const feature = attemptId && current.voice.status === 'connected' ? await getRegisteredVoiceVisualFeature(attemptId) : null;
         if (!voiceSessionManager.matchesAttempt(attemptId) || !feature?.available) return unavailable('voice_watch_unavailable');
         let refused: string | null = 'invalid_voice_action_input';
-        if (target.kind === 'marked_region') refused = feature.regionWatch.startMarked();
+        if (target.kind === 'marked_region') refused = feature.regionWatch.startShared();
         else if (target.kind === 'run' || (target.kind === 'session' && 'sessionId' in target)) {
             const sessionId = target.sessionId ?? deps.run?.sessionId;
             if (!deps.run || !sessionId) return unavailable('session_unavailable');

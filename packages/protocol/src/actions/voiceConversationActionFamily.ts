@@ -200,7 +200,7 @@ export const VoiceConversationActionOutputSchemas = {
 } as const;
 
 /** How Voice picks what to watch; every id is one a list gave it. */
-const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud, once, when something ends or changes during this call. Choose target.kind by what they asked about: "session" when a Session finishes its work (its sessionId from listSessions); "run" when one Run ends (its runId and sessionId from listExecutionRuns); "marked_region" when "this", the part they marked in the shared Computer picture, changes (no id). Never invent an id. If the answer is ok:false nothing is watched: say so and promise nothing. Once started, Voice speaks by itself, so do not wait or ask again.';
+const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud, once, when something ends or changes during this call. Choose target.kind by what they asked about: "session" when a Session finishes its work (its sessionId from listSessions); "run" when one Run ends (its runId and sessionId from listExecutionRuns); "marked_region" when something in the shared Computer picture changes (no id). It watches the part they marked, else the whole picture, and ends at the first change of any kind. No mark is needed, so never draw one for it. Never invent an id. If the answer is ok:false nothing is watched: say so and promise nothing. Once started, Voice speaks by itself, so do not wait or ask again.';
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const VOICE_CONVERSATION_ACTION_SUMMARIES = {
@@ -326,7 +326,7 @@ function createVoiceConversationActionSpecs() {
     ] : id === 'ui.voice_global.continue_conversation' || id === 'ui.voice_global.conversations.open'
       ? [{ path: 'conversationSessionAddress', title: 'Exact Voice conversation', widget: 'json', required: true }]
     : id === 'ui.voice_global.conversations.list' ? []
-    : id === 'ui.voice_global.watch.start' ? [{ path: 'target', title: 'What to watch', description: 'A Session, a Run, or the marked part of the shared picture.', widget: 'json', required: true }]
+    : id === 'ui.voice_global.watch.start' ? [{ path: 'target', title: 'What to watch', description: 'A Session, a Run, or the shared picture: the part marked there, else all of it.', widget: 'json', required: true }]
     : id.startsWith('ui.voice_global.brief.') ? [{ path: 'expectedAttemptId', title: 'Voice conversation', widget: 'text' }]
     : id === 'ui.voice_global.position.set' ? [
       { path: 'x', title: 'Horizontal position', widget: 'number', required: true },

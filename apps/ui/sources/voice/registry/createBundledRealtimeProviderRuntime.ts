@@ -43,6 +43,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { VoiceVisualFeatureRegistration } from '@/voice/visual/registerVoiceVisualFeature';
 import { admitRealtimeVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { t } from '@/text';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
 import {
   normalizeVoiceRuntimeFailureCode,
@@ -1526,11 +1527,16 @@ export function createBundledRealtimeProviderRuntime(
         projectNormalizedEvent();
       }
     },
-    onCanonicalEvent: async (event) => {
+    onCanonicalEvent: async (event, signal) => {
       if (disposed || !isCurrentGeneration()) return;
       // The call goes on without this reply. Other provider errors may still be followed by one.
       if (event.type === 'provider_error' && (event.code === 'voice_response_incomplete' || event.code === 'rate_limited')) {
         noteOnLiveCall('voice_response_incomplete');
+        // What a tool found out stays untold. The failed reply settles that, so this sentence is never said about itself.
+        if (config.playHostText && runtime!.hasUntoldResult()) {
+          fireAndForget(config.playHostText({ text: t('settingsVoice.local.machineErrors.voice_response_incomplete'), signal }),
+            { tag: 'VoiceConversation.failedReply', logError: false });
+        }
       }
       if (event.type === 'assistant_output_started') {
         bargeInCoordinator?.onAssistantOutputStarted({ itemId: event.itemId });

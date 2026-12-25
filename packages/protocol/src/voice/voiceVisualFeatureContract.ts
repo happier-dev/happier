@@ -356,7 +356,7 @@ export type VoiceVisualFeatureModule = Readonly<{
         stop(): void;
     }>;
     createRunWatchSource(signal: AbortSignal, waitForTerminal: (signal: AbortSignal) => Promise<VoiceVisualRunWatchResult>): VoiceVisualWatchSource<'run'>;
-    /** The person's marked region of the held Computer picture, compared across the share's live frames; null without a held picture. */
+    /** The person's marked region of the held Computer picture, or the whole picture without one, compared across the share's live frames; null once the share ended. */
     createComputerRegionWatchSource(
         binding: VoiceVisualComputerBinding,
         subscribeFrames: (receive: (frame: VoiceVisualComputerFrame) => void, signal: AbortSignal) => () => void,
