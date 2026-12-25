@@ -11521,7 +11521,7 @@ const zhHant: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier 會在 ${machine} 上為 Happier 單獨安裝 ${agent}，不會更動你自己的終端機設定。`,
     installLeadVendor: ({ agent, machine }) => `Happier 會在 ${machine} 上執行 ${agent} 自己的安裝程式。`,
     installAlsoDownloads: ({ what }) => `還會下載工作階段所需的 ${what}。`,
-    installThenSignIn: '接著登入。',
+    installThenSignIn: '如果需要，接著登入。',
     installAgent: ({ agent }) => `安裝 ${agent}`,
     stepDownload: ({ what }) => `下載 ${what}`,
     installMyself: '我自己安裝',

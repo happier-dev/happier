@@ -11561,7 +11561,7 @@ const ja: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier は ${machine} に Happier 専用の ${agent} をインストールします。ご自身のターミナル設定は変わりません。`,
     installLeadVendor: ({ agent, machine }) => `Happier は ${machine} で ${agent} 自身のインストーラーを実行します。`,
     installAlsoDownloads: ({ what }) => `セッションで使う ${what} もダウンロードします。`,
-    installThenSignIn: 'その後サインインします。',
+    installThenSignIn: '必要な場合は、その後サインインします。',
     installAgent: ({ agent }) => `${agent} をインストール`,
     stepDownload: ({ what }) => `${what} をダウンロード`,
     installMyself: '自分でインストールする',

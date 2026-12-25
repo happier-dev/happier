@@ -11614,7 +11614,7 @@ const it: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier installa ${agent} su ${machine} solo per Happier. La tua configurazione del terminale non cambia.`,
     installLeadVendor: ({ agent, machine }) => `Happier esegue l’installer di ${agent} su ${machine}.`,
     installAlsoDownloads: ({ what }) => `Scarica anche ${what}, usato dalle sessioni.`,
-    installThenSignIn: 'Poi accedi.',
+    installThenSignIn: 'Poi accedi, se serve.',
     installAgent: ({ agent }) => `Installa ${agent}`,
     stepDownload: ({ what }) => `Scarica ${what}`,
     installMyself: 'Lo installo io',

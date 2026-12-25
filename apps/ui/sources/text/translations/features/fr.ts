@@ -11639,7 +11639,7 @@ const fr: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier installe ${agent} sur ${machine} pour Happier uniquement. Ta configuration de terminal ne change pas.`,
     installLeadVendor: ({ agent, machine }) => `Happier lance l’installateur de ${agent} sur ${machine}.`,
     installAlsoDownloads: ({ what }) => `Il télécharge aussi ${what}, utilisé par les sessions.`,
-    installThenSignIn: 'Ensuite, tu te connectes.',
+    installThenSignIn: 'Ensuite, tu te connectes si nécessaire.',
     installAgent: ({ agent }) => `Installer ${agent}`,
     stepDownload: ({ what }) => `Télécharger ${what}`,
     installMyself: 'Je l’installerai moi-même',

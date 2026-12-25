@@ -11650,7 +11650,7 @@ const ru: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier устанавливает ${agent} на ${machine} только для Happier. Ваши настройки терминала не меняются.`,
     installLeadVendor: ({ agent, machine }) => `Happier запускает установщик ${agent} на ${machine}.`,
     installAlsoDownloads: ({ what }) => `Также загружается ${what} для сессий.`,
-    installThenSignIn: 'Затем вы входите.',
+    installThenSignIn: 'Затем вы входите, если это нужно.',
     installAgent: ({ agent }) => `Установить ${agent}`,
     stepDownload: ({ what }) => `Скачать ${what}`,
     installMyself: 'Установлю сам',

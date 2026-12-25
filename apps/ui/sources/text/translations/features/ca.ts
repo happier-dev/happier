@@ -11606,7 +11606,7 @@ const ca: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier instal·la ${agent} a ${machine} només per a Happier. La teva configuració del terminal no canvia.`,
     installLeadVendor: ({ agent, machine }) => `Happier executa l’instal·lador de ${agent} a ${machine}.`,
     installAlsoDownloads: ({ what }) => `També baixa ${what}, que fan servir les sessions.`,
-    installThenSignIn: 'Després inicies sessió.',
+    installThenSignIn: 'Després inicies sessió, si cal.',
     installAgent: ({ agent }) => `Instal·la ${agent}`,
     stepDownload: ({ what }) => `Baixa ${what}`,
     installMyself: 'L’instal·laré jo',

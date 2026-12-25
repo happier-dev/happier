@@ -11615,7 +11615,7 @@ const de: MachineAgentsTranslation = {
     installLeadManaged: ({ agent, machine }) => `Happier installiert ${agent} auf ${machine} nur für Happier. Deine Terminal-Einrichtung bleibt unverändert.`,
     installLeadVendor: ({ agent, machine }) => `Happier führt das Installationsprogramm von ${agent} auf ${machine} aus.`,
     installAlsoDownloads: ({ what }) => `Außerdem wird ${what} geladen, das Sessions ausführen.`,
-    installThenSignIn: 'Danach meldest du dich an.',
+    installThenSignIn: 'Danach meldest du dich an, falls nötig.',
     installAgent: ({ agent }) => `${agent} installieren`,
     stepDownload: ({ what }) => `${what} herunterladen`,
     installMyself: 'Ich installiere es selbst',
