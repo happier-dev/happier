@@ -131,6 +131,8 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         readIsolation: () => ReturnType<typeof readAgentIsolationSnapshot> | null;
         captureMetadataPort: () => MachineMetadataFieldPortV1;
     }>): readonly string[] | Promise<readonly string[]>;
+    /** Whether this Machine keeps people apart, as its daemon reads it for each request. */
+    readAgentIsolation?: () => ReturnType<typeof readAgentIsolationSnapshot>;
     /** Observe the actual socket frame without replacing admission or dispatch. */
     observeReceivedRequest?(request: SocketRpcRequestPayload): Promise<void>;
     /** Exercise the installed daemon's owner-scoped Activity publisher. */
@@ -180,6 +182,13 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             createExecutor: admitted => {
                 resolveTarget = createDaemonExternalActionTargetResolver({
                     credentials: admitted.credentials, serverApiUrl: admitted.serverHttpBaseUrl,
+                    // As in the daemon: the sign-in kept here for a sealed Session says that it runs here.
+                    keepsRequesterSession: async sessionId => {
+                        const { binding } = request.authorization;
+                        const kept = await input.resolveRequesterSessionBootstrap?.(sessionId, { serverId: configuration.activeServerId,
+                            accountId: binding.accountId, machineId: home.machineId, installationId: binding.installationId });
+                        try { return kept != null && await kept.isCurrent(); } finally { await kept?.release(); }
+                    },
                 });
                 return createExecutor(admitted.credentials, admitted);
             },
@@ -257,6 +266,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             machineId: home.machineId,
             resolveCustodianAccountId: async () => home.accountId,
             resolveInstallationId: () => home.installationId,
+            ...(input.readAgentIsolation ? { readAgentIsolation: input.readAgentIsolation, resolveHomeServerIdentityId: async () => home.serverId } : {}),
             verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({
                 ...admission, privateKey: home.keys.secretKey, daemonToken, serverHttpBaseUrl: home.baseUrl,
             }),

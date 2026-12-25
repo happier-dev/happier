@@ -21,7 +21,7 @@ import type { RetainedExecutionRunRecord } from '@/agent/runtime/bridges/executi
 import type {
     SessionStoredContentCryptoContext,
 } from '@/session/transport/encryption/sessionEncryptionContext';
-import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { callSessionRpc, type DeferredSessionRpcEncryption } from '@/session/transport/rpc/sessionRpc';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readRpcObservation } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import type { StoredCredentials } from '@/persistence';
@@ -49,6 +49,9 @@ type ExecutionRunRpcContext = Readonly<{
 
 /** A start or a next turn says who it works for: the admitted context, or undefined when the Home's own admission names them. */
 type ExecutionRunTurnRpcContext = ExecutionRunRpcContext & Readonly<{ localActionContext: ExecutionRunRpcContext['localActionContext'] }>;
+/** A Session whose key isn't here is started only through its own process on this computer. */
+type ExecutionRunStartRpcContext = ExecutionRunTurnRpcContext
+    | Omit<ExecutionRunTurnRpcContext, 'mode' | 'ctx'> & DeferredSessionRpcEncryption & Readonly<{ localActionContext: object }>;
 
 export type ExecutionRunTerminalStatus = ProtocolExecutionRunTerminalStatus;
 type ExecutionRunServiceFailure = Readonly<Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'> & {
@@ -518,7 +521,7 @@ export function normalizeExecutionRunRpcPayload<T>(
 }
 
 async function callExecutionRunRpc(
-    params: ExecutionRunRpcContext & Readonly<{
+    params: (ExecutionRunRpcContext | ExecutionRunStartRpcContext) & Readonly<{
         methodSuffix: string;
         request: unknown;
         executionRunStart?: boolean;
@@ -594,7 +597,7 @@ async function callExecutionRunControlRpc(
 export { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 
 export async function startExecutionRun(
-    params: ExecutionRunTurnRpcContext & Readonly<{ request: unknown }>,
+    params: ExecutionRunStartRpcContext & Readonly<{ request: unknown }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
     try {
         const result = await callExecutionRunRpc({

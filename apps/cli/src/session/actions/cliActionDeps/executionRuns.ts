@@ -224,18 +224,25 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         ? { authenticatedLocalRootCustody: opts.runtimeAccountContext.authenticatedLocalRootCustody } : {}),
   });
 
+  /** The daemon admitted this person's own request for exactly this Session on this computer. A request that carries a Run's content names the computer; the admitted target names the Session. */
+  const isAdmittedForSessionHere = (sessionId: string, opts?: ExecutionRunActionTransportOptions): boolean => {
+    const authorization = opts?.externalActionExecutionAuthorization;
+    const binding = authorization?.binding;
+    const target = opts?.externalActionTarget;
+    return binding !== undefined && isOriginalAccountActionCustody(binding)
+      && target?.kind === 'session' && target.sessionId === sessionId
+      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
+      && binding.installationId === params.externalActionMachineInstallationId
+      && readRequesterAccountActionTransportContext(authorization)?.credentials.token === params.token;
+  };
+
   const admitExecutionRunContext = async (
     opts?: ExecutionRunActionTransportOptions,
     sessionId?: string,
   ): Promise<LocalSessionRpcActionContext | null> => {
-    const authorization = opts?.externalActionExecutionAuthorization;
-    const binding = authorization?.binding;
+    const binding = opts?.externalActionExecutionAuthorization?.binding;
     const addressedCrewRun = sessionId && opts?.startedCrewRow && opts.authority === 'present_user'
-      && binding && isCrewRowRunActionV1(binding.actionId) && isOriginalAccountActionCustody(binding)
-      && binding.target.kind === 'session' && binding.target.sessionId === sessionId
-      && binding.machineId === params.machineActionDirectTargetTransport?.machineId
-      && binding.installationId === params.externalActionMachineInstallationId
-      && readRequesterAccountActionTransportContext(authorization)?.credentials.token === params.token;
+      && binding && isCrewRowRunActionV1(binding.actionId) && isAdmittedForSessionHere(sessionId, opts);
     const permitted = addressedCrewRun || await canUseLocalRuntimeAccount(opts?.runtimeAccountContext
       ?? { ...opts, serverId: opts?.serverId ?? params.serverId }, readAccountIdFromToken(params.token), params.serverId);
     return permitted ? projectExecutionRunContext(opts) : null;
@@ -648,6 +655,22 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return unavailable('session_transport_resolution_failed');
       }
       if (!transport.ok) {
+        // An encrypted guest's Session opens only in its own process here, so the admitted start goes straight to it.
+        const ownContext = transport.code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts)
+          ? projectExecutionRunContext(opts) : undefined;
+        if (ownContext && resolveLocalSessionRpcRoute({ sessionId, method: SESSION_RPC_METHODS.EXECUTION_RUN_START,
+          token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext: ownContext })) {
+          const { startExecutionRun } = await import("@/session/services/executionRuns");
+          const { SessionRpcTransportUnavailableError } = await import('@/session/services/resolveSessionTransportContext');
+          return await withRequesterReviewRunKey(sessionId, opts, () => startExecutionRun({
+            token: params.token, sessionId, mode: 'deferred',
+            resolveEncryption: async () => { throw new SessionRpcTransportUnavailableError(transport.code); },
+            ...executionRunAuthorityCeiling(opts),
+            localActionContext: { ...ownContext, bypassApprovals: true },
+            request: withoutInheritedProfile(withAccountsBroughtAlong(sessionId, request, opts), opts),
+            ...(opts?.signal ? { signal: opts.signal } : {}),
+          }));
+        }
         return {
           ok: false,
           code: transport.code,

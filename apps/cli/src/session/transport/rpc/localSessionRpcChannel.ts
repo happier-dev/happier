@@ -91,6 +91,8 @@ type LocalSessionRpcDescriptorV1 = Readonly<{
   admittedRunTurnContextVersion?: 1;
   /** Published only for transcript registration: Session RPC keeps the server path. */
   rpcCalls?: false;
+  /** Beside `rpcCalls: false`: a Run start the daemon admitted for `accountId` is still served here. */
+  admittedStarts?: true;
 }>;
 
 export type LocalSessionRpcTarget = Readonly<{
@@ -123,12 +125,19 @@ export type LocalSessionRpcTarget = Readonly<{
    * keep the server path regardless.
    */
   rpcCalls?: false;
+  /**
+   * With `rpcCalls: false`: this process runs for the person of `credentialToken` on somebody else's
+   * computer, and only that computer's daemon can bring it the Run start it admitted for them.
+   */
+  admittedStarts?: true;
 }>;
 
 type RegisteredTarget = Readonly<{
   target: LocalSessionRpcTarget;
   /** Whether this target serves Session RPC locally; otherwise it only takes transcript registration. */
   rpcCalls: boolean;
+  /** Whether it serves an admitted Run start, and nothing else, without `rpcCalls`. */
+  admittedStarts: boolean;
   accountId: string;
   authority: LocalCallerAuthority;
   descriptorPath: string;
@@ -267,6 +276,10 @@ function isAdmittedAutomationPermissionLocalContext(
     && (callerKind === 'workflowRun' || callerKind === 'automationRun');
 }
 
+function isAdmittedRunStart(method: string, localActionContext: LocalSessionRpcActionContext | undefined): boolean {
+  return method === SESSION_RPC_METHODS.EXECUTION_RUN_START && Boolean(localActionContext);
+}
+
 /** Admit one local packet into the exact shape the server forwards to a Session for its own Account. */
 function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registered: RegisteredTarget; request: SocketRpcRequestPayload }>
   | Readonly<{ status: number; error: string; errorCode: string }> {
@@ -284,8 +297,10 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
   const separator = method.indexOf(':');
   const sessionId = separator > 0 ? method.slice(0, separator) : '';
   const registered = current.targets.get(sessionId);
-  if (!registered?.rpcCalls) return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
   const unscopedMethod = method.slice(separator + 1);
+  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && isAdmittedRunStart(unscopedMethod, localActionContext))) {
+    return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
+  }
   const authorization = isAdmittedAutomationPermissionLocalContext(unscopedMethod, localActionContext)
     ? (registered.accountId ? {
         kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND,
@@ -411,7 +426,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     const parsed = SocketRpcCancellationPayloadSchema.safeParse(body && typeof body === 'object' ? (body as { cancel?: unknown }).cancel : undefined);
     const sessionId = body && typeof body === 'object' ? (body as { sessionId?: unknown }).sessionId : undefined;
     const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
-    if (parsed.success && registered?.rpcCalls && await isTrustedCaller(registered.target, request)) registered.target.cancelRequest(parsed.data.requestId);
+    if (parsed.success && (registered?.rpcCalls || registered?.admittedStarts) && await isTrustedCaller(registered.target, request)) registered.target.cancelRequest(parsed.data.requestId);
     reply(response, 200, { ok: true });
     return;
   }
@@ -518,15 +533,17 @@ export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarge
   // call on the server's admission. Any runtime that writes the transcript still takes the daemon's
   // transcript registration here (register-then-serve).
   const hostKind = readCredentialKind(target.credentialToken);
-  const rpcCalls = target.rpcCalls !== false && hostKind !== null && LOCAL_ROUTE_CREDENTIAL_KINDS.has(hostKind);
-  if (!rpcCalls && !target.registerTranscriptSecrets) return async () => {};
+  const localKind = hostKind !== null && LOCAL_ROUTE_CREDENTIAL_KINDS.has(hostKind);
+  const rpcCalls = target.rpcCalls !== false && localKind;
+  const admittedStarts = !rpcCalls && target.admittedStarts === true && localKind;
+  if (!rpcCalls && !admittedStarts && !target.registerTranscriptSecrets) return async () => {};
   const accountId = readAccountIdFromToken(target.credentialToken);
-  if (rpcCalls && !accountId) throw new Error('Local Session RPC requires the Session Account credential');
+  if ((rpcCalls || admittedStarts) && !accountId) throw new Error('Local Session RPC requires the Session Account credential');
   ingress ??= startIngress().catch(error => { ingress = null; throw error; });
   const current = await ingress;
   const descriptorPath = resolveDescriptorPath(target.sessionId);
   const registered: RegisteredTarget = {
-    target, rpcCalls, accountId: accountId ?? '', descriptorPath,
+    target, rpcCalls, admittedStarts, accountId: accountId ?? '', descriptorPath,
     authority: resolveSocketRpcCallerAuthority({ credentialKind: hostKind,
       otherComputer: readOtherComputerSignIn(decodeJwtPayload(target.credentialToken)) }),
   };
@@ -537,6 +554,7 @@ export async function registerLocalSessionRpcTarget(target: LocalSessionRpcTarge
       admittedStartContextVersion: 1,
       admittedRunTurnContextVersion: 1,
       ...(rpcCalls ? {} : { rpcCalls: false as const }),
+      ...(admittedStarts ? { admittedStarts: true as const } : {}),
       endpoint: { kind: current.endpoint.kind, path: current.endpoint.endpointPath }, pid: process.pid,
     });
   } catch (error) {
@@ -848,7 +866,8 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const credentialKind = readCredentialKind(input.token);
   if (!credentialKind || !LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind)) return null;
   const descriptor = readDescriptor(input.sessionId);
-  if (!descriptor || descriptor.rpcCalls === false || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  if (!descriptor || descriptor.rpcCalls === false && !(descriptor.admittedStarts && isAdmittedRunStart(input.method, input.localActionContext))
+    || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
     || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission
       && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;

@@ -20,6 +20,8 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { enableLocalSessionRpcCalls, resolveLocalSessionRpcRoute } from '@/session/transport/rpc/localSessionRpcChannel';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 // The Session's portable Home identity, distinct from the transport's local profile id.
 const questionHomeIdentity = 'srv_question_home';
@@ -499,6 +501,21 @@ describe('Session-owned question answer return', () => {
             const request = owner.sent.at(-1)!;
             expect(request).toMatchObject({ sessionId, targetMachineId: computerId, content: { t: 'encrypted' } });
             expect(owner.open(request.content)).toMatchObject({ content: { text: expect.stringContaining('Pear') } });
+        });
+
+        it('lets only the guest’s own admitted Run start into their Session’s process', async () => {
+            enableLocalSessionRpcCalls();
+            const reaches = (token: string, method: string) => resolveLocalSessionRpcRoute({ sessionId, method, token,
+                localActionContext: { authority: 'present_user' } }) !== null;
+            const lent = await openGuestHome('e2ee').startRunner({ signIn: true });
+            await vi.waitFor(() => expect(reaches(guestSignIn, SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(true));
+            expect(reaches(computerToken, SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
+            expect(reaches(guestSignIn, SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toBe(false);
+            await lent.client.close();
+            // Without the guest's sign-in the process runs for nobody it could name.
+            await openGuestHome('e2ee').startRunner({ signIn: false });
+            await new Promise(resolve => setTimeout(resolve, 50));
+            for (const token of [guestSignIn, computerToken]) expect(reaches(token, SESSION_RPC_METHODS.EXECUTION_RUN_START)).toBe(false);
         });
 
         it('keeps the answer when the guest lent no sign-in, and never uses the computer owner’s', async () => {

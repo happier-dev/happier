@@ -215,6 +215,46 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     expect(relay.calls).toBe(1);
   });
 
+  it("reaches a person's own Session on somebody else's computer only for that person's admitted Run start", async () => {
+    const guest = token('acct-guest', 'account');
+    const admitted: RpcLocalActionContext = { surface: 'cli', authority: 'present_user', actionRequestId: 'guest-start' };
+    const created = createHost();
+    const started: unknown[] = [];
+    created.manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (input, context) => {
+      started.push({ input, admitted: context?.localActionContext });
+      return { runId: 'run-1' };
+    });
+    const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: guest, rpcCalls: false, admittedStarts: true,
+      handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
+      cancelRequest: requestId => created.manager.cancelTransportRequest(requestId), readTrustedCaller: async () => trusted.birth });
+    try {
+      const start = (extra: Partial<Parameters<typeof callSessionRpc>[0]>) =>
+        call(SESSION_RPC_METHODS.EXECUTION_RUN_START, { instructions: 'Check it' }, extra);
+      await expect(start({ token: guest, localActionContext: admitted })).resolves.toEqual({ runId: 'run-1' });
+      expect(started).toEqual([{ input: { instructions: 'Check it' }, admitted }]);
+      // Neither the computer's owner nor anybody else, and no other Session.
+      for (const stranger of [OWNER, token('acct-other', 'account')]) {
+        await expect(start({ token: stranger, localActionContext: admitted })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      }
+      await expect(start({ token: guest, sessionId: 'sess-of-somebody-else', localActionContext: admitted }))
+        .rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      expect(relay.calls).toBe(0);
+      // Everything else this person asks keeps the Home's admission, a start nobody admitted here too.
+      await start({ token: guest });
+      await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, { token: guest });
+      expect(relay.calls).toBe(2);
+      // The Session's process holds to the same, whatever its daemon sends.
+      const [file] = await findDescriptors(`${testHome}/servers`);
+      const descriptor = JSON.parse(await readFile(file!, 'utf8'));
+      delete descriptor.rpcCalls;
+      await writeFile(file!, JSON.stringify(descriptor));
+      const seen = created.seen.length;
+      await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST, {}, { token: guest });
+      expect(relay.calls).toBe(3);
+      expect(created.seen).toHaveLength(seen + 1);
+    } finally { await retire(); }
+  });
+
   it('refuses an admitted start on a retained host without the private context capability', async () => {
     const live = await host();
     try {

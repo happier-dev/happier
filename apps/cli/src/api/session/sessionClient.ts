@@ -2159,10 +2159,12 @@ export class ApiSessionClient extends EventEmitter {
         // Only the Session owner's own runtime serves Session RPC locally: a shared editor's runtime
         // holds another Account's grant that only the server can scope. Every runtime that writes
         // this transcript still takes the daemon's transcript registration (register-then-serve).
+        // A process that runs for one person on somebody else's computer also takes their admitted Run starts.
         this.localSessionRpcRetirement = options.localMachineId ? registerLocalSessionRpcTarget({
             sessionId: this.sessionId,
-            credentialToken: this.token,
+            credentialToken: options.runtimePrincipalCredentials?.token ?? this.token,
             ...(this.metadataAuthorityKind === 'owner' ? {} : { rpcCalls: false as const }),
+            ...(options.runtimePrincipalCredentials ? { admittedStarts: true as const } : {}),
             handleRequest: async (request, localActionContext) => this.closed
                 ? buildSessionRunnerUnavailableRefusal()
                 : await runWithServerHttpBaseUrl(this.transport.serverUrl, () => this.rpcHandlerManager.handleRequest(request, undefined, 'local_session_channel', localActionContext)),

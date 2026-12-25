@@ -30,6 +30,7 @@ import { createDeploymentSocketHome } from '../../../../server/sources/testkit/d
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
 import { registerDiscussionRoutes } from '../../../../server/sources/app/api/routes/discussions/registerDiscussionRoutes';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
@@ -66,9 +67,17 @@ import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/acc
 import { updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
+import * as processCustody from '@/subprocess/supervision/processCustody';
+import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { mutateQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { sealConnectedAccountCredentialForWrite } from '@/daemon/connectedServices/accountScopedCryptoMaterial';
+import { enableLocalSessionRpcCalls, registerLocalSessionRpcTarget } from '@/session/transport/rpc/localSessionRpcChannel';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { publishMachineOperationProtocolCapabilitiesOnSocket } from '@/api/machine/publishMachineOperationProtocolCapabilities';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -97,6 +106,7 @@ async function openHome() {
     sessionRoutes(app);
     sessionPendingRoutes(app);
     registerDiscussionRoutes(app);
+    registerQualifiedConnectedAccountCredentialRoutesV4(app);
     registerAutomationActionIndexRoutes(app);
     app.addHook('onRequest', async request => {
       if (request.method === 'POST' && request.url.endsWith('/execution-authorization')) signatures.push(request.url);
@@ -120,7 +130,8 @@ async function openHome() {
   await mkdir(dirname(configuration.installationIdentityFile), { recursive: true });
   await writeFile(configuration.installationIdentityFile, JSON.stringify({ version: 1, installationId: home.installationId,
     createdAt: 1, publicKey: Buffer.from(home.keys.publicKey).toString('base64url'),
-    privateKey: Buffer.from(home.keys.secretKey).toString('base64url') }), { mode: 0o600 });
+    privateKey: Buffer.from(home.keys.secretKey).toString('base64url'),
+    xWingSeed: Buffer.from((await machineSecretGrantTestKeys(home.keys.secretKey)).xWingSeed).toString('base64url') }), { mode: 0o600 });
   const ownerCredentials: StoredCredentials = { token: home.daemonToken, encryption: null, credentialProvenance: 'stored_session' };
   await writeStoredCredentialsForServerId(serverId, ownerCredentials);
   await db.machine.update({ where: { id: home.machineId }, data: { operationProtocolCapabilities: computerRuns, operationProtocolCapabilitiesRevision: 1 } });
@@ -209,12 +220,12 @@ async function runGuestComputer(fixture: Home, guest: Awaited<ReturnType<typeof 
   return stops;
 }
 
-async function createSession(home: Home['home'], input: Readonly<{ accountId: string; machineId: string; active?: boolean; recipientPublicKey?: Uint8Array; ownerSecret?: Uint8Array }>) {
+async function createSession(home: Home['home'], input: Readonly<{ accountId: string; machineId: string; active?: boolean; recipientPublicKey?: Uint8Array; ownerSecret?: Uint8Array; key?: Uint8Array }>) {
   const metadata = createTestMetadata({ machineId: input.machineId, path: home.baseDir, homeDir: home.baseDir, permissionMode: 'default' });
   const owner = createSessionOwnerMetadataV1({ metadata });
   if (!owner.ok) throw new Error('Invalid Session fixture');
   const { encryptionMode } = await db.account.findUniqueOrThrow({ where: { id: input.accountId } });
-  const key = input.recipientPublicKey ? randomBytes(32) : null;
+  const key = input.recipientPublicKey ? input.key ?? randomBytes(32) : null;
   const { id } = await db.session.create({ data: { tag: randomUUID(), active: input.active ?? false, accountId: input.accountId,
     ...(key ? { encryptionMode: 'e2ee', metadata: encryptSessionPayload({ ctx: { encryptionKey: key, encryptionVariant: 'dataKey' },
       payload: input.ownerSecret ? projectSessionSharedMetadataV1({ metadata }) : metadata }),
@@ -232,7 +243,7 @@ async function createSession(home: Home['home'], input: Readonly<{ accountId: st
 }
 
 /** The Session's running host on its own computer, answering the calls Home delivers to it. */
-async function runSession({ home, cleanups }: Home, input: Readonly<{ token: string; sessionId: string; machineId: string }>, received?: string[],
+async function runSession({ home, cleanups }: Home, input: Readonly<{ token: string; sessionId: string; machineId: string; key?: Uint8Array }>, received?: string[],
   serve?: (calls: RpcHandlerManager) => void) {
   const runner = createSessionSocketTransport({ token: input.token, serverUrl: home.baseUrl, machineId: input.machineId, sessionId: input.sessionId });
   cleanups.push(() => runner.transport.disconnect({ intentional: true }));
@@ -241,7 +252,8 @@ async function runSession({ home, cleanups }: Home, input: Readonly<{ token: str
     sessionId: input.sessionId, mutationId: randomUUID(), snapshot: { state: 'idle', activeCount: 0 },
   })).toMatchObject({ status: expect.stringMatching(/^(applied|unchanged)$/) });
   if (!received && !serve) return runner.socket;
-  const calls = new RpcHandlerManager({ scopePrefix: input.sessionId, encryptionMode: 'plain' });
+  const calls = new RpcHandlerManager({ scopePrefix: input.sessionId,
+    ...(input.key ? { encryptionMode: 'e2ee' as const, encryptionKey: input.key, encryptionVariant: 'dataKey' as const } : { encryptionMode: 'plain' as const }) });
   if (received) calls.registerHandler('abort', async () => { received.push('abort'); return null; });
   serve?.(calls);
   runner.socket.on(SOCKET_RPC_EVENTS.REQUEST, (request: Parameters<typeof calls.handleRequest>[0], reply: (response: unknown) => void) => {
@@ -264,12 +276,13 @@ function openInstalledMachine({ home, cleanups }: Home) {
 }
 
 /** The daemon's own Action road for one Session on the owner's computer. */
-async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<typeof addGuest>>) {
+async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<typeof addGuest>>,
+  running?: Readonly<{ key: Uint8Array; serve: (calls: RpcHandlerManager) => void }>) {
   const { home, serverId, features, cleanups } = fixture;
   const accountId = guest?.accountId ?? home.accountId;
   // An encrypted guest's device seals the Session it starts: this computer opens neither its key's envelope nor the guest's own record of it.
   const sessionId = await createSession(home, { accountId, machineId: home.machineId, active: true,
-    ...(guest?.keys && guest.secret ? { recipientPublicKey: guest.keys.publicKey, ownerSecret: guest.secret } : {}) });
+    ...(guest?.keys && guest.secret ? { recipientPublicKey: guest.keys.publicKey, ownerSecret: guest.secret, key: running?.key } : {}) });
   let credentials = guest?.credentials ?? fixture.ownerCredentials;
   let bootstrap: NonNullable<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>>['admitted'] | undefined;
   if (guest) {
@@ -292,13 +305,13 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   }
   // The Session's own host answers a Discussion post for the turn that is running in it.
   const turn: { read: () => AgentRuntimeDaemonServiceTurnWitnessV1 | null } = { read: () => null };
-  const socket: Awaited<ReturnType<typeof runSession>> = await runSession(fixture, { token: credentials.token, sessionId, machineId: home.machineId }, undefined, calls =>
+  const socket: Awaited<ReturnType<typeof runSession>> = await runSession(fixture, { token: credentials.token, sessionId, machineId: home.machineId, key: running?.key }, undefined, running?.serve ?? (calls =>
     registerDiscussionAgentPublisher({ rpcHandlerManager: calls, serverId, serverUrl: home.baseUrl, machineId: home.machineId,
       getServerIdentityId: () => home.serverId, readOwnerAccountCredentials: async () => credentials,
       isApprovalExecutionOriginCurrent: unmounted('Discussion approval'),
       session: { sessionId, getActiveTurnAdmissionWitness: () => turn.read(),
         postAgentDiscussionMessage: async publication => DiscussionAgentPublisherResponseV1Schema.parse(await socket.timeout(10_000)
-          .emitWithAck(DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema.parse({ ...publication, v: 1, sessionId }))) } }));
+          .emitWithAck(DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema.parse({ ...publication, v: 1, sessionId }))) } })));
   const readAccountSettingsSnapshot = () => {
     const snapshot = bootstrap?.savedSecretOperationContext.readSnapshot();
     if (!snapshot) throw new Error('Missing guest Settings');
@@ -381,7 +394,8 @@ const allowForAgent = (accountId: string, actions: Policy, approvalWaivedSurface
     v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions, approvalWaivedSurfaces } }) } });
 
 /** A guest's Session on the owner's computer, the guest's Session on their own, and a Session the owner didn't share. */
-async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Policy, level?: 'view' | 'admin') {
+async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Policy, level?: 'view' | 'admin',
+  running?: Parameters<typeof openSessionActions>[2]) {
   const fixture = await openHome();
   const guest = await addGuest(fixture, encryptionMode, level);
   if (policy) await allowForAgent(guest.accountId, policy);
@@ -392,13 +406,19 @@ async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Polic
   const unsharedId = await createSession(home, { accountId: home.accountId, machineId: home.machineId, active: true });
   const unsharedReceived: string[] = [];
   await runSession(fixture, { token: home.daemonToken, sessionId: unsharedId, machineId: home.machineId }, unsharedReceived);
-  return { fixture, guest, ownId, unsharedId, received, unsharedReceived, ...await openSessionActions(fixture, guest) };
+  return { fixture, guest, ownId, unsharedId, received, unsharedReceived, ...await openSessionActions(fixture, guest, running) };
 }
+/** The owner didn't ask for a separate system user per person. */
+const keepsNobodyApart = () => readAgentIsolationSnapshot({ metadata: { status: 'ready', metadata: { host: 'owner computer', platform: 'linux', happyCliVersion: 'test', homeDir: '/', happyHomeDir: '/' }, metadataVersion: 1 },
+  daemonState: null, runtimeId: undefined, platform: 'linux' });
+
 /** The encrypted guest's own device. It holds their keys, which the owner's computer never does. */
 async function openGuestDevice(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>, createExecutor: Awaited<ReturnType<typeof openSessionActions>>['createExecutor'],
-  bootstrap?: Awaited<ReturnType<typeof openSessionActions>>['bootstrap']) {
+  bootstrap?: Awaited<ReturnType<typeof openSessionActions>>['bootstrap'],
+  configureRpc?: Parameters<typeof createS0DeploymentDaemonIngress>[0]['configureRpc']) {
   const { home, serverId, features } = fixture;
   const daemon = await createS0DeploymentDaemonIngress({ home, isSessionCallerCurrent: async () => true, operationProtocolCapabilities: computerRuns,
+    ...(configureRpc ? { configureRpc, readAgentIsolation: keepsNobodyApart } : {}),
     resolveRequesterSessionBootstrap: async id => bootstrap && id === bootstrap.getBoundSessionId() ? { ...bootstrap, release: async () => {} } : null,
     createExternalActionExecutor: ({ credentials, requester }) =>
       createExecutor(credentials, undefined, undefined, undefined, undefined, undefined, requester) });
@@ -877,6 +897,59 @@ it.each(['ask', 'allow', 'off'] as const)("leaves a Workflow that an encrypted g
   const after = await requests();
   await expect(start(home.accountId)).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
   expect(await requests()).toBe(after);
+}, 180_000);
+
+/** The guest's Session process on the owner's computer, which only that computer's daemon reaches. */
+async function serveOwnProcess(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>, sessionId: string, calls: () => RpcHandlerManager) {
+  // Only what the OS says about the caller is given: this process is the daemon of this computer.
+  const peer = [vi.spyOn(processCustody, 'resolveProcessCustodyPeerIdentityExecutable').mockReturnValue('fixture-peer-identity'),
+    vi.spyOn(processCustody, 'observeLocalIpcPeerIdentity').mockResolvedValue({ pid: process.pid, uid: process.getuid?.() ?? null })];
+  onTestFinished(() => peer.forEach(spy => spy.mockRestore()));
+  const birth = await captureProcessBirthWitness(process.pid);
+  enableLocalSessionRpcCalls();
+  fixture.cleanups.push(await registerLocalSessionRpcTarget({ sessionId, credentialToken: guest.credentials.token, rpcCalls: false, admittedStarts: true,
+    cancelRequest: () => {}, readTrustedCaller: async () => birth,
+    handleRequest: async (request, context) => await calls().handleRequest(request, undefined, 'local_session_channel', context) }));
+}
+
+it("starts an encrypted guest's Run in their own Session on the account they name, and in nobody else's", async () => {
+  const started: Record<string, unknown>[] = [];
+  let sessionCalls: RpcHandlerManager | undefined;
+  const { fixture, guest, unsharedId, unsharedReceived, sessionId, createExecutor, bootstrap } = await openGuestJourney('e2ee', undefined, 'admin', { key: randomBytes(32), serve: calls => {
+    sessionCalls = calls;
+    calls.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (request: object) => {
+      started.push({ ...request });
+      return { runId: `run-${started.length}`, callId: 'run-call', sidechainId: 'run-side' };
+    });
+  } });
+  const { home, serverId, features } = fixture;
+  await serveOwnProcess(fixture, guest, sessionId, () => sessionCalls!);
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap, rpc => {
+    registerCapabilitiesHandlers(rpc);
+    return [RPC_METHODS.CAPABILITIES_DESCRIBE];
+  });
+  await device.saveActions({});
+  const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'current' };
+  await runWithServerHttpBaseUrl(home.baseUrl, async () => mutateQualifiedConnectedAccountCredentialV4({ token: device.credentials.token, mutation: { ref,
+    authenticationModeId: 'oauth', expectedCredentialRevision: null, metadata: { kind: 'oauth', scopes: [] },
+    content: await sealConnectedAccountCredentialForWrite({ credentials: device.credentials, randomBytes, serverBaseUrl: home.baseUrl,
+      payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs: String(Date.now() + 86_400_000) } } }) } }));
+  const connectedServices = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: ref.accountId } } };
+  const start = async (inSession: string, credentials: StoredCredentials) => await runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials,
+    externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => credentials,
+    resolveServerFeaturesSnapshot: () => features }).execute('execution.run.start', { sessionId: inSession, intent: 'agent', instructions: 'Check it', permissionMode: 'read_only',
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, connectedServices,
+    retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming' }, { surface: 'cli', authority: 'present_user', actionRequestId: randomUUID() }));
+  const own = await start(sessionId, device.credentials);
+  expect(own, JSON.stringify(own)).toMatchObject({ ok: true, result: { runId: 'run-1' } });
+  expect(started).toEqual([expect.objectContaining({ instructions: 'Check it', connectedServices })]);
+  // Neither the guest in the owner's Session, nor the computer's owner in the guest's.
+  const ownersCredentials: StoredCredentials = { token: home.token, encryption: null };
+  for (const refused of [await start(unsharedId, device.credentials), await start(sessionId, ownersCredentials)]) {
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
+  }
+  expect(started).toHaveLength(1);
+  expect(unsharedReceived).toEqual([]);
 }, 180_000);
 
 it("runs no command for an encrypted guest who can only use the computer", async () => {
