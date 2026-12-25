@@ -2031,6 +2031,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
     // Late launch secrets register in the Session scope this plan was created in, also when a
     // runtime recovery re-opens from a callback that lost it.
     const beginLateLaunchSecretRedaction = bindToHostedSessionScope(beginSessionLaunchSecretRedaction);
+    // The conversation outlives the Provider it was on: a key it once held stays hidden for the whole Session.
+    const lateLaunchSecretValues = new Set<string>();
     const identity = params.identity ?? params.lease;
     if (!identity) {
         throw new Error('Native Agent runtime identity is required');
@@ -3482,8 +3484,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 return sanitizeBoundaryError(error);
             };
             try {
-                if (resolvedLateLaunchSecretValues.length > 0) {
-                    lateDiagnosticRedaction = beginLateLaunchSecretRedaction(resolvedLateLaunchSecretValues);
+                for (const value of resolvedLateLaunchSecretValues) lateLaunchSecretValues.add(value);
+                if (lateLaunchSecretValues.size > 0) {
+                    lateDiagnosticRedaction = beginLateLaunchSecretRedaction([...lateLaunchSecretValues]);
                 }
                 assertGenerationCurrent();
                 sessions = runtime.sessions;

@@ -24,6 +24,8 @@ import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/pl
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { runInHostedSessionScope } from './lifecycle/hostedSessionScope';
+import { PRINTED_KEY_FORMS, expectSecretMaskedEverywhere, storeWhatAgentRepeats } from './session/transcripts/repeatedSecret.testkit';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { RunnerAgentSessionRuntimeSource } from './registry/engineRegistry/types';
 import { AgentProviderRequirementsV1Schema, type ProviderBoundModelRef } from '@happier-dev/protocol';
@@ -448,7 +450,9 @@ describe('native prompt loop non-admission recovery', () => {
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native', rearmAfterFailure: true },
         // The message changes only the permission mode and names the model already in use.
         { selection: 'explicit', failure: 'permission', proofPublication: 'available' },
-    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin, rearm $rearmAfterFailure)', async scenario => {
+    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin, rearm $rearmAfterFailure)', async scenario => await runInHostedSessionScope({ environment: {} }, async () => {
+        const switchedKey = 'fixture-successor-shared-secret';
+        const repeated: string[][] = [];
         const abort = new AbortController();
         const agentId = 'acme-model-replacement-recovery';
         const agentTargetKey = `backend:${agentId}`;
@@ -502,15 +506,18 @@ describe('native prompt loop non-admission recovery', () => {
                         handoff: createReplacementProviderHandoff(selection, ['FIXTURE_PROVIDER_MARKER']),
                         environmentOverlay: [
                             { name: 'FIXTURE_PROVIDER_MARKER', value: 'exact-successor', source: 'provider' },
-                            { name: 'FIXTURE_SHARED_PROVIDER_KEY', value: 'fixture-successor-shared-secret', source: 'provider' },
+                            { name: 'FIXTURE_SHARED_PROVIDER_KEY', value: switchedKey, source: 'provider' },
                         ],
-                        additionalRedactionValues: [],
+                        additionalRedactionValues: [switchedKey],
                         cleanup: async () => { replacementCleanupCount += 1; },
                     };
                 },
             } : {}),
             runtime: { sessions: { open: async (request, context) => {
                 if (++opens === 1) incumbentRequests.push(request);
+                else if (scenario.failure === 'provider') {
+                    repeated.push(await Promise.all(PRINTED_KEY_FORMS.map(print => storeWhatAgentRepeats(print(switchedKey)))));
+                }
                 if (opens === 2 && scenario.failure === 'open') throw new Error('Native replacement open failed');
                 if (opens === 2 && scenario.failure === 'permission') {
                     throw new PluginError({ code: 'agent_tool_list_unsupported', message: 'The list needs another mode', retryable: false });
@@ -732,8 +739,13 @@ describe('native prompt loop non-admission recovery', () => {
                     ? 'runtime_config_blocked' : 'session_model_transition_apply_failed',
                 retryable: scenario.proofPublication === 'unavailable',
             }));
+            if (scenario.failure === 'provider') {
+                // On the new Provider, and back on the old one: the resumed conversation may still hold the key.
+                expect(repeated).toHaveLength(2);
+                for (const stored of repeated.flat()) expectSecretMaskedEverywhere(stored, switchedKey);
+            }
         } finally { abort.abort(); await created.operations.resetOrDisposeRuntime(); await coordinator.dispose(); }
-    });
+    }));
 
     it('reports the Provider binding a Session was started with when it switches back to that Provider', async () => {
         const agentId = 'acme-return-to-launch-provider';

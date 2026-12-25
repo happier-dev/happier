@@ -6,6 +6,8 @@ import { CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/p
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
+import { CLAUDE_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/claude/src/agent/providerBinding/adapter';
+import { PRINTED_KEY_FORMS, expectSecretMaskedEverywhere, storeWhatAgentRepeats } from '@/agent/runtime/session/transcripts/repeatedSecret.testkit';
 import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -260,7 +262,7 @@ describe('provider spawn authorization lifecycle', () => {
       expect(environment.CODEBUDDY_DISABLE_PRODUCT_CACHE).toBe('1');
       expect(environment.ACC_PRODUCT_CONFIG_V3).toContain(bearer);
 
-      runAddedHostedSession({ environment, workingDirectory: tmpdir(), end: () => {} }, () => {
+      await runAddedHostedSession({ environment, workingDirectory: tmpdir(), end: () => {} }, async () => {
         const registration = beginSessionLaunchSecretRedaction(result.redactionLease.values());
         try {
           const message = `start1end control-enabled ${environment.CODEBUDDY_AUTH_TOKEN}`;
@@ -274,6 +276,41 @@ describe('provider spawn authorization lifecycle', () => {
           expect(durable(message)).toMatchObject({
             t: 'plain', v: { content: { data: { message } } },
           });
+          for (const print of PRINTED_KEY_FORMS) expectSecretMaskedEverywhere(await storeWhatAgentRepeats(print(bearer)), bearer);
+        } finally {
+          registration.close();
+        }
+      });
+    } finally {
+      attempt.cleanupOnFailure();
+    }
+  });
+
+  it('hides a Provider key given to Claude as x-api-key in its answer, tool output, error and log', async () => {
+    const initial = authorization();
+    const key = 'synthetic-anthropic-provider-key';
+    const connection = { v: 1, agentTargetKey: 'backend:claude:built_in', connectionId } as const;
+    const apiKeyTransport = ProviderCredentialTransportV1Schema.parse({ id: 'x-api-key', protocols: ['anthropic'], uses: ['runtime'],
+      destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' } });
+    const prepared = CLAUDE_PROVIDER_BINDING_ADAPTER_V1.prepare(connection);
+    const attempt = createProviderSpawnAuthorizationAttempt({
+      initial: { ...initial, prepared, binding: { ...initial.binding, agentTargetKey: connection.agentTargetKey,
+        endpoint: { ...initial.binding.endpoint, protocol: 'anthropic' }, runtimeCredentialTransport: apiKeyTransport } },
+      resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: key } }),
+      materialize: async ({ binding }) => await CLAUDE_PROVIDER_BINDING_ADAPTER_V1.materialize({ v: 1, binding, prepared,
+        credential: { kind: 'apiKey', transport: apiKeyTransport, value: key } }),
+      materializationBaseDir: tmpdir(),
+    });
+    try {
+      const result = await attempt.materializeAfterHooks();
+      if (!result.ok) throw new Error(result.error.code);
+      // This Agent does hold the key.
+      const environment = Object.fromEntries(result.materialization.providerEnvironmentOverlay.map(entry => [entry.name, entry.value ?? undefined]));
+      expect(environment.ANTHROPIC_API_KEY === key).toBe(true);
+      await runAddedHostedSession({ environment, workingDirectory: tmpdir(), end: () => {} }, async () => {
+        const registration = beginSessionLaunchSecretRedaction(result.redactionLease.values());
+        try {
+          for (const print of PRINTED_KEY_FORMS) expectSecretMaskedEverywhere(await storeWhatAgentRepeats(print(key)), key);
         } finally {
           registration.close();
         }

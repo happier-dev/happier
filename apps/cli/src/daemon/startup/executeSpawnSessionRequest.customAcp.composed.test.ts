@@ -1,11 +1,7 @@
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
-import { AgentSessionRuntimeEventV1Schema } from '@happier-dev/protocol';
 import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
-import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
-import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
-import { buildDurableOutboundSessionMessagePayload } from '@/api/session/client/transport/outboundSessionMessagePayload';
+import { expectSecretMaskedEverywhere, storeWhatAgentRepeats } from '@/agent/runtime/session/transcripts/repeatedSecret.testkit';
 import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBindings/runtimeDiagnosticRedaction';
-import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
@@ -5481,28 +5477,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
    *  environment goes through the runner's own registration and transcript writer: nothing stored or logged has the value. */
   async function expectNeverStored(launched: NodeJS.ProcessEnv | undefined, secret: string) {
     await runInHostedSessionScope({ environment: { ...launched } }, async () => {
-      const sessionId = 'agent-repeats-its-sign-in';
-      const rows: unknown[] = [];
-      const store: Parameters<typeof createRuntimeFailureTranscriptProjector>[0]['session']['enqueueAgentMessageCommitted'] =
-        async (provider, body, { localId, meta }) => {
-          rows.push(buildDurableOutboundSessionMessagePayload({ mode: 'plain' },
-            { content: buildAcpAgentMessageEnvelope({ provider, body, meta }), sessionId, localId }));
-          return { persisted: true, delivered: true, committedSequence: rows.length };
-        };
       const lease = beginSessionLaunchSecretRedaction(takeSessionLaunchSecretValues(sessionProcessEnvironment()));
       try {
-        await store('claude', { type: 'message', message: `answer ${secret} end` }, { localId: 'answer' });
-        await store('claude', { type: 'tool-result', callId: 'env', id: 'env', output: { stdout: `tool ${secret} end` } }, { localId: 'tool' });
-        await createRuntimeFailureTranscriptProjector({ provider: 'claude', providerName: 'Claude',
-          session: { sessionId, enqueueAgentMessageCommitted: store } })(AgentSessionRuntimeEventV1Schema.parse({ kind: 'turn-failed',
-          sessionId, sequence: 1, emittedAtMs: 1, turnId: 'turn', diagnostic: { code: 'agent_session_error', severity: 'error',
-            message: `error ${secret} end`, details: { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
-              providerErrorMessage: `error ${secret} end` } } } }));
-        // A kept value shows as <kept>, so that a failure never prints it.
-        const seen = [...rows.map(row => JSON.stringify(row)), redactBugReportSensitiveText(`log ${secret} end`)].join('\n')
-          .replaceAll(secret, '<kept>');
-        expect(seen).not.toContain('<kept>');
-        for (const place of ['answer', 'tool', 'error', 'log']) expect(seen).toMatch(new RegExp(`${place} \\[redacted\\] end`, 'iu'));
+        expectSecretMaskedEverywhere(await storeWhatAgentRepeats(secret), secret);
       } finally {
         lease.close();
       }

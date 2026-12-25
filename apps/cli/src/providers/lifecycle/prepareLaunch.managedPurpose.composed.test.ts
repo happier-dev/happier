@@ -422,6 +422,10 @@ describe('Provider-managed Connected Account purpose launch', () => {
           expect(await response.text()).toBe('authorized Bob');
           expect(upstreamEffects).toBe(1);
           expect(materializeHeaders).toHaveBeenCalledTimes(1);
+          // The vendor got the account's key from the gateway. The Agent was given only the gateway's own token, which is hidden.
+          expect(JSON.stringify({ start: child.extraEnvForChild, handoff: child.spawnEnvironment.providerBindingLaunchHandoff })
+            .includes(expectedToken)).toBe(false);
+          expect(redaction.values().includes(child.extraEnvForChild.RUN_PROVIDER_TOKEN ?? '')).toBe(true);
           expect(snapshotAccounts.slice(readsBeforeVendor)).toEqual(Array(4).fill('Bearer bob-token'));
           expect(readSession).not.toHaveBeenCalled();
         } finally { await resources.retire(); redaction.close(); }
