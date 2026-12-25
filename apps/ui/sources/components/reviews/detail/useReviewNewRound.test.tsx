@@ -17,6 +17,7 @@ import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtu
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { ModalProvider } from '@/modal';
+import { t } from '@/text';
 import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -245,6 +246,24 @@ it.each([false, true])('opens the actual native New round with exact inventory a
     expect(screen.findHostByTestId('review-start-cost-consent')?.props.accessibilityState?.checked).toBe(false);
   }
   await screen.unmount();
+});
+
+it('says that the Session has stopped when its Run cannot be read for that reason', async () => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  storage.getState().applySessions([createSessionFixture({ id: 'stopped-session', serverId: scope.serverId, active: false,
+    metadata: { machineId: 'selected-machine', path: '/repo', host: 'selected' } })]);
+  const inSession: ReviewArtifactV1 = { ...review, rounds: [{ ...review.rounds[0]!,
+    runs: [{ kind: 'execution', machineId: 'selected-machine', runId: 'retained-run', sessionId: 'stopped-session' }] }] };
+  const screen = await renderScreen(<Harness scope={scope} record={inSession} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.findByTestId('review-new-round:unavailable')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('sessionAgentActivity.roster.unavailable.sessionInactive')));
+  } finally { await screen.unmount(); }
 });
 
 it('starts the next round with another Agent and model although the reviewer it replaces cannot run', async () => {

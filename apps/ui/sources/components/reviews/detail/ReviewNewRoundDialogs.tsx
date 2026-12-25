@@ -15,6 +15,8 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useExecutionRunHeaders } from '@/hooks/session/useExecutionRunHeaders';
+import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS, useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
+import { useSession } from '@/sync/domains/state/storage';
 import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/executionRunHeaderReads';
 import { resolveExecutionRunBackendLabel, resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
@@ -277,8 +279,14 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         return projectReviewNewRoundStart(result, props.onRangeRefusal);
     };
     const failed = snapshot?.failed || snapshot?.unavailable;
+    // A stopped Session can't show its Run or start one. Its launcher owns that sentence, so the Review form says the same.
+    const sessionId = failed ? props.reference.sessionId ?? '' : '';
+    const { serverId } = props.lifetime.scope;
+    const blocked = useSessionExecutionRunLaunchability(sessionId, useSession(sessionId, serverId), serverId).launchUnavailableReason;
+    const failedReason = !sessionId || !blocked ? t('common.unavailable') : blocked === 'machineOffline'
+        ? t('sessionAgentActivity.roster.unavailable.machineOfflineUnnamed') : t(SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS[blocked]);
     return <ReviewNewRoundDialog {...props} reviewers={reviewer ? [reviewer, ...props.people] : props.people}
         ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !changed && !costs.ready && !costs.failure)} onStart={onStart}
-        reason={costFailure?.message ?? (failed ? t('common.unavailable') : null)}
+        reason={costFailure?.message ?? (failed ? failedReason : null)}
         reasonCode={costFailure?.code} onRetry={failed || costFailure ? retry : undefined} />;
 }
