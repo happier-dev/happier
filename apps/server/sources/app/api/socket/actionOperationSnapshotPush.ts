@@ -16,6 +16,7 @@ export function projectActionOperationSnapshotPush(
         || !content
         || !authenticatedMachineId
         || machineId !== authenticatedMachineId
+        || content.t === 'waiting_changed'
     ) {
         return null;
     }

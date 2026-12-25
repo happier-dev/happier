@@ -1,13 +1,13 @@
 import { isMachineSetupOperationActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
+import { readActionOperationInterventionV1, readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
     type ActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { isSameInputOptionValue } from '@happier-dev/protocol/inputs';
 import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerProfileIdentifiersEquivalent } from '../server/serverProfiles';
 
-import { isActionOperationReviewHeld, isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation, type ActionOperationStoreSnapshot } from './actionOperationStore';
+import { isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation, type ActionOperationStoreSnapshot } from './actionOperationStore';
 import { managedMachineReceiptKeys } from './managedMachineReceipts';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource } from './managedMachineOperation';
 import {
@@ -61,11 +61,7 @@ export function readActionOperationStartedSessionId(snapshot: ActionOperationSna
     return snapshot.domainRef && 'destinationSessionId' in snapshot.domainRef ? snapshot.domainRef.destinationSessionId : undefined;
 }
 
-export function readActionOperationIntervention(snapshot: ActionOperationSnapshotV1): 'review' | 'attendance' | null {
-    if (isActionOperationTerminal(snapshot.state)) return null;
-    if (snapshot.setupReview || isActionOperationReviewHeld(snapshot)) return 'review';
-    return readActionOperationTaskQuestion(snapshot) ? 'attendance' : null;
-}
+export const readActionOperationIntervention = readActionOperationInterventionV1;
 
 /** Activity rows and the closed launcher share the same lifecycle classification. */
 export function classifyActionOperationSection(
@@ -422,9 +418,13 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
             && cached.isUnavailableProjection === isUnavailableProjection
             && cached.followUpAttention === followUpAttention
         ) return cached;
-        const snapshot = displayTitle && displayTitle !== operation.snapshot.title
+        let snapshot = displayTitle && displayTitle !== operation.snapshot.title
             ? Object.freeze({ ...operation.snapshot, title: displayTitle })
             : operation.snapshot;
+        // The computer no longer has it, so there is nothing left to answer.
+        if (isUnavailableProjection && readActionOperationIntervention(snapshot) === 'review') {
+            snapshot = Object.freeze({ ...snapshot, setupReview: undefined, observation: undefined });
+        }
         const projection = Object.freeze({ serverId: operation.serverId, snapshot, observation, isUnavailableProjection, followUpAttention,
             ...(operation.snapshotComplete ? { snapshotComplete: operation.snapshotComplete } : {}),
             ...(operation.agentIsolationRecovery ? { agentIsolationRecovery: operation.agentIsolationRecovery } : {}) });

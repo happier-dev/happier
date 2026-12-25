@@ -64,6 +64,11 @@ export async function consumeActionOperationSnapshotPush(params: Readonly<{
     if (!sourceServerId) return;
 
     const content = params.update.content;
+    if (content.t === 'waiting_changed') {
+        if (content.accountId !== params.accountId) return;
+        await readWaitingOperation(params, sourceServerId, content.operationId);
+        return;
+    }
     if (content.t === 'plain' ? params.accountEncryptionMode !== 'plain'
         : params.accountEncryptionMode !== 'e2ee' || !params.openSnapshot) return;
     const opened = content.t === 'plain' ? content.v : await params.openSnapshot!(content.c);
@@ -140,6 +145,17 @@ export async function consumeActionOperationSnapshotPush(params: Readonly<{
     });
     reads.set(key, entry);
     await entry.promise;
+}
+
+/** The wake names an operation this App may not know yet: the computer's own answer is all it shows. */
+async function readWaitingOperation(params: Parameters<typeof consumeActionOperationSnapshotPush>[0], serverId: string, operationId: string): Promise<void> {
+    const store = params.store ?? actionOperationStore;
+    const known = store.getSnapshot().operationsByKey.get(actionOperationAddressKey({ serverId, operationId }));
+    if (known) return await refreshActionOperationSnapshot({ ...params, operation: known });
+    const response = await params.readSnapshot(operationId);
+    if (response.kind !== 'found' || response.operation.scope.accountId !== params.accountId
+        || response.operation.scope.machineId !== params.update.machineId) return;
+    await refreshActionOperationSnapshot({ ...params, operation: { serverId, snapshot: response.operation }, readSnapshot: async () => response });
 }
 
 /** Both notifications and terminal exit re-read the daemon through this admission path. */

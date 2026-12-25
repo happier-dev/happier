@@ -12,6 +12,13 @@ export type ActionOperationTaskQuestionV1 = ActionOperationSudoQuestionV1 | Read
   prompt: Extract<ManagedMachineBootstrapPromptV1, { kind: 'ssh.trustHost' | 'ssh.replaceHostKey' }>;
 }>;
 
+/** Whether this operation waits for its person: a decision about reviewed steps, or an answer to its task's question. */
+export function readActionOperationInterventionV1(snapshot: ActionOperationSnapshotV1): 'review' | 'attendance' | null {
+  if (snapshot.state !== 'accepted' && snapshot.state !== 'running') return null;
+  if (snapshot.setupReview || snapshot.observation?.kind === 'review_required') return 'review';
+  return readActionOperationTaskQuestionV1(snapshot) ? 'attendance' : null;
+}
+
 /** The operation publishes only the finite task's current, nonsecret question identity. */
 export function readActionOperationTaskQuestionV1(snapshot: ActionOperationSnapshotV1): ActionOperationTaskQuestionV1 | null {
   if (snapshot.state !== 'accepted' && snapshot.state !== 'running') return null;

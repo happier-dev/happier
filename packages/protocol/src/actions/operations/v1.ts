@@ -933,6 +933,11 @@ export const ActionOperationRevisionEphemeralV1Schema: z.ZodMiniObject<{
             t: z.ZodMiniLiteral<"plain">;
             v: typeof ActionOperationSnapshotV1Schema;
         }, z.core.$strict>,
+        z.ZodMiniObject<{
+            t: z.ZodMiniLiteral<"waiting_changed">;
+            accountId: typeof ActionOperationIdentifierV1Schema;
+            operationId: typeof ActionOperationIdentifierV1Schema;
+        }, z.core.$strict>,
     ], "t">;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   type: z.literal(ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1),
@@ -940,6 +945,8 @@ export const ActionOperationRevisionEphemeralV1Schema: z.ZodMiniObject<{
   content: z.discriminatedUnion('t', [
     z.strictObject({ t: z.literal('encrypted'), c: z.string().check(z.trim(), z.minLength(1)) }),
     z.strictObject({ t: z.literal('plain'), v: ActionOperationSnapshotV1Schema }),
+    // A guest's operation on another Account's Machine began or stopped waiting for him: he reads it there himself.
+    z.strictObject({ t: z.literal('waiting_changed'), accountId: ActionOperationIdentifierV1Schema, operationId: ActionOperationIdentifierV1Schema }),
   ]),
 }));
 export type ActionOperationRevisionEphemeralV1 = Readonly<z.infer<typeof ActionOperationRevisionEphemeralV1Schema>>;

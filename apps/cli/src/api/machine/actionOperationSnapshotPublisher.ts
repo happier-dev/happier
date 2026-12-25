@@ -7,6 +7,7 @@ import type { readStoredCredentials } from '@/persistence';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
+import { readActionOperationInterventionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
@@ -47,6 +48,8 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
 }>) {
     type Snapshot = import('@happier-dev/protocol/actions').ActionOperationSnapshotV1;
     const queued = new Map<string, Snapshot>();
+    /** Guests' operations last told as waiting for their person. */
+    const waiting = new Set<string>();
     let draining: Promise<void> | null = null;
     const publishBatch = async (snapshots: readonly Snapshot[], acknowledge = false): Promise<boolean> => {
         if (acknowledge && !input.publishContentAcknowledged) return false;
@@ -63,6 +66,14 @@ export function createActionOperationSnapshotPublisher(input: Readonly<{
             // Another Account's request on this shared Machine: its requester reads it; name it for attribution.
             logger.warn('Withheld Action operation snapshot because the operation belongs to another Account than the machine connection',
                 { operationIds: snapshots.filter(snapshot => snapshot.scope.accountId !== accountId).map(snapshot => snapshot.operationId) });
+        }
+        for (const snapshot of snapshots) {
+            const { scope, operationId } = snapshot;
+            const waits = readActionOperationInterventionV1(snapshot) !== null;
+            if (scope.accountId === accountId || waits === waiting.has(operationId)) continue;
+            // He is told only that it began or stopped waiting for him, and reads the rest here himself.
+            if (waits) waiting.add(operationId); else waiting.delete(operationId);
+            input.publishContent({ t: 'waiting_changed', accountId: scope.accountId, operationId });
         }
         if (admitted.length === 0) return false;
         const accountMode = await readAccountEncryptionModeOnce({ credentials, usage: 'identity', scope: { token: credentials.token, serverBaseUrl: input.serverBaseUrl }, request: () => axios.get(

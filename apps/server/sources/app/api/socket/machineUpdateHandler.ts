@@ -27,7 +27,7 @@ import { replayWorkflowRunMachineWakes } from '@/app/workflows/workflowRunMachin
 import { rearmParkedAutomationReplyHandoffsForMachine } from '@/app/automations/automationReplyHandoffService';
 import { submitMachineRemoteAlerts } from '@/app/activity/remoteAlerts/submitMachineRemoteAlerts';
 import { EXTERNAL_SESSION_OPERATION_SOCKET_EVENT_V1, type ExternalSessionOperationSocketBatchLimitResolutionV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
-import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ACTION_OPERATION_SNAPSHOT_PUSH_EVENT_V1, ActionOperationRevisionEphemeralV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { EXTERNAL_SESSION_TRANSCRIPT_INVALIDATION_EVENT_V1, EXTERNAL_SESSION_SOURCE_UNAVAILABLE_OCCURRENCE_EVENT_V1, ExternalSessionTranscriptInvalidationV1Schema, ExternalSessionSourceUnavailableOccurrenceV1Schema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, MachineSessionTerminalCaptureRequestV1Schema, MachineSessionTerminalFinalizeRequestV1Schema, type MachineSessionTerminalCaptureResponseV1, type MachineSessionTerminalFinalizeResponseV1 } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema,
@@ -796,6 +796,15 @@ export function machineUpdateHandler(
             if (!socket.connected) return;
             const machineId = readAuthenticatedMachineId(socket);
             if (!machineId) return;
+            const wake = ActionOperationRevisionEphemeralV1Schema.safeParse(raw);
+            if (wake.success && wake.data.content.t === 'waiting_changed') {
+                const guestId = wake.data.content.accountId;
+                if (wake.data.machineId !== machineId || guestId === userId
+                    || !(await inTx(tx => resolveCurrentMachineRecipientAccountIdsInTx(tx, machineId))).includes(guestId)) return;
+                eventRouter.emitEphemeral({ userId: guestId, payload: wake.data, recipientFilter: { type: 'user-scoped-only' } });
+                admitted = true;
+                return;
+            }
             const payload = await inTx(async tx => {
                 await acquireAccountSessionOwnerMetadataFenceInTx(tx, userId, 'content');
                 const account = await tx.account.findUnique({ where: { id: userId }, select: {

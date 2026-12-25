@@ -184,8 +184,8 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
       }
     },
     subscribe(subscriber) {
-      return input.subscribe(id => subscriber.resolveScope().then(async scope => {
-        const current = scope ? await snapshot(read(scope, id)) : null;
+      // A guest's Run too: it keeps its own Account, and the publisher tells that person only that it waits.
+      return input.subscribe(id => snapshot(input.getSetup(id)).then(current => {
         if (current) subscriber.publishSnapshot(current);
       }).catch(() => undefined));
     },

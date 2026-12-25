@@ -289,6 +289,13 @@ describe('updates transcript vNext payloads', () => {
     expect(EphemeralUpdateSchema.safeParse({ type: hint.type, runId: hint.runId }).success).toBe(false);
   });
 
+  it('lets a wake about a guest operation carry its address only', () => {
+    const content = { t: 'waiting_changed', accountId: 'guest', operationId: 'operation' };
+    const wake = { type: 'action-operation-updated', machineId: 'machine', content };
+    expect(EphemeralUpdateSchema.parse(wake)).toEqual(wake);
+    expect(EphemeralUpdateSchema.safeParse({ ...wake, content: { ...content, title: 'private' } }).success).toBe(false);
+  });
+
   it('parses the released 0.2.11 Action operation ephemeral envelope', () => {
     const parsed = EphemeralUpdateSchema.safeParse({
       type: 'action-operation-updated',

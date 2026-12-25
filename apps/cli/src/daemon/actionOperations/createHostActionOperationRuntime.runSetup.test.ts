@@ -51,6 +51,28 @@ it('routes a retained Run controller review through the installed operation read
   } finally { f.controller.abort(); detach(); await waiting.catch(() => undefined); }
 });
 
+it.each(['answered', 'stopped'] as const)("publishes a guest's Run when its setup question opens and when it is %s, though the computer is another person's", async end => {
+  const f = fixture('guest-run');
+  const published: { accountId: string; operationId: string; asks: boolean }[] = [];
+  const runtime = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'owner',
+    publishSnapshot: snapshot => { published.push({ accountId: snapshot.scope.accountId, operationId: snapshot.operationId, asks: snapshot.setupReview !== undefined }); } });
+  const detach = runtime.attachOwner(f.owner);
+  const waiting = f.setup.context.operationReview!.waitForResume(details, { review: async decision =>
+    decision?.reviewedEffectDigest === 'current' ? null : details });
+  void waiting.catch(() => undefined);
+  try {
+    await expect.poll(() => published.at(-1)).toEqual({ accountId: 'requester', operationId: 'guest-run', asks: true });
+    if (end === 'stopped') await f.owner.cancel(scope, 'guest-run');
+    else {
+      await runtime.decideSetupReview(scope, 'guest-run', workspace, 'setup', { reviewedEffectDigest: 'current', skipForInvocation: false });
+      await waiting;
+    }
+    await expect.poll(() => published.at(-1)).toEqual({ accountId: 'requester', operationId: 'guest-run', asks: false });
+    // The computer's owner neither lists nor reads it.
+    expect(runtime.store.list({ accountId: 'owner', machineId: 'machine' }).items).toEqual([]);
+  } finally { f.controller.abort(); detach(); await waiting.catch(() => undefined); }
+});
+
 it('keeps two real Run owner projections attached and detaches only the requested owner', async () => {
   const first = fixture('first-run');
   const second = fixture('second-run');

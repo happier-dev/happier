@@ -213,6 +213,37 @@ describe('Action operation snapshot producer compatibility', () => {
     expect(withheld).toHaveLength(1);
     expect(withheld[0]![1]).toEqual({ operationIds: ['requested-by-ann'] });
   });
+  it("tells a guest that his operation waits for him and that it no longer does, without any of its content", async () => {
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bea' })).toString('base64url')}.signature`;
+    const mode = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+    const contents: Parameters<typeof emitActionOperationSnapshotV1>[0]['content'][] = [];
+    const publisher = createActionOperationSnapshotPublisher({ resolveAccountId: async () => 'bea',
+      serverBaseUrl: 'https://shared-machine.example', readCredentials: async () => ({ token, encryption: null }),
+      publishContent: content => { contents.push(content); } });
+    const working = (operationId: string, revision: number, extra: Partial<ActionOperationSnapshotV1> = {}): ActionOperationSnapshotV1 => ({
+      version: 1, operationId, revision, actionId: 'session.spawn_new', state: 'running',
+      scope: { accountId: 'ann', machineId: 'shared' }, title: 'private-title', createdAt: 1, startedAt: 2, cancellation: 'supported', ...extra });
+    const setupReview = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'digest',
+      reviewedEffect: { commands: ['private-command'] } } as const;
+    const wake = (operationId: string) => ({ t: 'waiting_changed', accountId: 'ann', operationId });
+
+    await publisher(working('setup', 1));
+    expect(contents).toEqual([]);
+    await publisher(working('setup', 2, { setupReview }));
+    await publisher(working('setup', 2, { setupReview, progress: { kind: 'phase', phase: 'setup', label: 'Setting up' } }));
+    await publisher(working('setup', 3));
+    await publisher(working('setup', 4));
+    expect(contents).toEqual([wake('setup'), wake('setup')]);
+
+    // A question about the computer itself, and one that ends with its operation.
+    contents.length = 0;
+    const question = { domainRef: { kind: 'machineReboot', serverId: 'home', machineId: 'shared', installationId: 'installation',
+      task: { id: 'task', taskKind: 'machine.reboot.v1', prompt: { kind: 'machine.sudoPassword', promptId: 'prompt', attempt: 1 } } } } as unknown as Partial<ActionOperationSnapshotV1>;
+    await publisher(working('reboot', 1, { actionId: 'machines.reboot', ...question }));
+    await publisher(working('reboot', 2, { actionId: 'machines.reboot', ...question, state: 'cancelled', settledAt: 3 }));
+    expect(contents).toEqual([wake('reboot'), wake('reboot')]);
+    expect(mode).not.toHaveBeenCalled();
+  });
   it('withholds deployment-child content from the ordinary Account publisher while preserving ordinary publication and internal activity', async () => {
     const h = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain' });
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'ann' })).toString('base64url')}.signature`;

@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { ActionOperationSnapshotV1Schema, type ActionOperationGetV1Response, type ActionOperationListV1Response, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { Encryption } from '@/sync/encryption/encryption';
 import { getActionOperation, type ActionOperationRpc } from '@/sync/ops/actionOperations';
 
-import { createActionOperationStore } from './actionOperationStore';
+import { readSessionsWithHeldReview } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
+import { reconcileActionOperationsOnce } from './actionOperationRuntime';
+import { actionOperationStore, createActionOperationStore } from './actionOperationStore';
 import { actionOperationSelectors } from './actionOperationSelectors';
 import { consumeActionOperationSnapshotPush } from './consumeActionOperationSnapshotPush';
 
@@ -29,6 +31,93 @@ const rpc = (async () => ({ kind: 'found', operation: snapshot })) as ActionOper
 const readSnapshot = (operationId: string) => getActionOperation({
     machineId: 'machine-1', serverId: 'home-1', accountId: 'account-1',
     requireCurrentDomainFacts: true, operationId, rpc,
+});
+
+describe("a guest's wake from another person's computer", () => {
+    const setupReview = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'digest',
+        reviewedEffect: { commands: ['pnpm install'] } } as const;
+    const held: ActionOperationSnapshotV1 = { ...snapshot, revision: 4, setupReview,
+        domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: 'home-1', machineId: 'machine-1',
+            workspaceRefId: 'workspace-1', cwd: '/project', destinationSessionId: 'session-1' } };
+    const address = { serverId: 'home-1', operationId: snapshot.operationId };
+
+    /** The computer is the boundary: what it answers now decides what the guest's App shows. */
+    function guest(mode: 'plain' | 'e2ee') {
+        actionOperationStore.reset();
+        let answer: ActionOperationGetV1Response = { kind: 'found', operation: held };
+        const reads: string[] = [];
+        const rpc = (async () => answer) as ActionOperationRpc;
+        return {
+            reads,
+            answers(next: ActionOperationGetV1Response) { answer = next; },
+            wake: (accountId = 'account-1', operationId = snapshot.operationId) => consumeActionOperationSnapshotPush({
+                update: { type: 'action-operation-updated', machineId: 'machine-1', content: { t: 'waiting_changed', accountId, operationId } },
+                accountId: 'account-1', accountEncryptionMode: mode, sourceServerId: 'home-1',
+                readSnapshot: id => { reads.push(id); return getActionOperation({ machineId: 'machine-1', serverId: 'home-1',
+                    accountId: 'account-1', requireCurrentDomainFacts: true, operationId: id, rpc }); },
+            }),
+        };
+    }
+    const rows = () => readSessionsWithHeldReview().map(row => row.sessionId);
+    const inbox = () => actionOperationSelectors.selectInbox(actionOperationStore.getSnapshot()).map(entry => entry.reason);
+
+    it.each(['plain', 'e2ee'] as const)('marks the Session and fills the Inbox before he opens anything, until it is answered elsewhere (%s)', async mode => {
+        const app = guest(mode);
+        await app.wake();
+        expect([rows(), inbox()]).toEqual([['session-1'], ['review_required']]);
+        app.answers({ kind: 'found', operation: { ...held, revision: 5, setupReview: undefined } });
+        await app.wake();
+        expect([rows(), inbox()]).toEqual([[], []]);
+        expect(app.reads).toEqual([snapshot.operationId, snapshot.operationId]);
+    });
+
+    it('takes the mark away when the operation ended with its Session, or is no longer there', async () => {
+        for (const end of [{ kind: 'found', operation: { ...held, revision: 5, state: 'cancelled', settledAt: 9, setupReview: undefined } },
+            { kind: 'not_found' }] as ActionOperationGetV1Response[]) {
+            const app = guest('plain');
+            await app.wake();
+            expect(rows()).toEqual(['session-1']);
+            app.answers(end);
+            await app.wake();
+            expect(rows()).toEqual([]);
+            expect(inbox()).not.toContain('review_required');
+        }
+    });
+
+    it('leaves no question to answer about a change of the computer it no longer has', async () => {
+        const app = guest('plain');
+        app.answers({ kind: 'found', operation: ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: 4, actionId: 'machines.agentIsolation.set',
+            observation: { kind: 'review_required', code: 'agent_isolation_effect_changed', machineId: 'machine-1', enabled: true, current: {
+                kind: 'ready', plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: false, planDigest: 'digest' },
+                policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' } } } }) });
+        await app.wake();
+        expect(inbox()).toEqual(['review_required']);
+        app.answers({ kind: 'not_found' });
+        await app.wake();
+        expect(inbox()).toEqual(['status_unavailable']);
+    });
+
+    it('shows a question whose wake was lost while his App was away, from the listing at the next connection', async () => {
+        guest('plain');
+        expect(rows()).toEqual([]);
+        await reconcileActionOperationsOnce({ scope: { serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1' },
+            list: async () => ({ items: [held] }) as ActionOperationListV1Response });
+        expect([rows(), inbox()]).toEqual([['session-1'], ['review_required']]);
+        await reconcileActionOperationsOnce({ scope: { serverId: 'home-1', accountId: 'account-1', machineId: 'machine-1' },
+            list: async () => ({ items: [] }) as unknown as ActionOperationListV1Response });
+        expect(rows()).toEqual([]);
+    });
+
+    it("reads nothing for another person's wake and shows nothing the computer does not give him", async () => {
+        const app = guest('plain');
+        await app.wake('account-2');
+        expect(app.reads).toEqual([]);
+        app.answers({ kind: 'found', operation: { ...held, scope: { ...held.scope, accountId: 'account-2' } } });
+        await app.wake().catch(() => undefined);
+        app.answers({ kind: 'not_found' });
+        await app.wake();
+        expect(actionOperationSelectors.selectById(actionOperationStore.getSnapshot(), address)).toBeNull();
+    });
 });
 
 describe('consumeActionOperationSnapshotPush', () => {
