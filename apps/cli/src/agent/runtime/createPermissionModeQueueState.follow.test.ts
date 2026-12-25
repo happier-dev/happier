@@ -119,20 +119,24 @@ describe('protected Follow queue intake', () => {
 });
 
 describe('protected Follow queue to host context', () => {
-  it.each(['represented', 'account-receipt', 'two-originals', 'selected-prefix-gap', 'selected-prefix-one-fits', 'omitted', 'wake', 'withdrawn', 'local-command',
+  it.each(['represented', 'account-receipt', 'two-originals', 'selected-prefix-gap', 'selected-prefix-one-fits', 'omitted', 'wake', 'stopped-before-receipt', 'withdrawn', 'local-command',
     'request-live-after-version-change', 'request-live-encrypted', 'request-answered', 'request-replaced',
     'request-other-turn', 'request-withdrawn', 'request-sidechain', 'request-answered-at-dispatch', 'run-execution', 'run-workflow',
     'run-execution-quiet', 'run-workflow-quiet', 'run-execution-withdrawn', 'run-execution-permission',
     'run-execution-permission-withdrawn', 'run-execution-permission-withdrawn-at-dispatch',
     'run-execution-permission-withdrawn-quiet'] as const)('keeps exact accepted-input custody when Follow is %s', async (scenario) => {
+    const stoppedBeforeReceipt = scenario === 'stopped-before-receipt';
+    let followAcknowledged = false;
+    let publisherGeneration = '1';
     const observePendingSessionFollow = vi.fn<ApiSessionClient['observePendingSessionFollow']>(async () => ({
       ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1', currentSourceSessionIds: [], observations: [],
     }));
-    const acknowledgeSessionFollow = vi.fn<ApiSessionClient['acknowledgeSessionFollow']>(async input => ({
-      ok: true, v: 1, destinationSessionId: 'destination', ...('original' in input
+    const acknowledgeSessionFollow = vi.fn<ApiSessionClient['acknowledgeSessionFollow']>(async input => {
+      followAcknowledged = true;
+      return { ok: true, v: 1, destinationSessionId: 'destination', ...('original' in input
         ? { localInputId: input.localInputId, original: input.original }
-        : { sourceSessionId: input.sourceSessionId, delivered: input.consumed }),
-    }));
+        : { sourceSessionId: input.sourceSessionId, delivered: input.consumed }) };
+    });
     const settlements: SessionProviderInputOutcome[] = [];
     const withdrawals: string[] = [];
     let finished = false;
@@ -156,7 +160,7 @@ describe('protected Follow queue to host context', () => {
       || scenario === 'request-other-turn' || scenario === 'request-withdrawn' || scenario === 'request-sidechain'
       || scenario === 'request-answered-at-dispatch' || scenario === 'run-execution-permission-withdrawn'
       || scenario === 'run-execution-permission-withdrawn-at-dispatch';
-    const standalone = scenario === 'wake' || scenario === 'withdrawn' || requestScenario || runScenario && !scenario.endsWith('-quiet');
+    const standalone = stoppedBeforeReceipt || scenario === 'wake' || scenario === 'withdrawn' || requestScenario || runScenario && !scenario.endsWith('-quiet');
     const follow = runScenario ? harness.emitDelivery(SessionFollowInputV1Schema.parse({ v: 1, delivery: scenario.endsWith('-quiet') ? 'next_turn' : 'wake',
       original: runPermission ? { source: { kind: 'execution_run', sessionId: 'source', runId: 'run-original' }, permissionRequests: [{ requestId: 'run-permission', createdAt: 1 }] }
         : scenario.startsWith('run-execution') ? { source: { kind: 'execution_run', sessionId: 'source', runId: 'run-original' }, terminalEventId: 'terminal-original' }
@@ -169,8 +173,8 @@ describe('protected Follow queue to host context', () => {
       : harness.emitFollow(standalone ? 'everything' : 'important', true, 'follow-input', 4, scenario === 'account-receipt');
     const second = scenario === 'two-originals' || scenario === 'selected-prefix-gap' || scenario === 'selected-prefix-one-fits'
       ? harness.emitFollow('important', true, 'follow-second', 5) : null;
-    observePendingSessionFollow.mockImplementation(async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration: '1', currentSourceSessionIds: ['source'],
-      observations: scenario === 'withdrawn' || scenario === 'run-execution-withdrawn' ? [] : [...[{ localInputId: 'follow-input', delivery: follow },
+    observePendingSessionFollow.mockImplementation(async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration, currentSourceSessionIds: ['source'],
+      observations: stoppedBeforeReceipt && followAcknowledged || scenario === 'withdrawn' || scenario === 'run-execution-withdrawn' ? [] : [...[{ localInputId: 'follow-input', delivery: follow },
         ...(second ? [{ localInputId: 'follow-second', delivery: second }] : [])].map(({ localInputId, delivery }) => {
         if ('source' in delivery.original) return { kind: 'admitted_run_input' as const, localInputId,
           destinationSessionId: 'destination', delivery, effectiveDelivery: delivery.delivery,
@@ -250,6 +254,8 @@ describe('protected Follow queue to host context', () => {
     }) });
     const sends: { prompt: string; meta?: RuntimeTurnPromptMeta }[] = [];
     const resets: unknown[] = [];
+    let abortController = new AbortController();
+    let deliverStoppedTurnReceipt: (() => void) | undefined;
     try {
       await runPermissionModePromptLoop({
         providerName: 'Test Agent', agentMessageType: 'qwen', explicitPermissionMode: undefined,
@@ -262,12 +268,26 @@ describe('protected Follow queue to host context', () => {
             if (!meta?.localId) throw new Error('Missing native primary input identity');
             const accepted = { type: 'input-accepted' as const, localInputId: meta.localId,
               userMessageSeq: meta.userMessageSeq ?? null, userMessageSeqs: meta.userMessageSeqs,
-              delivery: { kind: 'newTurn' as const, turnId: 'native-turn' } };
-            binding.observeProviderInputOutcome(accepted);
-            binding.observeProviderInputOutcome(accepted);
+              delivery: { kind: 'newTurn' as const, turnId: stoppedBeforeReceipt && meta.localId === 'human-input'
+                ? 'next-native-turn' : 'native-turn' } };
+            const publishReceipt = () => {
+              binding.observeProviderInputOutcome(accepted);
+              binding.observeProviderInputOutcome(accepted);
+            };
+            if (stoppedBeforeReceipt && meta.localId === 'follow-input') deliverStoppedTurnReceipt = publishReceipt;
+            else publishReceipt();
             if (scenario === 'represented') expect(acknowledgeSessionFollow).not.toHaveBeenCalled();
           },
-          steerInFlightTurn: async () => undefined, waitForTurnCompletion: async () => undefined,
+          steerInFlightTurn: async () => undefined,
+          waitForTurnCompletion: async () => {
+            if (!deliverStoppedTurnReceipt) return;
+            // Stop aborts the active Turn and renews the Session's input signal.
+            abortController.abort();
+            abortController = new AbortController();
+            publisherGeneration = '2';
+            deliverStoppedTurnReceipt();
+            deliverStoppedTurnReceipt = undefined;
+          },
           subscribeRuntimeEvents: () => () => undefined, cancelTurn: async () => undefined,
           readSessionIdentity: () => ({ sessionId: 'native-session' }), updateSessionRuntimeConfig: async () => undefined,
           resetOrDisposeRuntime: async (...args) => { resets.push(args); },
@@ -279,11 +299,36 @@ describe('protected Follow queue to host context', () => {
           },
         },
         createOverrideSynchronizer: () => ({ syncFromMetadata: () => undefined, flushPendingAfterStart: async () => undefined }),
-        messageBuffer: new MessageBuffer(), shouldExit: () => finished, getAbortSignal: () => new AbortController().signal,
-        keepAlive: () => undefined, setThinking: () => undefined, sendReady: () => { finished = true; },
+        messageBuffer: new MessageBuffer(), shouldExit: () => finished, getAbortSignal: () => abortController.signal,
+        keepAlive: () => undefined, setThinking: () => undefined,
+        sendReady: () => { if (!stoppedBeforeReceipt) finished = true; },
+        onAfterLoopBoundary: stoppedBeforeReceipt ? async ({ reason }) => {
+          if (reason !== 'turn_completed') return;
+          if (sends.length === 1) {
+            await vi.waitFor(() => expect(acknowledgeSessionFollow).toHaveBeenCalledOnce());
+            harness.emit({ role: 'user', content: { type: 'text', text: 'continue work' }, localId: 'human-input', meta: {} });
+          } else finished = true;
+        } : undefined,
         currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => undefined, setCurrentPermissionModeUpdatedAt: () => undefined,
         registerProviderAcceptedEffect: binding.registerProviderAcceptedEffect, formatPromptErrorMessage: String,
       });
+      if (stoppedBeforeReceipt) {
+        expect(sends.map(({ meta }) => meta?.localIds)).toEqual([['follow-input'], ['human-input']]);
+        expect(sends[0].prompt).toContain('retained source update 4');
+        expect(sends[1].prompt).not.toContain('retained source update 4');
+        expect(harness.messageQueue.queue).toEqual([]);
+        expect(acknowledgeSessionFollow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          localInputId: 'follow-input',
+          expectedPublisherGeneration: '2',
+          consumed: expect.objectContaining({ transcriptSeq: 4 }),
+          acceptance: expect.objectContaining({ localInputId: 'follow-input', userMessageSeq: 17 }),
+        }));
+        await vi.waitFor(() => expect(settlements).toEqual([
+          expect.objectContaining({ kind: 'accepted', localId: 'follow-input', providerTurnId: 'native-turn' }),
+          expect.objectContaining({ kind: 'accepted', localId: 'human-input', providerTurnId: 'next-native-turn' }),
+        ]));
+        return;
+      }
       expect(sends).toHaveLength(refused || scenario === 'local-command' ? 0 : 1);
       expect(resets).toHaveLength(scenario === 'local-command' ? 1 : 0);
       if (refused) {

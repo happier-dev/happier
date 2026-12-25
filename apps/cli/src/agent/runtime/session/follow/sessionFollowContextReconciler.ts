@@ -856,8 +856,10 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           ? acceptance.eventLocalId
           : acceptance.localInputId;
         const userMessageSeq = acceptance.kind === 'context_only_wake' ? null : acceptance.userMessageSeq;
-        if (signal.aborted) return;
+        // Stop cancels dispatch. A receipt for an exact Session Follow input
+        // already accepted by the provider still settles that input.
         const accepted = prepared.filter(({ observation, workerUpdate, ackable }) => ackable
+          && (!signal.aborted || observer.kind === 'destination_session' && 'kind' in observation)
           && !isAwaitingAcknowledgement(observation, workerUpdate)
           && (!('kind' in observation) || acceptance.kind === 'admitted_input' && representedDeliveries.some(delivery =>
             delivery.localInputId === localInputId && delivery.userMessageSeq === userMessageSeq
