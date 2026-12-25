@@ -18727,6 +18727,8 @@ const sessionRemotePermissionGrantTranslations = { de: {
             alwaysDescription: ({ agent, action }) => `${agent} kann ${action} in dieser Session ohne Rückfrage ausführen. Ändern unter Session › Erlaubt.`,
             browserSteps: 'Browser benutzen',
             browserStepsDescription: ({ agent }) => `${agent} kann im Browser dieser Session ohne Rückfrage Seiten öffnen, klicken und tippen. Ändern unter Session › Erlaubt.`,
+            browserTabs: 'Deine Tabs anhängen und Browser benutzen',
+            browserTabsDescription: ({ agent }) => `${agent} kann ohne Rückfrage Tabs aus deinem eigenen Browser anhängen und im Browser dieser Session Seiten öffnen, klicken und tippen. Ändern unter Session › Erlaubt.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} kann ${action} auf ${target} in dieser Session ohne Rückfrage ausführen. Ändern unter Session › Erlaubt.`,
             approvedOnce: 'Einmal genehmigt. Für diese Session konnte es nicht gespeichert werden; du wirst erneut gefragt.',
             agentFallback: 'Der Agent',

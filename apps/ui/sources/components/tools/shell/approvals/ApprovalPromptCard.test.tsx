@@ -906,6 +906,13 @@ describe('ApprovalPromptCard', () => {
             expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('approvals.session-consent');
         });
 
+        it('offers it for one of the person\'s own tabs too', async () => {
+            inSessionOf('owner');
+            const screen = await renderCard(openPage({ actionId: 'browser.bridge.attachTab',
+                actionArgs: { tabId: 7, browserSessionId: 'session-1' } }), { chrome: 'inline' });
+            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('approvals.session-consent');
+        });
+
         it('offers it to nobody but the Session owner', async () => {
             inSessionOf('editor');
             const screen = await renderCard(openPage(), { chrome: 'inline' });

@@ -9,7 +9,7 @@ import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/a
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { getPreferredLanguage, preloadTranslations } from '@/text';
+import { getPreferredLanguage, preloadTranslations, t } from '@/text';
 import { commitPreferredLanguage } from '@/text/preferredLanguage';
 import type { SessionApprovalConsentsState } from '@/hooks/approvals/useSessionApprovalConsents';
 
@@ -135,6 +135,11 @@ describe('Session › Allowed › Actions', () => {
     } finally {
       commitPreferredLanguage(original);
     }
+  });
+
+  it('names an allowed tab attachment with the Browser steps it also allows', async () => {
+    const screen = await renderScreen(group({ status: 'ready', rows: [{ actionId: 'browser.bridge.attachTab', audience: 'agent', mode: 'allowed' }] }));
+    expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.browserTabs'));
   });
 
   it('changes and removes a row with one write each, keeping a removed row in place for this visit', async () => {

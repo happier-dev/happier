@@ -18724,6 +18724,8 @@ const sessionRemotePermissionGrantTranslations = { ca: {
             alwaysDescription: ({ agent, action }) => `${agent} pot executar ${action} en aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
             browserSteps: 'Fer servir el navegador',
             browserStepsDescription: ({ agent }) => `${agent} pot obrir pàgines, fer clic i escriure al navegador d’aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
+            browserTabs: 'Adjuntar les teves pestanyes i fer servir el navegador',
+            browserTabsDescription: ({ agent }) => `${agent} pot adjuntar pestanyes del teu navegador i obrir pàgines, fer clic i escriure al navegador d’aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} pot executar ${action} a ${target} en aquesta sessió sense preguntar. Canvia-ho a Sessió › Permès.`,
             approvedOnce: 'Aprovat un cop. No s’ha pogut desar per a aquesta sessió; se’t tornarà a preguntar.',
             agentFallback: 'L’agent',

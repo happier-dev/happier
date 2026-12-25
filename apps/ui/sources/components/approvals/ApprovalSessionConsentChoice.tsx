@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { allowsBrowserStepsV1, isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import type { ApprovalExecutionV1, ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -40,8 +40,11 @@ export type ApprovalSessionConsentChoice = Readonly<{
   offered: boolean;
   value: ApprovalSessionConsentChoiceValue;
   choose: (value: ApprovalSessionConsentChoiceValue) => void;
-  /** One yes covers the Browser's other steps in this Session, so "Always" is the answer unless the person changes it. */
-  browserSteps: boolean;
+  /**
+   * One yes covers the Browser's steps in this Session. For a step "Always" is the answer unless the person changes it;
+   * attaching their own tabs stays "Ask again" until they choose.
+   */
+  covers: 'action' | 'browser_steps' | 'browser_tabs';
   /** Saves the chosen rung with an Approve, or null when nothing is chosen. Never rejects: a failed save still lets the call be approved once. */
   saveChoice: () => Promise<void> | null;
   saveFailed: boolean;
@@ -124,12 +127,13 @@ export function useApprovalSessionConsentChoiceState(
     key: string;
     value: ApprovalSessionConsentChoiceValue;
   }> | null>(null);
-  const browserSteps = actionId !== null && isBrowserStepActionIdV1(actionId);
+  const covers = actionId === null || !allowsBrowserStepsV1(actionId) ? 'action'
+    : isBrowserStepActionIdV1(actionId) ? 'browser_steps' : 'browser_tabs';
   const [failedKey, setFailedKey] = React.useState<string | null>(null);
   const value =
     chosen?.key === requestKey && (chosen.value !== 'scoped' || scope)
       ? chosen.value
-      : browserSteps ? 'always' : 'ask';
+      : covers === 'browser_steps' ? 'always' : 'ask';
   const choose = React.useCallback(
     (next: ApprovalSessionConsentChoiceValue) => {
       setChosen({ key: requestKey, value: next });
@@ -154,8 +158,8 @@ export function useApprovalSessionConsentChoiceState(
   const serverId = input.address?.serverId ?? null;
   // One stable controller per change, so the review's decide callback is not rebuilt on every render.
   return React.useMemo(
-    () => ({ offered: input.offered, browserSteps, value, choose, saveChoice, saveFailed, ready: input.ready, scope, serverId }),
-    [browserSteps, choose, input.offered, input.ready, saveChoice, saveFailed, scope, serverId, value],
+    () => ({ offered: input.offered, covers, value, choose, saveChoice, saveFailed, ready: input.ready, scope, serverId }),
+    [covers, choose, input.offered, input.ready, saveChoice, saveFailed, scope, serverId, value],
   );
 }
 
@@ -207,15 +211,17 @@ export function ApprovalSessionConsentRow(
       {
         id: 'always' as const,
         label: t('sessionRemotePermissionGrants.consent.always'),
-        description: choice.browserSteps
+        description: choice.covers === 'browser_steps'
           ? t('sessionRemotePermissionGrants.consent.browserStepsDescription', { agent })
+          : choice.covers === 'browser_tabs'
+          ? t('sessionRemotePermissionGrants.consent.browserTabsDescription', { agent })
           : t(
             'sessionRemotePermissionGrants.consent.alwaysDescription',
             { agent, action: props.actionTitle },
           ),
       },
     ],
-    [agent, choice.browserSteps, props.actionTitle, targetName],
+    [agent, choice.covers, props.actionTitle, targetName],
   );
   if (!choice.offered || (!props.open && !choice.saveFailed)) return null;
   const choiceField = props.open ? (

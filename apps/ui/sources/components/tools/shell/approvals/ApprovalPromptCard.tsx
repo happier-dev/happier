@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { isBrowserStepActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { allowsBrowserStepsV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { useTargetActionApprovalPresentation } from '@/components/approvals/useTargetActionApprovalPresentation';
@@ -491,7 +491,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const ownsAskingSession = useSessionOwnedByViewer(askingSessionId, approvalHome.serverId);
     const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
         artifactId: props.artifact.id,
-        request: isBrowserStepActionIdV1(String(props.approval.actionId)) ? props.approval : null,
+        request: allowsBrowserStepsV1(String(props.approval.actionId)) ? props.approval : null,
         serverId: approvalHome.serverId,
         askingSessionId,
         viewerOwnsSession: ownsAskingSession,

@@ -18629,6 +18629,8 @@ const sessionRemotePermissionGrantTranslations = { 'zh-Hant': {
             alwaysDescription: ({ agent, action }) => `${agent} 可以在此工作階段中無需詢問執行 ${action}。可在 工作階段 › 已允許 中變更。`,
             browserSteps: '使用瀏覽器',
             browserStepsDescription: ({ agent }) => `${agent} 可以在此工作階段的瀏覽器中開啟網頁、點擊和輸入，無需詢問。可在 工作階段 › 已允許 中變更。`,
+            browserTabs: '附加你的分頁並使用瀏覽器',
+            browserTabsDescription: ({ agent }) => `${agent} 可以附加你自己瀏覽器中的分頁，並在此工作階段的瀏覽器中開啟網頁、點擊和輸入，無需詢問。可在 工作階段 › 已允許 中變更。`,
             onTargetDescription: ({ agent, action, target }) => `${agent} 可以在此工作階段中無需詢問在 ${target} 上執行 ${action}。可在 工作階段 › 已允許 中變更。`,
             approvedOnce: '已核准一次。無法為此工作階段儲存；你下次仍會被詢問。',
             agentFallback: '代理',

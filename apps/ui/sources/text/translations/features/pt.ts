@@ -18718,6 +18718,8 @@ const sessionRemotePermissionGrantTranslations = { pt: {
             alwaysDescription: ({ agent, action }) => `${agent} pode executar ${action} nesta sessão sem perguntar. Altere em Sessão › Permitido.`,
             browserSteps: 'Usar o navegador',
             browserStepsDescription: ({ agent }) => `${agent} pode abrir páginas, clicar e digitar no navegador desta sessão sem perguntar. Altere em Sessão › Permitido.`,
+            browserTabs: 'Anexar suas abas e usar o navegador',
+            browserTabsDescription: ({ agent }) => `${agent} pode anexar abas do seu navegador e abrir páginas, clicar e digitar no navegador desta sessão sem perguntar. Altere em Sessão › Permitido.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} pode executar ${action} em ${target} nesta sessão sem perguntar. Altere em Sessão › Permitido.`,
             approvedOnce: 'Aprovado uma vez. Não foi possível salvar para esta sessão; você será perguntado novamente.',
             agentFallback: 'O agente',

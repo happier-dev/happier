@@ -12223,8 +12223,10 @@ original CLI finite path, which has no Session caller.
 **One yes for the Browser.** An `allowed` Session row on any ordinary Browser step (opening and moving between pages,
 looking, clicking, typing; `isBrowserStepActionIdV1`) answers the default Ask of all of them for that audience, in this Session's own Browser only and for the Account's
 own work; another person's message asks for each Action. The
-approval sheet therefore offers "Always" as the chosen answer for these steps. A saved Ask on a step, an Ask-first
-row and the rule of another person's Machine still ask. Files, the clipboard, secrets, sign-ins, a page in a saved
+approval sheet therefore offers "Always" as the chosen answer for these steps. An unscoped `allowed` row on
+`browser.bridge.attachTab` (a tab of the person's own browser) answers the steps too (`allowsBrowserStepsV1`), but
+"Always" isn't chosen in advance there, and a step's row never answers attaching. A saved Ask on a step, an Ask-first
+row and the rule of another person's Machine still ask. Files, the clipboard, secrets, sign-ins, opening a page in a saved
 profile or the person's own browser, extensions and taking control back from the person keep their own question.
 
 **Eligibility (Q6).** Some Actions are decided elsewhere and are never eligible:

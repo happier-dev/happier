@@ -403,7 +403,7 @@ export {
   BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS,
   isBrowserExtensionActionIdV1, isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1,
   BROWSER_PROFILE_ACTION_IDS, BROWSER_PROFILE_MUTATION_ACTION_IDS, isBrowserProfileActionIdV1,
-  BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS, isBrowserDiagnosticsInteractionActionIdV1, isBrowserStepActionIdV1,
+  BROWSER_DIAGNOSTICS_INTERACTION_ACTION_IDS, isBrowserDiagnosticsInteractionActionIdV1, isBrowserStepActionIdV1, allowsBrowserStepsV1,
 } from './actionIdsBrowser.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_BROKER_CREDENTIAL_ACTION_IDS_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1, DEPLOYMENT_SUGGESTION_ACTION_IDS_V1 } from '../deployments/deploymentActionIdsV1.js';

@@ -10,7 +10,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
 import { choosesApprovalProfileV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1, getBuiltInApprovalProfileV1, isExternalRestrictedApprovalProfileIdV1, resolveProfiledActionsSettingsV1, type ApprovalProfileResolutionV1, type ApprovalProfileSessionAttentionActionIdV1, type ActionTargetApprovalV1 } from './approvalProfiles.js';
 import { isAutomationApprovalRequestSurface, canRequestPresentUserApprovalForActionInputV1 } from './decisionAuthority.js';
-import { isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
+import { allowsBrowserStepsV1, isBrowserStepActionIdV1, isCurrentUiContextActionId, type ActionId } from './actionIds.js';
 
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
 
@@ -631,8 +631,8 @@ const PROFILE_DECIDED_ELSEWHERE: ReadonlySet<ActionSettingsActionId> = new Set<A
  * 2026-10-12 and 2026-10-29). Other recognized surfaces keep their ordinary approval policy.
  */
 /**
- * The person allowed one Browser step in the caller's Session; that covers the other steps in this Session's own
- * Browser, for the person's own work. A saved profile and the person's own browser hold sign-ins, so they ask.
+ * The person allowed one Browser step, or attaching a tab, in the caller's Session; that covers the other steps in this
+ * Session's own Browser, for the person's own work. Opening a page in a saved profile or the person's own browser asks: they hold sign-ins.
  * A saved answer on this Action still wins.
  */
 function hasSessionYesToBrowserStepsV1(actionId: ActionSettingsActionId, input: unknown,
@@ -643,7 +643,7 @@ function hasSessionYesToBrowserStepsV1(actionId: ActionSettingsActionId, input: 
   const browser = target.browserSessionId ?? target.scopeId;
   return (browser === undefined || browser === consents.sessionId) && target.profileId === undefined && target.engineOverride !== 'userBrowser'
     && consents.rows.some(row =>
-    row.mode === 'allowed' && !row.scope && row.audience === ctx.surface && isBrowserStepActionIdV1(row.actionId));
+    row.mode === 'allowed' && !row.scope && row.audience === ctx.surface && allowsBrowserStepsV1(row.actionId));
 }
 
 function requiresPermissionChangePersonDecision(args: ResolveActionApprovalRoutingArgs, credentialRequiresApproval: boolean): boolean {

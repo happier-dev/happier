@@ -125,3 +125,8 @@ const BROWSER_STEP_ACTION_IDS: ReadonlySet<string> = new Set([
 export function isBrowserStepActionIdV1(actionId: string): boolean {
   return BROWSER_STEP_ACTION_IDS.has(actionId);
 }
+
+/** Whose yes for the Session covers the Browser steps: a step, or attaching a tab, which is only done to take steps in it. */
+export function allowsBrowserStepsV1(actionId: string): boolean {
+  return isBrowserStepActionIdV1(actionId) || actionId === BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID;
+}

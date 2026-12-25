@@ -7,6 +7,7 @@ import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/a
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { t } from '@/text';
 
 import {
   ApprovalSessionConsentRow,
@@ -83,6 +84,17 @@ describe('Next time in this Session', () => {
     await act(async () => latest?.choose('ask'));
     await approve();
     expect(writes).toHaveLength(1);
+  });
+
+  it('says that Always for a browser tab covers the steps in it, and does not choose it', async () => {
+    const { writes, write } = recordingWriter();
+    const screen = await renderScreen(<Sheet write={write} actionId="browser.bridge.attachTab" />);
+    await approve();
+    expect(writes).toEqual([]);
+    await screen.pressByTestIdAsync('approvals.session-consent:always');
+    expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.browserTabsDescription', { agent: 'Claude' }));
+    await approve();
+    expect(writes).toEqual([{ actionId: 'browser.bridge.attachTab', audience: 'agent', mode: 'allowed' }]);
   });
 
   it('saves nothing when the person keeps Ask again', async () => {

@@ -564,6 +564,19 @@ describe('one yes to the Browser in a Session', () => {
     expect(asks(id, [opened])).toBe(true);
   });
 
+  it('covers the steps after one allowed tab of the person\'s own browser, and never lets a page attach a tab', () => {
+    const attach = 'browser.bridge.attachTab';
+    const attached: SessionApprovalConsentRowV1 = { ...opened, actionId: attach };
+    const click = 'browser.automation.click';
+    for (const id of [attach, click, 'browser.automation.type', 'browser.navigate'] as const) expect(asks(id, [attached])).toBe(false);
+    expect(asks(attach, [opened])).toBe(true);
+    expect(asks('browser.automation.secret.fill', [attached])).toBe(true);
+    expect(asks(click, [attached], { input: { browserSessionId: 'somebody-elses' } })).toBe(true);
+    expect(asks(click, [attached, { ...opened, actionId: click, mode: 'ask_first' }])).toBe(true);
+    expect(asks(click, [], { context: { ...agent, sessionApprovalConsents: consents(attached), runtimeAccountId: 'owner',
+      actionRequestAttributionV1: { requester: { accountId: 'guest' } } } } as Partial<Parameters<typeof resolveActionApprovalRouting>[0]>)).toBe(true);
+  });
+
   it('stays in the Browser of this Session', () => {
     expect(asks('browser.automation.click', [opened], { input: { browserSessionId: 's1' } })).toBe(false);
     expect(asks('browser.automation.click', [opened], { input: { browserSessionId: 'somebody-elses' } })).toBe(true);

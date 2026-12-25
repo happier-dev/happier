@@ -18756,6 +18756,8 @@ const sessionRemotePermissionGrantTranslations = { pl: {
             alwaysDescription: ({ agent, action }) => `${agent} może uruchamiać ${action} w tej sesji bez pytania. Zmień to w Sesja › Dozwolone.`,
             browserSteps: 'Korzystanie z przeglądarki',
             browserStepsDescription: ({ agent }) => `${agent} może otwierać strony, klikać i pisać w przeglądarce tej sesji bez pytania. Zmień to w Sesja › Dozwolone.`,
+            browserTabs: 'Dołączanie twoich kart i korzystanie z przeglądarki',
+            browserTabsDescription: ({ agent }) => `${agent} może bez pytania dołączać karty z twojej przeglądarki oraz otwierać strony, klikać i pisać w przeglądarce tej sesji. Zmień to w Sesja › Dozwolone.`,
             onTargetDescription: ({ agent, action, target }) => `${agent} może uruchamiać ${action} na ${target} w tej sesji bez pytania. Zmień to w Sesja › Dozwolone.`,
             approvedOnce: 'Zatwierdzono raz. Nie udało się zapisać dla tej sesji; zostaniesz zapytany ponownie.',
             agentFallback: 'Agent',
