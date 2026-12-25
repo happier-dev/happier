@@ -263,7 +263,7 @@ describe('resolveDoctorRepairReport', () => {
       });
 
       const { resolveDoctorRepairReport } = await import('./resolveDoctorRepairReport');
-      const { report } = await resolveDoctorRepairReport({ preferredMode: 'user' });
+      const { report } = await resolveDoctorRepairReport({ preferredMode: 'user', systemUser: 'tester' });
 
       expect(report.currentCli).toMatchObject({ releaseChannel: 'alpha', shim: 'halpha' });
       expect(report.currentlyRunning).toMatchObject([{ startedWithReleaseChannel: 'alpha', matchesCurrentCli: true }]);

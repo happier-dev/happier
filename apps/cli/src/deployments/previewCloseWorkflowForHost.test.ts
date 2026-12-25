@@ -112,7 +112,8 @@ it.each(['reviewed', 'omitted', 'approval-pending', 'approval-completed', 'pre-e
             { name: 'preview_pg_data', machineId: 'machine-a' }, { name: 'preview_logs', machineId: 'machine-a' },
         ] }; },
     });
-    const prepared = await teardown.prepare({ input: request, context: {} });
+    const prepared = await teardown.prepare({ input: request, context: {},
+        readWorkflowInvocation: async () => { throw new Error('This teardown has no Workflow caller'); } });
     if (selection === 'foreign') {
         expect(prepared).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
         expect(candidate).toBeUndefined();

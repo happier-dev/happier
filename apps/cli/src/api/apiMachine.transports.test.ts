@@ -1298,6 +1298,7 @@ describe('ApiMachineClient transports', () => {
     const voiceInference: VoiceInferenceWorkerHandle = {
       readProcessRoots: () => [],
       stop: vi.fn(async () => {}),
+      waitForModelInstallChange: vi.fn(async () => []),
       getStatus: vi.fn(async () => ({
         serviceState: 'ready' as const,
         normalization: {

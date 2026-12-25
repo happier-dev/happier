@@ -85,7 +85,7 @@ it('retains selected native Provider material on a prepared Run operation', asyn
     nativeIdentity: { agentUid: 2401, agentGid: 2401, home: '/native' }, signal: new AbortController().signal,
     readMaterial: () => material, readTarget: () => target,
   });
-  const selected = { environment: { SELECTED_PROVIDER: 'requester' },
+  const selected = { runtimeHome: '/native/run', environment: { SELECTED_PROVIDER: 'requester' },
     selectedMaterials: [{ relativePath: 'provider.json', contentBase64: Buffer.from('selected').toString('base64') }] };
   const prepared = await operation.prepareLaunch!({ requesterIdentity, agentNativeLaunch: true,
     mcpLaunchMaterial: selected, signal: new AbortController().signal });

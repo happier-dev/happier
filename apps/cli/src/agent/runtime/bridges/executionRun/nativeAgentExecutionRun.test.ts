@@ -2218,7 +2218,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             runtime, supportsResume: false,
             lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'happier.agent.codex/codex',
                 localAgentId: 'codex', occurrenceId: 'opening-failure', isCurrent: () => true },
-            options: { cwd: '/repo', runId: 'run-1', backendId: 'codex', permissionMode: 'default', start: { profileId: 'delegate' } },
+            options: { scope: 'detached', cwd: '/repo', runId: 'run-1', backendId: 'codex', permissionMode: 'default', start: { profileId: 'delegate' } },
         });
         const projected = projectExecutionRunError(await host.provisionRuntime({ initialPrompt: 'start' }).catch((error: unknown) => error));
         expect(projected).toMatchObject(expected);

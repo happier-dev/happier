@@ -2329,9 +2329,11 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       _request: Parameters<NonNullable<ProductionInput['requestDirectTransferPayloadFile']>>[0],
     ) => undefined);
     const materializeSeedExport = vi.fn(async (request: Parameters<typeof import('@/workspaces/sync/workspaceSyncSeedTransfer').materializeWorkspaceSyncSeedExport>[0]) => {
-      await request.requestPayload({ transferId: 'rel-1', destinationPath: '/tmp/manifest' });
-      await request.requestPayload({ transferId: 'rel-1:blob:one', destinationPath: '/tmp/one', expectedSizeBytes: 3, expectedManifestHash: `sha256:${'b'.repeat(64)}` });
-      await request.requestPayload({ transferId: 'rel-1:blob:two', destinationPath: '/tmp/two', expectedSizeBytes: 4, expectedManifestHash: `sha256:${'c'.repeat(64)}` });
+      const signal = request.signal;
+      if (!signal) throw new Error('the seed export must receive the caller\'s cancellation signal');
+      await request.requestPayload({ transferId: 'rel-1', destinationPath: '/tmp/manifest', signal });
+      await request.requestPayload({ transferId: 'rel-1:blob:one', destinationPath: '/tmp/one', expectedSizeBytes: 3, expectedManifestHash: `sha256:${'b'.repeat(64)}`, signal });
+      await request.requestPayload({ transferId: 'rel-1:blob:two', destinationPath: '/tmp/two', expectedSizeBytes: 4, expectedManifestHash: `sha256:${'c'.repeat(64)}`, signal });
       return { commit: async () => undefined, abort: async () => undefined };
     });
     const materializeLocalSeed = vi.fn(async () => ({

@@ -235,7 +235,7 @@ it.each(['workspace', 'admitted Source', 'plain folder with external hosting'] a
   const contentPolicy = createDefaultWorkspaceContentPolicyV1();
   const checkout = { v: 2, kind: 'managed', serverId, workspaceId: source.id, managedId: source.managedId,
     rootPath: sourcePath, controller } as const;
-  const projectSource = { id: 'forge-project', revision: 1, name: 'Repository', createdByAccountId: 'owner', audience: [],
+  const projectSource = { id: 'forge-project', revision: 1, name: 'Repository', owner: { kind: 'account', accountId: 'owner' }, createdByAccountId: 'owner', audience: [],
     repository: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://forge.invalid' },
       repository: { nameWithOwner: 'group/repo' }, protocol: 'https' } } satisfies ProjectSourceV1;
   const request: OpenProjectInputV1 = { serverId, machineId: controller.machineId,

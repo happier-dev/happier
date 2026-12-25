@@ -802,7 +802,7 @@ it('stops watching pull requests when the last preview closes after previews wer
         { surface: 'agent', authority: 'account_automation', sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
             actionCaller: { kind: 'workflowRun', runId: 'close', authorization: { principal: { kind: 'user' }, admittedPermissionCeiling: 'default' } },
             agentStartContext: { caller: { kind: 'originless', runId: 'close', runDepth: 0 }, baseline: { machineId: 'controller', directory: '~' },
-                ledSubtreeSessionIds: [], roles: {}, callerPermissionCeiling: 'default', workDepthLimit: 3, allowLists: {} } });
+                ledSubtreeSessionIds: [], roles: {}, callerPermissionCeiling: 'default', workDepthLimit: 3, allowLists: { v: 1, allowedRoleIds: null, allowedAgentTargetKeys: null } } });
     expect(reconcile.mock.calls[0]?.[1].triggers).toEqual([expect.objectContaining({ triggerId: savedTrigger.triggers[0]!.id, enabled: false })]);
 });
 

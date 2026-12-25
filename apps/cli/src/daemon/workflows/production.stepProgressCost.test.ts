@@ -1031,6 +1031,7 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       },
     });
     const lostAckStorage = {
+      observeChanges: boundary.observeChanges,
       execute: async (op: WorkflowRunStorageOperation, options?: Parameters<typeof boundary.execute>[1]) => {
         const res = await boundary.execute(op, options);
         if (op.operation === 'invocations.admit') {

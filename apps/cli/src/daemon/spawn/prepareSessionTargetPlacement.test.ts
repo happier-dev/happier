@@ -185,7 +185,7 @@ describe('Session placement on a managed target at spawn', () => {
         const launch = (sessionKey: string) => deliverSessionTargetLaunch({ target, sessionKey, runnerEnvironment: {},
             materializedRoot: null, requestAuthMaterializedRoot: null, agentCommand: null, agent: null,
             workspace: { hostRoot: source, targetRoot: source }, onSessionEnd() {},
-            projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository },
+            projectFiles: { selection: { kind: 'git_clone', source: { provider: request.provider, repository: request.repository, protocol: 'https' },
                 branch: 'main' }, activeServerDir: root, resolveScmRegistry: async () => registry,
                 onManagedGitCheckout: path => recordedCheckouts.push(path) } });
         const first = await launch('first-session');

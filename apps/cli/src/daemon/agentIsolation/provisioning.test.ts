@@ -116,7 +116,7 @@ describe('agent isolation provisioning', () => {
       vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', root);
       const production = createDaemonAgentIsolationEffects({ getMachineClient: () => null,
         adminAccess: { target: () => null, observer: {
-          read: () => null, inspect: async () => { throw new Error('unused fixture observer'); },
+          read: () => null, readDaemonIdentity: async () => { throw new Error('unused fixture observer'); }, inspect: async () => { throw new Error('unused fixture observer'); },
         } }, readRoots: () => [], trackedSessions: new Map(), protectedRoots: [], privateRoots: [] });
       const privateCli = production.elevation.installedCli;
       const effects = { ...production, elevation: { ...boundary.effects.elevation, installedCli: privateCli } };

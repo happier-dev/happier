@@ -146,10 +146,10 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   requesterSavedSecrets?: SavedSecretResourceMaterialsResponseV1;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
   requesterInstallationId?: () => Promise<string>;
-  browserStartup?: Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
+  browserStartup?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
     | 'resolveCurrentMachineExecutionOriginContext' | 'agentIsolation' | 'getApiMachineForSessions'
-    | 'openTeamCredentialProviderBinding'>;
+    | 'openTeamCredentialProviderBinding'>>;
 }> = {}): Promise<AttachedManagedRunFixture> {
   let preparationPhase = 'managed Run fixture';
   onTestFailed(() => { console.info('Attached managed Run fixture phase:', preparationPhase); });

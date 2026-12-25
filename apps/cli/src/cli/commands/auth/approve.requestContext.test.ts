@@ -236,6 +236,7 @@ describe('auth approve request pairing context', () => {
         revision: 1, endpoints: [{ kind: 'https' as const, url: origin }],
       };
       const reverse = await createHomeQrReverseInviteV2({
+        recipientProfile: 'xwing-other',
         home: scenario === 'wrong Home' ? { ...home, homeServerIdentityId: 'srv_other_home' } : home,
         nowMs: Date.now(),
         ...(scenario === 'fallback label' ? {} : { requestedDeviceLabel: 'Fixture Browser' }),

@@ -33,7 +33,7 @@ describe('createSessionRunnerRespawnManager', () => {
       const spawnSession = vi.fn(async () => ({ type: 'success' as const, pid: 222 }));
       const terminal = vi.fn();
       const manager = createSessionRunnerRespawnManager({
-        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0,
+        enabled: true, maxRestarts: null, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
         isSessionAlreadyRunning: () => false, spawnSession, onRespawnTerminal: terminal,
         logDebug: () => {}, logWarn: () => {},
       });

@@ -62,6 +62,7 @@ describe('Kimi wire source parent identity', () => {
         sessionId, cwd: directory, env: { KIMI_CODE_HOME: directory }, signal: lifetime.signal,
         followJournal: input => follow({ providerSessionId: sessionId, signal: lifetime.signal }, input),
         registerContinuation, beginContinuation, releaseToolCalls: vi.fn(), fail,
+        async releaseClaimedUpdates() { throw new Error('Kimi does not claim live updates'); },
       });
       try {
         const records = [
@@ -140,7 +141,8 @@ it.each(['cwd', 'storage', 'version', 'replay', 'truncated', 'foreign'] as const
       const beginContinuation = vi.fn(() => null);
       const opening = createKimiWireSource()({ sessionId, cwd: directory, env: { KIMI_CODE_HOME: directory }, signal: lifetime.signal,
         followJournal: input => follow({ providerSessionId: sessionId, signal: lifetime.signal }, input),
-        registerContinuation: () => false, beginContinuation, releaseToolCalls() {}, fail });
+        registerContinuation: () => false, beginContinuation, releaseToolCalls() {},
+        async releaseClaimedUpdates() { throw new Error('Kimi does not claim live updates'); }, fail });
       if (fault === 'cwd' || fault === 'storage' || fault === 'version') {
         await expect(opening).rejects.toThrow();
         lifetime.abort();

@@ -424,6 +424,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     // 3. P05 create_relationship: prepareRequesterTarget returns ownLocal handoff context and commitRelationshipTarget releases with signed externalAction
     rpcCalls.length = 0;
     const relationship = {
+      v: 1 as const,
       relationshipId: 'rel-p05',
       serverId: SERVER_ID,
       controllerMachineId: 'source-own-local',
@@ -483,6 +484,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     });
     let selectOwner: DaemonWorkspaceSyncRuntimeDependencies['resolveHandoffRelationshipOwner'];
     const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      releaseChannel: 'publicdev',
       happyHomeDir,
       activeServerDir: happyHomeDir,
       activeServerId: SERVER_ID,
@@ -543,6 +545,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
           targetRootPath: targetRef.rootPath,
         },
         execution: {
+          assertTransferCurrent: async () => undefined,
           credentials: { token: 'requester-token', encryption: null },
           accountRowsCustody: { serverId: SERVER_ID, accountId: 'requester-1', serverHttpBaseUrl: 'http://127.0.0.1:1', isCurrent: async () => true },
           executionIdentity: {
@@ -1171,6 +1174,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     let capturedDeps: Parameters<typeof createWorkspaceSyncTargetAuthority>[0] | undefined;
 
     const runtime = await createProductionDaemonWorkspaceSyncRuntime({
+      releaseChannel: 'publicdev',
       happyHomeDir,
       activeServerDir: happyHomeDir,
       activeServerId: SERVER_ID,
@@ -1276,6 +1280,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       contentPolicy: policy,
       materializationReceiptPath: join(happyHomeDir, 'receipt-2.json'),
       originalTargetExists: false,
+      targetFence: { state: 'missing', identity: null },
       context: sharedManageCtx,
     })).rejects.toMatchObject({ code: 'target_bootstrap_offline' });
     expect(rpcCalls).toEqual([]);

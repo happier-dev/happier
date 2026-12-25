@@ -201,7 +201,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const runtimeOwner: BackendRuntimeOwnerResolution = { backendId: agentId,
       selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] };
     const engineAdapter = await resolveBackendRuntimeCore({
-      backend, agent, executionSurfaces, runtimeOwner,
+      backend, agent, runtimeRegistry: null, executionSurfaces, runtimeOwner,
       nativeAgentRuntime: { executionRuns: { open: async () => {
         opened.resolve();
         return {
@@ -294,7 +294,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       getMetadataSnapshot: () => createTestMetadata({ path: '/repo', machineId: 'machine-a' }),
     } as unknown as ApiSessionClient;
     const adapter = await resolveBackendRuntimeCore({
-      backend, agent, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
       runtimeOwner: { backendId: AGENT_ID,
         selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
       nativeAgentRuntime: runtime,
@@ -307,7 +307,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
       ...(configured ? { configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: 'read-only' as const, updatedAtMs: 0 }, options: {} } } : {}),
       ...(primary === 'sessions' ? { sessionInteractionHost: { session: parentSession, machineId: 'machine-a',
-        permissionHandler: createExecutionRunPermissionHandler({ permissionMode: 'read_only', workspaceWrites: 'deny' }),
+        permissionHandler: createExecutionRunPermissionHandler({ backendId: AGENT_ID, permissionMode: 'read_only', workspaceWrites: 'deny' }),
       } } : {}),
       start: { intent: 'review', profileId: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' },
     });
@@ -333,7 +333,7 @@ describe('resolveBackendRuntimeCore Session-owned Execution Run scope', () => {
     const open = vi.fn(async (): Promise<never> => { throw new Error('Unexpected fresh vendor review'); });
     const document = '{"native_summary":"A previously completed review"}';
     const adapter = await resolveBackendRuntimeCore({
-      backend, agent, executionSurfaces: createEmptyBackendExecutionSurfaces(),
+      backend, agent, runtimeRegistry: null, executionSurfaces: createEmptyBackendExecutionSurfaces(),
       runtimeOwner: { backendId: AGENT_ID,
         selected: { kind: 'plugin_engine', ownerId: AGENT_ID, provenance: 'external', pluginId: AGENT_ID }, candidates: [] },
       nativeAgentRuntime: { executionRuns: { open, readSavedReview: input => {

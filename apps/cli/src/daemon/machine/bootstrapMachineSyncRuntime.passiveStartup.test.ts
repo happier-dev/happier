@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
+import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '../serverWork';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { createServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { createActionExecutor, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -209,6 +210,7 @@ it('republishes Agent install facts once on the connect edge after a detect sett
       loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
       directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
       connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null,
+      daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
     });
     const onConnect = connect.mock.calls[0]?.[0]?.onConnect;
     if (!onConnect) throw new Error('Machine connect edge unavailable');

@@ -57,7 +57,7 @@ export async function createDeploymentMoveFixture({ attach, create, existingChec
     createdAtMs: 1, ...(!create ? { repositoryIdentity: repository, source: { sourceId: 'source', revision: 2 } } : {}) };
   const sourceRepository = { provider: { id: provider.id, kind: provider.kind, displayName: provider.displayName, baseUrl: provider.baseUrl },
     repository: { nameWithOwner: 'owner/app', cloneUrl: 'https://github.com/owner/app.git' }, protocol: 'https' as const };
-  let source: ProjectSourceV1 = { id: 'source', revision: 2, name: 'App', audience: [], createdByAccountId: 'account',
+  let source: ProjectSourceV1 = { id: 'source', revision: 2, name: 'App', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account',
     ...(!attach ? { repository: sourceRepository } : {}) };
   const candidates = new Map<string, unknown>();
   const reviewedDefinitionWrites: boolean[] = [];

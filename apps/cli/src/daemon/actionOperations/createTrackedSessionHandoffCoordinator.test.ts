@@ -335,7 +335,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
           expect(machineId).toBe('target');
           return await target.invokeLocal(method, request, { rpcContext: {
             machineAdmission: { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'target',
-              installationId: 'target-installation', role: 'manage' },
+              installationId: 'target-installation', role: 'manage', encryptionMode: 'plain' },
           } });
         },
         workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,

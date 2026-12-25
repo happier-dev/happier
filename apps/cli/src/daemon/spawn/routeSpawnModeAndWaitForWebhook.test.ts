@@ -750,6 +750,7 @@ describe('routeSpawnModeAndWaitForWebhook', () => {
       prestart: vi.fn(),
       readIdleHost: vi.fn(),
       stopIdleHost: vi.fn(),
+      setIdleWarmth: vi.fn(),
       adoptReattachedSessions: vi.fn(() => 0),
     };
     const base = createParams();

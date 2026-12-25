@@ -626,6 +626,7 @@ describe('workflowSessionStartup observation and pre-spawn concurrency contracts
       visibleTeamId: 'team-parallel',
       action: {
         executor: {} as never,
+        observeRun: async () => { throw new Error('No Run is observed in this case'); },
         buildContext: async () => {
           started.buildContext = true;
           await buildContextGate.promise;

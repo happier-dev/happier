@@ -330,7 +330,7 @@ describe.skipIf(process.platform !== 'linux')('member setup and native retiremen
     const read = vi.fn(() => current);
     const daemonEffects = createDaemonAgentIsolationEffects({
       getMachineClient: () => null,
-      adminAccess: { target: () => null, observer: { read, inspect } },
+      adminAccess: { target: () => null, observer: { read, inspect, readDaemonIdentity: async () => held } },
       readRoots: () => [],
       trackedSessions: new Map(),
       protectedRoots: [],

@@ -199,7 +199,7 @@ describe('BL229 Machines CLI Daemon Wave 2 Perf & Count Contracts', () => {
         transport: { connect: connectMock, destroy: destroyMock } as never,
       } as never);
 
-      await withUserScopedRpcSocket({ token: 'tok-1' }, async (_socket, connect) => {
+      await withUserScopedRpcSocket({ token: 'tok-1', connectTimeoutMs: 1_000 }, async (_socket, connect) => {
         await new Promise((resolve) => setTimeout(resolve, 10));
         codecFinished = true;
         await connect();
