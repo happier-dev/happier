@@ -6,6 +6,7 @@ import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
 import { mapCodexRateLimitSnapshotToUsageMeters } from '../../../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
 import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../quotas/projection';
+import { resolveRuntimeAuthRecoveryResultDisposition } from '../../runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 
 import {
   DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
@@ -231,6 +232,37 @@ describe('expiry-first selection', () => {
       quotaLimitSelection: { mode: 'selected', providerLimitIds: ['short'] },
     } }).selected?.profileId).toBe('fresh');
     expect(selectConnectedServiceAuthGroupCandidate({ ...input, policy: { ...basePolicy, strategy: 'least_limited' } }).selected?.profileId).toBe('fresh');
+  });
+});
+
+describe('a used-up account in a pool with hand-picked limits', () => {
+  const nowMs = 100_000;
+  const spent = (resetAtMs: number, capturedAtMs = nowMs - 100): ConnectedServiceAuthGroupMemberRuntimeState => ({
+    providerResetsAtMs: 20_000,
+    quotaSnapshot: { staleAfterMs: 60_000, capturedAtMs, effectiveRemainingPercent: 0, meters: [
+      { meterId: 'session', limitCategory: 'usage_limit', remainingPct: 0, resetAtMs, providerLimitId: 'short' },
+      { meterId: 'weekly', limitCategory: 'usage_limit', remainingPct: 0, resetAtMs: 20_000, providerLimitId: 'long' },
+    ] },
+  });
+  const select = (first: ConnectedServiceAuthGroupMemberRuntimeState) => selectConnectedServiceAuthGroupCandidate({
+    nowMs, activeProfileId: 'first', allowCurrentProfileRetry: true,
+    policy: { ...basePolicy, quotaLimitSelection: { mode: 'selected', providerLimitIds: ['short'] } },
+    members: [member('first', 1, 1), member('second', 2, 2)],
+    memberStatesByProfileId: new Map([['first', first], ['second', spent(5_000_000)]]),
+  });
+
+  it('is asked again soon when it still reads used up after the reset of a picked limit', () => {
+    const { selected, excluded } = select(spent(99_500));
+    expect(selected).toBeNull();
+    expect(excluded).toContainEqual({ profileId: 'first', reason: 'quota_exhausted', retryAtMs: 99_500 });
+    expect(resolveRuntimeAuthRecoveryResultDisposition({ nowMs, classificationResetsAtMs: 99_500,
+      classificationProfileId: 'first', classificationFailureKind: 'usage_limit',
+      result: { status: 'no_eligible_member', groupExhausted: true, activeProfileId: 'first', generation: 1, excluded },
+    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: nowMs + 30_000 });
+  });
+
+  it('is free to use when that reading is older than its freshness and the reset has passed', () => {
+    expect(select(spent(99_500, 1_000)).excluded).not.toContainEqual(expect.objectContaining({ profileId: 'first' }));
   });
 });
 

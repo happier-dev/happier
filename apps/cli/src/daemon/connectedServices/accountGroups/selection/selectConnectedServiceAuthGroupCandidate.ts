@@ -418,13 +418,17 @@ function resolveQuotaSnapshotExhaustionRetryAtMs(
   nowMs: number,
   policy: ConnectedServiceAuthGroupPolicyV2,
 ): number | null {
-  const meterRetryAtMs = (snapshot.meters ?? [])
+  const meterResets = (snapshot.meters ?? [])
     .filter((meter) => (isQuotaMeter(meter) || isRateLimitMeter(meter)) && meterIsExhausted(meter))
     .map((meter) => numberOrNull(meter.resetAtMs))
-    .filter((value): value is number => value !== null && value > nowMs)
-    .sort((left, right) => left - right)[0] ?? null;
-  return meterRetryAtMs
-    ?? (selectedProviderLimitIds(policy) ? null : numberOrNull(state?.providerResetsAtMs));
+    .filter((value): value is number => value !== null)
+    .sort((left, right) => left - right);
+  const nextReset = meterResets.find((value) => value > nowMs);
+  if (nextReset !== undefined) return nextReset;
+  // The account's own reset can belong to a limit this pool did not pick. A fresh reading that is
+  // still used up after a picked limit's reset names that reset, so the wait asks again soon.
+  if (selectedProviderLimitIds(policy)) return state ? meterResets.at(-1) ?? null : null;
+  return numberOrNull(state?.providerResetsAtMs);
 }
 
 function resolveLeastLimitedScore(snapshot: ConnectedServiceAuthGroupQuotaSnapshot | null): number | null {
