@@ -238,6 +238,7 @@ const WORKFLOW_TARGET_REASON_SHAPES = {
     session_creation_unavailable: { messageKey: 'workflows.problem.preExecution.sessionCreationUnavailable', repair: 'none' },
     detached_execution_unavailable: { messageKey: 'workflows.problem.preExecution.detachedExecutionUnavailable', repair: 'none' },
     workspace_unavailable: { messageKey: 'workflows.problem.workspaceUnavailable', repair: 'none' },
+    team_key_own_start_only: { messageKey: 'session.startFailure.teamCredentialBinding.ownStartRequired', repair: 'none' },
 } as const satisfies Readonly<Record<WorkflowTargetUnavailableReasonV1, Pick<WorkflowProblemShape, 'messageKey' | 'repair'>>>;
 
 export function formatWorkflowDefinitionContentUnavailableReason(reason: WorkflowDefinitionContentUnavailableReasonV1): string {

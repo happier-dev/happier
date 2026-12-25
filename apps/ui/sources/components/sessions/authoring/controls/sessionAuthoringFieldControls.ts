@@ -248,6 +248,8 @@ export type SessionAuthoringAgentTargetOption = Readonly<{
  */
 export type SessionAuthoringControlFacts = Readonly<{
     teamCredentialUsePrimaryTeamId?: string | null;
+    /** The choice is for a Workflow's Agent, so a Team key only a person's own start can use is listed with that reason. */
+    forWorkflowStep?: boolean;
     agentTargets?: readonly SessionAuthoringAgentTargetOption[];
     /** Rows for display only: last-known ones, and Agents this work can’t use. Only agentTargets is eligible for selection. */
     retainedAgentTargets?: readonly SessionAuthoringAgentTargetOption[];

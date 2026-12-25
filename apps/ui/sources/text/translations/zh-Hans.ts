@@ -9903,6 +9903,7 @@ export const zhHans: TranslationStructure = {
         source_owner_required: "只有共享此 Team 模型的人才能在这里使用它。请选择其他模型。",
         source_replaced_or_missing: "此 Team 模型的连接已被替换或移除。请让共享它的人重新设置。",
         runTeamContextRequired: "此模型仅供团队工作使用。请选择其他模型。",
+        ownStartRequired: "只有你自己启动的会话才能使用此密钥。请选择其他账户，或由 Happier 自行提供的密钥。",
         runTeamVisibilityRequired: "使用此模型时，工作必须对其团队可见。请选择其他模型。",
         team_context_required: "此 Team 模型只能用于属于其 Team 的会话。请在该 Team 中开始会话。",
         team_visibility_required: "此模型要求会话的访问范围包含其所属团队。请选择相应的访问范围，或选择其他模型。",

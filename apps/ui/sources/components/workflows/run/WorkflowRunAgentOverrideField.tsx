@@ -44,7 +44,7 @@ export function WorkflowRunAgentOverrideField(props: Readonly<{
     return <FieldItem label={t('workflows.start.agentForStep', { step: props.step })}>
         <RoleEngineField selection={selection} label={role?.name ?? presentation.label ?? t('workflows.start.chooseAgent')}
             serverId={props.serverId} machineId={props.machineId} directory={props.directory}
-            leading={role?.engineIcon ?? presentation.icon} disabled={props.disabled}
+            leading={role?.engineIcon ?? presentation.icon} disabled={props.disabled} forWorkflowStep
             testID="workflow-run-another-agent-field"
             roleSelection={{ value: roleId, roles, onChange: (id) => {
                 if (props.disabled) return;

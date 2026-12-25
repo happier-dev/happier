@@ -35,18 +35,19 @@ const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringE
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 afterEach(async () => { await standardCleanup(); await account.reset(); });
 
-async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 'team_context_required' = 'personal_allowed') {
+async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 'team_context_required' = 'personal_allowed',
+    deliveryMode: 'brokered' | 'vendor-native' = 'brokered') {
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
         id: 'qa-ent-1107-sd-muse', teamId: 'team-b', displayName: {
             content: { t: 'plain', v: 'Team Muse' }, recipientEnvelope: null, legacyPlaintext: true,
         }, resourceRevision: 1,
         readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
-        allowedRoutes: ['brokered'], directMaterialState: 'revoked', sessionUsePolicy,
+        allowedRoutes: [deliveryMode], directMaterialState: 'revoked', sessionUsePolicy,
         connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
             service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
         providerModels: [{ selection: { kind: 'team_credential_provider_model', resourceId: 'qa-ent-1107-sd-muse',
-            teamId: 'team-b', expectedResourceRevision: 1, agentTargetKey, modelId: 'muse-spark-1.3-contributor', deliveryMode: 'brokered' },
+            teamId: 'team-b', expectedResourceRevision: 1, agentTargetKey, modelId: 'muse-spark-1.3-contributor', deliveryMode },
             descriptor: { id: 'muse-spark-1.3-contributor', name: 'Muse contributor', modelOptions: [{
                 id: 'reasoning_effort', name: 'Reasoning effort', type: 'select', currentValue: 'max',
                 options: [{ value: 'minimal', name: 'Minimal' }, { value: 'max', name: 'Max' }],
@@ -152,6 +153,43 @@ it('offers a Team provider model on the authored Machine and round-trips its exa
     if (!React.isValidElement(reopenedDetail)) throw new Error('missing_reopened_picker_detail');
     const reopened = await renderScreen(reopenedDetail);
     await vi.waitFor(() => expect(reopened.findByTestId(testID.replace('option:', 'option-selected-indicator:'))).not.toBeNull());
+});
+
+it.each([false, true])('lists a Team key the cloud provider sets in without offering it to a Workflow step (already saved: %s)', async alreadySaved => {
+    const { resource, serverId, entry, values, agentTargetKey } = await restoreTeamModelContext('personal_allowed', 'vendor-native');
+    const model = resource.providerModels[0]!;
+    const authored = alreadySaved ? WorkflowStepExecutionSelectionSchema.parse({ ...values, modelSelection: null,
+        teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id, teamId: 'team-b',
+            expectedResourceRevision: 1, deliveryMode: 'vendor-native', providerModelSelection: {
+                agentTargetKey, modelId: model.selection.modelId, application: model.application, executionMachineId: 'machine-a' } }] }) : values;
+    const onChangeFields = vi.fn();
+    const openList = async (forWorkflowStep: boolean) => {
+        const hook = await renderHook(() => useSessionAuthoringEnginePicker({ values: authored, onChangeFields, facts: {
+            ...(forWorkflowStep ? { forWorkflowStep } : {}),
+            agentPickerContext: { machineId: 'machine-a', serverId, directory: '/repo' },
+            agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: values.agentTarget!, agentId: 'codex', pickerEntry: entry }],
+        } }));
+        const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+        if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
+        return renderScreen(detail);
+    };
+    const row = `model-picker-overlay-option:${sessionModelSelectionKey(model.selection)}`;
+    // The same list for a Session the person starts themselves offers it.
+    const ownStart = await openList(false);
+    await vi.waitFor(() => expect(ownStart.findByTestId(row)?.props.disabled).toBe(false));
+    await ownStart.unmount();
+    onChangeFields.mockClear();
+
+    const step = await openList(true);
+    const unavailable = 'selection-list-section-disclosure:unavailable';
+    if (!alreadySaved) {
+        await vi.waitFor(() => expect(step.findByTestId(unavailable)).toBeTruthy());
+        await step.pressByTestIdAsync(unavailable);
+    }
+    await vi.waitFor(() => expect(step.findByTestId(row)?.props.disabled).toBe(true));
+    expect(step.findByTestId(row)?.props.accessibilityLabel).toContain(t('session.startFailure.teamCredentialBinding.ownStartRequired'));
+    // Looking at a saved key never empties it.
+    expect(onChangeFields).not.toHaveBeenCalled();
 });
 
 it('offers a Team model for a cloud preset with no computer awake, and ties the choice to no computer', async () => {

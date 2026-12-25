@@ -97,7 +97,7 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
     includeProviderConnectedAccounts?: boolean;
     teamModels?: Readonly<Pick<SessionModelPickerProps,
         'teamCredentialResources' | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId' | 'teamCredentialResourceStatusByKey'
-        | 'teamCredentialUsePrimaryTeamId'
+        | 'teamCredentialUsePrimaryTeamId' | 'forWorkflowStep'
         | 'teamCredentialCatalogCondition' | 'selectedTeamCredentialModel' | 'onSelectTeamCredentialModel' | 'onRecoverTeamCredentialResource' | 'probe'> & {
         onSelectOtherModel: () => void;
         /** The inherited default's source for this Agent's selected model row; null when the person chose it. */

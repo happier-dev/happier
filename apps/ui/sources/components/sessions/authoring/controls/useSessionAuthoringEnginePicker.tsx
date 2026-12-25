@@ -194,6 +194,7 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                     },
                     renderDetailContent: () => <SessionAuthoringEngineDetail values={latest.current.values}
                         teamCredentialUsePrimaryTeamId={latest.current.facts?.teamCredentialUsePrimaryTeamId}
+                        forWorkflowStep={latest.current.facts?.forWorkflowStep}
                         presetAsleep={context?.presetAsleep === true}
                         onSelectionChange={apply} detail={{
                         ...(latest.current.mixedSelection && !latest.current.values.agentTarget

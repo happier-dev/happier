@@ -21,7 +21,7 @@ import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 import { resolveRoleSelectionV1 } from '../prompts/roles/resolveRoleSelectionV1.js';
 import { readRoleStartKindRefusalV1, roleEffortToSessionConfigOptionOverridesV1, roleEngineModelFieldsV1, type RoleEngineV1 } from '../prompts/roles/roleArtifactV1.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../providers/catalog/reasoningEffort.js';
-import { findAssignedProviderModelCredentialBinding, mergeSessionTeamCredentialBindingIntents, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
+import { findAssignedProviderModelCredentialBinding, mergeSessionTeamCredentialBindingIntents, needsOwnStartTeamKeyV1, readAuthoredSessionModelSelection } from '../teams/credentials/sessionBindingIntentV1.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, WorkflowRoleOverridesV1Schema, WorkflowReplayAgentOverrideV1Schema, deriveWorkflowAcceptedPermissionCeilingV1,
@@ -1639,6 +1639,15 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     authoredDefinition: root, frozenChildren, inputs: input.context.inputs, origin: input.context.origin,
   }); }
   catch (error) { if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error }; throw error; }
+  // No step can start an Agent with a key its computer has to ask the provider for: say so before a computer is made.
+  // One that continues a Session keeps that Session's own model.
+  if (!replay) for (const { sourceKey, blockId, facts: { modelSelection } } of agentStartLeaves) {
+    const step = materializedLeafByKey.get(`${sourceKey}\u0000${blockId}`);
+    if (step && workflowStepStartsAgentV1(step) && modelSelection && 'v' in modelSelection && modelSelection.v === 2
+      && modelSelection.ref.source === 'team_resource' && needsOwnStartTeamKeyV1(modelSelection.ref)) {
+      return unavailable(blockId, { code: 'target_unavailable', reason: 'team_key_own_start_only' });
+    }
+  }
   // An Action can name a Role in its own input. Freeze that definition with the leaf, so dispatch and
   // approval replay use what was accepted. A replayed snapshot already carries its own.
   if (!replay) for (const start of agentStartLeaves) {

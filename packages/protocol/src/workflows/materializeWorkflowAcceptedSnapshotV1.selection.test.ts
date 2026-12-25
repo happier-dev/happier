@@ -811,6 +811,39 @@ describe('accepted Workflow selection bindings', () => {
     })).toMatchObject(expected);
   });
 
+  it.each(['session', 'detached_run'] as const)('refuses a Team key the cloud provider sets in before a %s step starts, and names why', async kind => {
+    const team = { resourceId: 'credential', expectedResourceRevision: 3, teamId: 'team' };
+    const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+    const chosen = (deliveryMode: 'brokered' | 'vendor-native') => kind === 'session'
+      ? { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, ...team, deliveryMode,
+        providerModelSelection: { agentTargetKey, modelId: 'team-model' } }] }
+      : { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...team, deliveryMode, agentTargetKey, modelId: 'team-model' } } };
+    const start = (deliveryMode: 'brokered' | 'vendor-native') => materialize({ context: { ...context, executionTarget: { kind } },
+      definition: { ...definition, blocks: [{ ...definition.blocks[0], execution: { agentTarget, ...chosen(deliveryMode) } }] } });
+    expect(await start('vendor-native')).toEqual({ ok: false, error: { code: 'target_unavailable', reason: 'team_key_own_start_only', blockId: 'work' } });
+    expect(await start('brokered')).toMatchObject({ ok: true });
+  });
+
+  it('lets a step continue its Session whatever key its unused model names', async () => {
+    const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'credential', expectedResourceRevision: 3,
+      deliveryMode: 'vendor-native', teamId: 'team', providerModelSelection: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'team-model' } }];
+    const start = (conversation: object) => materialize({ context: { ...context, origin: { kind: 'direct', originSessionId: 'parent' } },
+      definition: { ...definition, defaults: { agentTarget, teamCredentialBindings }, blocks: [{ ...definition.blocks[0], execution: { conversation } }] } });
+    expect(await start({ kind: 'origin_session' })).toMatchObject({ ok: true });
+    expect(await start({ kind: 'existing_session', sessionId: 'existing', machineId: 'machine' })).toMatchObject({ ok: true });
+    expect(await start({ kind: 'fresh' })).toMatchObject({ ok: false, error: { reason: 'team_key_own_start_only' } });
+  });
+
+  it('refuses such a Team key of a participant', async () => {
+    const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'credential', expectedResourceRevision: 3,
+      deliveryMode: 'vendor-native', teamId: 'team', providerModelSelection: { agentTargetKey: buildBackendTargetKeyV2(agentTarget), modelId: 'team-model' } }];
+    const launch = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/project' }, agentTarget, teamCredentialBindings };
+    expect(await materialize({ context: { ...context, inputs: { chosen: { kind: 'model', launch } } }, definition: { version: 1, defaults: {},
+      inputs: [{ name: 'chosen', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } }],
+      blocks: [{ ...definition.blocks[0], execution: { participant: { kind: 'input', name: 'chosen' } } }] } }))
+      .toMatchObject({ ok: false, error: { reason: 'team_key_own_start_only', blockId: 'work' } });
+  });
+
   it('freezes a Role model and effort with a separately authored Preset and Team binding intent', async () => {
     const teamCredentialBindings = [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'credential',
       expectedResourceRevision: 3, deliveryMode: 'brokered' }];

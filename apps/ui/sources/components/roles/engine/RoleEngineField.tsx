@@ -50,6 +50,8 @@ export const RoleEngineField = React.memo(function RoleEngineField(props: RoleEn
     disabled?: boolean;
     /** Engine-group consumers may also choose a Role through the incumbent rail. */
     roleSelection?: RolesRailPickerOptionParams;
+    /** The engine is for a Workflow Run's step, which can't use every Team key a person's own start can. */
+    forWorkflowStep?: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
@@ -90,6 +92,7 @@ export const RoleEngineField = React.memo(function RoleEngineField(props: RoleEn
                     directory={props.directory}
                     anchorRef={anchorRef}
                     roleSelection={props.roleSelection}
+                    forWorkflowStep={props.forWorkflowStep}
                     onRequestClose={() => setOpen(false)}
                 />
             ) : null}
@@ -108,6 +111,7 @@ export function RoleEnginePicker(props: RoleEngineFieldValueProps & Readonly<{
     directory?: string | null;
     anchorRef: React.RefObject<View | null>;
     roleSelection?: RolesRailPickerOptionParams;
+    forWorkflowStep?: boolean;
     onRequestClose: () => void;
 }>) {
     const scope = useActiveServerAccountScope(props.serverId);
@@ -119,7 +123,7 @@ export function RoleEnginePicker(props: RoleEngineFieldValueProps & Readonly<{
         roleSelection={props.roleSelection} onRequestClose={props.onRequestClose} />;
     return <RoleEnginePopover capabilityServerId={scope?.serverId ?? ''} machineId={props.machineId} directory={props.directory}
         anchorRef={props.anchorRef} value={props.selection} onChange={props.onChangeSelection} roleSelection={props.roleSelection}
-        onRequestClose={props.onRequestClose} />;
+        forWorkflowStep={props.forWorkflowStep} onRequestClose={props.onRequestClose} />;
 }
 
 /** Mounted only while open: the Agent catalog, readiness and model probes belong to the open popover. */
@@ -131,6 +135,7 @@ function RoleEnginePopover(props: Readonly<{
     value: RoleEngineSessionSelectionV1;
     onChange: (value: RoleEngineSessionSelectionV1) => void;
     roleSelection?: RolesRailPickerOptionParams;
+    forWorkflowStep?: boolean;
     onRequestClose: () => void;
 }>) {
     const { ready, scope, snapshot } = useRoleEngineCatalog(props.capabilityServerId || undefined);
@@ -138,7 +143,7 @@ function RoleEnginePopover(props: Readonly<{
     // The same facts and the same engine picker the composer uses: Agents with
     // their readiness on this Machine, models, effort, connected services.
     const facts = useSessionAuthoringControlFacts({ machineId: selectedMachineId,
-        serverId: props.capabilityServerId || null, directory: cwd, profilesDemanded: false });
+        serverId: props.capabilityServerId || null, directory: cwd, profilesDemanded: false, forWorkflowStep: props.forWorkflowStep });
     const { onChange, value } = props;
     const onChangeFields = React.useCallback((fields: Partial<WorkflowSessionAuthoringSelection>) => {
         // The shared picker clears the Agent with `null`; a role selection has no Agent key then.

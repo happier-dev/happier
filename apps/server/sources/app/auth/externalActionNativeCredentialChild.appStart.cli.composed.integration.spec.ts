@@ -2,10 +2,11 @@ import nacl from 'tweetnacl';
 import { tmpdir } from 'node:os';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createExternalActionDaemonDispatchResponseV1, ExternalActionDaemonDispatchRequestSchema,
     ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
+import { MachineOperationProtocolCapabilitiesV1Schema, type WorkflowAcceptedAuthorizationV1 } from '@happier-dev/protocol';
+import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -45,6 +46,7 @@ import { createDaemonExternalActionTargetResolver } from '../../../../cli/src/da
 import { executeExternalAction } from '../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createDaemonSessionTeamCredentialNativeOpen } from '../../../../cli/src/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { releaseDaemonSessionTeamCredentialNativeBindings } from '../../../../cli/src/daemon/providers/sessionTeamCredentialNativeLifetime';
+import { buildWorkflowActionContext } from '../../../../cli/src/daemon/workflows/workflowActionContext';
 import { prepareRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createManagedMachineAcquisitionDriver, type ManagedMachineAcquisitionDriverInput } from '../../../../cli/src/machines/managed/acquire';
 import { fixture as nativeProviderFixture } from '../../../../cli/src/plugins/runtime/invocation/actions/managedCustody.testkit';
@@ -175,6 +177,22 @@ describe('a start with a Team key that the cloud provider delivers', () => {
             installationIdentity: { installationId: f.guest.installationId!, privateKey: guestKeys.secretKey },
             resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: f.guest.id, serverIdentityId: f.homeId }) };
 
+        /** The Home signs what the person pressed, and the new computer admits them with it. */
+        async function admit(actionId: 'session.spawn_new' | 'workflow.run.start',
+            envelope: Parameters<typeof mintExternalActionExecutionAuthorization>[0]['envelope']) {
+            const minted = await mintExternalActionExecutionAuthorization({ actionId, envelope,
+                machineId: f.guest.id, serverHttpBaseUrl: origin, pat: person.token });
+            if (!minted.ok) throw new Error(`The Home did not admit the start: ${JSON.stringify(minted)}`);
+            const requester = await prepareRequesterAccountActionContext({
+                authorization: ExternalActionExecutionAuthorizationV1Schema.parse(minted.authorization), purpose: { kind: 'external_action' },
+                machineId: f.guest.id, installationId: f.guest.installationId!, installationPrivateKey: guestKeys.secretKey,
+                serverId: f.homeId, serverIdentityId: f.homeId, serverHttpBaseUrl: origin, ownCredentials: person,
+                isCurrent: async () => true, createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()) });
+            if (!requester) throw new Error('The new computer did not admit the person');
+            requesters.push(requester);
+            return requester;
+        }
+
         /** The App's start up to the saved Session. `open` is what the new computer does before it runs the Agent. */
         async function start(resolved: (bindings: NormalizedBindings) => Promise<NormalizedBindings> = async own => own) {
             // The App: the person chose a Team key and a model. It knows nothing else.
@@ -186,18 +204,10 @@ describe('a start with a Team key that the cloud provider delivers', () => {
                 teamCredentialBindings: [sessionModelSelectionV2TeamBindingIntent(modelSelection)] });
             const target = { kind: 'machine' as const, machineId: f.guest.id };
             const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input: StrictJsonValueSchema.parse(spawnInput) };
-            const minted = await mintExternalActionExecutionAuthorization({ actionId: 'session.spawn_new', envelope,
-                machineId: f.guest.id, serverHttpBaseUrl: origin, pat: person.token });
-            if (!minted.ok) throw new Error(`The Home did not admit the start: ${JSON.stringify(minted)}`);
-            const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.authorization);
+            const requester = await admit('session.spawn_new', envelope);
+            const root = requester.authorization;
 
-            // The new computer: admits the person, resolves the choice, saves the Session, asks for the key.
-            const requester = await prepareRequesterAccountActionContext({ authorization: root, purpose: { kind: 'external_action' },
-                machineId: f.guest.id, installationId: f.guest.installationId!, installationPrivateKey: guestKeys.secretKey,
-                serverId: f.homeId, serverIdentityId: f.homeId, serverHttpBaseUrl: origin, ownCredentials: person,
-                isCurrent: async () => true, createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()) });
-            if (!requester) throw new Error('The new computer did not admit the person');
-            requesters.push(requester);
+            // The new computer: resolves the choice, saves the Session, asks for the key.
             const { homeDomainAction } = createAccountServerActionDeps({ token: person.token, credentials: person,
                 serverId: f.homeId, serverHttpBaseUrl: origin });
             if (!homeDomainAction) throw new Error('Expected Home actions');
@@ -219,13 +229,13 @@ describe('a start with a Team key that the cloud provider delivers', () => {
             if (!binding?.resourceId) throw new Error('Expected the accepted Team key');
             const spawnActionContext = { externalActionExecutionAuthorization: requester.authorization, externalActionTarget: target,
                 originalActionEnvelope: envelope };
-            const open = (session = { sessionId, binding }) => createDaemonSessionTeamCredentialNativeOpen({ ...guest, accountId: f.creator.id,
-                credentials: person, spawnActionContext })({ consumer: { kind: 'session', sessionId: session.sessionId }, agentTargetKey,
+            const open = (session = { sessionId, binding }, context: ActionExecutorContext = spawnActionContext) => createDaemonSessionTeamCredentialNativeOpen({
+                ...guest, accountId: f.creator.id, credentials: person, spawnActionContext: context })({ consumer: { kind: 'session', sessionId: session.sessionId }, agentTargetKey,
                 modelId: 'shared-model', binding: session.binding, signal: new AbortController().signal });
             return { sessionId, binding, open };
         }
 
-        return { f, person, packets, start, signIn,
+        return { f, person, packets, start, admit, signIn,
             keys: () => [...atProvider.keys()], headers: () => JSON.stringify([...atProvider.values()]), applied: () => applied,
             /** The end of a Session on the new computer. */
             end: ({ sessionId, binding }: Pick<Awaited<ReturnType<typeof start>>, 'sessionId' | 'binding'>) =>
@@ -317,6 +327,31 @@ describe('a start with a Team key that the cloud provider delivers', () => {
             const [one, other] = [await home.start(), await home.start()];
             await expect(one.open(other)).rejects.toMatchObject({ phase: 'binding' });
             expect(home.applied()).toBe(0);
+        });
+    });
+
+    // Why a Workflow refuses such a key before it makes a computer (`needsOwnStartTeamKeyV1`).
+    it('sets nothing in for a step of a Workflow Run, pressed by the person or started by a trigger', async () => {
+        await withHome(async home => {
+            const { f } = home;
+            const session = await home.start();
+            const runId = crypto.randomUUID();
+            const pressed = await home.admit('workflow.run.start', { v: 1, requestId: crypto.randomUUID(),
+                target: { kind: 'machine', machineId: f.guest.id }, input: { runId, source: { kind: 'inline', definition: {
+                    version: 1, defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'check', document: { text: 'Check it' } }] } } } });
+            const step = (authorization: WorkflowAcceptedAuthorizationV1, automationCause?: AutomationRunCause) => buildWorkflowActionContext({
+                runId, authorization, sessionStartup: true, ...(automationCause ? { automationCause } : {}) });
+            const byHand = step({ admittedPermissionCeiling: 'default', principal: { kind: 'host' },
+                externalActionExecutionAuthorization: pressed.authorization });
+            const byTrigger = step({ admittedPermissionCeiling: 'default', principal: { kind: 'host' } }, AutomationRunCauseSchema.parse({ kind: 'trigger',
+                triggerId: 'daily', triggerRevision: 1, triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } }));
+            // The Home knows who pressed, but gives a key only to the start of a Session itself.
+            await expect(session.open(undefined, byHand)).rejects.toMatchObject({ phase: 'binding' });
+            await expect(session.open(undefined, byTrigger)).rejects.toThrow('Team credential');
+            expect(home.applied()).toBe(0);
+            // The same Session and key with the person's own start.
+            await session.open();
+            expect(home.keys()).toEqual([session.binding.nativeDelivery!.bindingKey]);
         });
     });
 

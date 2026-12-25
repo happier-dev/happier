@@ -180,6 +180,7 @@ export type SessionModelPickerProps = Readonly<{
     providerGroups: readonly SessionModelProjectionGroup[];
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamCredentialUsePrimaryTeamId?: string | null;
+    forWorkflowStep?: boolean;
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
@@ -721,6 +722,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         currentSelectionRecovery: props.currentSelectionRecovery,
         teamCredentialResources: props.teamCredentialResources,
         teamCredentialUsePrimaryTeamId: props.teamCredentialUsePrimaryTeamId,
+        forWorkflowStep: props.forWorkflowStep,
         teamCredentialDisplayNames: props.teamCredentialDisplayNames,
         teamNameById: props.teamNameById,
         homeNameByTeamId: props.homeNameByTeamId,
@@ -753,6 +755,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         props.selectedTeamCredentialModel,
         props.teamCredentialResources,
         props.teamCredentialUsePrimaryTeamId,
+        props.forWorkflowStep,
         props.teamCredentialDisplayNames,
         props.teamNameById,
         props.homeNameByTeamId,
@@ -859,7 +862,9 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         // several rows share ("Broker offline") heads their own group instead, said once.
         const folded = foldUnavailableRows<SessionModelPickerOption, SessionModelPickerSection>({
             sections,
-            isUnavailable: (option) => option.availability === 'unavailable',
+            // A chosen model this use refuses stays in sight with its reason: waiting doesn't help, choosing another does.
+            isUnavailable: (option) => option.availability === 'unavailable'
+                && !(option.refusedHere && sessionModelSelectionKey(option.value) === selectedKey),
             reason: (option) => option.unavailableReason,
             group: (options, title, reason): SessionModelPickerSection => ({
                 // One closed disclosure row each (owner 11-16): what can run stays the list.

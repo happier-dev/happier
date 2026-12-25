@@ -12,7 +12,7 @@ export const WorkflowTargetUnavailableReasonV1Schema = lazyZodSchema(() => z.enu
   'role_source_incomplete', 'role_overrides_unavailable', 'spawn_policy_invalid',
   'materialization_owner_unavailable', 'run_admission_unavailable', 'target_binding_mismatch',
   'publisher_machine_unavailable', 'requester_runtime_unavailable', 'credentialed_factory_failed',
-  'profile_unavailable', 'engine_unavailable',
+  'profile_unavailable', 'engine_unavailable', 'team_key_own_start_only',
 ]));
 export const WorkflowTargetUnavailableDiagnosticV1Schema = lazyZodSchema(() => z.strictObject({
   reason: WorkflowTargetUnavailableReasonV1Schema,

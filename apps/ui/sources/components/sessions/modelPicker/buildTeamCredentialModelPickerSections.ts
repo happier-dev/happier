@@ -5,6 +5,7 @@ import type { TeamCredentialResourceStatus } from '@/sync/domains/teams/teamCred
 import type { TeamCredentialProviderModelSelectionV1, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { readTeamCredentialSessionUseRequirementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { needsOwnStartTeamKeyV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveProviderModelCapabilityCompatibilityV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 
@@ -156,7 +157,7 @@ export function buildTeamCredentialModelPickerSections(
     input: Pick<Parameters<typeof buildSessionModelPickerSections>[0],
         'agentTargetKey' | 'declarationContext' | 'providerProtocols' | 'teamCredentialResources'
         | 'teamCredentialDisplayNames' | 'teamNameById' | 'homeNameByTeamId'
-        | 'teamCredentialResourceStatusByKey' | 'onRecoverTeamCredentialResource' | 'teamCredentialUsePrimaryTeamId'>,
+        | 'teamCredentialResourceStatusByKey' | 'onRecoverTeamCredentialResource' | 'teamCredentialUsePrimaryTeamId' | 'forWorkflowStep'>,
     modelEligible = createTeamCredentialModelEligibility(input),
 ): SessionModelPickerSection[] {
     if (!input.teamCredentialResources?.length) return [];
@@ -171,11 +172,14 @@ export function buildTeamCredentialModelPickerSections(
         const status: TeamCredentialResourceStatus = input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)
             ?? { kind: input.teamCredentialResourceStatusByKey ? 'pending' : 'current' };
         const current = status.kind === 'current';
-        const policyReason = current && requirement ? presentRunTeamCredentialRejection(requirement) : null;
+        const resourcePolicyReason = current && requirement ? presentRunTeamCredentialRejection(requirement) : null;
+        const readPolicyReason = (row: (typeof eligibleModels)[number]) => resourcePolicyReason
+            ?? (current && input.forWorkflowStep && needsOwnStartTeamKeyV1(row.selection)
+                ? t('session.startFailure.teamCredentialBinding.ownStartRequired') : null);
         const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
         const homeName = input.homeNameByTeamId?.[resource.teamId];
         const accountName = `${displayName} · ${teamName}`;
-        const isAvailable = (row: (typeof eligibleModels)[number]) => !policyReason && current
+        const isAvailable = (row: (typeof eligibleModels)[number]) => !readPolicyReason(row) && current
             && readTeamCredentialDeliveryReadinessV1(resource.readiness, row.selection.deliveryMode).kind === 'available'
             && row.availability === 'available';
         // What is true of the whole account stands once under its heading: who sees the Session, and where the
@@ -188,6 +192,7 @@ export function buildTeamCredentialModelPickerSections(
         ].filter((value): value is string => Boolean(value)).join(' ') || null;
         const options = eligibleModels.flatMap((row): SessionModelPickerOption[] => {
             const available = isAvailable(row);
+            const policyReason = readPolicyReason(row);
             const way = available ? teamCredentialWayNote(row.selection.deliveryMode)
                 : row.selection.deliveryMode === 'brokered' ? null : teamCredentialDeliveryLabel(row.selection.deliveryMode);
             const confidence = teamCredentialCatalogConfidenceLabel(row);
@@ -223,6 +228,7 @@ export function buildTeamCredentialModelPickerSections(
                 ...(consequence ? { consequence, descriptionLines: 0 } : {}),
                 disabled: Boolean(policyReason) || (!available && !input.onRecoverTeamCredentialResource),
                 availability: available ? 'available' : 'unavailable',
+                ...(policyReason ? { refusedHere: true } : {}),
                 unavailableReason: available ? null : policyReason
                     ?? (current ? teamCredentialModelUnavailableReason(resource, row, input.teamCredentialDisplayNames, true) ?? t('common.unavailable')
                         : resourceShortUnavailableLabel(resource.readiness, status)),

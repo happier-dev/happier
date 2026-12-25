@@ -69,7 +69,7 @@ export function useWorkflowAuthoringHost(params: Readonly<{
     const placement = params.projectTarget && 'sessionPlacement' in params.projectTarget ? params.projectTarget.sessionPlacement : undefined;
     const presetId = placement?.kind === 'preset' ? placement.presetId : null;
     const modelMachineId = useModelCatalogMachineId(serverId, machineId, presetId);
-    const authoringFacts = useSessionAuthoringControlFacts({ machineId, serverId, directory,
+    const authoringFacts = useSessionAuthoringControlFacts({ machineId, serverId, directory, forWorkflowStep: true,
         ...(presetId === null ? {} : { modelMachineId }) });
 
     const [sessionChooserCount, setSessionChooserCount] = React.useState(0);

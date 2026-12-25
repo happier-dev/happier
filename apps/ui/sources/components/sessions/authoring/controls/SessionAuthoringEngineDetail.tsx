@@ -21,6 +21,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
     detail: Omit<DetailParams, 'onSelectionChange'>;
     values: WorkflowStepExecutionSelection;
     teamCredentialUsePrimaryTeamId?: string | null;
+    forWorkflowStep?: boolean;
     /** No computer of the chosen cloud preset is awake: Team models come from the Home, and the list says why it is short. */
     presetAsleep: boolean;
     onSelectionChange: (selection: SessionAgentPickerSelection, sourceFields?: Partial<WorkflowStepExecutionSelection>) => void;
@@ -72,7 +73,7 @@ export function SessionAuthoringEngineDetail(props: Readonly<{
         selection: selectedTeam ? { ...detail.selection, modelId: selectedTeam.modelId, modelSelection: null } : detail.selection,
         teamModels: {
             probe: catalog.probe,
-            teamCredentialUsePrimaryTeamId: props.teamCredentialUsePrimaryTeamId,
+            teamCredentialUsePrimaryTeamId: props.teamCredentialUsePrimaryTeamId, forWorkflowStep: props.forWorkflowStep,
             teamCredentialResources: catalog.resources, teamCredentialDisplayNames: catalog.displayNames,
             teamNameById: catalog.teamNameById, homeNameByTeamId: catalog.homeNameByTeamId,
             teamCredentialResourceStatusByKey: catalog.resourceStatusByKey,

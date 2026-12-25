@@ -211,6 +211,15 @@ export function readAuthoredSessionModelSelection(
   return { v: 2, updatedAt: selection?.updatedAt ?? 0, ref: { source: 'team_resource', ...teamRef } };
 }
 
+/**
+ * Whether a model needs a Team key that the cloud provider sets in anew. Only a person's own `session.spawn_new` may
+ * ask for that (`readSessionSpawnNativeCredentialChildV1`), so no Workflow can start with such a choice. One that
+ * already names its Session's own key (`nativeDelivery`) asks for nothing new.
+ */
+export function needsOwnStartTeamKeyV1(model: Readonly<{ deliveryMode: string; nativeDelivery?: unknown }>): boolean {
+  return model.deliveryMode === 'vendor-native' && model.nativeDelivery === undefined;
+}
+
 /** Replace this slot without dropping Connected Service credential intents. */
 export function replaceProviderModelCredentialBinding(
   bindings: SessionTeamCredentialBindingIntentListV1 | undefined,

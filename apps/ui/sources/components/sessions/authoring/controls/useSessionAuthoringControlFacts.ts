@@ -74,8 +74,9 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     savedAgentTargetKey?: string;
     catalogDemanded?: boolean;
     profilesDemanded?: boolean;
+    forWorkflowStep?: boolean;
 }>): SessionAuthoringCatalogFacts {
-    const { machineId, requireWorkspaceWriteDenial, savedAgentTargetKey, catalogDemanded = true, profilesDemanded = true } = params;
+    const { machineId, requireWorkspaceWriteDenial, savedAgentTargetKey, catalogDemanded = true, profilesDemanded = true, forWorkflowStep } = params;
     const serverId = params.serverId ?? null;
     const modelMachineId = params.modelMachineId === undefined ? machineId : params.modelMachineId;
     const presetAsleep = params.modelMachineId === null;
@@ -359,5 +360,6 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         connectedServices,
         ...(permissionLimit === undefined ? {} : { permissionLimit }),
         ...(mcp === undefined ? {} : { mcp }),
-    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineName, mcp, modelMachineId, permissionLimit, presetAsleep, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, windowsTerminalAvailable]);
+        ...(forWorkflowStep ? { forWorkflowStep } : {}),
+    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, forWorkflowStep, machineName, mcp, modelMachineId, permissionLimit, presetAsleep, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, windowsTerminalAvailable]);
 }

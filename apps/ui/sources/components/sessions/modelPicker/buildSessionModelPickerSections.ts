@@ -99,6 +99,8 @@ export type SessionModelPickerOption = OptionPickerOption<SessionModelPickerOpti
     /** Recovery can be clickable while the model remains unavailable for selection. */
     availability?: 'available' | 'unavailable';
     unavailableReason?: string | null;
+    /** What the model is chosen for refuses it, so it doesn't come back by itself. */
+    refusedHere?: boolean;
     /** What choosing a Team's shared account means, also part of `description`; for lists that word their own rows. */
     consequence?: string;
     /**
@@ -247,6 +249,7 @@ export function buildSessionModelPickerSections(input: Readonly<{
     currentSelectionRecovery?: DaemonProviderCurrentSelectionRecoveryV1 | null;
     teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
     teamCredentialUsePrimaryTeamId?: string | null;
+    forWorkflowStep?: boolean;
     teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
     teamNameById?: Readonly<Record<string, string>>;
     homeNameByTeamId?: Readonly<Record<string, string>>;
