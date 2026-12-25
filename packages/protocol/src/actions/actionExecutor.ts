@@ -1,4 +1,5 @@
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
+import { readShownProviderAddressChangeV1 } from '../providers/connections/endpointPolicyReviewV1.js';
 import { materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
@@ -2919,6 +2920,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (sessionFieldBasis && !sessionFieldBasis.success) {
       return await persistExecutionFailure(request, { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', effectAttempted: false });
     }
+    // Only the owner's own reading of the question counts: not another person's yes, and not one given by voice.
+    const approvedProviderAddress = actionId === 'providers.connections.endpoint.set' && request.v === 2 && !request.requesterConfirmation
+      && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' && !request.decision.decidedVia
+      && origin?.success && origin.data.accountId && request.decision.decidingAccountId === origin.data.accountId
+      ? readShownProviderAddressChangeV1(request.preview) : null;
     const repositoryWorkflowReview = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
       ? readRecord(readRecord(request.preview).hostReviewedContent).repositoryWorkflowReview : undefined;
     // The effect retains the original Agent or MCP caller. Only the exact
@@ -3121,6 +3127,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             machineApproval: { actionId, scope: request.approvalScope },
           } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}),
+          ...(approvedProviderAddress ? { approvedProviderAddress } : {}),
           ...(actionId === USAGE_COACH_APPLY_ACTION_ID ? { usageCoachRemedy: readRecord(request.preview).usageCoachRemedy } : {}),
           ...(origin.data.pluginPermissionGrantCallerMaterializationV1 ? {
             pluginPermissionGrantCallerMaterializationV1: origin.data.pluginPermissionGrantCallerMaterializationV1,

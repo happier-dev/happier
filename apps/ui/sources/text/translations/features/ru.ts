@@ -16086,6 +16086,7 @@ const ru: ProviderCollectionCopy = {
         advancedSummary: 'Доступность, общий доступ и конечные точки',
         editConnection: 'Изменить подключение',
         editDescription: 'Изменения применяются к сессиям, запущенным после этого. Ключ и модели остаются на его странице.',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Изменить адрес ${connection} с ${from} на ${to}?${keySaved ? ' Сохранённый ключ будет использоваться там.' : ''}`,
         turnOnTitle: "Включить провайдера",
         turnOffTitle: "Отключить провайдера",
         machineOutdatedTitle: "Happier на этой машине устарел",

@@ -15938,6 +15938,7 @@ const es: ProviderCollectionCopy = {
         advancedSummary: 'Disponibilidad, uso compartido y endpoints',
         editConnection: 'Editar conexión',
         editDescription: 'Los cambios se aplican a las sesiones que empiecen después. Su clave y sus modelos siguen en su página.',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `¿Cambiar la dirección de ${connection} de ${from} a ${to}?${keySaved ? ' Su clave guardada se usará allí.' : ''}`,
         turnOnTitle: "Activar proveedor",
         turnOffTitle: "Desactivar proveedor",
         machineOutdatedTitle: "Happier no está actualizado en esta máquina",

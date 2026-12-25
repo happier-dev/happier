@@ -16043,6 +16043,7 @@ const ca: ProviderCollectionCopy = {
         advancedSummary: 'Disponibilitat, compartició i endpoints',
         editConnection: 'Edita la connexió',
         editDescription: 'Els canvis s’apliquen a les sessions que comencin després. La clau i els models es queden a la seva pàgina.',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Vols canviar l’adreça de ${connection} de ${from} a ${to}?${keySaved ? ' La clau desada s’hi farà servir.' : ''}`,
         turnOnTitle: "Activa el proveïdor",
         turnOffTitle: "Desactiva el proveïdor",
         machineOutdatedTitle: "Happier no està actualitzat en aquesta màquina",

@@ -15956,6 +15956,7 @@ const zhHant: ProviderCollectionCopy = {
         advancedSummary: '可用範圍、分享和端點',
         editConnection: '編輯連線',
         editDescription: '變更會套用到之後開始的工作階段。金鑰和模型仍在它的頁面上管理。',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `將 ${connection} 的位址從 ${from} 變更為 ${to}？${keySaved ? '已儲存的金鑰將用於新位址。' : ''}`,
         turnOnTitle: "開啟供應商",
         turnOffTitle: "關閉供應商",
         machineOutdatedTitle: "這台機器上的 Happier 版本過舊",

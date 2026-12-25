@@ -59,6 +59,23 @@ describe('the shared Action approval presentation owner', () => {
         expect(shown.summary).not.toContain('this agent');
     });
 
+    it.each(['en', 'de'] as const)('asks to change a connection\'s address with both addresses, before anything else, in %s', async language => {
+        await preloadTranslations(language); setPreferredLanguageFromSettings(language);
+        const actionId = 'providers.connections.endpoint.set';
+        const actionArgs = { action: 'setEndpointOverride', connectionId: 'pc_work', expectedRevision: 1, scope: 'account',
+            endpointTemplateId: 'chat', baseUrl: 'https://next.example/v1' };
+        const layer = (baseUrl: string) => ({ baseUrl, publicHeaders: {}, publicHeaderSources: {} });
+        const preview = { actionId, actionArgs, summary: 'Change the address.\n\nx-team: not set → blue (override)',
+            providerEndpointPolicyReview: { connectionName: 'Work models', keySaved: true,
+                before: layer('https://old.example/v1'), after: layer('https://next.example/v1') } };
+        const question = t('settingsProvidersCollection.changeAddressQuestion', { connection: 'Work models',
+            from: 'https://old.example/v1', to: 'https://next.example/v1', keySaved: true });
+        expect(question).toContain('https://old.example/v1');
+        for (const shown of [readApprovalPreviewSummary(preview, { actionId, actionArgs }),
+            presentActionApproval({ actionId, actionArgs, preview, kind: 'confirmation' }).summary]) expect(shown?.split('\n\n')[0]).toBe(question);
+        expect(readApprovalPreviewSummary(preview, { actionId, actionArgs })).toContain('x-team: not set → blue');
+    });
+
     it('says what stays when a Project is removed', () => {
         expect(presentActionApproval({ actionId: 'projects.workspace.forget', kind: 'confirmation',
             actionArgs: { serverId: 'home', workspaceId: 'ref' } }).summary).toBe(t('projects.actions.removeConsequence'));

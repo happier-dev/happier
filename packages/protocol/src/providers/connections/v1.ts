@@ -13,7 +13,7 @@ import { ProviderPublicHeadersV1Schema } from '../publicHeadersSchema.js';
 import { ProviderRequestRoutingSettingsV1Schema } from '../requestRoutingV1.js';
 export { resolveEffectiveProviderEndpointV1, patchProviderEndpointOverrideV1 } from './effectiveEndpointV1.js';
 export type { EffectiveProviderEndpointV1 } from './effectiveEndpointV1.js';
-export { prepareProviderEndpointPolicyReviewV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from './endpointPolicyReviewV1.js';
+export { readShownProviderAddressChangeV1, prepareProviderEndpointPolicyReviewV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from './endpointPolicyReviewV1.js';
 export type { ProviderEndpointPolicyReviewV1 } from './endpointPolicyReviewV1.js';
 
 export const ProviderConnectionSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

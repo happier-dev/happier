@@ -137,6 +137,7 @@ export const en = {
         advancedSummary: 'Availability, sharing and endpoints',
         editConnection: 'Edit connection',
         editDescription: 'Changes apply to sessions that start afterwards. Its key and models stay on its page.',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Change the address of ${connection} from ${from} to ${to}?${keySaved ? ' Its saved key will be used there.' : ''}`,
         turnOnTitle: "Turn Provider on",
         turnOffTitle: "Turn Provider off",
         machineOutdatedTitle: "Happier on this machine is out of date",

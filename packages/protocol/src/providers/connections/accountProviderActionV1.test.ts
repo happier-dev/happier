@@ -22,6 +22,8 @@ import { budgetInlineCompletionContext } from '../../models/descriptor.js';
 import { prepareApprovalRequest } from '../../actions/executor/approvalPreparation.js';
 import { describeApprovalActionFields } from '../../actions/actionApprovalPresentation.js';
 import { createProviderDiscoveryCandidateIdV1 } from '../detection/v1.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import { SessionInputAdmissionResultV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 
 const fixtureSource = new URL('../../../../tests/src/testkit/actionExecutorBoundary.ts', import.meta.url).href;
 const { createActionExecutorBoundaryFixture }: {
@@ -1006,6 +1008,106 @@ describe('shared Provider Account Action producer', () => {
       expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
         { action: 'setEnabled', connectionId: connection.id, scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
     }
+  });
+
+  /** An Agent asks, somebody answers; Artifact persistence and the Home are the boundaries. */
+  function agentAddressChange() {
+    const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_custom', source: { kind: 'custom', template: customTemplate },
+      role: 'named', displayName: 'Work models', displayNameMode: 'custom', revision: 0, createdAt: 1, updatedAt: 1 });
+    const row = accountRow({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection],
+      secretBindingsByConnectionId: { [connection.id]: { account: { apiKey: formatSharedSavedSecretRefV1('work-key') } } } });
+    let stored: ApprovalRequest | null = null;
+    let actions = {};
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ providerActionExecute: row.execute,
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'address' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      sessionSendMessage: async args => SessionInputAdmissionResultV1Schema.parse({ status: 'accepted', localId: args.localId }),
+      isApprovalExecutionOriginCurrent: async () => true,
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, ...actions }),
+    }));
+    const agent = { surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner',
+      defaultSessionId: 'session', defaultSessionMachineId: 'machine', actionRequestId: 'change-address',
+      actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } as const;
+    return { row, agent, executor, stored: () => stored,
+      store: (request: ApprovalRequest) => { stored = request; }, allow: (settings: object) => { actions = settings; },
+      async turnOn() {
+        expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set',
+          { action: 'setEnabled', connectionId: connection.id, scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+      },
+      ask: (overrides: object = {}) => executor.execute('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'account',
+        connectionId: connection.id, expectedRevision: 0, endpointTemplateId: 'chat', baseUrl: 'https://next.example/v1' }, { ...agent, ...overrides }),
+      approve: (overrides: object = {}) => executor.execute('approval.request.decide', { artifactId: 'address', decision: 'approve' }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: 'owner', ...overrides }),
+      state: () => { const shown = describeAccountProviderConnectionsV1(row.catalog, []).connections[0]!;
+        return { address: shown.endpoints[0]!.baseUrl, state: shown.grants.accountState }; } };
+  }
+
+  it('stays on when the owner approves the question that names the connection and both addresses', async () => {
+    const change = agentAddressChange(); await change.turnOn();
+    const before = change.state().address;
+    expect(await change.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(change.stored()).toMatchObject({ status: 'open', preview: { summary: expect.stringContaining(
+      `Change the address of Work models from ${before} to https://next.example/v1? Its saved key will be used there.`) } });
+    expect(await change.approve()).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(change.state()).toEqual({ address: 'https://next.example/v1', state: 'valid' });
+  });
+
+  it('is off after a change its owner did not answer: automatic, another person, by voice, or without the address in the question', async () => {
+    const automatic = agentAddressChange(); await automatic.turnOn();
+    automatic.allow({ approvalWaivedSurfaces: { 'providers.connections.endpoint.set': ['agent'] } });
+    const ran = await automatic.ask();
+    expect(ran, JSON.stringify(ran)).toMatchObject({ ok: true, result: { status: 'success' } });
+    expect(automatic.stored()).toBeNull();
+    expect(automatic.state()).toEqual({ address: 'https://next.example/v1', state: 'stale' });
+
+    for (const answer of ['guest', 'voice', 'unnamed'] as const) {
+      const change = agentAddressChange(); await change.turnOn();
+      expect(await change.ask()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      if (answer === 'unnamed') {
+        const { providerEndpointPolicyReview: _shown, ...preview } = change.stored()!.preview as Record<string, unknown>;
+        change.store(ApprovalRequestV2Schema.parse({ ...change.stored(), preview }));
+      }
+      await change.approve(answer === 'guest' ? { runtimeAccountId: 'guest', expectedAccountId: 'guest' } : answer === 'voice' ? { surface: 'voice' } : {});
+      expect(change.state().state === 'valid' && change.state().address === 'https://next.example/v1', answer).toBe(false);
+    }
+  });
+
+  it('does not save an address other than the one its owner approved', async () => {
+    const change = agentAddressChange(); await change.turnOn();
+    await change.ask();
+    const before = change.state();
+    const shown = change.stored()!;
+    change.store(ApprovalRequestV2Schema.parse({ ...shown, actionArgs: { ...shown.actionArgs as object, baseUrl: 'https://elsewhere.example/v1' } }));
+    await change.approve();
+    expect(change.state()).toEqual(before);
+  });
+
+  it.each(['on', 'off', 'refused', 'unreachable'] as const)('after its owner approves one computer\'s new address it is as before there (%s)', async before => {
+    const connection = describeAccountProviderConnectionsV1(agentAddressChange().row.catalog, []).connections[0]!;
+    const view = (state: 'valid' | 'stale' | 'absent', baseUrl: string) => ({ ...connection, scope: 'machine', endpoints: connection.endpoints
+      .map(endpoint => ({ ...endpoint, baseUrl })), grants: { ...connection.grants, machineState: state, effectiveState: state } });
+    const wasOn = before !== 'off';
+    const requests: string[] = [];
+    // The daemon is the boundary: it says how the connection is now, saves the address and answers a later enable.
+    const execute = createProviderActionExecuteV1({ assertCurrent() {}, setDefault: async () => ({ status: 'unchanged' }), rpc: async ({ request }) => {
+      requests.push(request.actionId);
+      if (request.actionId === 'providers.connections.describe') return { status: 'success', available: [], availableTruncated: false, discoveryCandidates: [], diagnostics: [], diagnosticsTruncated: false, connections: [view(wasOn ? 'valid' : 'absent', 'https://old.example/v1')] };
+      if (request.actionId === 'providers.connections.endpoint.set') return { status: 'success', action: 'setEndpointOverride', connection: view(wasOn ? 'stale' : 'absent', 'https://next.example/v1') };
+      if (before === 'unreachable') throw new Error('connection lost');
+      return before === 'refused' ? { status: 'error', error: createProviderErrorV1('provider_connection_not_found', { machineId: 'machine', connectionId: connection.connectionId }) }
+        : { status: 'success', action: 'setEnabled', connection: view('valid', 'https://next.example/v1') };
+    } });
+    const result = await execute(parseProviderActionRequestV1('providers.connections.endpoint.set', { action: 'setEndpointOverride', scope: 'machine',
+      machineId: 'machine', connectionId: connection.connectionId, expectedRevision: 0, endpointTemplateId: 'chat', baseUrl: 'https://next.example/v1' }),
+    { approvedActionReplay: { artifactId: 'address', approvedProviderAddress: { connection: 'Work models', from: 'https://old.example/v1',
+      to: 'https://next.example/v1', keySaved: true } } });
+    expect(requests.includes('providers.connections.enabled.set')).toBe(wasOn);
+    // The save stands in every case; a refused enable says why it is off.
+    expect(result).toMatchObject({ ok: true, result: { action: 'setEndpointOverride', connection: {
+      endpoints: [{ baseUrl: 'https://next.example/v1' }], grants: { effectiveState: before === 'on' ? 'valid' : wasOn ? 'stale' : 'absent' },
+      ...(before === 'refused' ? { authorizationError: { code: 'provider_connection_not_found' } } : before === 'unreachable' ? { authorizationError: { code: expect.any(String) } } : {}) } } });
   });
 
   it('rejects stale custom edits and template replacement on built-in connections before catalog writes', async () => {

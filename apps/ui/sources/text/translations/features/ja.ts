@@ -15996,6 +15996,7 @@ const ja: ProviderCollectionCopy = {
         advancedSummary: '利用範囲、共有、エンドポイント',
         editConnection: '接続を編集',
         editDescription: '変更はこのあと開始するセッションに適用されます。キーとモデルはそのページで管理します。',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `${connection} のアドレスを ${from} から ${to} に変更しますか？${keySaved ? '保存済みのキーは変更先で使われます。' : ''}`,
         turnOnTitle: "プロバイダーを有効にする",
         turnOffTitle: "プロバイダーを無効にする",
         machineOutdatedTitle: "このマシンの Happier は古いバージョンです",

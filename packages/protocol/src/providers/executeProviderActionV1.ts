@@ -17,7 +17,7 @@ import { readSessionModelSelectionIntentSourceV1, type ProviderDefaultModelSelec
 import { projectSessionModelSelectionV2ToV1 } from './selection/projection.js';
 import { SessionModelSelectionV2Schema, type SessionModelSelectionV1 } from './selection/schemas.js';
 import type { AccountSettingsMutationResult } from '../account/settings/accountSettingMutationV1.js';
-import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema } from '../rpc/providers.js';
+import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, type DaemonProviderConnectionViewV1 } from '../rpc/providers.js';
 import { readSessionProviderBindingMetadataStateV1 } from './sessions/bindingMetadataV1.js';
 
 type AccountActionId = 'providers.defaults.set' | 'providers.models.source_visibility.set' | 'providers.gateways.choose';
@@ -79,6 +79,20 @@ function rpcErrorContext(request: RpcRequest) {
   };
 }
 
+/** Turns a saved connection on where only that Machine can. The save stands either way; the connection says why it is still off. */
+async function enableSavedConnectionV1<T extends { connection: DaemonProviderConnectionViewV1 }>(saved: T, input: ProviderMachineEnableInputV1,
+  enable: (input: ProviderMachineEnableInputV1) => Promise<unknown>): Promise<T> {
+  let error;
+  try {
+    const enabled = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.enabled.set'].parse(await enable(input));
+    if (enabled.status !== 'error') return 'connection' in enabled ? { ...saved, connection: enabled.connection } : saved;
+    error = enabled.error;
+  } catch (caught) {
+    error = providerErrorFromRpcFailure(caught, { machineId: input.machineId, connectionId: input.connectionId });
+  }
+  return { ...saved, connection: { ...saved.connection, authorizationError: error } };
+}
+
 /**
  * What a committed save still owes its chosen Machine, for Actions, Machine RPC and the SDK facade:
  * its own grant for an address only that Machine reaches, otherwise one check of the saved key or keyless address.
@@ -102,16 +116,7 @@ export async function completeSavedProviderConnectionV1(request: ProviderActionR
   // The Account grant just written cannot authorize a loopback or private address; the Machine refreshes what it enables.
   if (request.input.enable && output.created && output.connection.endpoints.some(endpoint =>
     endpoint.baseUrl !== null && classifyProviderEndpointSyntaxScope(endpoint.baseUrl) === 'machine')) {
-    try {
-      const enabled = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.enabled.set'].parse(
-        await host.enable({ action: 'setEnabled', scope: 'machine', enabled: true, machineId, connectionId }));
-      if (enabled.status === 'error') return { ...output, connection: { ...output.connection, authorizationError: enabled.error } };
-      return 'connection' in enabled ? { ...output, connection: enabled.connection } : saved;
-    } catch (caught) {
-      // The save stands. The connection says why this Machine did not enable it.
-      const error = providerErrorFromRpcFailure(caught, { machineId, connectionId });
-      return { ...output, connection: { ...output.connection, authorizationError: error } };
-    }
+    return enableSavedConnectionV1(output, { action: 'setEnabled', scope: 'machine', enabled: true, machineId, connectionId }, host.enable);
   }
   const { credential } = output.connection;
   // Without a key, an enabled address is still checked: its name may lead where only this Machine's own consent reaches.
@@ -151,19 +156,21 @@ export function createProviderActionExecuteV1(host: Readonly<{
   const execute = async (request: ProviderActionRequestV1, context: ActionExecutorContext): Promise<ActionExecuteResult> => {
     host.assertCurrent(context, request);
     const owner = resolveProviderActionOwnerV1(request);
+    const enable = async (input: ProviderMachineEnableInputV1) => {
+      const enabled = await execute({ actionId: 'providers.connections.enabled.set', input }, context);
+      if (!enabled.ok) throw createActionExecuteFailureError(enabled);
+      return enabled.result;
+    };
+    const describe = (input: Readonly<{ machineId: string; connectionId: ProviderConnectionId }>) => host.rpc({ machineId: input.machineId,
+      method: RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, context, request: { actionId: 'providers.connections.describe', input } });
     if (owner === 'accountCatalog' && host.account) {
       const saved = await host.account(request, context);
       if (!saved.ok) return saved;
       return { ...saved, result: await completeSavedProviderConnectionV1(request, saved.result, {
-        enable: async input => {
-          const enabled = await execute({ actionId: 'providers.connections.enabled.set', input }, context);
-          if (!enabled.ok) throw createActionExecuteFailureError(enabled);
-          return enabled.result;
-        },
+        enable,
         probe: input => host.rpc({ machineId: input.machineId, method: RPC_METHODS.DAEMON_PROVIDERS_PROBE, context,
           request: { actionId: 'providers.probe', input } }),
-        describe: input => host.rpc({ machineId: input.machineId, method: RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, context,
-          request: { actionId: 'providers.connections.describe', input } }),
+        describe,
       }) };
     }
     if (request.actionId === 'providers.models.source_visibility.set' || request.actionId === 'providers.gateways.choose') {
@@ -204,6 +211,13 @@ export function createProviderActionExecuteV1(host: Readonly<{
       ? DaemonProviderBindingStatusResponseV1Schema : PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId];
     const input = readRecord(request.input);
     const errorContext = rpcErrorContext(request);
+    // The owner's yes to a new address also covers this Machine's consent, where it is on now; only its own enable renews that.
+    const approvedWhereOn = request.actionId === 'providers.connections.endpoint.set' && request.input.machineId
+      && context.approvedActionReplay?.approvedProviderAddress ? { machineId: request.input.machineId, connectionId: request.input.connectionId } : null;
+    const current = approvedWhereOn && await describe(approvedWhereOn)
+      .then(value => PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe'].safeParse(value).data, () => undefined);
+    const wasOn = current?.status === 'success'
+      && current.connections.some(row => row.connectionId === approvedWhereOn?.connectionId && row.grants.effectiveState === 'valid');
     let result: unknown;
     try {
       if (!request.input.machineId) return { ok: false, errorCode: 'provider_machine_required', error: 'provider_machine_required' };
@@ -254,6 +268,12 @@ export function createProviderActionExecuteV1(host: Readonly<{
     }
     // Mutation ACKs survive post-commit Account retirement; reads never disclose stale content.
     if (!mutation) host.assertCurrent(context, request);
+    if (wasOn && approvedWhereOn) {
+      const saved = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.endpoint.set'].parse(parsed.data);
+      if (saved.status === 'success' && 'connection' in saved && saved.connection.grants.effectiveState !== 'valid') {
+        return { ok: true, result: await enableSavedConnectionV1(saved, { action: 'setEnabled', scope: 'machine', enabled: true, ...approvedWhereOn }, enable) };
+      }
+    }
     // A Machine answering for someone passes the grant back.
     return host.account && !context.externalActionExecutionAuthorization
       ? await saveReturnedProviderMachineGrantV1(request, parsed.data, context, host.account)

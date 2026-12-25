@@ -16076,6 +16076,7 @@ const pl: ProviderCollectionCopy = {
         advancedSummary: 'Dostępność, udostępnianie i punkty końcowe',
         editConnection: 'Edytuj połączenie',
         editDescription: 'Zmiany dotyczą sesji rozpoczętych później. Klucz i modele zostają na jego stronie.',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Zmienić adres połączenia ${connection} z ${from} na ${to}?${keySaved ? ' Zapisany klucz będzie tam używany.' : ''}`,
         turnOnTitle: "Włącz dostawcę",
         turnOffTitle: "Wyłącz dostawcę",
         machineOutdatedTitle: "Happier na tej maszynie jest nieaktualny",

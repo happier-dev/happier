@@ -15936,6 +15936,7 @@ const zhHans: ProviderCollectionCopy = {
         advancedSummary: '可用范围、共享和端点',
         editConnection: '编辑连接',
         editDescription: '更改将应用于之后开始的会话。密钥和模型仍在它的页面上管理。',
+        changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `将 ${connection} 的地址从 ${from} 更改为 ${to}？${keySaved ? '已保存的密钥将用于新地址。' : ''}`,
         turnOnTitle: "开启提供商",
         turnOffTitle: "关闭提供商",
         machineOutdatedTitle: "这台机器上的 Happier 版本过旧",

@@ -402,10 +402,14 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       settings = { ...settings, accountGrants: enabled ? [...remaining, { v: 1, connectionId: connection.id,
         connectionSecurityFingerprint: securityFingerprint(connection, requireSource(connection)), confirmedAt: now }] : remaining };
     };
-    /** What a person saves in their own form is their yes: the connection stays on where it was on. Everybody else's change asks again. */
+    /**
+     * What a person saves in their own form, or approves in a question that shows the address, is their yes: the connection
+     * stays on where it was on. Everybody else's change turns it off.
+     */
     const keepOnAfterOwnChange = (previous: ProviderConnectionV1, previousSource: NonNullable<ReturnType<typeof sourceFor>>,
       grants: Pick<ProviderSettingsV1, 'accountGrants' | 'machineGrants'>, connection: ProviderConnectionV1) => {
-      if (!isPresentUserHostInvocation(context)) return;
+      const asked = context.approvedActionReplay;
+      if (asked?.artifactId ? !asked.approvedProviderAddress : !isPresentUserHostInvocation(context)) return;
       const source = requireSource(connection);
       if (securityFingerprint(previous, previousSource) !== securityFingerprint(connection, source) && accountEndpointsAreReady(connection, source)
         && resolveAccountConnectionGrant(previous, previousSource, grants.accountGrants.find(grant => grant.connectionId === previous.id)).state === 'valid') {
@@ -741,7 +745,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             break;
           }
           const connection = ProviderConnectionV1Schema.parse({ ...previous, endpointOverrides: overrides, revision: previous.revision + 1, updatedAt: now });
-          resolveEffectiveProviderEndpointV1({ connection, template });
+          const { baseUrl } = resolveEffectiveProviderEndpointV1({ connection, template });
+          const approved = context.approvedActionReplay?.approvedProviderAddress;
+          if (approved && approved.to !== baseUrl) refuse('provider_connection_changed', connection.id);
           replace(connection); keepOnAfterOwnChange(previous, source, settings, connection);
           output = { status: 'success', action: input.action, connection: describeAccountProviderConnectionV1(settings, connection, definitions) }; break;
         }

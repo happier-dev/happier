@@ -5,6 +5,7 @@ import { createProviderErrorV1 } from '../errors.js';
 import { providerEndpointPolicySecurityFactsV1 } from '../endpointPolicyV1.js';
 import { patchProviderEndpointOverrideV1, resolveEffectiveProviderEndpointV1 } from './effectiveEndpointV1.js';
 import type { ProviderEndpointOverrideV1 } from './v1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 
 type EndpointView = z.infer<typeof DaemonProviderConnectionEndpointViewV1Schema>;
 type PolicyPatch = Readonly<{ connectionId: string; expectedRevision: number; scope: 'account' | 'machine';
@@ -12,7 +13,8 @@ type PolicyPatch = Readonly<{ connectionId: string; expectedRevision: number; sc
 
 /** Review and admission consume the same current layer facts; caller-authored before values are never accepted. */
 export function prepareProviderEndpointPolicyReviewV1(current: Readonly<{
-  connectionId: string; revision: number; endpoint: EndpointView; authorityDescription?: PluginLocalizedStringV2 | null;
+  connectionId: string; connectionName: string; keySaved: boolean; revision: number; endpoint: EndpointView;
+  authorityDescription?: PluginLocalizedStringV2 | null;
 }>, patch: PolicyPatch) {
   if (current.connectionId !== patch.connectionId || current.revision !== patch.expectedRevision)
     throw createProviderErrorV1('provider_connection_changed', { connectionId: patch.connectionId });
@@ -36,7 +38,7 @@ export function prepareProviderEndpointPolicyReviewV1(current: Readonly<{
     : { ...connection, endpointOverridesByMachineId: { [patch.machineId!]: patchProviderEndpointOverrideV1(machine, patch) } };
   const after = resolveEffectiveProviderEndpointV1({ connection: updated, template, machineId: patch.machineId });
   const authorityDescription = current.authorityDescription ?? null;
-  return { connectionId: current.connectionId, revision: current.revision, endpointTemplateId: endpoint.endpointTemplateId,
+  return { connectionId: current.connectionId, connectionName: current.connectionName, keySaved: current.keySaved, revision: current.revision, endpointTemplateId: endpoint.endpointTemplateId,
     scope: patch.scope, machineId: patch.scope === 'machine' ? patch.machineId! : null,
     before, after, authorityDescription, publicHeaderHints: endpoint.publicHeaderHints ?? {},
     policy: providerEndpointPolicySecurityFactsV1(endpoint) };
@@ -44,12 +46,28 @@ export function prepareProviderEndpointPolicyReviewV1(current: Readonly<{
 
 export type ProviderEndpointPolicyReviewV1 = ReturnType<typeof prepareProviderEndpointPolicyReviewV1>;
 
+/** The address change a stored question showed, or null where it showed none. It words the question and is what a yes to it covers. */
+export function readShownProviderAddressChangeV1(preview: unknown) {
+  const review = readRecord(readRecord(preview).providerEndpointPolicyReview);
+  const connection = review.connectionName;
+  const from = readRecord(review.before).baseUrl;
+  const to = readRecord(review.after).baseUrl;
+  return typeof connection === 'string' && typeof from === 'string' && typeof to === 'string'
+    ? { connection, from, to, keySaved: review.keySaved === true } : null;
+}
+
+export type ShownProviderAddressChangeV1 = NonNullable<ReturnType<typeof readShownProviderAddressChangeV1>>;
+
 /** One text projection for the existing human confirmation and durable approval surfaces. */
 export function summarizeProviderEndpointPolicyReviewV1(review: ProviderEndpointPolicyReviewV1): string {
   const text = (value: PluginLocalizedStringV2) => typeof value === 'string' ? value : value.fallback;
-  const lines = [review.scope === 'machine' ? 'Machine request policy' : 'Account request policy'];
+  const shown = readShownProviderAddressChangeV1({ providerEndpointPolicyReview: review });
+  const asked = shown && shown.from !== shown.to ? shown : null;
+  // A surface that shows only the first line shows the question.
+  const lines = asked ? [`Change the address of ${asked.connection} from ${asked.from} to ${asked.to}?${asked.keySaved ? ' Its saved key will be used there.' : ''}`] : [];
+  lines.push(review.scope === 'machine' ? 'Machine request policy' : 'Account request policy');
   const { before, after } = review;
-  if (before.baseUrl !== after.baseUrl || before.effectiveSource !== after.effectiveSource) {
+  if (!asked && (before.baseUrl !== after.baseUrl || before.effectiveSource !== after.effectiveSource)) {
     const source = after.effectiveSource === 'template' ? 'Provider default' : after.effectiveSource === 'accountOverride' ? 'Account override' : 'Machine override';
     lines.push(`Address: ${before.baseUrl ?? 'not configured'} → ${after.baseUrl ?? 'not configured'} (${source})`);
   }
@@ -71,6 +89,8 @@ export function summarizeProviderEndpointPolicyReviewV1(review: ProviderEndpoint
 export function prepareProviderEndpointPolicyReviewFromViewV1(view: DaemonProviderConnectionViewV1, patch: PolicyPatch) {
   const endpoint = view.endpoints.find(candidate => candidate.endpointTemplateId === patch.endpointTemplateId);
   if (!endpoint) throw createProviderErrorV1('provider_connection_invalid', { connectionId: patch.connectionId });
-  return prepareProviderEndpointPolicyReviewV1({ connectionId: view.connectionId, revision: view.revision, endpoint,
+  const { credential } = view;
+  return prepareProviderEndpointPolicyReviewV1({ connectionId: view.connectionId, connectionName: view.displayName,
+    keySaved: credential !== null && [credential, ...credential.additionalCredentials ?? []].some(key => key.accountBound || key.boundMachineIds.length > 0), revision: view.revision, endpoint,
     authorityDescription: view.credential?.authorityDescription }, patch);
 }

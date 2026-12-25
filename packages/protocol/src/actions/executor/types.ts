@@ -1377,6 +1377,8 @@ export type ActionExecutorContext = Readonly<{
     hostReviewedChildren?: HostReviewedChildrenPlanV1;
     /** A person said yes to this Action. Its reviewed steps inherit that yes. */
     personDecision?: true;
+    /** The address change the connection's own owner read and approved in this question. */
+    approvedProviderAddress?: import('../../providers/connections/endpointPolicyReviewV1.js').ShownProviderAddressChangeV1;
     /** The validated grant approval retains its original publisher custody. */
     pluginPermissionGrantCallerMaterializationV1?: PluginMachineMaterializationRefV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;
