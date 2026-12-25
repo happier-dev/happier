@@ -225,3 +225,36 @@ it('never asks the next provider for a computer that the person removed after th
     expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
     expect(web.state.created).toBe(0);
 }, 60_000);
+
+it('keeps the hold and the record of a deleted computer together when the Server stops in between', async () => {
+    const { web, press, row, lease, signedIn, control } = await openHome();
+    const id = await press();
+    await signedIn(id);
+    // Stands in for a Server that stops before it has closed the hold.
+    await db.$executeRawUnsafe(`CREATE TRIGGER "stops" BEFORE UPDATE ON "HostedSandboxLease" WHEN NEW."status" = 'settled' BEGIN SELECT RAISE(ABORT, 'stopped'); END`);
+    await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
+    await vi.waitFor(() => { expect(web.sandboxes.size).toBe(0); }, { timeout: 30_000 });
+    await worker!.settled();
+    await worker!.stop();
+    expect((await lease(id)).status).toBe('running');
+    await db.$executeRawUnsafe('DROP TRIGGER "stops"');
+    const onError = vi.fn();
+    worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError });
+    await vi.waitFor(async () => { expect((await lease(id)).status, String(onError.mock.calls)).toBe('settled'); }, { timeout: 10_000 });
+    expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+}, 90_000);
+
+it.each([
+    { why: 'never reported, although it is still connected', daemonStateVersion: 0, isCharged: false },
+    { why: 'worked', daemonStateVersion: 1, isCharged: true },
+])('charges a deleted computer by whether it $why', async ({ daemonStateVersion, isCharged }) => {
+    const { press, row, lease, signedIn, control, errors } = await openHome();
+    const id = await press();
+    await signedIn(id);
+    await worker!.settled();
+    await db.machine.update({ where: { id: (await row(id)).enrolledMachineId! }, data: { active: true, daemonStateVersion } });
+    await db.hostedSandboxLease.update({ where: { managedMachineId: id }, data: { startedAt: new Date(Date.now() - 30 * 60_000) } });
+    await control(id, 'delete', { intent: 'delete', reviewedDependencies: true });
+    await vi.waitFor(async () => { expect((await lease(id)).status, errors()).toBe('settled'); }, { timeout: 30_000 });
+    expect((await lease(id)).settledCredits > 0).toBe(isCharged);
+}, 60_000);

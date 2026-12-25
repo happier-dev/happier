@@ -52,7 +52,7 @@ import {
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey, type StoredManagedAdmission,
 } from "./managedRows";
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
-import { readHostedNativeTarget } from './hostedMachineCleanup';
+import { readHostedNativeTarget, settleActiveHostedSandboxLeaseForMachineInTx } from './hostedMachineCleanup';
 import { openMadeComputerCredentialInTx } from './madeComputerCredential';
 import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
@@ -760,7 +760,9 @@ export async function submitManagedIntent(canonical: ManagedControllerCurrentnes
 
 /** Native facts reconcile the exact submitted or still-current admitted command, never a newer intent. */
 export async function reportManagedIntent(canonical: ManagedControllerIntentReportV1,
-    poolTransport?: SessionLifecyclePoolTransport) {
+    poolTransport?: SessionLifecyclePoolTransport,
+    /** The Home itself deleted it: its hold ends then, together with the record that it is gone. */
+    hostedLeaseEndedAt?: Date) {
     const endedGuest = (row: StoredManagedMachine, intent: string | undefined, observation: ManagedControllerIntentReportV1['observation']): InstalledMachinePublisherScope | null => {
         if (!row.enrolledMachineId) return null;
         const scope = { homeId: row.homeId, machineId: row.enrolledMachineId };
@@ -828,6 +830,12 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             await settleRunsOfEndedManagedMachineInTx(tx, { ...scope, now: new Date(), lifecyclePoolSelections });
             const offline = await markManagedMachineOfflineInTx(tx, scope.machineId);
             if (offline) afterTx(tx, () => { void publishInactiveMachines([offline]); });
+        };
+        const recordEnd = async (observation: ManagedControllerIntentReportV1['observation']): Promise<void> => {
+            await publishManagedTerminalPresence(observation);
+            // Only now: one that never reported counts as such once it is offline, and then costs nothing.
+            if (hostedLeaseEndedAt && observation?.availability === 'absent') await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                managedMachineId: row.id, endedAt: hostedLeaseEndedAt, activeStatus: 'settled' });
         };
         const publishAcceptedWakeFailure = (observation: ManagedControllerIntentReportV1['observation']): void => {
             const current = admitted.currentAdmission;
@@ -915,7 +923,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
                 const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                 await invalidateManagedMachineInTx(tx, row);
-                await publishManagedTerminalPresence(currentObservation);
+                await recordEnd(currentObservation);
                 return { machine: projectManagedMachine(current) };
             }
             const currentControl = admitted.currentAdmission?.kind === 'control' ? admitted.currentAdmission.request : undefined;
@@ -950,7 +958,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
-            await publishManagedTerminalPresence(currentObservation);
+            await recordEnd(currentObservation);
             publishAcceptedWakeFailure(currentObservation);
             if (observedSettlement && canonical.result.kind !== 'refused') {
                 await recordManagedInfrastructureActionInTx(tx, row.id, pending.intent, actorAccountId);
@@ -979,7 +987,7 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
             if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
             const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
             await invalidateManagedMachineInTx(tx, row);
-            await publishManagedTerminalPresence(currentObservation);
+            await recordEnd(currentObservation);
             publishAcceptedWakeFailure(currentObservation);
             return { machine: projectManagedMachine(current) };
         };

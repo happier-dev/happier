@@ -353,19 +353,14 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         reported = await reportManagedIntent({ ...correlation, presetContent,
             result: projectManagedOpaquePresetIntentResultV1(deletion.result),
             ...(deletion.observation ? { observation: projectManagedOpaquePresetObservationV1(deletion.observation) } : {}),
-        });
+        }, undefined, endedAt());
     } catch (error) {
         if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
         if (error instanceof ManagedMachineNativeRefusal && isKeyRefusal(error.code))
             await recordUndeletableHostedMachine(row, machine.intentRevision, error.code);
         throw error;
     }
-    if (reported.machine.allocation === 'confirmed-absent') {
-        await inTx(tx => settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-            managedMachineId: row.id, endedAt: endedAt(), activeStatus: 'settled',
-        }));
-        return true;
-    }
+    if (reported.machine.allocation === 'confirmed-absent') return true;
     if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
     return false;
 }
