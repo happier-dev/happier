@@ -24482,9 +24482,9 @@ const zhHant: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "你的電腦離線時由此 Home 執行。傳輸過程受 TLS 保護。營運此 Home 的人可以讀取執行所需的內容。",
         turnOffPending: {
             title: "尚未關閉",
-            reason: "在執行它的服務確認之前，此工作流程仍可能啟動。如果重試無效，請登出它使用的帳戶。",
-            unopenableReason: "此裝置已無法開啟這個工作流程，因此無法讓執行它的服務停止。請登出它使用的帳號來停止它。",
-            deleteBody: "此裝置已無法開啟這個工作流程，因此無法讓執行它的服務停止。刪除後它仍可能啟動。登出它使用的帳號即可停止它。它過去的執行也會被刪除。",
+            reason: "此 Home 不會再啟動此工作流程。原本會執行它的服務尚未確認它已關閉。請再試一次。",
+            unopenableReason: "此裝置已無法開啟此工作流程，因此無法在原本會執行它的服務上將其關閉。請刪除它，這樣此 Home 就不會啟動它。",
+            deleteBody: "刪除後，此 Home 不會啟動此工作流程。由於此裝置已無法開啟該工作流程，因此無法通知原本會執行它的服務。它過去的執行也會被刪除。",
         },
         optIn: {
             sectionTitle: "你離開時",
@@ -24522,7 +24522,7 @@ const zhHant: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `雲端金鑰已儲存，但${workflows}仍在使用舊金鑰。請再次儲存其觸發條件，讓它繼續執行。`,
             keyChangedUnread: "雲端金鑰已儲存，但 Happier 無法檢查哪些觸發條件仍在使用舊金鑰。如果某個工作流程停止執行，請再次儲存其觸發條件。",
             controllerOnlineRequired: "要設定無人值守執行，執行此工作流程的電腦必須在線。請在那台電腦上開啟 Happier，然後再次儲存。",
-            notTurnedOff: "此工作流程尚未關閉，因此仍可能啟動。你的變更未儲存。請再試一次。如果一直如此，請登出它使用的帳戶。",
+            notTurnedOff: "你的變更未儲存。此 Home 不會再啟動此工作流程，但原本會執行它的服務尚未確認它已關閉。請再試一次。",
             brokerChanged: "此 Home 現在使用另一個金鑰執行加密的工作流程，因此你的許可已關閉，沒有傳送任何內容。如果是此 Home 的營運者更換了金鑰，請再次允許。",
             hostedEscrowNotEnabled: "你的帳戶不允許此 Home 保管加密的工作流程，因此你離開時無法執行此工作流程。未傳送任何內容。可在「工作流程」>「執行設定」中允許。",
             hostedEscrowUnavailable: "Happier 無法確認你的帳戶是否允許此 Home 保管加密的工作流程。未傳送任何內容。請重試。",

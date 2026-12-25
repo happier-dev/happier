@@ -613,9 +613,9 @@ export const en = {
         heldByThisHomeDescription: "This Home runs it while your computers are offline. Protected by TLS in transit. Whoever runs this Home can read what it needs to run it.",
         turnOffPending: {
             title: "Not turned off yet",
-            reason: "This workflow can still start until the service that runs it confirms. If trying again doesn’t help, sign out the accounts it uses.",
-            unopenableReason: "This device can’t open this workflow any more, so it can’t ask the service that runs it to stop. Sign out the accounts it uses to stop it.",
-            deleteBody: "This device can’t open this workflow any more, so it can’t ask the service that runs it to stop. It may still start after you delete it. Signing out the accounts it uses stops it. Its past runs are deleted too.",
+            reason: "This Home no longer starts this workflow. The service that would run it hasn’t confirmed yet that it’s off. Try again.",
+            unopenableReason: "This device can’t open this workflow any more, so it can’t turn it off at the service that would run it. Delete it so that this Home never starts it.",
+            deleteBody: "This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. Its past runs are deleted too.",
         },
         optIn: {
             sectionTitle: "While you’re away",
@@ -653,7 +653,7 @@ export const en = {
             keyChanged: ({ workflows }: { workflows: string }) => `The cloud key was saved, but these workflows still use the old one: ${workflows}. Save their triggers again to keep them running.`,
             keyChangedUnread: "The cloud key was saved, but Happier couldn’t check which triggers use the old one. If a workflow stops, save its trigger again.",
             controllerOnlineRequired: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again.",
-            notTurnedOff: "This workflow isn’t turned off yet, so it can still start. Your change wasn’t saved. Try again. If it stays like this, sign out the accounts it uses.",
+            notTurnedOff: "Your change wasn’t saved. This Home no longer starts this workflow, but the service that would run it hasn’t confirmed yet that it’s off. Try again.",
             brokerChanged: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again.",
             hostedEscrowNotEnabled: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent. Allow it in Workflows > Run settings.",
             hostedEscrowUnavailable: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again.",

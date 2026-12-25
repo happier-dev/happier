@@ -169,7 +169,7 @@ export function readAccountCloudDataViewSchedule(
  * schedule or inline Workflow with just one trigger is removed as a whole. A saved Workflow keeps
  * its Manual set, and a managed Machine stop/delete rule keeps the record that Machine's Keep choice
  * reads. A row without a trigger is the set. One whose content no longer opens can't be turned off first, so its
- * question says that it may still start.
+ * question says that its Broker can't be told.
  */
 export function accountTriggerRemoval(
     set: Pick<WorkflowTriggerSetV1, 'automationId' | 'target' | 'observationOnly' | 'triggers' | 'contentLost'>,

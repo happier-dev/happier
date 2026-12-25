@@ -6,7 +6,7 @@ type WorkflowInputHints = NonNullable<PreNormalizedActionSpec['inputHints']>;
 type Field = WorkflowInputHints['fields'][number];
 
 export const WORKFLOW_AUTOMATION_REMOVAL_WARNING = 'Removing this Automation also deletes its past Runs when retention cleanup runs, including Runs set to keep forever.';
-export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = 'This device can’t open this workflow any more, so it can’t ask the service that runs it to stop. It may still start after you delete it. Signing out the accounts it uses stops it. Its past runs are deleted too.';
+export const WORKFLOW_MAY_STILL_START_REMOVAL_WARNING = 'This Home won’t start this workflow after you delete it. The service that would run it can’t be told, because this device can’t open the workflow any more. Its past runs are deleted too.';
 
 const runRevision = {
   path: 'expectedRevision', title: 'Observed Run revision', widget: 'number', required: true,
@@ -111,7 +111,7 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
   'workflow.trigger.remove': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list; this identifies the saved trigger set, not a Workflow Run.' },
     { path: 'triggerId', title: 'Child trigger to remove', widget: 'text', description: `Supply a child trigger id to remove only it. Omit to delete the entire Account trigger set and its saved recipe. ${WORKFLOW_AUTOMATION_REMOVAL_WARNING}` },
-    { path: 'mayStillStart', title: 'It may still start', widget: 'boolean', description: 'Set true only after the person was told so, for a Workflow signed for a private Broker that this device can no longer open.' },
+    { path: 'mayStillStart', title: 'Delete without telling its Broker', widget: 'boolean', description: 'Set true only after the person was told that its private Broker can’t be told, for a Workflow signed for one that this device can no longer open.' },
   ],
   'workflow.trigger.run_now': [
     { path: 'automationId', title: 'Saved Workflow trigger set', widget: 'text', required: true, description: 'Use automationId from workflow.trigger.list. Admits a manual occurrence of that retained Workflow without editing or converting it.' },

@@ -490,7 +490,7 @@ export const WorkflowTriggerRemoveRequestV1Schema = lazyZodSchema(() => z.strict
   /** Omission removes the Account trigger set; a child id removes only that trigger. */
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   /**
-   * The person was told that a Workflow signed for a private Broker may still start after this. It counts only
+   * The person was told that the private Broker a Workflow is signed for can't be told of this. It counts only
    * where this device has the Account's key and still can't open the content, so nobody can turn it off first.
    */
   mayStillStart: zMini.optional(z.literal(true)),

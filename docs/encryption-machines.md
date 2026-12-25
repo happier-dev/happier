@@ -1223,12 +1223,18 @@ says outside its sealed content that a private Broker may start it. That counts 
 Workflow whose content can no longer be opened: the Home turns it off without a receipt,
 the Home's setting goes off too, and the Workflow stays listed as **Not turned off yet**. When
 the content opens, the signed form inside decides, also if the Home left that word out. A Broker that lost its database can't answer
-with a receipt; signing out the accounts the Workflow uses is what helps then.
+with a receipt, and starts nothing either unless a Home sends it the arm again.
+
+Only the Home asks the Broker for a due time; the Broker has no timer. A Home does that only for a Workflow
+that is on, so one that is paused, marked or deleted doesn't start there, with or without a receipt. The receipt is about a Home that
+somebody has broken into: until the Broker has confirmed, such a Home can still ask it for the signed due times.
+**Sign out everywhere** and a new recovery key don't change that. Both make the Home refuse the arm, but the
+Broker hears of neither.
 
 Only a Workflow whose content no longer opens can be deleted without a receipt. The device must have the
 Account's current key and, after a new Account key, have read the earlier ones too, and still not open it
-(`contentLost` in the trigger set). A device without one of them doesn't delete it. The App asks one question, which says that the Workflow may still start and
-that signing out its accounts stops it, and `workflow.trigger.remove` carries `mayStillStart`
+(`contentLost` in the trigger set). A device without one of them doesn't delete it. The App asks one question, which says that this Home won't start the Workflow any more and
+that the Broker can't be told, and `workflow.trigger.remove` carries `mayStillStart`
 for it. When the content opens, that word changes nothing: the Broker is asked first.
 
 Home reserves cloud computer hours for the signed size, payer and time, picks an

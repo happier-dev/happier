@@ -24663,9 +24663,9 @@ const fr: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Ce Home l’exécute pendant que vos ordinateurs sont hors ligne. Protégé par TLS pendant le transfert. Quiconque gère ce Home peut lire ce dont il a besoin pour l’exécuter.",
         turnOffPending: {
             title: "Pas encore désactivé",
-            reason: "Ce workflow peut encore démarrer tant que le service qui l’exécute n’a pas confirmé l’arrêt. Si un nouvel essai n’aide pas, déconnectez les comptes qu’il utilise.",
-            unopenableReason: "Cet appareil ne peut plus ouvrir ce workflow et ne peut donc pas demander au service qui l’exécute de s’arrêter. Déconnectez les comptes qu’il utilise pour l’arrêter.",
-            deleteBody: "Cet appareil ne peut plus ouvrir ce workflow et ne peut donc pas demander au service qui l’exécute de s’arrêter. Il peut encore démarrer après sa suppression. Déconnecter les comptes qu’il utilise l’arrête. Ses exécutions passées sont aussi supprimées.",
+            reason: "Ce Home ne démarre plus ce workflow. Le service qui l’exécuterait n’a pas encore confirmé qu’il est désactivé. Réessayez.",
+            unopenableReason: "Cet appareil ne peut plus ouvrir ce workflow et ne peut donc pas le désactiver auprès du service qui l’exécuterait. Supprimez-le pour que ce Home ne le démarre jamais.",
+            deleteBody: "Ce Home ne démarrera pas ce workflow après sa suppression. Le service qui l’exécuterait ne peut pas être prévenu, car cet appareil ne peut plus ouvrir le workflow. Ses exécutions passées sont aussi supprimées.",
         },
         optIn: {
             sectionTitle: "En votre absence",
@@ -24703,7 +24703,7 @@ const fr: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `La clé cloud est enregistrée, mais l’ancienne sert encore ici : ${workflows}. Enregistrez de nouveau le déclencheur pour qu’il continue de fonctionner.`,
             keyChangedUnread: "La clé cloud est enregistrée, mais Happier n’a pas pu vérifier quels déclencheurs utilisent encore l’ancienne. Si un workflow s’arrête, enregistrez de nouveau son déclencheur.",
             controllerOnlineRequired: "L’ordinateur qui exécute ce workflow doit être en ligne pour configurer les exécutions sans surveillance. Ouvrez-y Happier, puis enregistrez de nouveau.",
-            notTurnedOff: "Ce workflow n’est pas encore désactivé et peut donc encore démarrer. Votre modification n’a pas été enregistrée. Réessayez. Si rien ne change, déconnectez les comptes qu’il utilise.",
+            notTurnedOff: "Votre modification n’a pas été enregistrée. Ce Home ne démarre plus ce workflow, mais le service qui l’exécuterait n’a pas encore confirmé qu’il est désactivé. Réessayez.",
             brokerChanged: "Ce Home utilise maintenant une autre clé pour exécuter les workflows chiffrés. Votre autorisation a donc été désactivée et rien n’a été envoyé. Si la personne qui gère ce Home l’a changée, autorisez-le à nouveau.",
             hostedEscrowNotEnabled: "Votre compte n’autorise pas ce Home à conserver des workflows chiffrés. Celui-ci ne peut donc pas s’exécuter en votre absence. Rien n’a été envoyé. Autorisez-le dans Workflows > Réglages d’exécution.",
             hostedEscrowUnavailable: "Happier n’a pas pu vérifier si votre compte autorise ce Home à conserver des workflows chiffrés. Rien n’a été envoyé. Réessayez.",

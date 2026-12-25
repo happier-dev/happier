@@ -24586,9 +24586,9 @@ const it: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Questo Home lo esegue mentre i tuoi computer sono offline. Protetto da TLS in transito. Chi gestisce questo Home può leggere ciò che serve per eseguirlo.",
         turnOffPending: {
             title: "Non ancora disattivato",
-            reason: "Questo workflow può ancora avviarsi finché il servizio che lo esegue non conferma che è disattivato. Se riprovare non aiuta, esci dagli account che usa.",
-            unopenableReason: "Questo dispositivo non può più aprire questo flusso di lavoro, quindi non può chiedere al servizio che lo esegue di fermarsi. Disconnetti gli account che usa per fermarlo.",
-            deleteBody: "Questo dispositivo non può più aprire questo flusso di lavoro, quindi non può chiedere al servizio che lo esegue di fermarsi. Può ancora avviarsi dopo l’eliminazione. Disconnettere gli account che usa lo ferma. Vengono eliminate anche le sue esecuzioni passate.",
+            reason: "Questo Home non avvia più questo workflow. Il servizio che lo eseguirebbe non ha ancora confermato che è disattivato. Riprova.",
+            unopenableReason: "Questo dispositivo non può più aprire questo workflow, quindi non può disattivarlo presso il servizio che lo eseguirebbe. Eliminalo, così questo Home non lo avvierà mai.",
+            deleteBody: "Questo Home non avvierà questo workflow dopo che lo avrai eliminato. Il servizio che lo eseguirebbe non può essere avvisato, perché questo dispositivo non può più aprire il workflow. Vengono eliminate anche le sue esecuzioni passate.",
         },
         optIn: {
             sectionTitle: "Mentre non ci sei",
@@ -24626,7 +24626,7 @@ const it: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `La chiave cloud è stata salvata, ma qui si usa ancora quella vecchia: ${workflows}. Salva di nuovo il trigger perché continui a funzionare.`,
             keyChangedUnread: "La chiave cloud è stata salvata, ma Happier non ha potuto verificare quali trigger usano ancora quella vecchia. Se un workflow si ferma, salva di nuovo il suo trigger.",
             controllerOnlineRequired: "Il computer che esegue questo workflow deve essere online per configurare le esecuzioni non presidiate. Apri Happier su di esso e salva di nuovo.",
-            notTurnedOff: "Questo workflow non è ancora disattivato, quindi può ancora avviarsi. La modifica non è stata salvata. Riprova. Se resta così, esci dagli account che usa.",
+            notTurnedOff: "La modifica non è stata salvata. Questo Home non avvia più questo workflow, ma il servizio che lo eseguirebbe non ha ancora confermato che è disattivato. Riprova.",
             brokerChanged: "Questo Home ora usa una chiave diversa per eseguire i workflow cifrati, quindi il tuo permesso è stato disattivato e non è stato inviato nulla. Se l’ha cambiata chi gestisce questo Home, consentilo di nuovo.",
             hostedEscrowNotEnabled: "Il tuo account non consente a questo Home di custodire workflow crittografati, quindi questo non può essere eseguito mentre non ci sei. Non è stato inviato nulla. Consentilo in Workflow > Impostazioni di esecuzione.",
             hostedEscrowUnavailable: "Happier non è riuscito a verificare se il tuo account consente a questo Home di custodire workflow crittografati. Non è stato inviato nulla. Riprova.",

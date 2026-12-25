@@ -24571,9 +24571,9 @@ const pt: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Este Home executa-o enquanto os teus computadores estão offline. Protegido por TLS em trânsito. Quem gere este Home pode ler o que precisa para o executar.",
         turnOffPending: {
             title: "Ainda não desativado",
-            reason: "Este fluxo de trabalho ainda pode iniciar até o serviço que o executa confirmar que está desativado. Se tentar novamente não ajudar, termine a sessão das contas que ele usa.",
-            unopenableReason: "Este dispositivo não consegue mais abrir este fluxo de trabalho, então não pode pedir ao serviço que o executa para parar. Saia das contas que ele usa para interrompê-lo.",
-            deleteBody: "Este dispositivo não consegue mais abrir este fluxo de trabalho, então não pode pedir ao serviço que o executa para parar. Ele ainda pode iniciar depois de excluído. Sair das contas que ele usa o interrompe. As execuções anteriores também são excluídas.",
+            reason: "Este Home já não inicia este fluxo de trabalho. O serviço que o executaria ainda não confirmou que está desativado. Tente novamente.",
+            unopenableReason: "Este dispositivo já não consegue abrir este fluxo de trabalho, por isso não o pode desativar no serviço que o executaria. Elimine-o para que este Home nunca o inicie.",
+            deleteBody: "Este Home não iniciará este fluxo de trabalho depois de o eliminar. Não é possível avisar o serviço que o executaria, porque este dispositivo já não consegue abrir o fluxo de trabalho. As execuções anteriores também são eliminadas.",
         },
         optIn: {
             sectionTitle: "Enquanto está ausente",
@@ -24611,7 +24611,7 @@ const pt: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `A chave da nuvem foi guardada, mas aqui ainda se usa a antiga: ${workflows}. Guarde o acionador novamente para que continue a funcionar.`,
             keyChangedUnread: "A chave da nuvem foi guardada, mas o Happier não conseguiu verificar que acionadores ainda usam a antiga. Se um fluxo de trabalho parar, guarde o seu acionador novamente.",
             controllerOnlineRequired: "O computador que executa este fluxo de trabalho tem de estar online para configurar execuções sem supervisão. Abra a Happier nele e guarde novamente.",
-            notTurnedOff: "Este fluxo de trabalho ainda não está desativado, por isso ainda pode iniciar. A sua alteração não foi guardada. Tente novamente. Se continuar assim, termine a sessão das contas que ele usa.",
+            notTurnedOff: "A sua alteração não foi guardada. Este Home já não inicia este fluxo de trabalho, mas o serviço que o executaria ainda não confirmou que está desativado. Tente novamente.",
             brokerChanged: "Este Home usa agora uma chave diferente para executar fluxos de trabalho encriptados, por isso a sua permissão foi desativada e nada foi enviado. Se foi a pessoa que gere este Home que a mudou, permita novamente.",
             hostedEscrowNotEnabled: "A sua conta não permite que este Home guarde fluxos de trabalho encriptados, por isso este não pode ser executado enquanto está ausente. Nada foi enviado. Permita-o em Fluxos de trabalho > Configurações de execução.",
             hostedEscrowUnavailable: "A Happier não conseguiu verificar se a sua conta permite que este Home guarde fluxos de trabalho encriptados. Nada foi enviado. Tente novamente.",

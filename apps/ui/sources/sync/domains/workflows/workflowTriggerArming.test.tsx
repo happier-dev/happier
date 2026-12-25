@@ -637,7 +637,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             await vi.waitFor(() => expect(list.findByTestId(row)).not.toBeNull());
             expect(list.getTextContent()).toContain(t('workflows.triggers.custody.turnOffPending.title'));
 
-            // Pressing it asks one question, which says that it may still start. Then it goes, with no word from the Broker.
+            // Pressing it asks one question, which says that the Broker can't be told. Then it goes, with no word from the Broker.
             const deleted = vi.fn(() => { home.rows.delete(lost!); return { status: 200, body: { ok: true } }; });
             harness.answer(home.serverId, `DELETE /v3/automations/${lost!}`, { select: deleted });
             const questions: unknown[] = [];
@@ -648,7 +648,7 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             });
             await list.pressByTestIdAsync(row);
             await vi.waitFor(() => expect(questions).toHaveLength(1));
-            expect(questions[0]).toContain('It may still start after you delete it. Signing out the accounts it uses stops it.');
+            expect(questions[0]).toContain('The service that would run it can’t be told, because this device can’t open the workflow any more.');
             expect(deleted).not.toHaveBeenCalled();
             // The row takes the next press once the declined one has settled.
             await vi.waitFor(async () => { await list.pressByTestIdAsync(row); expect(questions).toHaveLength(2); });

@@ -24462,9 +24462,9 @@ const zhHans: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "你的电脑离线时由此 Home 运行。传输过程受 TLS 保护。运营此 Home 的人可以读取运行所需的内容。",
         turnOffPending: {
             title: "尚未关闭",
-            reason: "在运行它的服务确认之前，此工作流仍可能启动。如果重试无效，请退出它使用的账户。",
-            unopenableReason: "此设备已无法打开这个工作流，因此无法让运行它的服务停止。请退出它使用的账户来停止它。",
-            deleteBody: "此设备已无法打开这个工作流，因此无法让运行它的服务停止。删除后它仍可能启动。退出它使用的账户即可停止它。它过去的运行也会被删除。",
+            reason: "此 Home 不会再启动此工作流。本应运行它的服务尚未确认它已关闭。请重试。",
+            unopenableReason: "此设备已无法打开此工作流，因此无法在本应运行它的服务上将其关闭。请删除它，这样此 Home 就不会启动它。",
+            deleteBody: "删除后，此 Home 不会启动此工作流。由于此设备已无法打开该工作流，因此无法通知本应运行它的服务。它过去的运行也会被删除。",
         },
         optIn: {
             sectionTitle: "你离开时",
@@ -24502,7 +24502,7 @@ const zhHans: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `云密钥已保存，但${workflows}仍在使用旧密钥。请再次保存其触发器，使其继续运行。`,
             keyChangedUnread: "云密钥已保存，但 Happier 无法检查哪些触发器仍在使用旧密钥。如果某个工作流停止运行，请再次保存其触发器。",
             controllerOnlineRequired: "要设置无人值守运行，运行此工作流的电脑必须在线。请在那台电脑上打开 Happier，然后再次保存。",
-            notTurnedOff: "此工作流尚未关闭，因此仍可能启动。你的更改未保存。请重试。如果一直如此，请退出它使用的账户。",
+            notTurnedOff: "你的更改未保存。此 Home 不会再启动此工作流，但本应运行它的服务尚未确认它已关闭。请重试。",
             brokerChanged: "此 Home 现在使用另一个密钥运行加密的工作流，因此你的许可已关闭，没有发送任何内容。如果是此 Home 的运营者更换了密钥，请再次允许。",
             hostedEscrowNotEnabled: "你的账户不允许此 Home 保管加密的工作流，因此你离开时无法运行此工作流。未发送任何内容。可在“工作流”>“运行设置”中允许。",
             hostedEscrowUnavailable: "Happier 无法确认你的账户是否允许此 Home 保管加密的工作流。未发送任何内容。请重试。",

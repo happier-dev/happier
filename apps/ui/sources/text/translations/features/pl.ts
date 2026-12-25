@@ -24614,9 +24614,9 @@ const pl: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Ten Home uruchamia go, gdy Twoje komputery są offline. Chronione przez TLS podczas przesyłania. Osoba prowadząca ten Home może odczytać to, czego potrzebuje do uruchomienia.",
         turnOffPending: {
             title: "Jeszcze nie wyłączono",
-            reason: "Ten przepływ pracy może się jeszcze uruchomić, dopóki usługa, która go wykonuje, nie potwierdzi wyłączenia. Jeśli ponowna próba nie pomoże, wyloguj konta, których używa.",
-            unopenableReason: "To urządzenie nie może już otworzyć tego przepływu pracy, więc nie może poprosić usługi, która go uruchamia, o zatrzymanie. Wyloguj konta, których używa, aby go zatrzymać.",
-            deleteBody: "To urządzenie nie może już otworzyć tego przepływu pracy, więc nie może poprosić usługi, która go uruchamia, o zatrzymanie. Po usunięciu może się jeszcze uruchomić. Zatrzyma go wylogowanie kont, których używa. Jego wcześniejsze uruchomienia też zostaną usunięte.",
+            reason: "Ten Home już nie uruchamia tego przepływu pracy. Usługa, która by go wykonywała, nie potwierdziła jeszcze wyłączenia. Spróbuj ponownie.",
+            unopenableReason: "To urządzenie nie może już otworzyć tego przepływu pracy, więc nie może go wyłączyć w usłudze, która by go wykonywała. Usuń go, aby ten Home nigdy go nie uruchomił.",
+            deleteBody: "Po usunięciu ten Home nie uruchomi tego przepływu pracy. Nie można powiadomić usługi, która by go wykonywała, bo to urządzenie nie może już otworzyć przepływu pracy. Jego wcześniejsze uruchomienia też zostaną usunięte.",
         },
         optIn: {
             sectionTitle: "Podczas twojej nieobecności",
@@ -24654,7 +24654,7 @@ const pl: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `Klucz do chmury został zapisany, ale tu nadal używany jest stary: ${workflows}. Zapisz wyzwalacz ponownie, aby działał dalej.`,
             keyChangedUnread: "Klucz do chmury został zapisany, ale Happier nie mógł sprawdzić, które wyzwalacze używają jeszcze starego. Jeśli przepływ pracy się zatrzyma, zapisz jego wyzwalacz ponownie.",
             controllerOnlineRequired: "Komputer, który uruchamia ten przepływ pracy, musi być online, aby skonfigurować przebiegi bez nadzoru. Otwórz na nim Happier i zapisz ponownie.",
-            notTurnedOff: "Ten przepływ pracy nie jest jeszcze wyłączony, więc może się uruchomić. Twoja zmiana nie została zapisana. Spróbuj ponownie. Jeśli nic się nie zmieni, wyloguj konta, których używa.",
+            notTurnedOff: "Twoja zmiana nie została zapisana. Ten Home już nie uruchamia tego przepływu pracy, ale usługa, która by go wykonywała, nie potwierdziła jeszcze wyłączenia. Spróbuj ponownie.",
             brokerChanged: "Ten Home używa teraz innego klucza do uruchamiania zaszyfrowanych przepływów pracy, więc Twoja zgoda została wyłączona i nic nie wysłano. Jeśli zmieniła go osoba, która prowadzi ten Home, zezwól ponownie.",
             hostedEscrowNotEnabled: "Twoje konto nie pozwala temu Home przechowywać zaszyfrowanych przepływów pracy, więc ten nie może działać pod twoją nieobecność. Nic nie wysłano. Zezwól na to w Przepływy pracy > Ustawienia uruchomień.",
             hostedEscrowUnavailable: "Happier nie mógł sprawdzić, czy twoje konto pozwala temu Home przechowywać zaszyfrowane przepływy pracy. Nic nie wysłano. Spróbuj ponownie.",

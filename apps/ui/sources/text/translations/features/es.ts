@@ -24525,9 +24525,9 @@ const es: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Este Home lo ejecuta mientras tus ordenadores están desconectados. Protegido con TLS en tránsito. Quien gestiona este Home puede leer lo que necesita para ejecutarlo.",
         turnOffPending: {
             title: "Todavía no está desactivado",
-            reason: "Este flujo de trabajo aún puede iniciarse hasta que el servicio que lo ejecuta confirme que está desactivado. Si volver a intentarlo no ayuda, cierra la sesión de las cuentas que usa.",
-            unopenableReason: "Este dispositivo ya no puede abrir este flujo de trabajo, así que no puede pedir que pare al servicio que lo ejecuta. Cierra la sesión de las cuentas que usa para detenerlo.",
-            deleteBody: "Este dispositivo ya no puede abrir este flujo de trabajo, así que no puede pedir que pare al servicio que lo ejecuta. Aún puede iniciarse después de eliminarlo. Cerrar la sesión de las cuentas que usa lo detiene. Sus ejecuciones anteriores también se eliminan.",
+            reason: "Este Home ya no inicia este flujo de trabajo. El servicio que lo ejecutaría aún no ha confirmado que está desactivado. Inténtalo de nuevo.",
+            unopenableReason: "Este dispositivo ya no puede abrir este flujo de trabajo, así que no puede desactivarlo en el servicio que lo ejecutaría. Elimínalo para que este Home no lo inicie nunca.",
+            deleteBody: "Este Home no iniciará este flujo de trabajo después de que lo elimines. No se puede avisar al servicio que lo ejecutaría, porque este dispositivo ya no puede abrir el flujo de trabajo. Sus ejecuciones anteriores también se eliminan.",
         },
         optIn: {
             sectionTitle: "Mientras no estás",
@@ -24565,7 +24565,7 @@ const es: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `La clave de la nube se ha guardado, pero aquí se sigue usando la anterior: ${workflows}. Vuelve a guardar el disparador para que siga funcionando.`,
             keyChangedUnread: "La clave de la nube se ha guardado, pero Happier no pudo comprobar qué disparadores usan la anterior. Si un flujo de trabajo se detiene, vuelve a guardar su disparador.",
             controllerOnlineRequired: "El ordenador que ejecuta este flujo de trabajo debe estar conectado para configurar ejecuciones desatendidas. Abre Happier en él y vuelve a guardar.",
-            notTurnedOff: "Este flujo de trabajo todavía no está desactivado, así que aún puede iniciarse. Tu cambio no se guardó. Inténtalo de nuevo. Si sigue así, cierra la sesión de las cuentas que usa.",
+            notTurnedOff: "Tu cambio no se guardó. Este Home ya no inicia este flujo de trabajo, pero el servicio que lo ejecutaría aún no ha confirmado que está desactivado. Inténtalo de nuevo.",
             brokerChanged: "Este Home usa ahora otra clave para ejecutar flujos de trabajo cifrados, así que tu permiso se desactivó y no se envió nada. Si la cambió la persona que gestiona este Home, vuelve a permitirlo.",
             hostedEscrowNotEnabled: "Tu cuenta no permite que este Home guarde flujos de trabajo cifrados, así que este no puede ejecutarse mientras no estás. No se ha enviado nada. Permítelo en Flujos de trabajo > Ajustes de ejecución.",
             hostedEscrowUnavailable: "Happier no ha podido comprobar si tu cuenta permite que este Home guarde flujos de trabajo cifrados. No se ha enviado nada. Inténtalo de nuevo.",

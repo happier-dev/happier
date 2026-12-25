@@ -24102,9 +24102,9 @@ const de: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Dieses Home führt es aus, während deine Computer offline sind. Bei der Übertragung durch TLS geschützt. Wer dieses Home betreibt, kann lesen, was zur Ausführung nötig ist.",
         turnOffPending: {
             title: "Noch nicht ausgeschaltet",
-            reason: "Dieser Workflow kann noch starten, bis der Dienst, der ihn ausführt, das Ausschalten bestätigt. Wenn ein neuer Versuch nicht hilft, melde die Konten ab, die er verwendet.",
-            unopenableReason: "Dieses Gerät kann diesen Workflow nicht mehr öffnen und deshalb den Dienst, der ihn ausführt, nicht bitten, damit aufzuhören. Melde die Konten ab, die er verwendet, um ihn zu stoppen.",
-            deleteBody: "Dieses Gerät kann diesen Workflow nicht mehr öffnen und deshalb den Dienst, der ihn ausführt, nicht bitten, damit aufzuhören. Er kann auch nach dem Löschen noch starten. Wenn du die Konten abmeldest, die er verwendet, hört er auf. Seine früheren Durchläufe werden auch gelöscht.",
+            reason: "Dieses Home startet diesen Workflow nicht mehr. Der Dienst, der ihn ausführen würde, hat noch nicht bestätigt, dass er ausgeschaltet ist. Versuche es noch einmal.",
+            unopenableReason: "Dieses Gerät kann diesen Workflow nicht mehr öffnen und ihn deshalb bei dem Dienst, der ihn ausführen würde, nicht ausschalten. Lösche ihn, damit dieses Home ihn nie startet.",
+            deleteBody: "Dieses Home startet diesen Workflow nicht mehr, nachdem du ihn gelöscht hast. Der Dienst, der ihn ausführen würde, erfährt davon nichts, weil dieses Gerät den Workflow nicht mehr öffnen kann. Seine früheren Durchläufe werden auch gelöscht.",
         },
         optIn: {
             sectionTitle: "Während du weg bist",
@@ -24142,7 +24142,7 @@ const de: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `Der Cloud-Schlüssel ist gespeichert, aber hier gilt noch der alte: ${workflows}. Speichere den Auslöser erneut, damit er weiterläuft.`,
             keyChangedUnread: "Der Cloud-Schlüssel ist gespeichert, aber Happier konnte nicht prüfen, welche Auslöser noch den alten verwenden. Falls ein Workflow stehen bleibt, speichere seinen Auslöser erneut.",
             controllerOnlineRequired: "Der Computer, der diesen Workflow ausführt, muss online sein, um unbeaufsichtigte Läufe einzurichten. Öffne dort Happier und speichere erneut.",
-            notTurnedOff: "Dieser Workflow ist noch nicht ausgeschaltet und kann noch starten. Deine Änderung wurde nicht gespeichert. Versuche es noch einmal. Wenn es so bleibt, melde die Konten ab, die er verwendet.",
+            notTurnedOff: "Deine Änderung wurde nicht gespeichert. Dieses Home startet diesen Workflow nicht mehr, aber der Dienst, der ihn ausführen würde, hat noch nicht bestätigt, dass er ausgeschaltet ist. Versuche es noch einmal.",
             brokerChanged: "Dieses Home verwendet jetzt einen anderen Schlüssel für verschlüsselte Workflows. Deshalb wurde deine Erlaubnis ausgeschaltet und nichts gesendet. Wenn die Person, die dieses Home betreibt, ihn geändert hat, erlaube es noch einmal.",
             hostedEscrowNotEnabled: "Dein Konto erlaubt diesem Home nicht, verschlüsselte Workflows zu verwahren. Deshalb kann dieser Workflow nicht laufen, während du weg bist. Es wurde nichts gesendet. Erlaube es unter Workflows > Lauf-Einstellungen.",
             hostedEscrowUnavailable: "Happier konnte nicht prüfen, ob dein Konto diesem Home erlaubt, verschlüsselte Workflows zu verwahren. Es wurde nichts gesendet. Versuche es erneut.",

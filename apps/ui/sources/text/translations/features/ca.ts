@@ -24603,9 +24603,9 @@ const ca: WorkflowTriggersCopy = {
         heldByThisHomeDescription: "Aquest Home l’executa mentre els teus ordinadors estan desconnectats. Protegit amb TLS en trànsit. Qui gestiona aquest Home pot llegir el que necessita per executar-lo.",
         turnOffPending: {
             title: "Encara no està desactivat",
-            reason: "Aquest flux de treball encara es pot iniciar fins que el servei que l’executa confirmi que està desactivat. Si tornar-ho a provar no ajuda, tanca la sessió dels comptes que fa servir.",
-            unopenableReason: "Aquest dispositiu ja no pot obrir aquest flux de treball, així que no pot demanar al servei que l’executa que s’aturi. Tanca la sessió dels comptes que fa servir per aturar-lo.",
-            deleteBody: "Aquest dispositiu ja no pot obrir aquest flux de treball, així que no pot demanar al servei que l’executa que s’aturi. Encara es pot iniciar després d’eliminar-lo. Tancar la sessió dels comptes que fa servir l’atura. Les seves execucions anteriors també s’eliminen.",
+            reason: "Aquest Home ja no inicia aquest flux de treball. El servei que l’executaria encara no ha confirmat que estigui desactivat. Torna-ho a provar.",
+            unopenableReason: "Aquest dispositiu ja no pot obrir aquest flux de treball, així que no el pot desactivar al servei que l’executaria. Elimina’l perquè aquest Home no l’iniciï mai.",
+            deleteBody: "Aquest Home no iniciarà aquest flux de treball després que l’eliminis. No es pot avisar el servei que l’executaria, perquè aquest dispositiu ja no pot obrir el flux de treball. Les seves execucions anteriors també s’eliminen.",
         },
         optIn: {
             sectionTitle: "Mentre no hi ets",
@@ -24643,7 +24643,7 @@ const ca: WorkflowTriggersCopy = {
             keyChanged: ({ workflows }: { workflows: string }) => `La clau del núvol s’ha desat, però aquí encara s’utilitza l’antiga: ${workflows}. Desa l’activador de nou perquè continuï funcionant.`,
             keyChangedUnread: "La clau del núvol s’ha desat, però Happier no ha pogut comprovar quins activadors encara utilitzen l’antiga. Si un flux de treball s’atura, desa’n l’activador de nou.",
             controllerOnlineRequired: "L’ordinador que executa aquest flux de treball ha d’estar connectat per configurar execucions desateses. Obre-hi Happier i torna a desar.",
-            notTurnedOff: "Aquest flux de treball encara no està desactivat i, per tant, encara es pot iniciar. El teu canvi no s’ha desat. Torna-ho a provar. Si continua igual, tanca la sessió dels comptes que fa servir.",
+            notTurnedOff: "El teu canvi no s’ha desat. Aquest Home ja no inicia aquest flux de treball, però el servei que l’executaria encara no ha confirmat que estigui desactivat. Torna-ho a provar.",
             brokerChanged: "Aquest Home ara fa servir una clau diferent per executar fluxos de treball xifrats, així que el teu permís s’ha desactivat i no s’ha enviat res. Si l’ha canviada la persona que gestiona aquest Home, torna-ho a permetre.",
             hostedEscrowNotEnabled: "El teu compte no permet que aquest Home guardi fluxos de treball xifrats, així que aquest no es pot executar mentre no hi ets. No s’ha enviat res. Permet-ho a Fluxos de treball > Configuració d’execució.",
             hostedEscrowUnavailable: "Happier no ha pogut comprovar si el teu compte permet que aquest Home guardi fluxos de treball xifrats. No s’ha enviat res. Torna-ho a provar.",

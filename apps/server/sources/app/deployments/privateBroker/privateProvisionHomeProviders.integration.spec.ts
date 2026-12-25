@@ -10,6 +10,7 @@ import { PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_OPE
 
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
+import { deleteAutomation, setAutomationEnabled } from '@/app/automations/automationCrudService';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
@@ -110,7 +111,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const at = new Date(scheduledFor);
     await db.automationRun.create({ data: { id: runId, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
         causeTriggerRevision: 1, causeScheduledFor: at, causeOccurredAt: at, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
-        executionInputEnvelope: 'sealed-workflow', admittedPresetPlacement: { kind: 'hosted', homeId, presetId: arm.presetId, templateVersion } } });
+        executionInputEnvelope: 'sealed-workflow', workflowCustodyState: 'pending', admittedPresetPlacement: { kind: 'hosted', homeId, presetId: arm.presetId, templateVersion } } });
     await inTx(tx => recordSandboxCreditEntryInTx(tx, { accountId, kind: 'purchased', credits: 10_000, key: 'hours' }));
 
     const app = createAuthenticatedTestApp({ authentication: 'real' });
@@ -120,7 +121,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const errors: unknown[] = [];
     const row = () => db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
     return {
-        web, vendor, brokerEnv, managedId, row,
+        web, vendor, brokerEnv, managedId, row, automation: { accountId, automationId },
         /** Everything the Home asked the Broker, in short. */
         asked: () => requests.map(({ operation, provider, intent }) => [operation, provider ?? intent].filter(Boolean).join(' ')),
         run: () => db.automationRun.findUniqueOrThrow({ where: { id: runId } }),
@@ -230,6 +231,19 @@ it.each([
     start();
     await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode }); }, soon);
     expect(asked()).toEqual(asks);
+    expect(vendor.calls).toEqual([]);
+}, 120_000);
+
+it.each([
+    { what: 'paused the Workflow', act: (its: { accountId: string; automationId: string }) => setAutomationEnabled({ ...its, enabled: false }) },
+    { what: 'deleted the Workflow', act: deleteAutomation },
+    { what: 'signed out everywhere', act: ({ accountId }: { accountId: string }) => auth.signOutEverywhere(accountId) },
+])('asks the Broker for no computer once the person $what, also while the Broker still holds the form', async ({ act }) => {
+    const { vendor, asked, run, start, why, automation } = await openHomeAndBroker({ home: ['first'], broker: ['first'] });
+    await act(automation);
+    start();
+    await vi.waitFor(async () => { expect(await run(), why()).toMatchObject({ state: 'failed', errorCode: 'automation_rearm_required' }); }, soon);
+    expect(asked()).toEqual([]);
     expect(vendor.calls).toEqual([]);
 }, 120_000);
 
