@@ -151,6 +151,11 @@ describe('plugin browser projection normalization', () => {
         const execute = vi.fn();
 
         await withBrowserAccount(async ({ accountLifetime, execute: executeAction }) => {
+            // The Home has said what this Account holds, and nothing there carries the Action.
+            const { ensureBundledPluginUiDeclarationsLoaded, replacePluginAccountAvailabilityProjection } = await import('../availability/projection');
+            await ensureBundledPluginUiDeclarationsLoaded();
+            replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope,
+                snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [], inventoryComplete: true } });
             await expect(executeAction({
                 action,
                 machineId: null,
@@ -165,7 +170,8 @@ describe('plugin browser projection normalization', () => {
             })).resolves.toEqual({
                 ok: false,
                 code: 'unavailable',
-                reason: 'plugin_surface_client_action_unavailable',
+                reason: 'plugin_account_execution_unavailable',
+                actionHandlerInvocation: 'notStarted',
             });
             expect(execute).not.toHaveBeenCalled();
         });

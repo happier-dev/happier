@@ -449,32 +449,32 @@ describe('Collection raw read acquisition after caller admission', () => {
                 const beforeWrite = currentnessCount();
                 await expect(client.mutate([{ kind: 'put', value: { id: 'same' }, expectedRevision: 1 }]))
                     .resolves.toMatchObject({ status: 'updated' });
-                expect(currentnessCount() - beforeWrite).toBe(0);
+                expect(currentnessCount() - beforeWrite).toBe(1);
                 const beforeAbsentWrite = currentnessCount();
                 await expect(client.mutate([{ kind: 'put', value: { id: 'new' }, expectedRevision: 'absent' }]))
                     .resolves.toMatchObject({ status: 'updated' });
-                // Absence still needs its exact Data witness, while mode comes
-                // from the same admitted Account identity as the later write.
-                expect(currentnessCount() - beforeAbsentWrite).toBe(0);
+                expect(currentnessCount() - beforeAbsentWrite).toBe(1);
                 currentness = { ...createPlainAccountEncryptionCurrentnessFixture({ version: 2, updatedAt: 2 }), mode: 'e2ee',
                     signingKeyFingerprint: 'changed-signing', contentKeyFingerprint: 'changed-content',
                     recipientEnvelopeReadiness: { status: 'available' } };
                 expect(binding.peek()?.mode).toBe('plain');
-                // Until delivery the admitted mode remains usable. Persisted
-                // mode at the Data server refuses the stale write, without retry.
+                // A write asks the Home how it is stored now, so a stale Plain row never leaves.
                 const beforeRefusedWrite = currentnessCount();
                 await expect(client.mutate([{ kind: 'put', value: { id: 'same' }, expectedRevision: 2 }]))
-                    .resolves.toEqual({ status: 'unavailable', reason: 'account-content-mismatch' });
-                expect(currentnessCount() - beforeRefusedWrite).toBe(0);
-                expect(home.requests.filter(request => request.path === '/v1/plugins/data/mutate')).toHaveLength(3);
-                expect(binding.peek()).toBeNull();
+                    .resolves.toEqual({ status: 'unavailable', reason: 'account-encryption-material-unavailable' });
+                expect(currentnessCount() - beforeRefusedWrite).toBe(1);
+                expect(home.requests.filter(request => request.path === '/v1/plugins/data/mutate')).toHaveLength(2);
+                expect(binding.peek()?.mode).toBe('plain');
                 const beforeRefusedTag = currentnessCount();
                 await expect(client.identityTag({ field: 'id', components: ['same'] }))
                     .resolves.toEqual({ status: 'unavailable', reason: 'account-encryption-material-unavailable' });
                 expect(currentnessCount() - beforeRefusedTag).toBe(1);
+                // A read still trusts the connection's answer; the Home's refusal makes the next one ask again.
+                await expect(client.get('same')).resolves.toEqual({ status: 'rejected', code: 'collection_content_mode_mismatch' });
+                expect(binding.peek()).toBeNull();
                 const beforeRefusedRead = currentnessCount();
                 await expect(client.get('same')).resolves.toEqual({ status: 'unavailable', reason: 'account-encryption-material-unavailable' });
-                expect(currentnessCount()).toBe(beforeRefusedRead);
+                expect(currentnessCount() - beforeRefusedRead).toBe(1);
                 expect(binding.peek()?.mode).toBe('e2ee');
                 retireActiveServerAccountScopeLifetime();
                 const beforeRetired = home.httpRequests.length;
@@ -500,11 +500,10 @@ describe('Collection raw read acquisition after caller admission', () => {
         try {
             await withRowReadClient(() => undefined, async (client, home) => {
                 const network = await import('@/utils/system/runtimeFetch');
-                const fetch = network.runtimeFetch;
                 let gate = createDeferred<void>();
                 // Hold the external HTTP response so all ten row identities overlap.
-                const boundary = vi.spyOn(network, 'runtimeFetch').mockImplementation(async (input, init) => {
-                    const response = await fetch(input, init);
+                const removeOverlay = network.pushRuntimeFetchOverlay(next => async (input, init) => {
+                    const response = await next(input, init);
                     if (new URL(String(input)).pathname === '/v1/account/encryption/currentness') await gate.promise;
                     return response;
                 });
@@ -531,7 +530,7 @@ describe('Collection raw read acquisition after caller admission', () => {
                         // The next press starts a new read: no settled identity is retained.
                         gate = createDeferred<void>();
                     }
-                } finally { gate.resolve(); boundary.mockRestore(); }
+                } finally { gate.resolve(); removeOverlay(); }
             }, () => currentness, mode === 'e2ee'
                 ? { accountMode: mode, credentials: { token: createServedHomeAccountToken('alice'), secret: Buffer.from(secret).toString('base64url') } }
                 : undefined);
@@ -870,7 +869,7 @@ describe('Collection raw read acquisition after caller admission', () => {
 describe('mounted Collection contract acquisition through real Home authority', () => {
     it('bootstraps an authored bundled query only through the Account claim and canonical Availability refresh', async () => {
         let allowClaim = false;
-        let claimed: ReturnType<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse> | null = null;
+        let claimed: Extract<ReturnType<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse>, { manifest: unknown }> | null = null;
         const refs = () => claimed ? normalizePluginAccountCollectionContractsV1({ pluginId: claimed.manifest.id,
             contributions: claimed.manifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
             ({ pluginId, collectionId, schemaVersion, contractDigest })) : [];
@@ -884,7 +883,10 @@ describe('mounted Collection contract acquisition through real Home authority', 
                 }));
                 if (request.path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']) {
                     if (!allowClaim) return Response.json({ error: 'claim_refused' }, { status: 403 });
-                    claimed = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(request.body);
+                    const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(request.body);
+                    // The App names the declaration first; a Home that does not hold it asks for the whole one.
+                    if (!('manifest' in claim)) return Response.json({ error: 'plugin_declaration_not_found' }, { status: 404 });
+                    claimed = claim;
                     return Response.json({ intent: intent() });
                 }
                 if (request.path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
