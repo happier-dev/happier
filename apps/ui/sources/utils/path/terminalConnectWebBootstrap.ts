@@ -14,14 +14,19 @@ function isTerminalConnectPath(pathname: string): boolean {
  * Work around Expo Router's initial web linking handling when a deep-link includes a hash fragment.
  *
  * We stash the fragment in sessionStorage and remove it from the visible URL *before* the router initializes.
- * The terminal connect route then reads the stashed fragment and clears it.
+ * The terminal connect route reads the stashed fragment. It stays until the question is answered or the saved
+ * request takes over, because the router keeps it out of the address and a reload must still have it.
  */
 export function bootstrapTerminalConnectWebHash(params: Readonly<{
     url: URL;
     sessionStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
     history: Pick<History, 'replaceState'>;
 }>): void {
-    if (!isTerminalConnectPath(params.url.pathname)) return;
+    if (!isTerminalConnectPath(params.url.pathname)) {
+        // A link its page never read must not be asked on a later visit.
+        invalidateTerminalConnectWebBootstrapHash(params.sessionStorage);
+        return;
+    }
     const hash = String(params.url.hash ?? '');
     if (!hash) return;
     // Key links (`#key=`) and descriptor links (`#v4=`, buildTerminalConnectWebHref) both carry the pairing payload.
@@ -50,12 +55,13 @@ function invalidateTerminalConnectWebBootstrapHash(
     try { sessionStorage.removeItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY); } catch { /* tombstone remains */ }
 }
 
-export function consumeTerminalConnectWebBootstrapHash(
-    sessionStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
-): string | null {
-    let stored: string | null;
-    try { stored = sessionStorage.getItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY); } catch { return null; }
-    if (!stored) return null;
-    invalidateTerminalConnectWebBootstrapHash(sessionStorage);
-    return stored;
+export function readTerminalConnectWebBootstrapHash(sessionStorage: Pick<Storage, 'getItem'>): string | null {
+    try { return sessionStorage.getItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY) || null; } catch { return null; }
+}
+
+/** Drops this tab's stashed link. A platform without browser storage never stashed one. */
+export function clearTerminalConnectWebBootstrapHash(): void {
+    try {
+        if (typeof window !== 'undefined' && window.sessionStorage) invalidateTerminalConnectWebBootstrapHash(window.sessionStorage);
+    } catch { /* The browser denies storage, so nothing was stashed. */ }
 }

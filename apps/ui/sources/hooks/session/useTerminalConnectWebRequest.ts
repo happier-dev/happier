@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
-import { consumeTerminalConnectWebBootstrapHash } from '@/utils/path/terminalConnectWebBootstrap';
+import { clearTerminalConnectWebBootstrapHash, readTerminalConnectWebBootstrapHash } from '@/utils/path/terminalConnectWebBootstrap';
 import { hasTerminalConnectWebQueryInput, parseTerminalConnectUrl, TERMINAL_CONNECT_WEB_PATH, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { usePendingTerminalConnect } from './usePendingTerminalConnect';
 
@@ -13,6 +13,7 @@ function scrubResumableRequest(request: ParsedTerminalConnectUrl) {
         && pending.serverIdentityId === request.serverIdentityId
         && pending.pairing?.secretB64Url === request.pairing?.secretB64Url)) {
         window.history.replaceState(null, '', window.location.pathname);
+        clearTerminalConnectWebBootstrapHash();
     }
 }
 
@@ -34,7 +35,7 @@ export function useTerminalConnectWebRequest(routeHash: string | undefined) {
         let parsed = parseTerminalConnectUrl(sourceUrl);
         if (!parsed && !processedInputRef.current) {
             try {
-                const hash = window.sessionStorage ? consumeTerminalConnectWebBootstrapHash(window.sessionStorage) : null;
+                const hash = window.sessionStorage ? readTerminalConnectWebBootstrapHash(window.sessionStorage) : null;
                 if (hash) {
                     processedInputRef.current = hash;
                     sourceUrl = new URL(`${TERMINAL_CONNECT_WEB_PATH}${hash.startsWith('#') ? hash : `#${hash}`}`, window.location.href).href;

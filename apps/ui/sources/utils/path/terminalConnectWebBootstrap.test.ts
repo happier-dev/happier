@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY,
     bootstrapTerminalConnectWebHash,
-    consumeTerminalConnectWebBootstrapHash,
+    clearTerminalConnectWebBootstrapHash,
+    readTerminalConnectWebBootstrapHash,
 } from './terminalConnectWebBootstrap';
 
 function createMemorySessionStorage(): Storage {
@@ -27,6 +28,8 @@ function createMemorySessionStorage(): Storage {
 }
 
 describe('terminalConnectWebBootstrap', () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+
     it('stores the terminal-connect hash and removes it from the visible URL', () => {
         const sessionStorage = createMemorySessionStorage();
         const history = { replaceState: vi.fn() } as unknown as History;
@@ -69,11 +72,12 @@ describe('terminalConnectWebBootstrap', () => {
 
         bootstrapTerminalConnectWebHash({ url, sessionStorage, history });
 
-        expect(consumeTerminalConnectWebBootstrapHash(sessionStorage)).toBeNull();
+        expect(readTerminalConnectWebBootstrapHash(sessionStorage)).toBeNull();
     });
 
-    it('does nothing when the URL is not a terminal-connect link', () => {
+    it('drops a link left behind by an earlier page when the App opens anywhere else', () => {
         const sessionStorage = createMemorySessionStorage();
+        sessionStorage.setItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#key=abcDEF_123-zzz');
         const history = { replaceState: vi.fn() } as unknown as History;
 
         bootstrapTerminalConnectWebHash({
@@ -86,20 +90,24 @@ describe('terminalConnectWebBootstrap', () => {
         expect(history.replaceState).not.toHaveBeenCalled();
     });
 
-    it('consumes and clears the stored hash', () => {
+    it('keeps the stored hash for a reload until it is cleared', () => {
         const sessionStorage = createMemorySessionStorage();
+        vi.stubGlobal('window', { sessionStorage });
         sessionStorage.setItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#key=abcDEF_123-zzz');
 
-        expect(consumeTerminalConnectWebBootstrapHash(sessionStorage)).toBe('#key=abcDEF_123-zzz');
+        expect(readTerminalConnectWebBootstrapHash(sessionStorage)).toBe('#key=abcDEF_123-zzz');
+        expect(readTerminalConnectWebBootstrapHash(sessionStorage)).toBe('#key=abcDEF_123-zzz');
+        clearTerminalConnectWebBootstrapHash();
         expect(sessionStorage.getItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY)).toBeNull();
     });
 
-    it('returns a captured hash even when best-effort removal fails', () => {
+    it('offers a cleared hash no more even when removal fails', () => {
         const sessionStorage = createMemorySessionStorage();
+        vi.stubGlobal('window', { sessionStorage });
         sessionStorage.setItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#key=abcDEF_123-zzz');
         vi.spyOn(sessionStorage, 'removeItem').mockImplementation(() => { throw new Error('storage denied'); });
 
-        expect(consumeTerminalConnectWebBootstrapHash(sessionStorage)).toBe('#key=abcDEF_123-zzz');
-        expect(consumeTerminalConnectWebBootstrapHash(sessionStorage)).toBeNull();
+        clearTerminalConnectWebBootstrapHash();
+        expect(readTerminalConnectWebBootstrapHash(sessionStorage)).toBeNull();
     });
 });

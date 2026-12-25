@@ -273,16 +273,6 @@ describe('resolveBootCredentials', () => {
         expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(retained.serverUrl, { serverId: retained.serverId })).value).toEqual(pending);
     });
 
-    it('falls back to default credentials when no terminal-connect boot override exists for the current route', async () => {
-        stubWebRuntime('http://happier.example.test/');
-        runtime.sessionStorage.setItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#key=abc123&server=http%3A%2F%2Flocalhost%3A24731');
-        await retainHome('https://other.example.test', { token: 'default-token', secret: legacySecret });
-        await expect(resolveBootCredentials('web')).resolves.toEqual({ token: 'default-token', secret: legacySecret });
-        expect(getServerUrl()).toBe('https://other.example.test');
-        expect(runtime.sessionStorage.getItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY)).toBeNull();
-        expect(listServerProfiles().some((profile) => profile.serverUrl === 'http://localhost:24731')).toBe(false);
-    });
-
     it('restores the runtime-configured Home on a direct stack web route instead of another retained Home', async () => {
         stubWebRuntime('http://happier-agent-qa-embed.localhost:3021/dev/homes-journeys?only=continuation-choose');
         enableStackWeb();
@@ -582,15 +572,14 @@ describe('resolveBootCredentials', () => {
         expect([...runtime.secureValues.values()].join('')).not.toContain(stackCredentials.token);
     });
 
-    it('prefers server-scoped credentials when booting from a terminal-connect hash stored in sessionStorage', async () => {
+    it('keeps the retained Home when a computer link names another saved one', async () => {
         stubWebRuntime('http://happier.example.test/terminal/connect');
         runtime.sessionStorage.setItem(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY, '#key=abc123&server=http%3A%2F%2Flocalhost%3A24731');
         await retainHome('https://other.example.test', { token: 'other-token' });
-        const target = await saveHomeCredentials('http://localhost:24731', { token: 'hash-token', secret: legacySecret });
-        await expect(resolveBootCredentials('web')).resolves.toEqual({ token: 'hash-token', secret: legacySecret });
-        expect(getActiveServerSnapshot().serverId).toBe(target.id);
-        expect(getServerUrl()).toBe('http://localhost:24731');
-        await expectStoredCredentials('https://other.example.test', { token: 'other-token' });
+        await saveHomeCredentials('http://localhost:24731', { token: 'hash-token', secret: legacySecret });
+        await expect(resolveBootCredentials('web')).resolves.toEqual({ token: 'other-token' });
+        expect(getServerUrl()).toBe('https://other.example.test');
+        await expectStoredCredentials('http://localhost:24731', { token: 'hash-token', secret: legacySecret });
     });
 
     it('preserves the explicit active server id when equivalent server profiles already exist for the boot URL', async () => {

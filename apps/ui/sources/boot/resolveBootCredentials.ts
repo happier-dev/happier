@@ -5,8 +5,6 @@ import {
     setHomeCredentialsWithRollbackUnderMutationAuthority,
     TokenStorage,
 } from '@/auth/storage/tokenStorage';
-import { isTerminalConnectWebPathname, parseTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
-import { TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY } from '@/utils/path/terminalConnectWebBootstrap';
 import {
     bootstrapActiveServerFromWebLocation,
     readWebDestinationServerIdFromLocation,
@@ -32,29 +30,6 @@ import {
     captureHomeCredentialRecovery,
     readHomeCredentialObservation,
 } from '@/sync/runtime/orchestration/homeAccountChange';
-
-function resolveBootServerUrlFromTerminalConnectHash(): string | null {
-    if (typeof window === 'undefined') return null;
-    if (typeof window.location?.href !== 'string') return null;
-
-    const direct = parseTerminalConnectUrl(window.location.href);
-    if (direct?.serverUrl) return direct.serverUrl;
-
-    try {
-        const locationUrl = new URL(window.location.href);
-        if (!isTerminalConnectWebPathname(locationUrl.pathname)) {
-            globalThis.sessionStorage?.removeItem?.(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY);
-            return null;
-        }
-
-        const storedHash = globalThis.sessionStorage?.getItem?.(TERMINAL_CONNECT_WEB_BOOTSTRAP_STORAGE_KEY);
-        if (!storedHash) return null;
-        const suffix = storedHash.startsWith('#') ? storedHash : `#${storedHash}`;
-        return parseTerminalConnectUrl(`${window.location.href}${suffix}`)?.serverUrl ?? null;
-    } catch {
-        return null;
-    }
-}
 
 /**
  * The only decoder for the CLI's `servers/<id>/access.key` JSON, which both desktop hosts pass
@@ -253,15 +228,14 @@ export async function resolveBootCredentials(platformOs: string, target?: Readon
         : null;
     const stackRuntimeServerUrl = platformOs === 'web' ? readStackRuntimeServerUrl() : null;
 
-    const explicitBootServerUrl = webServerOverride?.serverUrl
-        ?? (platformOs === 'web' && !target ? resolveBootServerUrlFromTerminalConnectHash() : null);
-    const destinationServerId = target?.serverId ?? (platformOs === 'web' && !explicitBootServerUrl
+    // A computer's link chooses no Home here: its mounted page asks first, and moves by itself when nobody is signed in.
+    const destinationServerId = target?.serverId ?? (platformOs === 'web' && !webServerOverride
         ? readWebDestinationServerIdFromLocation()
         : null);
     const destinationServer = destinationServerId ? getServerProfileById(destinationServerId) : null;
     // An explicit destination cannot borrow an unrelated Home's credential or create a profile.
     if (destinationServerId && !destinationServer) return null;
-    const bootServerUrl = explicitBootServerUrl
+    const bootServerUrl = webServerOverride?.serverUrl
         ?? destinationServer?.canonicalServerUrl
         ?? destinationServer?.serverUrl;
 

@@ -61,6 +61,8 @@ const { resolveTerminalConnectPostAuthResume } = await import('@/auth/terminal/t
 const { clearPendingTerminalConnect, getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { resolveBootCredentials } = await import('@/boot/resolveBootCredentials');
+const { bootstrapTerminalConnectWebHash, readTerminalConnectWebBootstrapHash } = await import('@/utils/path/terminalConnectWebBootstrap');
 const { router } = await import('expo-router');
 const { Modal } = await import('@/modal');
 
@@ -134,10 +136,20 @@ function Routes() {
     React.useEffect(() => { navigation.listeners.add(rerender); return () => { navigation.listeners.delete(rerender); }; }, []);
     return window.location.pathname === '/terminal/connect' ? <TerminalConnectScreen /> : <HomeEntry />;
 }
-async function openApp(href: string, saved: typeof credentials | null = credentials) {
+/** A page load: the link's hash is taken off the address, and the start-up decides which Home and sign-in the App opens with. */
+async function openApp(href: string) {
     window.history.replaceState(null, '', new URL(href, window.location.href).href);
+    bootstrapTerminalConnectWebHash({ url: new URL(window.location.href), sessionStorage: window.sessionStorage, history: window.history });
+    const saved = await resolveBootCredentials('web');
     return await renderScreen(<AuthProvider initialCredentials={saved}><WebServerOverrideGate><Routes /></WebServerOverrideGate></AuthProvider>);
 }
+async function saveOtherHome({ signedIn }: Readonly<{ signedIn: boolean }>) {
+    const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+    const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
+    await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
+    if (signedIn) await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+}
+const signOutHere = () => TokenStorage.removeCredentialsForServerUrl(TRUSTED, { serverId: OWN });
 const settle = async () => { for (let i = 0; i < 12; i += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); }); };
 
 /** What the person and the app hold, so a failure names the step rather than a timeout. */
@@ -277,7 +289,8 @@ describe('a computer link that carries another address', () => {
         if (entry === 'after a page load') {
             await screen.pressByTestIdAsync('terminal-connect-approve');
             await settle();
-            const href = window.location.href;
+            // The router keeps its own address, without the link.
+            const href = window.location.pathname;
             await screen.unmount();
             screen = await openApp(href);
             await settle();
@@ -342,7 +355,8 @@ describe('a computer link that carries another address', () => {
     it.each(['signed in', 'signed out'] as const)('leaves the saved Home unchanged when an unknown address reports a different identity (%s)', async entry => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
         const savedHomes = profiles.listServerProfiles().map(home => home.id);
-        const screen = await openApp(printedLink(LINK, 'srv_unrecognized_home'), entry === 'signed in' ? credentials : null);
+        if (entry === 'signed out') await signOutHere();
+        const screen = await openApp(printedLink(LINK, 'srv_unrecognized_home'));
         await settle();
         expect(sent.some(request => request.origin === LINK && request.path === '/v1/features')).toBe(true);
         expect(profiles.listServerProfiles().map(home => home.id)).toEqual(savedHomes);
@@ -372,15 +386,13 @@ describe('a computer link that carries another address', () => {
         const signedInThere = account === 'already signed in there';
         await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
         if (signedInThere) {
-            const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
-            const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
-            await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
-            await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+            await saveOtherHome({ signedIn: true });
         }
         let screen = await openApp(printedLink(LINK, OTHER));
         await settle();
         if (entry === 'after a page load') {
-            const href = window.location.href;
+            // The router keeps its own address, without the link.
+            const href = window.location.pathname;
             await screen.unmount();
             screen = await openApp(href);
             await settle();
@@ -408,15 +420,14 @@ describe('a computer link that carries another address', () => {
     it.each([true, false])('leaves the person at their own Home when they refuse a link to another one (signed in there: %s)', async signedInThere => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
         if (signedInThere) {
-            const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
-            const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
-            await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
-            await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+            await saveOtherHome({ signedIn: true });
         }
         const screen = await openApp(printedLink(LINK, OTHER));
         await settle();
         await screen.pressByTestIdAsync('terminal-connect-reject');
         await settle();
+        // The answered link is not asked again in this tab.
+        expect(readTerminalConnectWebBootstrapHash(window.sessionStorage)).toBeNull();
         await screen.pressByTestIdAsync('terminal-connect-go-home');
         await settle();
         expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(TRUSTED);
@@ -427,19 +438,62 @@ describe('a computer link that carries another address', () => {
         await screen.unmount();
     });
 
+    it('stays at the own Home on a link to a saved Home it is signed out of, until the person answers', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        await saveOtherHome({ signedIn: false });
+        const screen = await openApp(printedLink(LINK, OTHER));
+        await settle();
+        expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(TRUSTED);
+        await screen.pressByTestIdAsync('terminal-connect-reject');
+        await settle();
+        // The answered link is not asked again in this tab.
+        expect(readTerminalConnectWebBootstrapHash(window.sessionStorage)).toBeNull();
+        await screen.pressByTestIdAsync('terminal-connect-go-home');
+        await settle();
+        expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(TRUSTED);
+        expect(screen.findByTestId('home')).not.toBeNull();
+        await screen.unmount();
+    });
+
+    it('opens the link\'s Home for somebody signed in only there', async () => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        await saveOtherHome({ signedIn: true });
+        await signOutHere();
+        const screen = await openApp(printedLink(LINK, OTHER));
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve'), JSON.stringify(state(screen))).not.toBeNull());
+        await settle();
+        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(LINK);
+        await approveWhileOffered(screen);
+        expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: LINK })]);
+        await screen.unmount();
+    });
+
+    it.each([true, false])('asks somebody signed out everywhere to sign in at the link\'s Home (saved here: %s)', async saved => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        if (saved) await saveOtherHome({ signedIn: false });
+        await signOutHere();
+        const screen = await openApp(printedLink(LINK, OTHER));
+        await settle();
+        expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(LINK);
+        expect(screen.findByTestId('terminal-connect-approve')).toBeNull();
+        await act(async () => { await signIn!(otherCredentials); });
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve'), JSON.stringify(state(screen))).not.toBeNull());
+        await settle();
+        await approveWhileOffered(screen);
+        expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: LINK })]);
+        await screen.unmount();
+    });
+
     it('approves a second link for another Home after the first approval carried there', async () => {
         await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
-        const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
-        const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
-        await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
-        await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+        await saveOtherHome({ signedIn: true });
         let screen = await openApp(printedLink(LINK, OTHER));
         await settle();
         await approveWhileOffered(screen);
         const questionsForFirst = confirmSpy.mock.calls.length;
         await screen.unmount();
         // The next link opens the app as it was left: the device's credential owner restores whichever Home is active.
-        screen = await openApp(printedLink(LINK, OTHER, SECOND_KEY), profiles.getActiveServerSnapshot().serverUrl === LINK ? otherCredentials : credentials);
+        screen = await openApp(printedLink(LINK, OTHER, SECOND_KEY));
         await settle();
         await approveWhileOffered(screen);
         expect(approvals().map(request => request.origin), JSON.stringify(state(screen))).toEqual([LINK, LINK]);

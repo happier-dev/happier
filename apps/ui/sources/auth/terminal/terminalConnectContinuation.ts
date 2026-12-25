@@ -23,6 +23,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { homeAddressQuestions } from '@/components/homes/add/homeConnectPresentation';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
+import { clearTerminalConnectWebBootstrapHash } from '@/utils/path/terminalConnectWebBootstrap';
 import { resolveTerminalConnectPreAuthTarget, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 
 export type TerminalConnectHomeFailure = Exclude<ConnectHomeAtAddressResult, { kind: 'connected' | 'declined' }>;
@@ -261,14 +262,11 @@ export function takeTerminalConnectRouteHandoff(): typeof routeHandoff {
     return handoff;
 }
 
-export function hasTerminalConnectRouteHandoff(): boolean {
-    return routeHandoff !== null;
-}
-
 export function clearTerminalConnectPresentation(): void {
     pendingPresentation = null;
     routeHandoff = null;
     clearPendingTerminalConnect();
+    clearTerminalConnectWebBootstrapHash();
 }
 
 export async function openTerminalConnectApproval(request: ParsedTerminalConnectUrl | null, options: TerminalConnectEntryOptions & Readonly<{
