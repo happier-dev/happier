@@ -211,6 +211,8 @@ type AcquireCase = Readonly<{
   startApprovalProfileId?: null;
   /** Start under the same dispatcher with the member's own cloud preset, which no computer manages. */
   homeMadePreset?: true;
+  /** Ask only for a computer from that cloud preset, without a Session. */
+  homeMadeComputer?: true;
   /** Start under the same dispatcher with the owner's delegated Team preset. */
   teamPresetStart?: true;
   /** The Team preset's new computer is made and joined, so the start goes on there. */
@@ -332,7 +334,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
       accountActionCredentials: credentials,
       requesterCredentials: credentials,
       ...(acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
-      ...(acquire.homeMadePreset ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}),
+      ...(acquire.homeMadePreset || acquire.homeMadeComputer ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}),
       // The calling Session's own Agent is installed on the new computer too.
       ...(acquire.computerJoins ? { additionalPluginIds: ['happier.agent.codex'] } : {}),
       homeServerIdentityId: homeId,
@@ -622,7 +624,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     if (path === `/v1/machines/${OWNER_MACHINE_ID}/admission/verify`)
       return { status: 200, data: { v: 1, ok: true } };
     // The Home makes the computer: the admit answers at once, the row says when it's ready.
-    if (acquire.homeMadePreset) {
+    if (acquire.homeMadePreset || acquire.homeMadeComputer) {
       const row = (ready: boolean) => ManagedMachineV1Schema.parse({ id: 'home-made', homeId, custodianAccountId: 'requester',
         preset: { id: 'team-preset', revision: 1, contentEncryptionMode: 'plain' }, creationState: 'active', desired: 'start',
         desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
@@ -782,7 +784,9 @@ async function runMemberAcquire(acquire: AcquireCase) {
       return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
         : { status: 503, data: { error: 'unavailable' } };
     }
-    if (path !== `/v1/actions/${actionId}/execution-authorization`)
+    // The Agent also reads how its request for a computer went.
+    const signedActionId = acquire.homeMadeComputer && path.startsWith('/v1/actions/action.operations.get/') ? 'action.operations.get' as const : actionId;
+    if (path !== `/v1/actions/${signedActionId}/execution-authorization`)
       return await homeWrite(...args);
     // Home signs the origin the source host sends; this boundary echoes it into the root.
     const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(
@@ -805,7 +809,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
           machineId: request.machineId,
           installationId: controller.installationId,
           admittedMachineRole: request.machineId === 'machine' && acquire.sessionHost === 'custodian machine' ? 'use' : 'manage',
-          actionId,
+          actionId: signedActionId,
           requestId: request.envelope.requestId,
           target: request.envelope.target,
           requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(
@@ -890,7 +894,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     onTestFinished(() => { vi.unstubAllEnvs(); });
   }
   // The daemon listens for Account changes while the computer is being made.
-  if (acquire.homeMadePreset) boundary.relay = async () => { throw new Error('No Machine is called over the relay'); };
+  if (acquire.homeMadePreset || acquire.homeMadeComputer) boundary.relay = async () => { throw new Error('No Machine is called over the relay'); };
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
@@ -1596,6 +1600,25 @@ it("a Session agent starts a Session with a cloud preset no computer manages: th
     .toEqual([expect.objectContaining({ accountId: 'requester' })]);
   expect(run.outcome, JSON.stringify({ outcome: run.outcome, requests: run.homeRequests.slice(-14) })).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { type: 'success', sessionId: 'guest-preset-child',
     executionTarget: { machineId: 'guest' } } } } });
+}, 180_000);
+
+it("a Session agent asks for a computer from a cloud preset no computer manages: the Home makes one, and the agent gets it when it is ready", async () => {
+  const run = await runMemberAcquire({ controller: 'member machine', namesController: false, agentStart: false, memberPolicy: 'allow', homeMadeComputer: true });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { status: 'accepted' } } } });
+  const { operationId } = (run.outcome as { result: { outcome: { result: { operationId: string } } } }).result.outcome.result;
+  // The agent reads its request the way its accepted answer tells it to.
+  const read = () => run.h.dispatch({ kind: 'action.execute', surface: 'agent', actionId: 'action.operations.get',
+    requestId: `read-${Math.random()}`, toolCallId: 'tool-read', input: { serverId: homeId, machineId: 'machine', operationId },
+    witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0, callerPermissionMode: 'default',
+      agentStartCaller: { kind: 'session', sessionId: run.h.sessionId, starterDepth: 0, turnDepth: 0 } } });
+  let answer: unknown;
+  await vi.waitFor(async () => { answer = await read(); expect(answer, JSON.stringify(answer)).toMatchObject({ result: { outcome: { result: { operation: { settledAt: expect.any(Number) } } } } }); }, { timeout: 60_000 });
+  const seen = JSON.stringify({ answer, requests: run.homeRequests.slice(-14) });
+  expect(run.homeRequests.filter(request => request.endsWith('/controller/admit')), seen).toHaveLength(1);
+  // The Home alone makes it: the agent's computer never acts as its provisioner.
+  expect(run.homeRequests.filter(request => request.endsWith('/controller/submit') || request.endsWith('/controller/report')), seen).toEqual([]);
+  expect(answer, seen).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { operation: { state: 'succeeded' } } } } });
+  expect(run.spawned).toEqual([]);
 }, 180_000);
 
 const TEAM_PRESET_START = { controller: 'owner machine', namesController: false, delegated: true, teamPresetStart: true } as const;

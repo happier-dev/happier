@@ -44,7 +44,7 @@ import type { Prisma } from '@prisma/client';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
-import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
@@ -158,8 +158,8 @@ export async function admitManagedAcquire(params: Readonly<{
     requestEnvelopeDigest: string;
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
-    /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself. */
-    homeCreation?: Readonly<{ agentStart?: ManagedAcquireAgentStartV1 }>;
+    /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself, and waits for this computer. */
+    homeCreation?: Readonly<{ agentStart?: ManagedAcquireAgentStartV1; required?: true }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
     | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
 Promise<ManagedAcquireAdmissionResult> {
@@ -315,8 +315,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
                     ? { pending: true as const, ...(params.homeCreation.agentStart
                         ? { agentStart: projectNativeJsonValueForTransport(params.homeCreation.agentStart) } : {}) } : undefined;
-                // An Agent's start waits for this computer, so one that nobody would make is refused instead of kept.
-                if (snapshot && !controller && !homeCreation) throw new ManagedMachineError('controller_unavailable');
+                // A computer waits for this one, so one that nobody would make is refused instead of kept.
+                if (params.homeCreation?.required && (!homeCreation || !isHomeManagedPreset(selected.preset))) throw new ManagedMachineError('controller_unavailable');
                 if (reuse) {
                     // Only the Home's own computers are shared this way.
                     if (!homeCreation) throw new ManagedMachineError('invalid_request');

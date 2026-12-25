@@ -1931,6 +1931,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const selected = await prepareOriginalAccountPresetAcquire({ actionId, input: admittedInput,
           requestId: context.actionRequestId ?? randomUUID(), credentials,
           serverHttpBaseUrl: resolveActionServerApiUrl(), serverIdentityId: context.serverIdentityId ?? params.serverIdentityId,
+          ...(params.machineId ? { requestingMachineId: params.machineId } : {}),
           invocation, authority: invocation.authority, ...(context.signal ? { signal: context.signal } : {}) });
         if (selected) return { context, invocation: createOneShotPatInvocation(selected) };
       }

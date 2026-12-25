@@ -662,11 +662,15 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const controller = resolveManagedAcquireReviewV1(request.body.input).controller;
         let authority: Readonly<{ requestId: string; custodianAccountId: string }>;
         let ownPress = false;
-        const homeMadeSession = readsHomeMadeSessionPreset(request);
+        // Asked for by a computer that names no manager for it: the Home makes it, for a Session's start or by itself.
+        const homeMadeAlone = request.externalActionExecutionAuthorizationBinding?.actionId === MANAGED_ACQUIRE_ACTION_ID_V1
+            && request.externalActionReviewedChildAdmission === undefined && request.body.presetPolicy === undefined
+            && !controller && request.body.input.selection.kind === 'preset';
+        const homeMade = homeMadeAlone || readsHomeMadeSessionPreset(request);
         if (controller) authority = requireManagedControllerProof(request, controller.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
         else if (request.externalActionExecutionAuthorized === true) {
             const machine = await inReadSnapshot(async tx => {
-                if (homeMadeSession) {
+                if (homeMade) {
                     const caller = await resolveHomeMadeSessionCallerInTx(tx, request.externalActionExecutionMachineId, request.userId);
                     if (!caller) throw new ManagedMachineError('permission_denied');
                     return caller;
@@ -707,16 +711,18 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     actionId: MANAGED_ACQUIRE_ACTION_ID_V1, machineId: controller.machineId, envelope: root,
                 }) || !sameManagedInput(projected.input, request.body.input)
                 || projected.continuationPresent) throw new ManagedMachineError('permission_denied');
-        } else if (!reviewedCreationAcquire && (request.body.presetPolicy !== undefined || request.body.originalActionEnvelope !== undefined)) {
+        } else if (!reviewedCreationAcquire && (homeMadeAlone || request.body.presetPolicy !== undefined || request.body.originalActionEnvelope !== undefined)) {
             const root = request.body.originalActionEnvelope;
             const projected = root && readExternalActionManagedAcquireAdmission(root);
             const binding = request.externalActionExecutionAuthorizationBinding;
             const bound = root && (binding ? isExternalActionAuthorizationBoundToEnvelope(binding, {
                 actionId: 'machines.managed.acquire', machineId: binding.machineId, envelope: root,
             }) : root.requestId === requestId && computeExternalActionRequestEnvelopeDigestV1(root) === requestEnvelopeDigest);
-            if (request.body.input.selection.kind !== 'preset' || (!request.body.presetPolicy && !ownPress) || !root || !projected
+            if (request.body.input.selection.kind !== 'preset' || (!request.body.presetPolicy && !ownPress && !homeMade) || !root || !projected
                 || !bound
                 || !sameManagedInput(projected.input, request.body.input)
+                // Only a person's own App leaves a Start with the Home.
+                || homeMadeAlone && projected.continuationPresent
                 || projected.continuationPresent !== request.body.continuationPresent) throw new ManagedMachineError('permission_denied');
         }
         const workflowRoot = reviewedWorkflowAcquire && rootBinding
@@ -726,7 +732,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const pressed = ownPress && !request.body.presetPolicy && request.body.originalActionEnvelope?.v === 1
             ? ManagedAcquireInputV1Schema.parse(request.body.originalActionEnvelope.input) : undefined;
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId,
-            ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : homeMadeSession ? { homeCreation: {} } : {}),
+            ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : homeMade ? { homeCreation: { required: true } } : {}),
             ...(reviewedSessionAcquire
                 ? rootBinding?.sessionPresetAcquisition ? { sessionPresetAcquisition: rootBinding.sessionPresetAcquisition }
                     : { machinePolicySandbox: true } : {}),

@@ -1817,14 +1817,17 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 if (!operationId || (acquisition.agentStart && !options.runAgentStart)) throw new ManagedMachineControllerError('admission_unavailable');
                 const { agentStart: _agentStart, ...computeInput } = acquisition;
                 const root = options.context?.externalActionExecutionAuthorization?.binding;
-                if (isSessionPresetMadeByHomeV1(root?.sessionPresetAcquisition)) {
-                    if (!isManagedPresetAcquireInputV1(acquisition) || agentStart || !options.runCreationContinuation || !options.context?.originalActionEnvelope) {
+                const madeForSession = isSessionPresetMadeByHomeV1(root?.sessionPresetAcquisition);
+                // A preset no computer manages: the Home makes its computer, for a Session's start or by itself.
+                if (madeForSession || isManagedPresetAcquireInputV1(acquisition) && !acquisition.controller && options.acquisitionMode !== 'resource-bound') {
+                    if (!isManagedPresetAcquireInputV1(acquisition) || agentStart || madeForSession !== Boolean(options.runCreationContinuation)
+                        || !options.context?.originalActionEnvelope) {
                         throw new ManagedMachineControllerError('admission_unavailable');
                     }
-                    const projectFiles = await withManagedPresetDefinition(input, acquisition, hydrator, async (_preset, opened) => opened.projectFiles,
+                    const projectFiles = !madeForSession ? undefined : await withManagedPresetDefinition(input, acquisition, hydrator, async (_preset, opened) => opened.projectFiles,
                         options.signal, root, undefined, options.context.authority === 'account_automation');
                     const { machine: { id: managedId } } = await client.post('/v1/machines/managed/controller/admit', ManagedAdmissionInputV1Schema.parse({
-                        input: computeInput, requestId: options.requestId, continuationPresent: true,
+                        input: computeInput, requestId: options.requestId, continuationPresent: madeForSession,
                         originalActionEnvelope: options.context.originalActionEnvelope }), ManagedAdmissionOutputV1Schema);
                     const accepted: ManagedAcceptedV1 = { managedId, operation: { operationId } };
                     options.context.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: managedId } });
@@ -1839,7 +1842,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     if (errorCode || !machine.enrolledMachineId || isManagedMachineCreationEnded(machine)) {
                         throw new ManagedMachineControllerError(errorCode ?? 'enrollment_retired');
                     }
-                    await options.runCreationContinuation({ machine, projectFiles });
+                    await options.runCreationContinuation?.({ machine, projectFiles });
                     return accepted;
                 }
                 const hasCreationContinuation = Boolean(agentStart || options.runCreationContinuation);

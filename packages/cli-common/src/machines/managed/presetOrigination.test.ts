@@ -45,6 +45,17 @@ describe('fixed-controller preset origination', () => {
         });
     });
 
+    it('says how to start a Workflow on a preset whose computers the Home makes', async () => {
+        const start = WorkflowRunStartRequestV1Schema.parse({ runId: '4dd2b33b-50f2-4c62-9edf-59a3d6afef30',
+            source: { kind: 'saved', definitionId: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 } } });
+        const project = { machineId: 'source', directory: '/source/repo', sessionPlacement: { kind: 'preset' as const,
+            homeId: selection.homeId, presetId: selection.id, projectFiles: { kind: 'none' as const } } };
+        await expect(prepareManagedWorkflowPlacementV1({ start, project, accountId: 'owner', accountEncryptionMode: 'plain',
+            authentication: { kind: 'account', tokenEpoch: 0 }, readRetained: async () => null,
+            bindPreset: async () => ({ kind: 'bound', input: ManagedAcquireInputV1Schema.parse({ selection }) }) }))
+            .resolves.toMatchObject({ kind: 'refused', code: 'controller_unavailable', message: expect.stringContaining('machines.managed.acquire') });
+    });
+
     it('routes a saved repository and branch without capturing the offline source Machine', async () => {
         const start = WorkflowRunStartRequestV1Schema.parse({ runId: '4dd2b33b-50f2-4c62-9edf-59a3d6afef29',
             source: { kind: 'saved', definitionId: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 } } });

@@ -6,7 +6,7 @@ import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account
 import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { evaluateApiTokenGrantV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -945,7 +945,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 const { kind: _kind, ...nativeAdmission } = admission;
                 capturedMachineAdmission = nativeAdmission;
             }
-            if (!review.controller || review.controller.machineId !== machineId || review.controller.installationId !== capturedMachineAdmission?.installationId) {
+            // No computer manages this preset: the asking one carries the request, and its own signed admission has the Home make the computer.
+            const homeMade = !review.controller && projected.input.selection.kind === 'preset' && !projected.continuationPresent
+                && (!('grant' in request.principal) || isApiTokenPlacementWithinTargetsV1(request.principal.grant.targets, projected.input.selection));
+            if (!homeMade && (review.controller?.machineId !== machineId || review.controller.installationId !== capturedMachineAdmission?.installationId)) {
                 return createPlacementError({ code: 'target_unavailable', refusalBranch: 'managed_controller_mismatch',
                     requestId: request.envelope.requestId, machineId });
             }
@@ -963,7 +966,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 // the same signed native admission after the custodian opens it.
                 // The unchanged root envelope binds that first write to this proof.
                 const attaching = projected.input.selection.kind === 'one-off' && projected.input.selection.attachWorkspace === true;
-                if (!attaching && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
+                if (!attaching && !homeMade && review.retention !== undefined && review.wakeOnAcceptedMessage !== undefined) managedAdmission = await admitManagedAcquire({ custodianAccountId: executionAuthorization.binding.custodianAccountId,
                     requesterAccountId: request.principal.accountId,
                     managedAcquireDelegation: executionAuthorization.binding.managedAcquireDelegation,
                     authentication: { authenticationAuthority: principal.authority,

@@ -283,7 +283,7 @@ export function createExternalMcpServer(params: Readonly<{
               if (!invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
               const selected = await prepareOriginalAccountPresetAcquire({ actionId, input,
                 requestId: context?.actionRequestId ?? randomUUID(), credentials: params.credentials,
-                serverHttpBaseUrl, ...(serverIdentityId ? { serverIdentityId } : {}),
+                serverHttpBaseUrl, ...(serverIdentityId ? { serverIdentityId } : {}), ...(machineId ? { requestingMachineId: machineId } : {}),
                 invocation, authority: invocation.authority, ...(context?.signal ? { signal: context.signal } : {}) });
               if (selected) return await selected();
             }

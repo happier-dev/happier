@@ -1,4 +1,4 @@
-import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1, unwrapManagedMachineReadV1, type ManagedMachineActionOutputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1, type ManagedMachineActionOutputV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetAcquireRoutingResultV1Schema, type ManagedMachinePresetAcquireRoutingInputV1, type ManagedMachinePresetAcquireOriginV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedControllerAccessV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachinePoolErrorV1Schema, MachinePoolResolveResultV1Schema, type MachinePoolResolveInputV1 } from '@happier-dev/protocol/machines/pools';
@@ -13,7 +13,7 @@ import { captureManagedWorkflowProjectFilesSourceV1 } from '@happier-dev/protoco
 
 export type ManagedPresetAcquireOriginV1 = Readonly<{
     kind: 'bound'; input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
-}> | Readonly<{ kind: 'refused'; code: string }>;
+}> | Readonly<{ kind: 'refused'; code: string; message?: string }>;
 
 /** Fresh origins select once; admission and later execution consume this exact input. */
 export async function bindManagedPresetAcquireOriginV1(params: Readonly<{
@@ -101,6 +101,9 @@ export async function prepareManagedWorkflowPlacementV1(params: Readonly<{
     }
     const bound = await params.bindPreset({ homeId: placement.homeId, id: placement.presetId }, params.start.runId);
     if (!bound || bound.kind === 'refused') return bound;
+    // Only a managing computer takes the Run and makes its computer in one go.
+    if (!resolveManagedAcquireReviewV1(bound.input).controller) return { kind: 'refused' as const, code: 'controller_unavailable',
+        message: 'No computer manages this preset; the Home makes its computers. Create one first with machines.managed.acquire, then start the Workflow on it with its machine id.' };
     const preparation = ExternalActionWorkflowPreparationV1Schema.safeParse({ project, acquisition: bound.input });
     if (!preparation.success) return { kind: 'refused' as const, code: 'managed_response_invalid' };
     return { ...bound, workflowPreparation: preparation.data, retainedRoot: undefined };

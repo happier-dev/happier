@@ -1224,6 +1224,8 @@ export async function prepareOriginalAccountPresetAcquire(
   params: Omit<OriginalAccountActionInput, 'target' | 'managedPresetOrigin' | 'executeOnRequester'> & Readonly<{
     /** This Session host's Machine: only a delegated preset whose controller runs elsewhere takes this route. */
     delegatedFromMachineId?: string;
+    /** The person's own computer that asks, if there is one. */
+    requestingMachineId?: string;
   }>,
 ): Promise<(() => Promise<ActionExecuteResult>) | null> {
   const parsed = params.actionId === 'machines.managed.acquire' ? ManagedAcquireInputV1Schema.safeParse(params.input) : null;
@@ -1231,16 +1233,20 @@ export async function prepareOriginalAccountPresetAcquire(
     || resolveManagedAcquireReviewV1(parsed.data).controller) return null;
   if (parsed.data.selection.homeId !== params.serverIdentityId)
     return async () => ({ ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' });
-  const { delegatedFromMachineId, ...original } = params;
+  const { delegatedFromMachineId, requestingMachineId, ...original } = params;
   const bound = await prepareOriginalAccountManagedPresetAcquire({ ...original, input: parsed.data,
     ...(delegatedFromMachineId !== undefined ? { delegatedOnly: true as const } : {}) });
   if (!bound) return null;
   if (bound.kind === 'refused') return async () => ({ ok: false, errorCode: bound.code, error: bound.code });
   const controller = resolveManagedAcquireReviewV1(bound.input).controller;
   if (delegatedFromMachineId !== undefined && (!controller || controller.machineId === delegatedFromMachineId)) return null;
-  if (!controller) return async () => ({ ok: false, errorCode: 'controller_unavailable', error: 'controller_unavailable' });
+  // Without a managing computer, the one that asks carries the request and the Home makes the computer; only the person's own App leaves a Start with the Home.
+  if (!controller && bound.input.agentStart) return async () => ({ ok: false, errorCode: 'controller_unavailable',
+    error: 'No computer manages this preset; the Home makes its computers. Ask for the computer without agentStart, then start the Session on it with its machine id.' });
+  const carrierMachineId = controller?.machineId ?? requestingMachineId;
+  if (!carrierMachineId) return async () => ({ ok: false, errorCode: 'controller_unavailable', error: 'controller_unavailable' });
   return () => dispatchOriginalAccountAction({ ...original, input: bound.input, managedPresetOrigin: bound,
-    target: { kind: 'machine', machineId: controller.machineId } });
+    target: { kind: 'machine', machineId: carrierMachineId } });
 }
 
 export async function executeOriginalAccountRequesterOperation(params: Readonly<{
@@ -1657,11 +1663,11 @@ async function prepareOriginalAccountAction(
       if (!bound) return fail('managed_response_invalid');
       if (bound.kind === 'refused') return fail(bound.code);
       const controller = resolveManagedAcquireReviewV1(bound.input).controller;
-      if (!controller) return fail('controller_retired');
-      if ('controller' in managed && managed.controller && controller.machineId !== input.target.machineId) return fail('controller_retired');
-      input = { ...input, input: bound.input, target: { kind: 'machine', machineId: controller.machineId } };
+      if (controller && 'controller' in managed && managed.controller && controller.machineId !== input.target.machineId) return fail('controller_retired');
+      // Without a managing computer the asking one keeps the request, and the Home makes the computer.
+      input = { ...input, input: bound.input, ...(controller ? { target: { kind: 'machine' as const, machineId: controller.machineId } } : {}) };
       managedAdmission = projectExternalActionManagedAdmissionV1(input.actionId, input.input);
-      if (bound.controllerAccess) scopedController = { ...controller, ...bound.controllerAccess };
+      if (controller && bound.controllerAccess) scopedController = { ...controller, ...bound.controllerAccess };
     }
     if (scopedController && (input.target.kind !== 'machine' || scopedController.machineId !== input.target.machineId
       || !await isCurrent())) return fail('controller_retired');
@@ -1759,7 +1765,8 @@ async function prepareOriginalAccountAction(
       ...(input.signal ? { signal: input.signal } : {}),
     }));
     if (!workflowPlacement) return fail('managed_response_invalid');
-    if (workflowPlacement.kind === 'refused') return fail(workflowPlacement.code);
+    if (workflowPlacement.kind === 'refused') return { ...fail(workflowPlacement.code),
+      ...('message' in workflowPlacement && workflowPlacement.message ? { error: workflowPlacement.message } : {}) };
     const controller = workflowPlacement.workflowPreparation.acquisition.controller;
     const target = workflowPlacement.retainedRoot?.binding.target
       ?? projectExternalActionWorkflowPreparationTargetV1(workflowPlacement.workflowPreparation);
