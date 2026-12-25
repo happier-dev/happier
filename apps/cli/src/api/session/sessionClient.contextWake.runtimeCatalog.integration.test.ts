@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import axios from 'axios';
 import { Server } from 'socket.io';
-import { io, type Socket } from 'socket.io-client';
+import { io } from 'socket.io-client';
 import { expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { FeaturesResponseSchema, deriveWorkflowSessionInputLocalIdV2, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -17,7 +17,6 @@ import { createSessionProviderInputConsumer } from '@/agent/runtime/session/inpu
 import { createWorkflowOriginContextInputPort } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { createSessionFollowWakeSignal, publishSessionFollowWakeInvalidation } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
-import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
 import { resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { ApiSessionClient } from './sessionClient';
@@ -95,7 +94,7 @@ it('keeps unrelated writes quiet and releases frozen Workflow input after a new 
         } };
         return { status: 404, data: {} };
     });
-    const accountSocket: Socket<ServerToClientEvents, ClientToServerEvents> = io(home, { path: '/v1/updates', transports: ['websocket'],
+    const accountSocket = io(home, { path: '/v1/updates', transports: ['websocket'],
         auth: { clientType: 'user-scoped' }, reconnection: false });
     const sessionSocket = io(home, { path: '/v1/updates', transports: ['websocket'],
         auth: { clientType: 'session-scoped' }, autoConnect: false, reconnection: false });

@@ -1,3 +1,4 @@
+import { TriageConfiguredSourceInstanceV1Schema } from '@happier-dev/triage-protocol/v1';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import axios from 'axios';
 import Fastify from 'fastify';
@@ -307,11 +308,13 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
           sourceEntered = true;
           if (workflowAccountSource) return StrictJsonValueSchema.parse(await context.services.actions.execute({ pluginId: portableSourceManifest.id, localId: 'account-scope' }, {}));
           if (workflowComparison) {
-            const comparisonSource = buildGithubPullRequestComparisonSourceV1({ instance: providerInput.instance,
+            const comparisonSource = buildGithubPullRequestComparisonSourceV1({
+              instance: TriageConfiguredSourceInstanceV1Schema.parse(providerInput.instance),
               localRef: { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' },
               routingToken: providerInput.lastKnownLocator.routingToken, revision: { baseSha: comparisonBaseSha, headSha: sourceHeadSha } });
+            if (!comparisonSource) throw new Error('Expected a comparison source for the pull request');
             return StrictJsonValueSchema.parse(await context.services.actions.execute('scm.diffSummary.capture',
-              StrictJsonValueSchema.parse({ sessionId: sourceSessionId, cwd: root, source: comparisonSource })));
+              { sessionId: sourceSessionId, cwd: root, source: comparisonSource }));
           }
           if (workflowSessionScmRead) {
             const status = await context.services.actions.execute('scm.status.snapshot', {
@@ -506,7 +509,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
             verifyMachineAdmissionCurrent: async () => { throw new Error('Finite children must not re-admit the parent'); } }) };
         let execute = async (context: RpcActionExecutorContext) => executeContributedAction({ runtimeRegistry: runtime.registry, actionId: request.qualifiedActionId,
           input: providerInput, approvalContext: context, actionsSettings: { v: 1, actions: {} }, context: {
-            ...context, surface: context.surface ?? undefined, defaultSessionId: context.defaultSessionId ?? undefined,
+            ...context, surface: context.surface === 'rpc' ? undefined : context.surface ?? undefined, defaultSessionId: context.defaultSessionId ?? undefined,
             operationRequestId: request.requestId, operationRpcContext: context,
             ...(workflowChild ? { initiatingActionCaller: context.actionCaller } : {}),
             ...(unobservedPluginChild ? {} : { observePluginExecution: operations.observePluginExecution }),

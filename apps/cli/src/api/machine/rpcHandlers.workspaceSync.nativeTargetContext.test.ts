@@ -214,7 +214,7 @@ describe('workspace sync native target context projection', () => {
         accountRowsCustody: {
           accountId: 'requester-account',
           serverId,
-          projectAccountRowCipher: {} as never,
+          serverHttpBaseUrl: 'https://home.example',
           isCurrent: async () => true,
         },
         nativeSync: {
