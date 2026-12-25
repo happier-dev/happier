@@ -8694,7 +8694,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.aiSearch'
     | 'plugins.seo.ui.all'
     | 'plugins.seo.ui.all2'
-    | 'plugins.seo.ui.allCountries'
     | 'plugins.seo.ui.allKeywordLists'
     | 'plugins.seo.ui.allLists'
     | 'plugins.seo.ui.allowed'
@@ -8782,7 +8781,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.conversions'
     | 'plugins.seo.ui.coreWebVitals'
     | 'plugins.seo.ui.couldntBeReadInThis'
-    | 'plugins.seo.ui.country'
     | 'plugins.seo.ui.crawl'
     | 'plugins.seo.ui.crawl2'
     | 'plugins.seo.ui.crawlAfterEachDeploy'
@@ -9016,6 +9014,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.notObserved'
     | 'plugins.seo.ui.notOnGoogle'
     | 'plugins.seo.ui.notOnTheSite'
+    | 'plugins.seo.ui.notReportedByGoogle'
     | 'plugins.seo.ui.nothingChangedNotSent'
     | 'plugins.seo.ui.nothingFound'
     | 'plugins.seo.ui.nothingWasSentToIndexnow'
@@ -9536,6 +9535,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.metric.unsupported'
     | 'plugins.social.metric.views'
     | 'plugins.social.metrics.error'
+    | 'plugins.social.metrics.networkError'
     | 'plugins.social.noAccount'
     | 'plugins.social.noAccount.action'
     | 'plugins.social.noAccount.description'
@@ -20396,7 +20396,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.aiSearch",
   "plugins.seo.ui.all",
   "plugins.seo.ui.all2",
-  "plugins.seo.ui.allCountries",
   "plugins.seo.ui.allKeywordLists",
   "plugins.seo.ui.allLists",
   "plugins.seo.ui.allowed",
@@ -20484,7 +20483,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.conversions",
   "plugins.seo.ui.coreWebVitals",
   "plugins.seo.ui.couldntBeReadInThis",
-  "plugins.seo.ui.country",
   "plugins.seo.ui.crawl",
   "plugins.seo.ui.crawl2",
   "plugins.seo.ui.crawlAfterEachDeploy",
@@ -20718,6 +20716,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.notObserved",
   "plugins.seo.ui.notOnGoogle",
   "plugins.seo.ui.notOnTheSite",
+  "plugins.seo.ui.notReportedByGoogle",
   "plugins.seo.ui.nothingChangedNotSent",
   "plugins.seo.ui.nothingFound",
   "plugins.seo.ui.nothingWasSentToIndexnow",
@@ -21238,6 +21237,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.metric.unsupported",
   "plugins.social.metric.views",
   "plugins.social.metrics.error",
+  "plugins.social.metrics.networkError",
   "plugins.social.noAccount",
   "plugins.social.noAccount.action",
   "plugins.social.noAccount.description",
