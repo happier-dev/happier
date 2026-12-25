@@ -124,7 +124,7 @@ function machineAccountGrantFixture(accountId: string, accessLevel: 'view' | 'ad
         id: `machine-grant:${accountId}`, principalKind: 'account', accountId,
         teamId: null, teamGroupId: null, accessLevel, accessClass: 'full',
         accountSelfRestricted: false, memberRestrictions: [],
-        account: { id: accountId, status: 'active', name: null, firstName: null, lastName: null, username: null, avatar: null, supporterRing: null },
+        account: { id: accountId, status: 'active', name: null, firstName: null, lastName: null, username: null, avatar: null, supporterRing: false },
         team: null, teamGroup: null,
     } satisfies MachineAdmissionFacts['grants'][number];
 }

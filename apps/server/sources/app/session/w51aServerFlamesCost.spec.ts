@@ -375,7 +375,7 @@ describe("W51-A Server V8 Flame Cost Contracts", () => {
                 readSupporterEnabled: async () => false,
                 account: {
                     findMany: async () => [{
-                        id: "acc_1", name: "Alice", firstName: "Alice", lastName: null, username: "alice", avatar: null, supporterRing: null,
+                        id: "acc_1", name: "Alice", firstName: "Alice", lastName: null, username: "alice", avatar: null, supporterRing: false,
                     }],
                 },
             }, rows);
@@ -407,6 +407,8 @@ describe("W51-A Server V8 Flame Cost Contracts", () => {
                         pendingActivationRequestId: null,
                         pendingActivationRequestedAt: null,
                         pendingActivationManagedTarget: null,
+                        pendingActivationStatus: null,
+                        runtimeActivityState: "unknown",
                     },
                 },
             });

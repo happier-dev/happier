@@ -81,7 +81,6 @@ describe("automationRunCauseCodec", () => {
             },
         });
         const persisted = {
-            causeActionEvidenceJson: null,
             ...encodeAutomationRunCause(causeWithAttentionKind),
             originKind: "automation" as const,
             createdAt: new Date(0),
@@ -105,7 +104,6 @@ describe("automationRunCauseCodec", () => {
             },
         });
         const persistedLegacy = {
-            causeActionEvidenceJson: null,
             ...encodeAutomationRunCause(legacyCause),
             originKind: "automation" as const,
             createdAt: new Date(0),

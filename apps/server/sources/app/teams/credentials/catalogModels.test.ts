@@ -26,7 +26,7 @@ it.each(['storage_failure', 'application_mismatch', 'saved_provider_purpose'] as
         directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
         sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } } });
     const result: TeamCredentialCatalogReadinessProjection = { ok: true, page: { resources: [resource], nextCursor: null },
-        brokerReadinessRequests: [], projectionRequests: [{ resourceId: resource.id, teamId: resource.teamId, resourceRevision: 4,
+        brokerReadinessRequests: [], unavailableNativeResourceIds: new Set(), projectionRequests: [{ resourceId: resource.id, teamId: resource.teamId, resourceRevision: 4,
             custodianAccountId: 'custodian', brokerMachineId: 'machine', brokerPoolId: null, source, allowedModelIds: null,
             deliveryMode: 'brokered', directMaterialReferences: [] }],
         brokerReadiness: { unavailable: new Map(), poolSnapshots: new Map(), presenceByAccount: new Map() } };
@@ -65,7 +65,7 @@ it.each([0, 1, 2])('keeps Direct declaration discovery separate from broker obse
     const base = { resourceId: resource.id, teamId: resource.teamId, resourceRevision: 1,
         custodianAccountId: 'custodian', brokerMachineId: 'machine', brokerPoolId: null, source, allowedModelIds: null };
     const result: TeamCredentialCatalogReadinessProjection = { ok: true, page: { resources: [resource], nextCursor: null },
-        brokerReadinessRequests: [], projectionRequests: [
+        brokerReadinessRequests: [], unavailableNativeResourceIds: new Set(), projectionRequests: [
             { ...base, deliveryMode: 'brokered', directMaterialReferences: [] },
             { ...base, deliveryMode: 'direct', directMaterialReferences: Array.from({ length: count }, (_, index) => ({
                 sourceMemberKey: `member-${index}`, sourceVersion: `version-${index}`,

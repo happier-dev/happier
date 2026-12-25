@@ -14,7 +14,7 @@ it('passes the Broker key and a withdrawal on, only for a person at their own Ap
     app.decorate('authenticate', async (request: FastifyRequest) => {
         const credential = request.headers.authorization;
         request.userId = credential === 'other-account' ? 'account-b' : 'account-a';
-        request.authTokenKind = credential === 'session-runner' ? 'session_runner' : 'account';
+        request.authTokenKind = credential === 'session-runner' ? 'ephemeral_session_runner' : 'account';
         request.authAuthority = credential === 'agent-action' ? 'account_automation' : 'present_user';
         request.authTokenLegacy = false;
         request.authMachineId = null;

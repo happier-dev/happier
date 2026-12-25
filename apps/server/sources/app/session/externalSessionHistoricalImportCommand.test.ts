@@ -354,7 +354,7 @@ describe("external Session historical import create-race settlement", () => {
                             lastName: null,
                             username: null,
                             avatar: null,
-                            supporterRing: null,
+                            supporterRing: false,
                             encryptionMode: "e2ee",
                             status: "active",
                         },

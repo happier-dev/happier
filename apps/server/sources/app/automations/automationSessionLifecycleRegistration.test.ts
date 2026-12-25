@@ -160,6 +160,7 @@ describe("Session lifecycle trigger registration", () => {
                 automationTargetType: "new_session",
                 serverIdentityId,
                 input: {
+                    kind: "sessionLifecycle",
                     enabled: true,
                     events: [producedEvent],
                     policy: { kind: "everyMatch" },

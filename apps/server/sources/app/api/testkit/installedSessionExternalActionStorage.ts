@@ -105,12 +105,13 @@ export function createInstalledSessionExternalActionStorage() {
     const sourceAccessCapture = (actor: typeof account, requestedIds: readonly string[]): ProjectSourceAccessCapture => {
         const { team, membershipActive } = state.creation;
         const isOwner = actor.id === account.id;
+        const teamRows = team ? [team].map(({ directorySources: _directorySources, ...row }) => row) : [];
         return {
             actor: { id: actor.id, status: actor.status as 'active', homeRole: 'member', publicKey: null,
                 encryptionMode: actor.encryptionMode as 'plain' | 'e2ee' },
             sources: sourceRows().filter(row => requestedIds.includes(row.id)).map(row => ({ ...row,
                 deletedAt: row.deletedAt?.getTime() ?? null, createdAt: row.createdAt.getTime(), updatedAt: row.updatedAt.getTime() })),
-            teams: team ? [{ ...team, planEndsAt: team.planEndsAt?.getTime() ?? null, archivedAt: team.archivedAt?.getTime() ?? null }] : [],
+            teams: teamRows.map(row => ({ ...row, planEndsAt: row.planEndsAt?.getTime() ?? null, archivedAt: row.archivedAt?.getTime() ?? null })),
             memberships: team && membershipActive ? [{ teamId: team.id, membership: { id: isOwner ? 'source-team-owner' : 'source-team-member',
                 role: isOwner ? 'owner' : 'member', status: 'active', managedExternally: false } }] : [],
             ownerCounts: team && membershipActive ? [{ teamId: team.id, count: 1 }] : [], groups: [],
