@@ -82,7 +82,7 @@ const VERBS: { id: string; verb: string; hue: TreeHue; say: string; items: Entry
         { page: 'monitoring', lead: true, line: 'Health checks that open an investigation when something breaks.' },
         { page: 'telemetry', name: 'Traces and logs', line: 'What your app did, line by line, ready for an agent to read.' },
         { page: 'insights', name: 'Product insights', lead: true, line: 'Funnels and retention tied to the deploy that changed them.' },
-        { page: 'databases', at: 'data-views', name: 'Dashboards', icon: 'board', line: 'Ask a question of your data and keep the answer as a live chart.' },
+        { page: 'data-views', name: 'Dashboards', line: 'Check a number once, then your boards, reports and agents all read it.' },
         { page: 'usage', line: 'Spend and limits for every agent and account.' },
     ] },
     { id: 'repeat', verb: 'Repeat', hue: 'sky', say: 'Do it once, then let it run.', items: [

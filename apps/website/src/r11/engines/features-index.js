@@ -58,6 +58,7 @@ const PAGES = {
   databases:           { palette: 'lagoon', sky: 'calm', brief: `${C} § 4`, related: ['deployments', 'monitoring', 'secrets'] },
   monitoring:          { palette: 'daybreak', sky: 'ember', brief: `${C} § 5`, related: ['issues', 'telemetry', 'servers'] },
   insights:            { palette: 'indigo', sky: 'blue', brief: 'R19 copy deck § 3 (.project/plans/2026-12-02-native-analytics)', related: ['telemetry', 'deployments', 'monitoring'] },
+  'data-views':        { palette: 'glacier', sky: 'blue', brief: 'Verified queries and shared views (.project/plans/2026-12-06-agent-native-bi)', related: ['databases', 'insights', 'boards'] },
   growth:              { palette: 'moss', sky: 'warm', brief: 'R19 copy deck § 4 (.project/plans/2026-12-02-growth-pack)', related: ['deployments', 'insights', 'monitoring'] },
   telemetry:           { palette: 'lagoon', sky: 'calm', brief: 'R13 Telemetry (packages/plugins/telemetry)', related: ['monitoring', 'databases', 'deployments'] },
   'self-hosting':      { palette: 'moss', sky: 'calm', brief: 'R11 Self-hosting', related: ['servers', 'teams', 'secrets'] },

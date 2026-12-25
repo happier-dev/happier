@@ -1123,7 +1123,7 @@ export default {
       id: 'widgets',
       eyebrow: 'WIDGETS',
       title: 'Add a widget for anything you want to keep an eye on',
-      lede: 'Dozens of built-in widgets cover your sessions, Projects, usage and machines, next to widgets from plugins and the ones you and your agents made. Each one previews live with your own data before you add it, and the same widget works on Home, a Project, a board or your Companion. Set a Board filter once to change every widget that follows it.',
+      lede: 'Dozens of built-in widgets cover your sessions, Projects, usage and machines, next to widgets from plugins and the ones you and your agents made. Each one previews live with your own data before you add it, and the same widget works on Home, a Project, a board or your Companion. Set a Board filter once to change every widget that follows it. For your own numbers, start with <a href="/features/data-views">shared data</a>.',
       html: WGALLERY_HTML,
       mount: mountGallery,
     },

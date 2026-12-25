@@ -21,6 +21,7 @@ import channelsData from './data/channels.js';
 import cliSdkData from './data/cli-sdk.js';
 import computerUseData from './data/computer-use.js';
 import connectYourAssistantData from './data/connect-your-assistant.js';
+import dataViewsData from './data/data-views.js';
 import databasesData from './data/databases.js';
 import alwaysOnData from './data/always-on.js';
 import decisionsData from './data/decisions.js';
@@ -397,6 +398,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Cookieless pageviews and events, live traffic, click-to-filter breakdowns and named funnels. Compare the live release on demand and ask an agent to investigate a drop.',
         data: insightsData,
+    },
+    {
+        slug: 'data-views',
+        title: 'Shared data — one number everyone can trust | Happier',
+        description:
+            'Check a number once, from SQL or a product chart. Boards, alerts, Monday reports and your coding agents all read that same verified version.',
+        ogTitle: 'One number everyone can trust, and an agent can explain',
+        ogDescription:
+            'Verify a query or a product chart once. Put it on a board, ask an agent why it moved, try an alert on last month, and send it every Monday.',
+        data: dataViewsData,
     },
     {
         slug: 'growth',

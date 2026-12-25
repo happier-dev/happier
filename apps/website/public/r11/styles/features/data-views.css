@@ -1,0 +1,52 @@
+/* Shared data only: the hero's number and who reads it, on the shared .aui sheet. The definition on top, one hairline down
+   to each reader. Changing the query changes words and one tone, never a size. */
+.ed--data-views .ed-hero__stage { display: grid; justify-items: center; width: 100%; }
+.ed--data-views .dv { --dv-line: color-mix(in srgb, var(--fg) 24%, var(--bg-1)); display: grid; width: min(100%, 1000px); padding: 24px; }
+.ed--data-views .dv-def { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 16px 16px 20px; border-radius: 14px; background: var(--aui-fill); }
+.ed--data-views .dv-def__t { display: grid; gap: 4px; min-width: 0; }
+.ed--data-views .dv-def p { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
+.ed--data-views .dv-def b { font-size: 17px; font-weight: 600; line-height: 1.3; }
+.ed--data-views .dv-def small { font-size: 13.5px; line-height: 1.4; color: var(--fg-2); }
+.ed--data-views .dv-ok { display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; font-weight: 500; color: var(--live); }
+/* The checker's name moves up beside Verified on phones, where the line under it has no room. */
+.ed--data-views .dv-ok i { display: none; font-style: normal; margin-left: -1px; }
+.ed--data-views .dv-b { position: relative; flex: none; justify-items: center; align-items: center; min-height: 40px; padding: 0 16px; border: 0; border-radius: 11px; font: 500 14px/1 var(--sans); color: var(--bg); background: var(--fg); cursor: pointer; transition: transform .12s ease-out; }
+.ed--data-views .dv-b::after { content: ""; position: absolute; inset: -3px 0; }
+.ed--data-views .dv-b:active { transform: scale(.97); }
+.ed--data-views .dv-b:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--data-views .dv[data-draft] .dv-b { color: var(--fg); background: var(--aui-fill-2); }
+.ed--data-views .dv-note { justify-self: center; margin: 0; padding: 12px 0; font-size: 14px; line-height: 1.45; text-align: center; color: var(--fg-2); transition: color .25s; }
+.ed--data-views .dv[data-draft] .dv-note { color: var(--attention); }
+.ed--data-views .dv-who { position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding-top: 14px; }
+.ed--data-views .dv-who::before { content: ""; position: absolute; top: 0; left: calc(12.5% - 4px); right: calc(12.5% - 4px); height: 14px; border: solid var(--dv-line); border-width: 1px 1px 0; border-radius: 10px 10px 0 0; }
+.ed--data-views .dv-who li { position: relative; display: grid; grid-template-rows: auto 1fr; gap: 14px; min-height: 148px; padding: 14px 16px 16px; border-radius: 14px; background: var(--aui-fill); }
+.ed--data-views .dv-who li:is(:nth-child(2), :nth-child(3))::before { content: ""; position: absolute; left: 50%; top: -14px; height: 14px; border-left: 1px solid var(--dv-line); }
+.ed--data-views .dv-who__n { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; font-weight: 500; line-height: 1.3; color: var(--fg-2); }
+.ed--data-views .dv-who div { align-self: end; display: grid; gap: 3px; }
+.ed--data-views .dv-who div > b { font: 400 30px/1.05 var(--display); letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.ed--data-views .dv-who div > span { font-size: 12.5px; line-height: 1.35; color: var(--fg-3); }
+.ed--data-views .dv-who div p { font-size: 13.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.ed--data-views .dv-who div p b { font-weight: 600; color: var(--fg); }
+@media (max-width: 820px) {
+  .ed--data-views .dv { padding: 12px; }
+  .ed--data-views .dv-who { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-top: 0; }
+  .ed--data-views .dv-who::before, .ed--data-views .dv-who li::before { display: none; }
+  .ed--data-views .dv-who li { gap: 8px; min-height: 104px; padding: 11px 12px 12px; }
+  .ed--data-views .dv-who div > b { font-size: 24px; }
+  .ed--data-views .dv-who div p { font-size: 12.5px; line-height: 1.4; }
+  .ed--data-views .dv-who__n { gap: 6px; font-size: 12.5px; }
+}
+@media (max-width: 560px) {
+  .ed--data-views .dv-def { gap: 10px; padding: 11px 12px; border-radius: 12px; }
+  .ed--data-views .dv-def b { font-size: 15px; }
+  .ed--data-views .dv-def small { display: none; }
+  .ed--data-views .dv-ok { font-size: 12.5px; }
+  .ed--data-views .dv-ok i { display: inline; }
+  .ed--data-views .dv-b { padding: 0 12px; font-size: 13px; }
+  .ed--data-views .dv-note { padding: 7px 2px; font-size: 12.5px; line-height: 1.35; }
+  .ed--data-views .dv-who li { min-height: 92px; padding: 10px 11px; }
+}
+/* The narrowest phones show two readers whole instead of four cut off. */
+@media (max-width: 374px) {
+  .ed--data-views .dv-ok i, .ed--data-views .dv-who li:nth-child(n + 3) { display: none; }
+}

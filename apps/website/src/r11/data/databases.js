@@ -11,7 +11,6 @@
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
-import { icon as aIcon } from '../engines/aui.js';
 import { reserveHTML } from '../engines/reserve.js';
 import { DATABASES, DATA_SOURCES, wallOf } from '../engines/works-with.js';
 
@@ -448,57 +447,6 @@ const PLUGINS_CODE = {
 <span class="c-sun">Query insights</span>       Add new sources of slow-query data`,
 };
 
-/* ── Verified queries and Data Views (#data-views). One idea: an edit never inherits Verified. "Weekly checkout orders"
-   is at Rev 3 · Verified, published to a Board and readable by agents; Edit query makes Rev 4 · Draft in the reserved
-   slot while Rev 3 keeps serving the Board and agents. Discard draft returns to the first state. Names are seeded. ── */
-const DV_SQL = (agg) => `<span class="c-sun">SELECT</span> date_trunc('week', created_at),
-       ${agg}
-<span class="c-sun">FROM</span> orders <span class="c-sun">WHERE</span> created_at &gt; $1`;
-// The slot's note keeps the height of the longer of its two lines (engines/reserve.js), so a narrow window never grows.
-const DV_NOTES = ['Edited by you · not used by Boards or agents yet', 'An edit creates a new Draft revision'];
-const dvNote = (i) => `<small class="ed-reserve"><span>${DV_NOTES[i]}</span>${reserveHTML(DV_NOTES)}</small>`;
-const DV_DRAFT = `<span class="dbv__rev"><b>Rev 4</b><span class="ed-chip">Draft</span></span>${dvNote(0)}`;
-const DV_NONE = `<span class="dbv__rev dbv__rev--none"><b>No draft</b></span>${dvNote(1)}`;
-const dataViewsHTML = `<div class="dbv">
-  <div class="dbv__text" data-quiet>
-    <ul class="ed-spot__pts">
-      <li>Save parameterized queries in Database Workbench and open them from the Databases rail. An editor with write access to the database can mark a reviewed revision <strong>Verified</strong>; any later edit creates a new <strong>Draft</strong> revision so unreviewed SQL never inherits the badge.</li>
-      <li>Choose Create Data View from the saved query’s menu, keep the table or preview a chart, and add the View to a Work Board. Built-in Actions give agents scoped access to the View without a separate MCP server.</li>
-      <li>Schedule a Board digest on your Machine to deliver a readable snapshot of supported widgets with values and sources, or publish a consented read-only Cloud view for supported PostgreSQL, MySQL, or hosted Analytics sources.</li>
-    </ul>
-    <p class="dbv__links"><a class="ed-quiet" href="/features/boards#widgets">See Work Boards <span class="arrow" aria-hidden="true">→</span></a></p>
-  </div>
-  <div class="aui dbv__card" data-dbv>
-    <div class="dbv__head"><span class="dbv__t"><b>Weekly checkout orders</b><small>billing-db · PostgreSQL 16</small></span><button type="button" class="dbv__btn ed-reserve" data-dbv-edit aria-pressed="false"><span data-dbv-label>Edit query</span><span class="ed-ghost" aria-hidden="true">Discard draft</span><span class="ed-ghost" aria-hidden="true">Edit query</span></button></div>
-    <pre class="dbv__sql"><code data-dbv-sql>${DV_SQL('count(*)')}</code></pre>
-    <ul class="dbv__revs">
-      <li class="dbv__slot" data-dbv-slot aria-live="polite">${DV_NONE}</li>
-      <li><span class="dbv__rev"><b>Rev 3</b><span class="ed-chip ed-chip--live"><i></i>Verified</span></span><small>Verified by Mara Kim · Nov 28</small></li>
-    </ul>
-    <p class="dbv__k">Rev 3 serves</p>
-    <ul class="dbv__uses">
-      <li><span class="dbv__ico" aria-hidden="true">${aIcon('chart', 15)}</span><b>Checkout Board</b><small>Data View widget</small></li>
-      <li><span class="dbv__ico" aria-hidden="true">${aIcon('sparkle', 15)}</span><b>Agents</b><small>Read through built-in Actions</small></li>
-    </ul>
-  </div>
-</div>`;
-
-/** Arms #data-views: Edit query adds Rev 4 · Draft in the reserved slot; Rev 3 · Verified stays what Boards and agents use. */
-function mountDataViews(sec) {
-  const el = sec.querySelector('[data-dbv]');
-  if (!el) return;
-  const btn = el.querySelector('[data-dbv-edit]'), label = el.querySelector('[data-dbv-label]');
-  const slot = el.querySelector('[data-dbv-slot]'), sql = el.querySelector('[data-dbv-sql]');
-  btn.addEventListener('click', () => {
-    const draft = btn.getAttribute('aria-pressed') !== 'true';
-    btn.setAttribute('aria-pressed', String(draft));
-    label.textContent = draft ? 'Discard draft' : 'Edit query';
-    slot.innerHTML = draft ? DV_DRAFT : DV_NONE;
-    slot.classList.toggle('is-draft', draft);
-    sql.innerHTML = DV_SQL(draft ? '<mark>sum(total)</mark>' : 'count(*)');
-  });
-}
-
 export default {
 
   hero: {
@@ -663,13 +611,20 @@ export default {
     },
 
     {
-      type: 'custom',
+      type: 'spotlights',
       id: 'data-views',
-      eyebrow: 'Saved queries and Data Views',
-      title: 'Verified queries and governed Data Views for your team and agents',
-      lede: 'Review a query once, mark that exact revision Verified, and let teammates, Boards, and agents reuse its bounded view without granting open SQL access.',
-      html: dataViewsHTML,
-      mount: mountDataViews,
+      label: 'Saved queries your team can share',
+      items: [
+        {
+          id: 'saved-queries',
+          flip: false,
+          eyebrow: 'Saved queries',
+          title: 'Save a query, and share the number instead of the database',
+          text: 'Keep the queries you run often, with values like a start date left open. Mark one Verified, and your boards, reports and agents read that exact version. An edit is a draft until someone checks it.',
+          link: { href: '/features/data-views', label: 'One number everyone can trust →' },
+          pic: { r11: 'data-views/query', size: [2880, 1800], crop: [660, 270, 2200, 1230], mcrop: [1264, 290, 1596, 1190], alt: 'The saved query MRR by month, Verified by Nora Vance, with its SQL and its chart.' },
+        },
+      ],
     },
 
     {
