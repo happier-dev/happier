@@ -224,6 +224,7 @@ describe('native email and recovery CLI commands', () => {
     { mode: 'plain', interaction: 'no-terminal' },
     { mode: 'plain', interaction: 'decline' },
     { mode: 'plain', interaction: 'accept' },
+    { mode: 'plain', interaction: 'flag' },
   ] as const)('signs in with a tagged recovery key on a $mode Account ($interaction)', async ({ mode, interaction }) => {
     const app = fastify();
     const homeId = 'srv_home';
@@ -356,14 +357,19 @@ describe('native email and recovery CLI commands', () => {
     });
     const restore = installNativeAuthTransport(app, mode);
     const output = captureConsoleJsonOutput<unknown>();
+    const asJson = ['json', 'flag'].includes(interaction);
     vi.spyOn(terminal, 'isInteractiveTerminal').mockReturnValue(interaction !== 'no-terminal');
     const prompt = vi.spyOn(terminal, 'promptInput').mockResolvedValue(interaction === 'accept' ? 'yes' : '');
     try {
       await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret, locator),
-        ...(interaction === 'json' ? ['--json'] : [])]);
-      if (mode === 'plain' && interaction !== 'accept') {
-        if (interaction === 'json') {
-          expect(output.json()).toMatchObject({ ok: false, error: { code: 'account_mode_downgrade_unverified' } });
+        ...(asJson ? ['--json'] : []), ...(interaction === 'flag' ? ['--keep-encryption-keys'] : [])]);
+      if (mode === 'plain' && !['accept', 'flag'].includes(interaction)) {
+        if (asJson) {
+          const refusal = output.json() as { error: { message: string } };
+          expect(refusal).toMatchObject({ ok: false, error: { code: 'account_mode_downgrade_unverified' } });
+          // This computer never held a key of the Account.
+          expect(refusal.error.message).toContain('--keep-encryption-keys');
+          expect(refusal.error.message).not.toContain('still holds');
         } else {
           expect(process.exitCode).toBe(1);
         }
@@ -374,7 +380,7 @@ describe('native email and recovery CLI commands', () => {
         expect(signOuts).toBe(1);
         return;
       }
-      if (interaction === 'json') expect(output.json()).toMatchObject({ ok: true, data: { accountId } });
+      if (asJson) expect(output.json()).toMatchObject({ ok: true, data: { accountId } });
       expect(process.exitCode ?? 0).toBe(0);
       expect(machineRegistrations).toBe(1);
       expect(signOuts).toBe(0);
@@ -384,7 +390,8 @@ describe('native email and recovery CLI commands', () => {
       expect(stored?.token).toBe(terminalBearer);
       expect(historyRequested).toBe(true);
       if (mode === 'plain') {
-        expect(prompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Keep keys and continue?'));
+        if (interaction === 'accept') expect(prompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Keep keys and continue?'));
+        else expect(prompt).not.toHaveBeenCalled();
         expect(stored).toMatchObject({ accountE2eeCustody: 'historical', encryption: { type: 'dataKey', machineKey: legacyContentKey, contentRoot } });
         return;
       }

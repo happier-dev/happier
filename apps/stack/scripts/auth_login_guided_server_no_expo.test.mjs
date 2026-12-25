@@ -492,7 +492,7 @@ test('recovery-key stdin bootstraps the auth-safe source listener before native 
   `);
   const input = JSON.stringify({ v: 1, secrets: { recoveryKey: 'synthetic-stdin-only-fixture' } });
   const result = await runNodeCapture(['--import', registerPath, authScriptPath(rootDir), 'login',
-    '--start-if-needed', '--recovery-key-stdin'], { cwd: rootDir,
+    '--start-if-needed', '--recovery-key-stdin', '--keep-encryption-keys'], { cwd: rootDir,
     env: { ...fixture.env, HAPPIER_STACK_TEST_TTY: '0',
       HAPPIER_STACK_DAEMON_START_VERIFY_TIMEOUT_MS: '1', HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '1' }, input });
   assert.equal(result.code, 0, 'stdin-only recovery must complete after starting the source listener');
@@ -501,7 +501,7 @@ test('recovery-key stdin bootstraps the auth-safe source listener before native 
   assert.ok(bootstrap.args.includes('--runtime=source'));
   assert.ok(bootstrap.args.includes('--no-daemon'));
   const login = JSON.parse(await readFile(loginPath, 'utf8'));
-  assert.deepEqual(login.args.slice(-5), ['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json']);
+  assert.deepEqual(login.args.slice(-6), ['auth', 'recovery-key', 'login', '--secrets-json-stdin', '--json', '--keep-encryption-keys']);
   const { createHash } = await import('node:crypto');
   assert.equal(login.inputDigest, createHash('sha256').update(input).digest('hex'), 'stdin reaches only the native CLI unchanged');
   assert.equal(login.args.includes('--key'), false);

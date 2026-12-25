@@ -34,7 +34,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
+import { CliReloginRequiredError, readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -768,6 +768,22 @@ async function admitPlainPasswordSignIn(serverId: string): Promise<void> {
   }
 }
 
+/**
+ * The Home says the Account of a typed recovery key isn't encrypted. Its word alone never counts: the person said so on
+ * this computer before, or says so now, by the flag or by the question.
+ */
+async function admitPlainRecoveryKeySignIn(input: Readonly<{
+  serverId: string; accountId: string; keepEncryptionKeys: boolean; canAsk: boolean; signal?: AbortSignal;
+}>): Promise<void> {
+  const saved = await readStoredCredentialCustodyForServerId(input.serverId);
+  const custody = saved && readAccountIdFromToken(saved.token) === input.accountId ? readAccountE2eeCustody(saved) : 'absent';
+  if (input.keepEncryptionKeys || custody === 'historical') return;
+  if (input.canAsk && await confirmKeepEncryptionKeys(input.signal)) return;
+  throw new NativeEmailCommandError(ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, `The Home says this Account isn't encrypted${
+    custody === 'active' ? ', but this computer still holds its active encryption keys' : ''
+  }. If that is right, run this command again with --keep-encryption-keys.`);
+}
+
 async function handleNativeProvision(args: string[], signal?: AbortSignal): Promise<void> {
   const kind = 'auth_email_provision';
   const jsonRequested = wantsJson(args);
@@ -1152,9 +1168,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     if (subcommand === 'login') args = await applyServerSelectionFromArgs(args);
     const rest = subcommand === 'login' ? args.slice(1) : args;
     assertCommandArguments(rest, {
-      usage: 'Usage: happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--json]',
+      usage: 'Usage: happier auth recovery-key login --key <recovery-key> [--force --keep-machine-id] [--keep-encryption-keys] [--json]',
       startIndex: 0,
-      booleanFlags: ['--json', '--force', '--keep-machine-id'],
+      booleanFlags: ['--json', '--force', '--keep-machine-id', '--keep-encryption-keys'],
       valueFlags: ['--key'],
       maxPositionals: 0,
     });
@@ -1265,18 +1281,23 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           const currentness = await fetchAccountEncryptionCurrentnessFromServer({
             serverBaseUrl: serverApiUrl,
             token,
-            credentials: { encryption: { contentRoot } },
+            // Nothing is saved for this sign-in yet, so the read only reports the mode; a plain one is decided below.
+            credentials: { encryption: null },
             allowCredentialRecovery: false,
             timeoutMs: configuration.sessionControlHttpTimeoutMs,
             ...(signal ? { signal } : {}),
-          }).catch(async error => {
+          }).catch(error => {
             // Predecessor Homes can lack currentness and cannot require PQ enrollment.
             if (error instanceof AccountEncryptionCurrentnessUnavailableError && readHttpStatus(error.cause) === 404) return null;
-            if (!(error instanceof CliAccountModeDowngradeUnverifiedError) || jsonRequested || !isInteractiveTerminal()
-              || !await confirmKeepEncryptionKeys(signal)) throw error;
-            plain = true;
-            return null;
+            throw error;
           });
+          if (currentness?.mode === 'plain') {
+            await admitPlainRecoveryKeySignIn({
+              serverId, accountId, keepEncryptionKeys: rest.includes('--keep-encryption-keys'),
+              canAsk: !jsonRequested && isInteractiveTerminal(), signal,
+            });
+            plain = true;
+          }
           if (parsed.locator) {
             legacyContentKey = await recoverNativeOriginalContentKey({
               captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
@@ -1388,10 +1409,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     const diagnostic = projectSafeAuthError(error);
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
     const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
-    const message = error instanceof CliAccountModeDowngradeUnverifiedError
-      ? 'The Home reports this Account as unencrypted. To keep your keys for older encrypted history, '
-        + 'retry this sign-in in an interactive terminal and choose Keep keys and continue.'
-      : error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
+    const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof ServerProfileIdentityMismatchError
       || isMachineSignInRefusedError(error)
       ? error.message

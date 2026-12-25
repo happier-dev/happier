@@ -520,7 +520,7 @@ export async function resolveStackAuthCliExecutable({ rootDir, env = process.env
   return launch.cliExecutable;
 }
 
-export async function buildStackAuthLoginInvocation({ rootDir, stackName, webappUrl, recoveryKeyStdin = false, env = process.env } = {}) {
+export async function buildStackAuthLoginInvocation({ rootDir, stackName, webappUrl, recoveryKeyStdin = false, keepEncryptionKeys = false, env = process.env } = {}) {
   const root = String(rootDir ?? '').trim();
   if (!root) {
     throw new Error('[auth] buildStackAuthLoginInvocation requires rootDir');
@@ -558,6 +558,7 @@ export async function buildStackAuthLoginInvocation({ rootDir, stackName, webapp
     // A forced recovery-key sign-in pairs this Machine again; the CLI accepts these two options only together.
     args.push('--force', ...(recoveryKeyStdin ? ['--keep-machine-id'] : []));
   }
+  if (recoveryKeyStdin && keepEncryptionKeys) args.push('--keep-encryption-keys');
   if (recoveryKeyStdin) return { command, args, env: omitServerOnlyEnv(merged) };
   if (String(merged.HAPPIER_NO_BROWSER_OPEN ?? '').trim() === '1') {
     args.push('--no-open');

@@ -1280,12 +1280,14 @@ Custody becomes historical only through this device or the person's own sealed s
   `happier auth email login` refuses a Home-chosen `plain_password` flow with
   `account_mode_downgrade_unverified` before the password is sent while the
   selected Home's stored credential pins active keys;
-- a CLI recovery-key sign-in on a Home that reports Plain asks **Keep keys and
-  continue?**. An affirmative answer saves the supplied key material for older
-  encrypted history and registers an unencrypted Machine. Without an interactive
-  terminal, in JSON mode, or on declining, the CLI refuses the sign-in with
-  `account_mode_downgrade_unverified` before registering a Machine or replacing
-  stored credentials.
+- a CLI recovery-key sign-in on a Home that reports Plain goes on without a question if
+  this computer already keeps the Account's keys as historical. Otherwise it asks **Keep
+  keys and continue?**; `--keep-encryption-keys` gives the same yes in the command, also
+  through `hstack stack auth <name> login --recovery-key-stdin`. A yes saves the supplied key
+  material for older encrypted history and registers an unencrypted Machine. Without a
+  yes, for example in JSON mode without the flag, the CLI refuses the sign-in with
+  `account_mode_downgrade_unverified` before registering a Machine or replacing stored
+  credentials.
 
 An enrolled daemon that detects this refusal while refreshing its Machine
 snapshot retires its RPC codec. On the current authenticated Home transport it
