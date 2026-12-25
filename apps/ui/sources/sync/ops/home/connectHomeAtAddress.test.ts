@@ -343,6 +343,14 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
+    it('connects to an HTTP address on a tailnet without a question', async () => {
+        const { operation } = await owner();
+        const confirmInsecureHttp = vi.fn(async () => false);
+        const result = await operation.connectHomeAtAddress(input({ serverUrl: 'http://home.tailnet.ts.net:3005', confirmInsecureHttp }));
+        expect(result.kind).not.toBe('declined');
+        expect(confirmInsecureHttp).not.toHaveBeenCalled();
+    });
+
     it('retains the Home readiness cause without saving an unreachable address', async () => {
         const { operation, before, profileFacts } = await owner();
         boundary.fetch.mockImplementation(async () => response(404));

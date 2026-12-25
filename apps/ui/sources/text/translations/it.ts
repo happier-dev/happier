@@ -11641,7 +11641,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       serverCount: ({ count }: { count: number }) => `${count} Home`,
     insecureHttpUrlTitle: "Indirizzo Home non sicuro",
     insecureHttpUrlBody:
-      "Questo URL usa http:// e potrebbe non funzionare dal telefono o fuori dalla LAN. Usa HTTPS se possibile. Continuare comunque?",
+      "Questo indirizzo usa http://, quindi altri lungo il percorso potrebbero leggere il tuo accesso. Usa https:// se puoi. Continuare comunque?",
     addServerGroupTitle: "Aggiungi insieme di Home",
     addServerGroupSubtitle: "Crea un insieme di Home riutilizzabile",
     serverGroupNameLabel: "Nome dell’insieme di Home",

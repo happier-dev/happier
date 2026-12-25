@@ -10783,7 +10783,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           serverCount: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'Home', plural: 'Homes' })}`,
         insecureHttpUrlTitle: 'Adreça de Home insegura',
         insecureHttpUrlBody:
-            'Aquesta URL utilitza http:// i potser no funcionarà des del teu telèfon o fora de la LAN. Utilitza HTTPS si és possible. Vols continuar igualment?',
+            'Aquesta adreça utilitza http://, de manera que altres persones pel camí podrien llegir el teu inici de sessió. Utilitza https:// si pots. Vols continuar igualment?',
         addServerGroupTitle: 'Afegeix un conjunt de Homes',
         addServerGroupSubtitle: 'Crea un conjunt reutilitzable de Homes',
         serverGroupNameLabel: 'Nom del conjunt de Homes',

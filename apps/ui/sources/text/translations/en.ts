@@ -12236,7 +12236,7 @@ const enServer = {
     `${count} ${plural({ count, singular: 'Home', plural: 'Homes' })}`,
   insecureHttpUrlTitle: 'Insecure Home address',
   insecureHttpUrlBody:
-    'This URL uses http:// and may not work from your phone or outside your LAN. Use HTTPS if possible. Continue anyway?',
+    'This address uses http://, so others on the way could read your sign-in. Use https:// if you can. Continue anyway?',
   addServerGroupTitle: 'Add Home set',
   addServerGroupSubtitle: 'Create a reusable set of Homes',
   serverGroupNameLabel: 'Home set name',

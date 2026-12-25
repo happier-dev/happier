@@ -11084,7 +11084,7 @@ export const zhHans: TranslationStructure = {
     serverCount: ({ count }: { count: number }) => `${count} 个 Home`,
     insecureHttpUrlTitle: "不安全的 Home 地址",
     insecureHttpUrlBody:
-      "此 URL 使用 http://，可能无法在手机或局域网外正常工作。建议尽量使用 HTTPS。仍要继续吗？",
+      "此地址使用 http://，传输途中的其他人可能读取你的登录信息。请尽量使用 https://。仍要继续吗？",
     addServerGroupTitle: "添加 Home 集合",
     addServerGroupSubtitle: "创建可复用的 Home 集合",
     serverGroupNameLabel: "Home 集合名称",

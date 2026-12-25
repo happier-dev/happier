@@ -9504,7 +9504,7 @@ export const ru: TranslationStructure = {
     serverCount: ({ count }: { count: number }) => `${count} Home`,
     insecureHttpUrlTitle: "Небезопасный адрес Home",
     insecureHttpUrlBody:
-      "Этот URL использует http:// и может не работать с телефона или вне вашей LAN. По возможности используйте HTTPS. Продолжить всё равно?",
+      "Этот адрес использует http://, поэтому другие на пути могут прочитать данные вашего входа. По возможности используйте https://. Продолжить всё равно?",
     addServerGroupTitle: "Добавить набор Home",
     addServerGroupSubtitle: "Создать набор Home для повторного использования",
     serverGroupNameLabel: "Имя набора Home",

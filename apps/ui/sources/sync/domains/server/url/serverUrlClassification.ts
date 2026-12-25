@@ -22,6 +22,20 @@ function isPrivateIpv4(hostname: string): boolean {
     return false;
 }
 
+function isTailscaleIpv4(hostname: string): boolean {
+    return hostname.startsWith('100.') && isPrivateIpv4(hostname);
+}
+
+/** A tailnet or VPN address: private like a LAN one, but reached from elsewhere. */
+export function isPrivateNetworkHostname(hostname: string): boolean {
+    const host = stripBrackets(hostname).toLowerCase().replace(/\.$/, '');
+    if (!host) return false;
+    if (isTailscaleIpv4(host)) return true;
+    if (host.endsWith('.ts.net')) return true;
+    if (host.includes(':') && (host.startsWith('fc') || host.startsWith('fd'))) return true;
+    return false;
+}
+
 function isLocalishIpv6(hostname: string): boolean {
     const raw = stripBrackets(hostname).toLowerCase();
     if (!raw) return false;
@@ -39,7 +53,7 @@ export function isLocalishHostname(hostname: string): boolean {
 
     if (host === 'localhost' || host === '0.0.0.0' || host === '::1') return true;
     if (host.endsWith('.localhost') || host.endsWith('.local')) return true;
-    if (!host.includes('.')) return true; // likely a LAN hostname
+    if (!host.includes('.') && !host.includes(':')) return true; // likely a LAN hostname
 
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return isPrivateIpv4(host);
     if (host.includes(':')) return isLocalishIpv6(host);
@@ -73,11 +87,12 @@ export function isLoopbackServerUrl(serverUrl: string): boolean {
     }
 }
 
+/** Over http:// a public address lets others on the way read the sign-in; a LAN, tailnet or loopback one does not. */
 export function isInsecureRemoteHttpServerUrl(serverUrl: string): boolean {
     try {
         const url = new URL(serverUrl);
         if (url.protocol !== 'http:') return false;
-        return !isLocalishHostname(url.hostname);
+        return !isLocalishHostname(url.hostname) && !isPrivateNetworkHostname(url.hostname);
     } catch {
         return false;
     }

@@ -11410,7 +11410,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       serverCount: ({ count }: { count: number }) => `${count} ${count===1?'Home':'Homes'}`,
     insecureHttpUrlTitle: "Dirección de Home insegura",
     insecureHttpUrlBody:
-      "Esta URL usa http:// y puede que no funcione desde tu teléfono o fuera de tu LAN. Usa HTTPS si es posible. ¿Continuar de todos modos?",
+      "Esta dirección usa http://, así que otras personas en el camino podrían leer tu inicio de sesión. Usa https:// si puedes. ¿Continuar de todos modos?",
     addServerGroupTitle: "Añadir conjunto de Homes",
     addServerGroupSubtitle: "Crea un conjunto reutilizable de Homes",
     serverGroupNameLabel: "Nombre del conjunto de Homes",

@@ -9498,7 +9498,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         addServerSubtitle: '新增 Home',
         notificationAddServerHint: '此 Home 尚未儲存在此裝置上。請在下方新增以繼續。',
         insecureHttpUrlTitle: '不安全的 Home 位址',
-        insecureHttpUrlBody: '此 URL 使用 http://，可能無法在手機或區域網路外正常運作。建議盡量使用 HTTPS。仍要繼續嗎？',
+        insecureHttpUrlBody: '此位址使用 http://，傳輸途中的其他人可能讀取你的登入資訊。請盡量使用 https://。仍要繼續嗎？',
         addServerGroupTitle: '新增 Home 集合',
         addServerGroupSubtitle: '建立可重複使用的 Home 集合',
         serverGroupNameLabel: 'Home 集合名稱',

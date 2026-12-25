@@ -11254,7 +11254,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       serverCount: ({ count }: { count: number }) => count < 2 ? `${count} Home` : `${count} Homes`,
     insecureHttpUrlTitle: "Adresse de Home non sécurisée",
     insecureHttpUrlBody:
-      "Cette URL utilise http:// et risque de ne pas fonctionner depuis ton téléphone ou hors de ton réseau local. Utilise HTTPS si possible. Continuer quand même ?",
+      "Cette adresse utilise http:// : d’autres personnes sur le trajet pourraient lire ta connexion. Utilise https:// si possible. Continuer quand même ?",
     addServerGroupTitle: "Ajouter un ensemble de Homes",
     addServerGroupSubtitle: "Créer un ensemble de Homes réutilisable",
     serverGroupNameLabel: "Nom de l’ensemble de Homes",

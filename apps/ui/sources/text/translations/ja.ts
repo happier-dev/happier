@@ -11713,7 +11713,7 @@ localTailscale: {
       serverCount: ({ count }: { count: number }) => `${count} 件の Home`,
     insecureHttpUrlTitle: "安全でない Home アドレス",
     insecureHttpUrlBody:
-      "このURLは http:// を使用しており、スマホやLAN外からは動作しない可能性があります。可能であればHTTPSを使用してください。それでも続行しますか？",
+      "このアドレスは http:// を使用しているため、通信の途中で他の人にサインイン情報を読み取られる可能性があります。可能であれば https:// を使用してください。それでも続行しますか？",
     addServerGroupTitle: "Home セットを追加",
     addServerGroupSubtitle: "再利用できる Home のセットを作成",
     serverGroupNameLabel: "Homeセット名",

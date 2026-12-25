@@ -60,7 +60,7 @@ background service per Home.
 - If a notification targets a Home that is **not saved yet**, Happier does not blindly replace your existing setup.
 
 Choose **Add a Home** to find Homes through a sign-in service, follow a Home link, or connect directly by address. When the Home offers several ways to sign in, choose the one you use for that Home. See [Signing in](/getting-started/sign-in#entering-a-home-directly). A direct connection checks the address before saving it, asks before
-using remote HTTP, and asks whether to use a different canonical address advertised
+using `http://` with a public address, where others on the way could read your sign-in, and asks whether to use a different canonical address advertised
 by the Home. Keeping the entered address does not cancel the connection. If this
 Home already has a saved connection descriptor, Happier reuses that saved
 connection unchanged rather than replacing it with the entered address. An

@@ -11246,7 +11246,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     serverCount: ({ count }: { count: number }) => `${count} Home`,
     insecureHttpUrlTitle: "Niezabezpieczony adres Home",
     insecureHttpUrlBody:
-      "Ten adres URL używa http:// i może nie działać z telefonu lub spoza Twojej sieci LAN. Jeśli to możliwe, użyj HTTPS. Kontynuować mimo to?",
+      "Ten adres używa http://, więc inni po drodze mogliby odczytać Twoje logowanie. Jeśli możesz, użyj https://. Kontynuować mimo to?",
     addServerGroupTitle: "Dodaj zestaw Home",
     addServerGroupSubtitle: "Utwórz zestaw Home do ponownego użycia",
     serverGroupNameLabel: "Nazwa zestawu Home",

@@ -3,6 +3,7 @@ import { isLoopbackHostname as isPotentiallyTrustworthyLoopbackHostname } from '
 import {
     isLocalishHostname,
     isLoopbackHostname,
+    isPrivateNetworkHostname,
 } from '@/sync/domains/server/url/serverUrlClassification';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 
@@ -11,28 +12,6 @@ import type {
     AccessEndpointHostedHttpsCompatibility,
     AccessEndpointReachability,
 } from './model';
-
-function stripBrackets(hostname: string): string {
-    const host = String(hostname ?? '').trim();
-    if (host.startsWith('[') && host.endsWith(']')) return host.slice(1, -1);
-    return host;
-}
-
-function isTailscaleIpv4(hostname: string): boolean {
-    const match = stripBrackets(hostname).match(/^100\.(\d+)\./);
-    if (!match) return false;
-    const octet = Number(match[1]);
-    return octet >= 64 && octet <= 127;
-}
-
-function isPrivateNetworkHostname(hostname: string): boolean {
-    const host = stripBrackets(hostname).toLowerCase();
-    if (!host) return false;
-    if (isTailscaleIpv4(host)) return true;
-    if (host.endsWith('.ts.net')) return true;
-    if (host.includes(':') && (host.startsWith('fc') || host.startsWith('fd'))) return true;
-    return false;
-}
 
 export function normalizeAccessEndpointHttpBaseUrl(raw: unknown): string | null {
     const normalized = canonicalizeServerUrl(String(raw ?? ''));
