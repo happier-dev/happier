@@ -21,6 +21,32 @@ function publish(outcomes: readonly unknown[], verdict?: unknown, extra: object 
   });
 }
 
+describe('a restore that was asked to check its data', () => {
+  const restore = 'deployments.backups.restore';
+  const asked = { mode: 'confirm', dataCheck: {} };
+  const restored = (dataCheck?: object) => ({ kind: 'restored', verified: true, evidence: { ...(dataCheck ? { dataCheck } : {}) } });
+
+  it('fails with the check’s own code and sentence, although the data came back', () => {
+    expect(readWorkflowActionOutputRefusalV1(restore, restored({ ok: false, status: 'failed', code: 'database_statement_failed',
+      reason: 'relation "orders" does not exist' }), asked)).toEqual({ code: 'database_statement_failed', message: 'relation "orders" does not exist' });
+    expect(readWorkflowActionOutputRefusalV1(restore, restored({ ok: false, status: 'cancelled', code: 'database_cancelled' }), asked))
+      .toEqual({ code: 'database_cancelled' });
+    expect(readWorkflowActionOutputRefusalV1(restore, restored({ ok: true, results: [] }), asked)).toBeNull();
+  });
+
+  it('fails when the restore never reached the check, with what the restore reported', () => {
+    const failureCause = { boundary: 'deployment.restore', category: 'unavailable' };
+    expect(readWorkflowActionOutputRefusalV1(restore, { kind: 'rolledBack', evidence: { code: 'backup_integrity_failed' } }, asked))
+      .toEqual({ code: 'backup_integrity_failed' });
+    expect(readWorkflowActionOutputRefusalV1(restore, { kind: 'recoveryRequired', evidence: { failureCause } }, asked)?.code).toBe('recoveryRequired');
+    expect(readWorkflowActionOutputRefusalV1(restore, { kind: 'prepared', evidence: {} }, { ...asked, mode: 'prepare' })).toBeNull();
+  });
+
+  it('leaves the outcome to a caller that asked for no check', () => {
+    expect(readWorkflowActionOutputRefusalV1(restore, { kind: 'rolledBack', evidence: { code: 'backup_integrity_failed' } }, { mode: 'confirm' })).toBeNull();
+  });
+});
+
 describe('a review publication that did not arrive', () => {
   it('fails with the service refusal when nothing was published', () => {
     expect(publish([failed, skipped], skipped, { failure })).toEqual({ code: failure.code, message: failure.detail });

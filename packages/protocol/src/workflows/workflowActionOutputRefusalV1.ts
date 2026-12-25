@@ -1,5 +1,6 @@
 import { REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import {
@@ -52,6 +53,20 @@ function readReviewPublicationRefusal(output: Readonly<Record<string, unknown>>,
   return { code, ...(message ? { message } : {}) };
 }
 
+/** A restore stays recorded as done whatever its data check says, because the way back reads it. A step that asked for the check did not get it. */
+function readUncheckedRestoreRefusal(output: Readonly<Record<string, unknown>>, input: unknown): WorkflowActionOutputRefusalV1 | null {
+  if (readRecord(input).dataCheck === undefined || output.kind === 'prepared') return null;
+  const evidence = readRecord(output.evidence);
+  if (output.kind === 'restored') {
+    const check = readRecord(evidence.dataCheck);
+    return check.ok === false && typeof check.code === 'string'
+      ? { code: check.code, ...(typeof check.reason === 'string' ? { message: check.reason } : {}) } : null;
+  }
+  const failureCause = ActionFailureCauseV1Schema.safeParse(evidence.failureCause);
+  return { code: typeof evidence.code === 'string' ? evidence.code : String(output.kind),
+    ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
+}
+
 /**
  * A validated successful Action output that is its owner's definitive refusal.
  * Callers such as Agents and plugins keep reading it as data; a Workflow step
@@ -83,6 +98,7 @@ export function readWorkflowActionOutputRefusalV1(
     && record.ok === false && record.code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON) {
     return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
   }
+  if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
   const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;
   if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || record.status !== 'rejected') return null;

@@ -805,8 +805,9 @@ backed up as a volume.
 To repeat a drill on a schedule, open the **Restore Drill** starter in the
 Workflow library and select the exact snapshot, an existing isolated Environment, and a read-only query for checking
 the recovered data. Save and schedule the Workflow when those choices are in
-place. The drill stops the isolated Environment's services after the run and
-keeps the Environment for the next drill.
+place. If the restore or the query fails, the drill ends as failed and says why.
+Either way it stops the isolated Environment's services after the run and keeps
+the Environment for the next drill.
 
 When you manage an Environment, its **Nightly backups** and scheduled service jobs
 appear there for people who can view it. Opening the Workflow itself still
