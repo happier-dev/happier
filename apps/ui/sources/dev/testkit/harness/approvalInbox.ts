@@ -180,18 +180,25 @@ export async function runActionAsAgentDocument(input: Readonly<{
     }
     const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
     const { useSessionBoardHostActionBindings } = await import('@/components/sessions/board/useSessionBoardHostActionBindings');
-    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
-    retirePresentationNotice();
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const alert = vi.mocked(Modal.alert);
+    const alertCount = alert.mock.calls.length;
     const hook = await renderHook(() => useSessionBoardHostActionBindings({
         serverId: input.serverId, sessionId: input.sessionId, enabled: true,
     }));
     try {
         await act(async () => { hook.getCurrent()('item').invoke({ actionId: input.actionId, input: input.actionInput } as never); });
         await vi.waitFor(() => { if (hook.getCurrent()('item').pending) throw new Error('document_action_pending'); });
-        return readPresentationNotice()?.message ?? null;
+        const detailsTitle = t('approvals.technicalDetails');
+        const details = alert.mock.calls.slice(alertCount).flatMap(([, , buttons]) => buttons ?? [])
+            .find(button => button.text === detailsTitle);
+        if (!details?.onPress) return null;
+        await act(async () => { await details.onPress?.(); });
+        const [title, message] = alert.mock.lastCall ?? [];
+        return title === detailsTitle ? message ?? null : null;
     } finally {
         await hook.unmount();
-        retirePresentationNotice();
     }
 }
 

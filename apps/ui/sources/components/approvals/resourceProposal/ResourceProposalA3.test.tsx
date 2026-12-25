@@ -5,6 +5,7 @@ import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import {
   createProcessesAnswer,
   PROCESSES_FIXTURE_BYTES,
@@ -12,9 +13,10 @@ import {
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PileBar } from '@/components/machines/storage/PileBar';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
-import { MachineResourcesToolBody } from '@/components/tools/renderers/system/MachineResourcesToolBody';
 
-import { ResourceProposalProcessesContextView } from './ResourceProposalProcessesContext';
+await loadSyncSingletonForTests();
+const { MachineResourcesToolBody } = await import('@/components/tools/renderers/system/MachineResourcesToolBody');
+const { ResourceProposalProcessesContextView } = await import('./ResourceProposalProcessesContext');
 
 const { GB } = PROCESSES_FIXTURE_BYTES;
 afterEach(() => standardCleanup());

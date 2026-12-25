@@ -11,9 +11,10 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { observeProviderCatalog, resetProviderCatalogEngineForTests } = await import('@/sync/engine/settings/providerCatalogEngine');
 
 beforeEach(async () => { standardCleanup(); resetProviderCatalogSnapshotsForTests(); await harness.reset(); });
-afterEach(standardCleanup);
+afterEach(() => { resetProviderCatalogEngineForTests(); standardCleanup(); });
 
 it('names a Provider model and an Agent\'s own model by the id when no catalog names it', async () => {
     const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://missing-model-reference.test', accountId: 'recipient' });
@@ -45,6 +46,7 @@ it('confirms the exact personal connection and model among thousands without sca
         unrelatedReads += 1; return connection.id;
     } });
     applyProviderCatalogSnapshot(scope, { status: 'ready', revision: 1, catalog: { ...catalog, connections: countedConnections } }, true);
+    const releaseCatalog = observeProviderCatalog(scope);
     unrelatedReads = 0;
     try {
         expect(await readApprovalReferenceForConfirmation({ kind: 'providerConnection', id: 'pc_999' }, account))
@@ -60,5 +62,5 @@ it('confirms the exact personal connection and model among thousands without sca
         expect(await readApprovalReferenceForConfirmation({ kind: 'providerConnection', id: 'pc_999' }, account))
             .toMatchObject({ text: 'Renamed gateway', named: true });
         expect(unrelatedReads).toBe(0);
-    } finally { account.dispose(); }
+    } finally { releaseCatalog(); account.dispose(); }
 });

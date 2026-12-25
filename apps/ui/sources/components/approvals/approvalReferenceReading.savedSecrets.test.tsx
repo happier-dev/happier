@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import * as React from 'react';
 import { renderHook, renderScreen } from '@/dev/testkit';
@@ -7,7 +6,10 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
-installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+await vi.hoisted(async () => {
+    const { installApprovalCommonModuleMocks } = await import('./approvalsTestHelpers');
+    installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+});
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { useApprovalReferenceReading, readApprovalReferenceForConfirmation } = await import('./approvalReferenceReading');

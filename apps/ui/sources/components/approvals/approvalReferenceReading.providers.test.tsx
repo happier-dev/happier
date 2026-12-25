@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderHook, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -13,7 +12,10 @@ import { ProviderConnectionsCatalogV1Schema, splitProviderSettingsV1 } from '@ha
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import type { ApprovalFieldsRequest } from './ActionApprovalFieldsCard';
 
-installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+await vi.hoisted(async () => {
+    const { installApprovalCommonModuleMocks } = await import('./approvalsTestHelpers');
+    installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+});
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { readActionApprovalSubject } = await import('./actionApprovalPresentation');

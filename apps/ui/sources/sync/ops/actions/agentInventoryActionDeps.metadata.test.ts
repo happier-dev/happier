@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { connectedServiceProfileKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-installConnectedServicesCommonModuleMocks({ text: async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
-    translate: (key, params) => `${key}(${JSON.stringify(params ?? {})})`,
-}) });
+await vi.hoisted(async () => {
+    const { installConnectedServicesCommonModuleMocks } = await import('@/components/settings/connectedServices/connectedServicesTestHelpers');
+    installConnectedServicesCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
+});
 afterEach(() => { resetRuntimeFetch(); vi.restoreAllMocks(); });
 
 describe('captured Account connected-service Action inventory', () => {
@@ -59,8 +59,8 @@ describe('captured Account connected-service Action inventory', () => {
             // A choice carries the name the App shows; an account without one keeps its number in the full list, never its id.
             expect(result).toMatchObject({ items: [
                 { value: 'happier.agent.codex/openai-codex:profile:work', label: 'Canonical target name' },
-                { value: 'happier.agent.codex/openai-codex:profile:acct_unnamed_0', label: 'connectedServicesCollection.accountLabel({"service":"ChatGPT"})' },
-                { value: 'happier.agent.codex/openai-codex:profile:acct_unnamed_2', label: 'connectedServicesCollection.accountLabelNumbered({"service":"ChatGPT","number":3})' },
+                { value: 'happier.agent.codex/openai-codex:profile:acct_unnamed_0', label: 'ChatGPT account' },
+                { value: 'happier.agent.codex/openai-codex:profile:acct_unnamed_2', label: 'ChatGPT account 3' },
             ] });
             expect(JSON.stringify(result)).not.toContain('Ambient');
             expect(home.requestsFor('/v1/account/profile')).toEqual([expect.objectContaining({ serverId: target })]);

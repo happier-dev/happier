@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import {
   answerDiscussionThreadForTests,
   createHomeGovernanceHarness,
@@ -10,8 +9,9 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
-installApprovalCommonModuleMocks({
-  text: () => vi.importActual<typeof import('@/text')>('@/text'),
+await vi.hoisted(async () => {
+    const { installApprovalCommonModuleMocks } = await import('./approvalsTestHelpers');
+    installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);

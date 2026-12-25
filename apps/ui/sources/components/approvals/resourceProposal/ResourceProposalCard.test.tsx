@@ -1054,7 +1054,7 @@ describe('resource proposal card', () => {
     expect(calls(kind === 'storage' ? RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE : RPC_METHODS.MACHINES_PROCESSES_STOP)).toHaveLength(1);
     expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), kind === 'storage'
       ? t('machineStorage.states.policyUnavailableReason')
-      : t('errors.permissionDenied'), expect.arrayContaining([expect.objectContaining({ text: t('approvals.technicalDetails') })]));
+      : t('toolView.actionOutcome.cause.machineManageRequired'), expect.arrayContaining([expect.objectContaining({ text: t('approvals.technicalDetails') })]));
     expect(hook.getCurrent()?.runFromUi).toBeTypeOf('function');
   });
 

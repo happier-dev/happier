@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -15,8 +14,9 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 
-installApprovalCommonModuleMocks({
-  text: () => vi.importActual<typeof import('@/text')>('@/text'),
+await vi.hoisted(async () => {
+    const { installApprovalCommonModuleMocks } = await import('./approvalsTestHelpers');
+    installApprovalCommonModuleMocks({ text: () => vi.importActual<typeof import('@/text')>('@/text') });
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);

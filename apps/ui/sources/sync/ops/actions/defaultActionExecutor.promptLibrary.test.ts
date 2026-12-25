@@ -168,7 +168,7 @@ const binding = {
 } as const;
 function seedSession(active: boolean, overrides: Partial<NonNullable<Session['metadata']>> = {}, seq?: number) {
     const ownerMetadataView = MetadataSchema.parse({ path: '/repo', host: 'host', homeDir: '/home', machineId: 'machine_1', flavor: 'claude', ...overrides });
-    const session = createSessionFixture({ id: 'session_1', serverId, active,
+    const session = createSessionFixture({ id: 'session_1', serverId, active, ...(seq === undefined ? {} : { seq }),
         metadataLayoutVersion: 1, ownerMetadataView,
         metadata: MetadataSchema.parse(projectSessionSharedMetadataV1({ metadata: ownerMetadataView, agentState: null })) });
     storage.getState().applySessions([session]);
@@ -204,7 +204,7 @@ function serveSession(session: Session, beforeWrite?: (input: unknown) => void, 
             ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) };
     };
     let row = V2SessionRecordSchema.parse({
-        id: session.id, createdAt: 1, updatedAt: 1, seq: 1, active: session.active, activeAt: 1,
+        id: session.id, createdAt: 1, updatedAt: 1, seq: session.seq, active: session.active, activeAt: 1,
         encryptionMode: 'plain', dataEncryptionKey: null, metadataLayoutVersion: session.metadataLayoutVersion ?? 0,
         metadata: JSON.stringify(session.metadata), metadataVersion: session.metadataVersion,
         ...(session.metadataLayoutVersion === 1 && session.ownerMetadataView ? encodeCurrent(session.ownerMetadataView) : {}),
