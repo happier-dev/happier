@@ -21,7 +21,12 @@ const begun: unknown[] = [];
 
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'connect-words-'));
-  registry = await (await import('@/plugins/projection/registry/createResolvedContributionRegistry')).resolveMergedContributionRegistry({ happyHomeDir: directory });
+  const { createResolvedContributionRegistry, resolveMergedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
+  const { projectAccountContributionRegistry } = await import('@/plugins/runtime/accountContributionProjection');
+  const host = await resolveMergedContributionRegistry({ happyHomeDir: directory });
+  // What the runtime for an Account hands to the command: every service, but no Agents and so no Agent catalog.
+  registry = createResolvedContributionRegistry(projectAccountContributionRegistry({ host, accountScopeKey: 'test',
+    selected: (host.pluginDeclarations ?? []).map(declaration => ({ declaration, custodyId: declaration.pluginId })) }));
   // Signed in only now: an Account's own plugin choice would need a Home, and this test wants every bundled plugin.
   account.signedIn = true;
   Object.assign(client, {

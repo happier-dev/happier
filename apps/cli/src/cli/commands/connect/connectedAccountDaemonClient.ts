@@ -56,7 +56,7 @@ export type ConnectedAccountDaemonClient = Readonly<{
   readAccountLabels?(): Promise<ConnectedAccountLabels>;
   /** Saves the person's own name for an account. */
   renameAccount?(account: QualifiedConnectedAccountProfileV4['ref'], name: string): Promise<void>;
-  readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors' | 'catalogEntriesById'>>;
+  readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors'>>;
   dispose(): Promise<void>;
 }>;
 

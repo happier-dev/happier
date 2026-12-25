@@ -854,7 +854,7 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
       await handleConnectStatus(client, targets);
       return;
     }
-    const selected = resolveConnectTargets(targets, subcommand, registry);
+    const selected = resolveConnectTargets(targets, subcommand);
     if (selected.length === 0) {
       throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
     }

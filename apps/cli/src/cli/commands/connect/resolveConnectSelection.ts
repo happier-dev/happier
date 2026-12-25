@@ -1,8 +1,7 @@
 import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol';
 import { resolveCanonicalAgentIdFromFlavor } from '@happier-dev/agents/resolveAgentIdFromFlavor';
 
-import { readDeclaredCatalogConnectedServiceIds } from '@/agent/catalog/registry';
-import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
+import { resolveCatalogAgentConnectedServiceIds } from '@/agent/catalog/registry';
 import { legacyServiceIdFor, localizedText, type ConnectTarget } from './help';
 import type { ConnectParsedOptions } from './parseConnectArgs';
 
@@ -41,7 +40,6 @@ function readChosenModeOptions(options: ConnectParsedOptions) {
 export function resolveConnectTargets(
   targets: readonly ConnectTarget[],
   word: string,
-  registry: Partial<Pick<ResolvedContributionRegistry, 'catalogEntriesById'>>,
 ): readonly ConnectTarget[] {
   const byName = (name: string): readonly ConnectTarget[] => {
     const matches = targets.filter(target => target.aliases.some(alias => alias.toLowerCase() === name));
@@ -53,7 +51,7 @@ export function resolveConnectTargets(
   const agentId = resolveCanonicalAgentIdFromFlavor(name) ?? name;
   const sameNamed = byName(agentId);
   if (sameNamed.length > 0) return sameNamed;
-  return readDeclaredCatalogConnectedServiceIds(registry.catalogEntriesById?.[agentId])
+  return resolveCatalogAgentConnectedServiceIds(agentId)
     .flatMap(serviceId => targets.filter(target => legacyServiceIdFor(target.service) === serviceId));
 }
 
