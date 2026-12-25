@@ -16819,7 +16819,9 @@ const enSettingsSession = {
       onTitle: 'Ask each time',
       onSubtitle:
         'Offer “Apply & steer”, “Queue for after turn”, or “Interrupt & send now”.',
-      offTitle: 'Off (legacy)',
+      queueTitle: 'Queue',
+      queueSubtitle: 'Queue it for after the turn without asking.',
+      offTitle: 'Send anyway',
       offSubtitle: "Send as before even if the change can't apply mid-turn.",
     },
   },

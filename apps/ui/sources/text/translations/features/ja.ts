@@ -19526,7 +19526,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: '中断',
                 inactiveSessionsSection: '非アクティブなセッション',
                 inactiveSessionsDescription: 'エージェントが停止している、またはマシンがオフラインのセッションに送信したときに適用されます。',
-                nonSteerableTitle: 'メッセージで誘導できないときに確認',
+                nonSteerableTitle: 'メッセージで誘導できないとき',
                 resumeWhenPossible: '可能になったら',
                 resumeIfOnline: 'オンラインなら',
                 resumeNever: 'しない',

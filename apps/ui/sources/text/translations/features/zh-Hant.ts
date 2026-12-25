@@ -19486,7 +19486,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: '中斷',
                 inactiveSessionsSection: '非使用中的工作階段',
                 inactiveSessionsDescription: '在傳送給代理已停止或機器離線的工作階段時適用。',
-                nonSteerableTitle: '訊息無法引導時詢問',
+                nonSteerableTitle: '訊息無法引導時',
                 resumeWhenPossible: '盡快',
                 resumeIfOnline: '在線時',
                 resumeNever: '永不',

@@ -15195,7 +15195,9 @@ settingsSession: {
         nonSteerablePrompt: {
             onTitle: 'Pytaj za każdym razem',
             onSubtitle: 'Zaproponuj „Przerwij i wyślij teraz” lub „Dodaj do kolejki po turze”.',
-            offTitle: 'Wyłączone (starsze zachowanie)',
+            queueTitle: 'Dodaj do kolejki',
+            queueSubtitle: 'Dodaje ją do kolejki po turze, bez pytania.',
+            offTitle: 'Wyślij mimo to',
             offSubtitle: 'Wysyłaj jak dotychczas, nawet jeśli zmiana nie może zostać zastosowana w trakcie tury.',
         },
       },

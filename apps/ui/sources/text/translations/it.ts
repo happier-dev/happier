@@ -15594,7 +15594,9 @@ settingsSession: {
         nonSteerablePrompt: {
             onTitle: 'Chiedi ogni volta',
             onSubtitle: 'Offri “Interrompi e invia ora” o “Metti in coda per dopo il turno”.',
-            offTitle: 'Disattivato (legacy)',
+            queueTitle: 'Metti in coda',
+            queueSubtitle: 'Lo mette in coda per dopo il turno, senza chiedere.',
+            offTitle: 'Invia comunque',
             offSubtitle: 'Invia come prima anche se la modifica non può essere applicata a metà turno.',
         },
       },

@@ -19663,7 +19663,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: 'Interrompre',
                 inactiveSessionsSection: 'Sessions inactives',
                 inactiveSessionsDescription: 'S’applique quand tu envoies à une session dont l’agent est arrêté ou dont la machine est hors ligne.',
-                nonSteerableTitle: 'Demander quand un message ne peut pas orienter',
+                nonSteerableTitle: 'Quand un message ne peut pas orienter',
                 resumeWhenPossible: 'Dès que possible',
                 resumeIfOnline: 'Si en ligne',
                 resumeNever: 'Jamais',

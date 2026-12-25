@@ -19466,7 +19466,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: '中断',
                 inactiveSessionsSection: '非活动会话',
                 inactiveSessionsDescription: '在向代理已停止或机器离线的会话发送消息时适用。',
-                nonSteerableTitle: '消息无法引导时询问',
+                nonSteerableTitle: '消息无法引导时',
                 resumeWhenPossible: '尽快',
                 resumeIfOnline: '在线时',
                 resumeNever: '从不',

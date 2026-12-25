@@ -19525,7 +19525,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: 'Interrumpir',
                 inactiveSessionsSection: 'Sesiones inactivas',
                 inactiveSessionsDescription: 'Se aplica cuando envías a una sesión cuyo agente se detuvo o cuya máquina está sin conexión.',
-                nonSteerableTitle: 'Preguntar si un mensaje no puede dirigir',
+                nonSteerableTitle: 'Cuando un mensaje no puede dirigir',
                 resumeWhenPossible: 'Cuando se pueda',
                 resumeIfOnline: 'Si está en línea',
                 resumeNever: 'Nunca',

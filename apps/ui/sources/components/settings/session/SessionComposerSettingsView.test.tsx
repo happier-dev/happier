@@ -137,6 +137,15 @@ describe('SessionComposerSettingsView', () => {
         await screen.pressByTestIdAsync('settings-composer-send-mode:add_to_turn');
         await vi.waitFor(() => expect(stored()).toEqual({ sessionMessageSendMode: 'server_pending', sessionBusySteerSendPolicy: 'steer_immediately' }));
     });
+    it('offers to queue a message that cannot steer without asking, and keeps the 0.2 choice', async () => {
+        const { SessionComposerSettingsView } = await import('./SessionComposerSettingsView');
+        const screen = await renderSettingsView(React.createElement(SessionComposerSettingsView));
+        const choice = findChoice(screen, 'settings-composer-non-steerable-prompt');
+        expect(choice?.props.value).toBe('on');
+        expect(choice?.props.options.map((option: { id: string }) => option.id)).toEqual(['on', 'queue_silently', 'off']);
+        await screen.pressByTestIdAsync('settings-composer-non-steerable-prompt:queue_silently');
+        await vi.waitFor(() => expect(storage.getState().settings.sessionNonSteerableSendPrompt).toBe('queue_silently'));
+    });
 });
 
 

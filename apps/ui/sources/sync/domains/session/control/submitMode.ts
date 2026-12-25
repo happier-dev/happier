@@ -15,6 +15,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 
 export type MessageSendMode = 'agent_queue' | 'interrupt' | 'server_pending';
 
+export type NonSteerableSendPrompt = 'on' | 'queue_silently' | 'off';
 export type BusySteerSendPolicy = 'steer_immediately' | 'server_pending';
 
 export const DEFAULT_BUSY_STEER_SEND_POLICY: BusySteerSendPolicy = 'steer_immediately';
@@ -146,7 +147,7 @@ function classifyFreshPermissionModeChange(opts: {
 function classifyLocalNonSteerablePayload(opts: {
     session: Session | null;
     text?: string;
-    nonSteerableSendPrompt?: 'on' | 'off';
+    nonSteerableSendPrompt?: NonSteerableSendPrompt;
     permissionModeApplyTiming?: 'current_turn' | 'next_prompt';
 }): string | null {
     if (isNonSteerablePromptPayload(opts.text)) return 'special_command';
@@ -237,7 +238,7 @@ export function decideSessionMessageDelivery(opts: {
     sessionInactiveResumePolicy?: SessionInactiveResumePolicy;
     providerNonSteerableReason?: ProviderNonSteerableSendReason | null;
     text?: string;
-    nonSteerableSendPrompt?: 'on' | 'off';
+    nonSteerableSendPrompt?: NonSteerableSendPrompt;
     permissionModeApplyTiming?: 'current_turn' | 'next_prompt';
     applyConfigAndSteer?: boolean;
     steerWithoutConfig?: boolean;
@@ -426,7 +427,7 @@ export function chooseSubmitMode(opts: {
     nowMs?: number;
     providerNonSteerableReason?: ProviderNonSteerableSendReason | null;
     text?: string;
-    nonSteerableSendPrompt?: 'on' | 'off';
+    nonSteerableSendPrompt?: NonSteerableSendPrompt;
     permissionModeApplyTiming?: 'current_turn' | 'next_prompt';
     applyConfigAndSteer?: boolean;
     steerWithoutConfig?: boolean;
@@ -442,7 +443,7 @@ export function chooseForceImmediateSubmitMode(opts: {
     nowMs?: number;
     providerNonSteerableReason?: ProviderNonSteerableSendReason | null;
     text?: string;
-    nonSteerableSendPrompt?: 'on' | 'off';
+    nonSteerableSendPrompt?: NonSteerableSendPrompt;
     permissionModeApplyTiming?: 'current_turn' | 'next_prompt';
     applyConfigAndSteer?: boolean;
     steerWithoutConfig?: boolean;

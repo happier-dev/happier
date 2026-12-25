@@ -15365,7 +15365,9 @@ settingsSession: {
         nonSteerablePrompt: {
             onTitle: 'Preguntar cada vez',
             onSubtitle: 'Ofrecer “Interrumpir y enviar ahora” o “Poner en cola para después del turno”.',
-            offTitle: 'Desactivado (heredado)',
+            queueTitle: 'Poner en cola',
+            queueSubtitle: 'Ponerlo en cola para después del turno, sin preguntar.',
+            offTitle: 'Enviar igualmente',
             offSubtitle: 'Enviar como antes aunque el cambio no pueda aplicarse a mitad de turno.',
         },
       },

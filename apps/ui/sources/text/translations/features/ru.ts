@@ -19629,7 +19629,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: 'Прервать',
                 inactiveSessionsSection: 'Неактивные сеансы',
                 inactiveSessionsDescription: 'Применяется при отправке в сеанс, агент которого остановлен или машина не в сети.',
-                nonSteerableTitle: 'Спрашивать, если сообщение не может направить',
+                nonSteerableTitle: 'Если сообщение не может направить',
                 resumeWhenPossible: 'Когда возможно',
                 resumeIfOnline: 'Если в сети',
                 resumeNever: 'Никогда',

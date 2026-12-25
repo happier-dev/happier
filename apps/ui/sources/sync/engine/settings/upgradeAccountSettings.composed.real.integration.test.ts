@@ -176,8 +176,6 @@ const noLongerUsed: readonly string[] = [
     'sessionListInactiveGroupingV1', 'sessionListOrderingModeV1', 'sessionListSeparateBackgroundWork', 'sessionFolderViewModeV1', 'groupInactiveSessionsByProject',
     'workspaceMachineSubtitlesEnabled', 'workspacePathDisplayModeV1', 'compactSessionView', 'compactSessionViewMinimal', 'showEnvironmentBadge',
     'commandPaletteEnabled', 'keyboardShortcutsV2Enabled', 'petsDesktopOverlayDefaultVisibilityMode', 'viewInline', 'expandTodos', 'usePickerSearch', 'lastUsedModelMode',
-    // 0.3 knows only on and off here, so "queue without asking" asks again.
-    'sessionNonSteerableSendPrompt',
 ];
 /** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',

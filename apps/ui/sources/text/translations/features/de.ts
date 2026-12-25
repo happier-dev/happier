@@ -19396,7 +19396,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: 'Unterbrechen',
                 inactiveSessionsSection: 'Inaktive Sessions',
                 inactiveSessionsDescription: 'Gilt, wenn du an eine Session sendest, deren Agent beendet ist oder deren Rechner offline ist.',
-                nonSteerableTitle: 'Fragen, wenn eine Nachricht nicht steuern kann',
+                nonSteerableTitle: 'Wenn eine Nachricht nicht steuern kann',
                 resumeWhenPossible: 'Sobald möglich',
                 resumeIfOnline: 'Wenn online',
                 resumeNever: 'Nie',

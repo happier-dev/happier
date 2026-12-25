@@ -11,6 +11,7 @@ import {
     decideSessionMessageDelivery,
     type BusySteerSendPolicy,
     type MessageSendMode,
+    type NonSteerableSendPrompt,
 } from '@/sync/domains/session/control/submitMode';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -50,7 +51,7 @@ export async function resolveNonSteerableSendPlan(opts: {
     configuredMode: MessageSendMode;
     busySteerSendPolicy: BusySteerSendPolicy;
     permissionModeApplyTiming: 'current_turn' | 'next_prompt';
-    nonSteerableSendPrompt: 'on' | 'off';
+    nonSteerableSendPrompt: NonSteerableSendPrompt;
     forceImmediate?: boolean;
     explicitPendingIntent?: boolean;
     explicitMode?: MessageSendMode;
@@ -60,7 +61,7 @@ export async function resolveNonSteerableSendPlan(opts: {
     nowMs?: number;
 }): Promise<NonSteerableSendPlan> {
     if (
-        opts.nonSteerableSendPrompt !== 'on'
+        opts.nonSteerableSendPrompt === 'off'
         || opts.forceImmediate === true
         || opts.explicitPendingIntent === true
     ) {
@@ -88,6 +89,8 @@ export async function resolveNonSteerableSendPlan(opts: {
     if (!reason || !isNonSteerableSendBlockerReason(reason)) {
         return PROCEED;
     }
+    // The person answered this question once, in Settings.
+    if (opts.nonSteerableSendPrompt === 'queue_silently') return { kind: 'proceed', explicitMode: 'server_pending' };
 
     const isModeChangeBlocker = reason === 'mode_change_refused';
     const ownerMetadata = opts.session

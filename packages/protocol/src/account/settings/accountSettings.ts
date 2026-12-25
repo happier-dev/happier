@@ -1461,7 +1461,7 @@ const ACCOUNT_CORE_CATALOG_DEFINITIONS = {
     sessionListActiveColorModeV1: withAccountSettingAnalytics(accountPreference(z.enum(['activityAndAttention', 'attentionOnly', 'allActive']), 'attentionOnly', 'session list presentation'), trackAccountEnum),
     sessionMessageSendMode: withAccountSettingAnalytics(accountPolicy(z.enum(['agent_queue', 'interrupt', 'server_pending']), 'server_pending', 'message delivery'), trackAccountEnum),
     sessionBusySteerSendPolicy: withAccountSettingAnalytics(accountPolicy(z.enum(['steer_immediately', 'server_pending']), 'steer_immediately', 'message delivery'), trackAccountEnum),
-    sessionNonSteerableSendPrompt: withAccountSettingAnalytics(accountPreference(z.enum(['on', 'off']), 'on', 'message delivery'), trackAccountEnum),
+    sessionNonSteerableSendPrompt: withAccountSettingAnalytics(accountPreference(z.enum(['on', 'queue_silently', 'off']), 'on', 'message delivery'), trackAccountEnum),
     sessionProviderUsageGaugeMode: withAccountSettingAnalytics(accountPreference(z.enum(['auto', 'hidden']), 'auto', 'usage presentation'), trackAccountEnum),
     sessionProviderUsageGaugeWindowModes: withAccountSettingAnalytics(accountPreference(z.nullable(z.array(z.enum(SESSION_PROVIDER_USAGE_GAUGE_WINDOW_MODES)).check(z.minLength(1))), null, 'usage presentation'), { trackCurrentState: false, trackChanges: false, valueKind: 'count', privacy: 'safe', identityScope: 'person' }),
     sessionUsageGaugeLabels: withAccountSettingAnalytics(accountPreference(z.boolean(), false, 'usage presentation'), trackAccountBoolean),

@@ -14630,7 +14630,9 @@ settingsSession: {
               nonSteerablePrompt: {
                   onTitle: 'Pregunta cada vegada',
                   onSubtitle: 'Ofereix “Interromp i envia ara” o “Posa a la cua per a després del torn”.',
-                  offTitle: 'Desactivat (llegat)',
+                  queueTitle: 'Posa a la cua',
+                  queueSubtitle: 'Posa’l a la cua per a després del torn, sense preguntar.',
+                  offTitle: 'Envia igualment',
                   offSubtitle: 'Envia com abans encara que el canvi no es pugui aplicar a mig torn.',
               },
           },

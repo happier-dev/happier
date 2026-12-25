@@ -15005,7 +15005,9 @@ settingsSession: {
       nonSteerablePrompt: {
           onTitle: '每次询问',
           onSubtitle: '提供“中断并立即发送”或“排队等回合结束”。',
-          offTitle: '关闭（旧行为）',
+          queueTitle: '排队',
+          queueSubtitle: '不询问，直接排队等回合结束。',
+          offTitle: '仍然发送',
           offSubtitle: '照常发送，即使更改无法在回合中途生效。',
       },
     },

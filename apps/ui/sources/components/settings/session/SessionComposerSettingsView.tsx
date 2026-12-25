@@ -22,6 +22,7 @@ import {
     SESSION_INACTIVE_RESUME_POLICY_VALUES,
     type SessionInactiveResumePolicy,
 } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { NonSteerableSendPrompt } from '@/sync/domains/session/control/submitMode';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { settingRendersOnHost } from '@/components/settings/catalog/settingDeclarations';
@@ -225,22 +226,21 @@ export const SessionComposerSettingsView = React.memo(function SessionComposerSe
                         onChange={setBusySendBehavior}
                     />
                 </SettingAnchor>
-                <SettingRow
-                    setting={settings.nonSteerablePrompt}
-                    testID="settings-composer-non-steerable-prompt"
-                    subtitle={nonSteerableSendPrompt === 'off'
-                        ? t('settingsSession.messageSending.nonSteerablePrompt.offSubtitle')
-                        : t('settingsSession.messageSending.nonSteerablePrompt.onSubtitle')}
-                    subtitleLines={0}
-                    rightElement={(
-                        <Switch
-                            value={nonSteerableSendPrompt !== 'off'}
-                            onValueChange={(next) => setNonSteerableSendPrompt(next ? 'on' : 'off')}
-                        />
-                    )}
-                    showChevron={false}
-                    onPress={() => setNonSteerableSendPrompt(nonSteerableSendPrompt === 'off' ? 'on' : 'off')}
-                />
+                <SettingAnchor setting={settings.nonSteerablePrompt}>
+                    <SegmentedChoiceItem<NonSteerableSendPrompt>
+                        subtitleLines={0}
+                        testID="settings-composer-non-steerable-prompt"
+                        testIDPrefix="settings-composer-non-steerable-prompt"
+                        title={t(settings.nonSteerablePrompt.titleKey)}
+                        options={[
+                            { id: 'on', label: t('settingsSession.messageSending.nonSteerablePrompt.onTitle'), description: t('settingsSession.messageSending.nonSteerablePrompt.onSubtitle') },
+                            { id: 'queue_silently', label: t('settingsSession.messageSending.nonSteerablePrompt.queueTitle'), description: t('settingsSession.messageSending.nonSteerablePrompt.queueSubtitle') },
+                            { id: 'off', label: t('settingsSession.messageSending.nonSteerablePrompt.offTitle'), description: t('settingsSession.messageSending.nonSteerablePrompt.offSubtitle') },
+                        ]}
+                        value={nonSteerableSendPrompt}
+                        onChange={setNonSteerableSendPrompt}
+                    />
+                </SettingAnchor>
             </ItemGroup>
 
             <ItemGroup

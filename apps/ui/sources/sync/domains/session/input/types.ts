@@ -6,6 +6,7 @@ import type {
     BusySteerSendPolicy,
     MessageSendMode,
     SessionMessageDirectBypassReason,
+    NonSteerableSendPrompt,
 } from '@/sync/domains/session/control/submitMode';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -155,7 +156,7 @@ export type SubmitSessionUserMessageOptions = Readonly<{
     agentTargetKey?: string | null;
     currentRunnerProcessIdentity?: CurrentSessionRunnerProcessIdentity | null;
     /** `sessionNonSteerableSendPrompt` setting; `off` restores legacy silent steering (G4). */
-    nonSteerableSendPrompt?: 'on' | 'off';
+    nonSteerableSendPrompt?: NonSteerableSendPrompt;
     /** `sessionPermissionModeApplyTiming` setting; `next_prompt` skips the mode-change steer gate. */
     permissionModeApplyTiming?: 'current_turn' | 'next_prompt';
     /**

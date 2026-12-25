@@ -88,6 +88,12 @@ describe('resolveNonSteerableSendPlan (G4 busy-send preflight)', () => {
         expect(alertAsyncMock).not.toHaveBeenCalled();
     });
 
+    it('queues for after the turn without asking when the person chose that once', async () => {
+        const plan = await resolvePlan({ nonSteerableSendPrompt: 'queue_silently' });
+        expect(plan).toEqual({ kind: 'proceed', explicitMode: 'server_pending' });
+        expect(alertAsyncMock).not.toHaveBeenCalled();
+    });
+
     it('proceeds silently for force-immediate sends (explicit user intent)', async () => {
         const plan = await resolvePlan({ forceImmediate: true });
         expect(plan).toEqual({ kind: 'proceed' });

@@ -15476,7 +15476,9 @@ settingsSession: {
         nonSteerablePrompt: {
             onTitle: 'Perguntar sempre',
             onSubtitle: 'Oferecer “Interromper e enviar agora” ou “Colocar na fila para depois do turno”.',
-            offTitle: 'Desativado (legado)',
+            queueTitle: 'Colocar na fila',
+            queueSubtitle: 'Coloca na fila para depois do turno, sem perguntar.',
+            offTitle: 'Enviar mesmo assim',
             offSubtitle: 'Enviar como antes mesmo que a mudança não possa ser aplicada no meio do turno.',
         },
       },

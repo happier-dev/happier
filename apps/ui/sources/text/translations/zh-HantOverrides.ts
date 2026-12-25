@@ -12960,7 +12960,9 @@ settingsSession: {
             nonSteerablePrompt: {
                 onTitle: '每次詢問',
                 onSubtitle: '提供「中斷並立即傳送」或「排入佇列等回合結束」。',
-                offTitle: '關閉（舊行為）',
+                queueTitle: '排入佇列',
+                queueSubtitle: '不詢問，直接排入佇列等回合結束。',
+                offTitle: '仍然傳送',
                 offSubtitle: '照常傳送，即使變更無法在回合進行中套用。',
             },
         },

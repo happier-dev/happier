@@ -15668,7 +15668,9 @@ settingsSession: {
         nonSteerablePrompt: {
             onTitle: '毎回確認',
             onSubtitle: '「中断して今すぐ送信」か「ターン終了後にキューへ」を提示します。',
-            offTitle: 'オフ（従来動作）',
+            queueTitle: 'キューに入れる',
+            queueSubtitle: '確認せずに、ターン終了後のキューへ入れます。',
+            offTitle: 'そのまま送信',
             offSubtitle: '変更がターン中に適用できなくても従来どおり送信します。',
         },
       },

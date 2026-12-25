@@ -15310,7 +15310,9 @@ settingsSession: {
               nonSteerablePrompt: {
                   onTitle: 'Jedes Mal fragen',
                   onSubtitle: '„Anwenden & steuern“, „Für nach dem Turn einreihen“ oder „Unterbrechen & jetzt senden“ anbieten.',
-                  offTitle: 'Aus (bisheriges Verhalten)',
+                  queueTitle: 'Einreihen',
+                  queueSubtitle: 'Ohne Nachfrage für nach dem Turn einreihen.',
+                  offTitle: 'Trotzdem senden',
                   offSubtitle: 'Wie bisher senden, auch wenn die Änderung mitten im Turn nicht greift.',
               },
           },

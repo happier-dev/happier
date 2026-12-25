@@ -19603,7 +19603,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: 'Interromp',
                 inactiveSessionsSection: 'Sessions inactives',
                 inactiveSessionsDescription: 'S’aplica quan envies a una sessió amb l’agent aturat o la màquina fora de línia.',
-                nonSteerableTitle: 'Pregunta si un missatge no pot dirigir',
+                nonSteerableTitle: 'Quan un missatge no pot dirigir',
                 resumeWhenPossible: 'Quan es pugui',
                 resumeIfOnline: 'Si està en línia',
                 resumeNever: 'Mai',

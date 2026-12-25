@@ -15202,7 +15202,9 @@ settingsSession: {
         nonSteerablePrompt: {
             onTitle: 'Demander à chaque fois',
             onSubtitle: 'Propose « Appliquer et orienter », « Mettre en file pour après le tour » ou « Interrompre et envoyer maintenant ».',
-            offTitle: 'Désactivé (ancien)',
+            queueTitle: 'Mettre en file',
+            queueSubtitle: 'Le met en file pour après le tour, sans demander.',
+            offTitle: 'Envoyer quand même',
             offSubtitle: 'Envoie comme avant, même si le changement ne peut pas s’appliquer en cours de tour.',
         },
       },

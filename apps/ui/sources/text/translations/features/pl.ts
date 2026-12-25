@@ -19618,7 +19618,7 @@ const settingsSessionPagesTranslations: Pick<Record<
                 stopAndSend: 'Przerwij',
                 inactiveSessionsSection: 'Nieaktywne sesje',
                 inactiveSessionsDescription: 'Dotyczy wysyłania do sesji, której agent się zatrzymał lub której maszyna jest offline.',
-                nonSteerableTitle: 'Pytaj, gdy wiadomość nie może pokierować',
+                nonSteerableTitle: 'Gdy wiadomość nie może pokierować',
                 resumeWhenPossible: 'Gdy to możliwe',
                 resumeIfOnline: 'Gdy online',
                 resumeNever: 'Nigdy',

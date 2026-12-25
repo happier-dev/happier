@@ -107,7 +107,7 @@ export const en = {
             stopAndSend: 'Interrupt',
             inactiveSessionsSection: 'Inactive sessions',
             inactiveSessionsDescription: 'Applies when you send to a session whose agent has stopped or whose machine is offline.',
-            nonSteerableTitle: 'Ask when a message can\'t steer',
+            nonSteerableTitle: 'When a message can\'t steer',
             resumeWhenPossible: 'When possible',
             resumeIfOnline: 'If online',
             resumeNever: 'Never',
