@@ -34,6 +34,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { unwrapActionResultForRpc } from '@/rpc/handlers/registerActionSpecRpcHandlers';
+import { formatHappierMcpToolFailure } from '@/mcp/server/registerHappierMcpBuiltInTools';
 
 const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
@@ -446,6 +447,22 @@ it('retains returned targeted Session Action refusal through a successful transp
   expect(run.outcome, run.diagnostic).toMatchObject({ ok: false, errorCode: 'RPC_FORBIDDEN',
     failureCause, effectAttempted: false });
   expect(JSON.stringify(run.outcome)).not.toContain('private inaccessible Machine description');
+}, 120_000);
+
+it('tells the Agent how to turn on a Provider that the target Machine refused a Session start for', async () => {
+  // The target Machine's Session RPC answers a refused start with its typed refusal, not with an Action failure.
+  const refusal = { type: 'error', code: 'spawn_failed', retryable: false,
+    providerError: { v: 1, code: 'provider_not_enabled_on_machine', connectionId: 'pc_example', machineId: controllerMachineId,
+      retryable: false, action: 'enable_on_machine' },
+    launchError: { kind: 'launch_error', code: 'provider_not_enabled_on_machine', message: 'provider_not_enabled_on_machine' } };
+  const run = await runSessionDomainAdd({ actionId: 'session.spawn_new', input: spawnRpcInput,
+    rpcReply: { ok: true, result: refusal } });
+  expect(run.published, run.diagnostic).toHaveLength(1);
+  if (!run.outcome || run.outcome.ok) throw new Error(`A refused start reached the Agent as a success: ${JSON.stringify(run.outcome)}`);
+  expect(run.outcome).toMatchObject({ errorCode: 'spawn_failed', details: refusal });
+  const answer = formatHappierMcpToolFailure(run.outcome);
+  expect(answer.isError).toBe(true);
+  expect(JSON.stringify(answer.content)).toContain(`happier providers enable pc_example --machine ${controllerMachineId}`);
 }, 120_000);
 
 it('retains targeted Session RPC success', async () => {

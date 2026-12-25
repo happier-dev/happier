@@ -40,7 +40,7 @@ import { getActionSpec, type ActionExecutionPlacement } from "@happier-dev/proto
 import { resolveRuntimeActionExecutionFamily } from "@happier-dev/protocol/actions/executor/dispatch";
 import { callExactMachineRpc } from "@/session/transport/rpc/machineRpc";
 import { isRpcError } from '@happier-dev/protocol/rpcErrors';
-import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { completeSpawnActionResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -489,7 +489,8 @@ resolveServerFeaturesSnapshot?: () =>
               if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') {
                 return { ok: false, errorCode: result.errorCode, error: result.errorCode };
               }
-              return { ok: true, result };
+              // The Session RPC answers a refused start as its result; the caller gets it as the failure it is.
+              return actionId === 'session.spawn_new' ? completeSpawnActionResult(result) : { ok: true, result };
             }
           }
         }
