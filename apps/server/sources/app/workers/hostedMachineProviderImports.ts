@@ -18,7 +18,7 @@ import provider12 from '../../../../../packages/plugins/machine-vercel/package.j
 export type HostedMachineProviderModule = Readonly<{
     PLUGIN: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'];
     ACCOUNT_ID: string;
-    connectedAccountRuntime: Required<Pick<ConnectedAccountPortableRuntime, 'materialize'>>
+    connectedAccountRuntime: Required<Pick<ConnectedAccountPortableRuntime, 'materialize'>> & Pick<ConnectedAccountRuntime, 'refresh'>
         & Readonly<{ status(context: ConnectedAccountPortableReadContext): ReturnType<ConnectedAccountRuntime['status']> }>;
 }>;
 type HostedMachineProviderImport = Readonly<{

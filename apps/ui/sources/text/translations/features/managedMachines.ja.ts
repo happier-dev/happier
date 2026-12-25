@@ -435,7 +435,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             sendsOriginal: "元の依頼が送信されます。編集内容は下書きとして残ります。",
             stopping: "コンピューターがすでにある場合は、次に残すかどうかを選べます。",
             intentUnsupported: "Happier はこのコンピューターではこの操作を行えません。プロバイダー側で行ってください。",
-            signInEnded: "プロバイダーアカウントのサインインの有効期限が切れたため、Happier はこのコンピューターを作成、起動、停止、削除できません。「接続済みアカウント」でそのアカウントにもう一度サインインしてください。",
+            signInEnded: "プロバイダーアカウントのサインインの有効期限が切れたため、Happier はこのコンピューターを作成、起動、停止、削除できません。「認証情報」でそのアカウントにもう一度サインインしてください。",
             computerUnreadable: "Happier はこのコンピューターについて保存した情報を開けなかったため、起動も停止もできません。プロバイダー側で行ってください。",
             computerKeyUnavailable: "このコンピューターの作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。プロバイダー側で削除してください。",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `${name} の作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。${provider} で削除してください。`,

@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { warn } from '@/utils/logging/log';
 import { readQualifiedConnectedAccountConfiguration, readQualifiedConnectedServiceCredential,
-    acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential,
+    acquireQualifiedConnectedServiceRefreshLease, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { prepareQualifiedConnectedAccountCredentialPayload, refreshQualifiedConnectedAccountAtOwner,
     parseConnectedAccountConfigurationRecordContent } from '@happier-dev/cli-common/connectedAccounts';
@@ -186,8 +187,15 @@ export async function acquireHostedQualifiedCredential<Material>(input: Readonly
             },
         });
         if (settlement.status === 'not_connected' || settlement.status === 'outcome_unknown') {
-            return { ok: false, error: settlement.result.status === 'reconnectRequired'
-                ? 'reauth_required' : 'cloud_credential_unavailable' };
+            if (settlement.result.status !== 'reconnectRequired') return { ok: false, error: 'cloud_credential_unavailable' };
+            // With no device on, only the Home learned it: the account says "sign in again" on every device.
+            const now = Date.now();
+            await mutateQualifiedConnectedServiceCredentialHealth({ accountId: ownerAccountId, ref,
+                expectedCredentialRevision: snapshot.credentialRevision, expectedConfigurationRevision: snapshot.configurationRevision,
+                health: { v: 1, status: 'needs_reauth', reconnectRequired: true, lastRefreshAttemptAt: now, lastRefreshFailureAt: now,
+                    lastRefreshFailureKind: 'unknown' } })
+                .catch((error: unknown) => warn({ module: 'hosted-connected-account', error }, 'Failed to record a refused sign-in'));
+            return { ok: false, error: 'reauth_required' };
         }
         const refreshed = await readQualifiedConnectedServiceCredential({ accountId: ownerAccountId, ref });
         if (refreshed.status !== 'resolved' || refreshed.credential.revisionSemantics !== 'revisioned'

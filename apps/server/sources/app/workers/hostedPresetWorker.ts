@@ -125,7 +125,7 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 const hostedLifecyclePageSize = 32;
 const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
 const LASTING_HOSTED_STOP_REFUSAL_CODES = new Set(['resource_absent_under_current_key', 'credential_unavailable', 'computer_unreadable', 'computer_key_unavailable',
-    'automation_resource_consent_required', 'automation_rearm_required']);
+    'automation_resource_consent_required', 'automation_rearm_required', 'connected_service_credential_reconnect_required']);
 const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachineError['code']>([
     'invalid_request',
     'permission_denied',

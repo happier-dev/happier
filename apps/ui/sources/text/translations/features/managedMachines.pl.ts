@@ -436,7 +436,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             sendsOriginal: "Wysyłana jest pierwotna prośba. Twoje zmiany pozostają w szkicu.",
             stopping: "Jeśli komputer już istnieje, zaraz zdecydujesz, czy go zachować.",
             intentUnsupported: "Happier nie może tego zrobić na tym komputerze. Zrób to u jego dostawcy.",
-            signInEnded: "Logowanie do konta dostawcy wygasło, więc Happier nie może utworzyć, włączyć, wyłączyć ani usunąć tego komputera. Zaloguj się ponownie na to konto w sekcji „Połączone konta”.",
+            signInEnded: "Logowanie do konta dostawcy wygasło, więc Happier nie może utworzyć, włączyć, wyłączyć ani usunąć tego komputera. Zaloguj się ponownie na to konto w sekcji „Dane logowania”.",
             computerUnreadable: "Happier nie mógł otworzyć zapisanych informacji o tym komputerze, więc nie może go włączyć ani wyłączyć. Zrób to u jego dostawcy.",
             computerKeyUnavailable: "Happier nie ma już klucza, którym utworzono ten komputer, więc nie może go włączyć, wyłączyć ani usunąć. Usuń go u jego dostawcy.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier nie ma już klucza, którym utworzono ${name}, więc nie może włączyć, wyłączyć ani usunąć tego komputera. Usuń go w ${provider}.`,

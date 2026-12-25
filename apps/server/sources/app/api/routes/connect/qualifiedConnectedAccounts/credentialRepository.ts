@@ -525,6 +525,14 @@ function nextUpdatedAt(current: Date): Date {
     return new Date(Math.max(Date.now(), current.getTime() + 1));
 }
 
+/**
+ * For a write that leaves the account with the provider key its owner gave it: a renewal, its lease, its health. The row
+ * still moves on for a concurrent writer, and "was this the key at that time?" stays answerable.
+ */
+function nextUpdatedAtOfSameKey(current: Date): Date {
+    return new Date(current.getTime() + 1);
+}
+
 function resolveQualifiedConnectedAccountCredentialRevision(params: Readonly<{
     rowId: string;
     metadata: unknown;
@@ -971,8 +979,8 @@ export async function listQualifiedConnectedAccountRefsHoldingSavedSecretInTx(
 }
 
 /**
- * Whether this account certainly still has the key it had at `since`. Its record and the Saved Secrets it holds also
- * change with health, settings or a refresh, so `false` means "maybe not", never "certainly another key".
+ * Whether this account certainly still has the key it had at `since`. A renewal and health keep the key; its settings and
+ * the Saved Secrets it holds also change without a new key, so `false` means "maybe not", never "certainly another key".
  */
 export async function isQualifiedConnectedAccountKeyUnchangedSinceInTx(tx: Tx, params: Readonly<{
     accountId: string; ref: QualifiedConnectedAccountRef; since: Date;
@@ -1342,7 +1350,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     const write = await tx.serviceAccountToken.updateMany({
         where: { id: current.id, updatedAt: current.updatedAt },
         data: {
-            updatedAt: nextUpdatedAt(current.updatedAt),
+            updatedAt: (params.refreshLeaseOwnerId === undefined ? nextUpdatedAt : nextUpdatedAtOfSameKey)(current.updatedAt),
             token,
             metadata: metadata as unknown as Prisma.InputJsonValue,
             refreshLeaseOwnerMachineId: null,
@@ -2728,7 +2736,7 @@ export async function mutateQualifiedConnectedServiceCredentialHealth(
                     canonical.expectedConfigurationRevision,
             },
             data: {
-                updatedAt: nextUpdatedAt(current.updatedAt),
+                updatedAt: nextUpdatedAtOfSameKey(current.updatedAt),
                 metadata,
             },
         });
@@ -3742,6 +3750,7 @@ export async function acquireQualifiedConnectedServiceRefreshLease(
                 ],
             },
             data: {
+                updatedAt: nextUpdatedAtOfSameKey(current.updatedAt),
                 refreshLeaseOwnerMachineId: ownerId,
                 refreshLeaseExpiresAt: leaseUntil,
             },

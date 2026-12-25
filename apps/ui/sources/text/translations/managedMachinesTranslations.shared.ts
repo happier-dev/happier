@@ -450,7 +450,7 @@ export const managedMachinesEn = {
             sendsOriginal: "Your original request is sent. Your edits stay as a draft.",
             stopping: "If the computer already exists, you decide next whether to keep it.",
             intentUnsupported: "Happier can’t do this on this computer. Do it at its provider.",
-            signInEnded: "The sign-in of the provider account has ended, so Happier can’t create, start, stop or delete this computer. Sign in to that account again under Connected Accounts.",
+            signInEnded: "The sign-in of the provider account has ended, so Happier can’t create, start, stop or delete this computer. Sign in to that account again under Credentials.",
             computerUnreadable: "Happier couldn’t open what it saved about this computer, so it can’t turn it on or off. Do it at its provider.",
             computerKeyUnavailable: "Happier no longer has the key this computer was made with, so it can’t turn it on or off, or delete it. Delete it at its provider.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier no longer has the key ${name} was made with, so it can’t turn it on or off, or delete it. Delete it at ${provider}.`,

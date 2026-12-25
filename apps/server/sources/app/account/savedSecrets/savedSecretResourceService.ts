@@ -1555,6 +1555,8 @@ type HostedWorkerSavedSecretValue = Readonly<{
     kind: string;
     secretValue: string;
     hostedWakeConfiguration?: Readonly<Record<string, import('@happier-dev/protocol/json/strictJsonValue').JsonValue>>;
+    /** The browser sign-in this key comes from, which ends then. It is renewed outside the transaction that reads it. */
+    signIn?: Readonly<{ ref: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef; expiresAtMs: number }>;
 }>;
 
 export type HostedWorkerSavedSecretResult =
@@ -1706,7 +1708,9 @@ async function readPlainWakeConnectedAccountInTx(
         readReferencedSecrets: references => readOwnedHomeCloudCredentialSecretValuesInTx(tx, { ownerAccountId, references }),
         async materialize({ credentialValues, configuration }) {
             if (!credentialValues.token) throw new Error('hosted_wake_credential_unavailable');
-            return { secretValue: credentialValues.token, hostedWakeConfiguration: configuration.values };
+            const expiresAtMs = Number(credentialValues.expiresAtMs);
+            return { secretValue: credentialValues.token, hostedWakeConfiguration: configuration.values,
+                ...(expiresAtMs > 0 ? { signIn: { ref, expiresAtMs } } : {}) };
         },
         async refresh() { throw new Error('hosted_wake_credential_unavailable'); },
     });

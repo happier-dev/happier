@@ -1420,6 +1420,17 @@ browser sign-in, the copy no longer fits: the effects end with `computer_key_una
 the computer at its provider. A refresh token is never copied. A computer made before this copy existed
 still takes the key from the saved trigger and can end with `automation_rearm_required`.
 
+On an Account without end-to-end encryption, the Home renews a browser sign-in (Vercel, Railway,
+DigitalOcean, Boat) itself. `openHostedProvider` is the one place where every provider effect gets its key, from
+making to deleting. The read in the transaction reports when the sign-in ends; within ten minutes of that,
+`renewHostedMachineSignIn` renews it outside the transaction, and the effect reads the account again.
+It takes the same refresh lease as the devices, so a refresh token that works once is used once, and a
+renewal that a device just made is taken as it is. If the provider refuses, the account is marked
+`needs_reauth` for every device and the effect ends with `connected_service_credential_reconnect_required`.
+If the renewal didn't get through, a creation or a Delete is tried again; a person's Start ends with
+`provider_unavailable` and can be pressed again. A renewal keeps the account's key the same key
+for a computer that was already made with it.
+
 For a controllerless Restricted guest, native registration delivers the
 installation binding and its scoped sign-in. When that installation is ready,
 the Home seals the retained Workflow material to the guest's X-Wing key and

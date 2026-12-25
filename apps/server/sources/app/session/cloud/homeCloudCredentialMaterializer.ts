@@ -18,7 +18,7 @@ export function bindHomeCloudCredentialMaterializer(params: Readonly<{
         | 'agentCaller' | 'authority' | 'session'>
         & Required<Pick<PluginInvocationContext, 'requestId' | 'requesterAccount'>>;
     occurrenceId: string;
-    logger: PluginInvocationContext['services']['logger'];
+    logger?: PluginInvocationContext['services']['logger'];
 }>) {
     const { ref, ownerAccountId, cloudSessionCredential } = params.admission;
     const serviceKey = buildQualifiedPluginContributionKey(params.service);

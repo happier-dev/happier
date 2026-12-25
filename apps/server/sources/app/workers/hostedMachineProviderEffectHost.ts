@@ -9,6 +9,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { emitHostedWorkerSecretAudit, isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readHomeComputerKeyInTx } from '@/app/sandboxes/homeComputeProviders';
 import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
+import { renewHostedMachineSignIn } from './hostedMachineSignIn';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
@@ -154,6 +155,9 @@ export async function resolveHostedManagedSshBootstrap(input: Parameters<typeof 
 type HostedMachineProvisioner = NonNullable<Provider['manifest']['contributes']['machineProvisioners']>[number];
 type HostedProviderTarget = (typeof hostedMachineProvisionerTargets)[string];
 
+/** Making a computer takes minutes with one key. A device renews a sign-in this long before its end as well. */
+const SIGN_IN_RENEW_AHEAD_MS = 10 * 60_000;
+
 export type HostedProviderOpenInput = Readonly<{
     managedId: string; requesterAccountId: string; requestId: string;
     pluginId: string; localId: string; credentialRef: HostedCredentialRef;
@@ -200,8 +204,7 @@ export async function openHostedProvider(
             isKeyUnchangedSince: async () => true };
     }
     const { resourceId, resourceRevision } = credentialRef;
-    let isOwn = false;
-    const credential = await inTx(async tx => {
+    const open = () => inTx(async tx => {
         const minted = await mintManagedMachineSecretUseInTx(tx, {
             managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
             resourceId, expectedRevision: resourceRevision,
@@ -213,7 +216,6 @@ export async function openHostedProvider(
         const own = input.made && await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }));
         if (own !== undefined) emitHostedWorkerSecretAudit(minted.value, { outcome: own ? 'granted' : 'cloud_credential_missing', ownerAccountId: input.requesterAccountId });
         if (own === null) throw new ManagedMachineNativeRefusal('computer_key_unavailable');
-        isOwn = own !== undefined;
         const grant = own ? { ok: true as const, value: own } : await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
         if (!grant.ok) {
             if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
@@ -225,15 +227,26 @@ export async function openHostedProvider(
             return null;
         }
         const { hostedWakeConfiguration, secretValue } = grant.value;
-        return hostedWakeConfiguration && target.credential.kind === 'json'
+        return { isOwn: own !== undefined, signIn: 'signIn' in grant.value ? grant.value.signIn : undefined, credential: hostedWakeConfiguration && target.credential.kind === 'json'
             ? JSON.stringify({ ...hostedWakeConfiguration, token: secretValue })
-            : secretValue;
+            : secretValue };
     });
-    if (credential === null) throw new ManagedMachineError('provider_unavailable');
+    let opened = await open();
+    if (opened?.signIn && opened.signIn.expiresAtMs <= Date.now() + SIGN_IN_RENEW_AHEAD_MS) {
+        const renewed = await renewHostedMachineSignIn({ ownerAccountId: input.requesterAccountId, ...opened.signIn,
+            requestId: input.requestId, resource: credentialRef, provider });
+        opened = await open();
+        // One that still works for a few minutes is used all the same.
+        if (opened?.signIn && opened.signIn.expiresAtMs <= Date.now()) {
+            if (renewed === 'refused') throw new ManagedMachineNativeRefusal('connected_service_credential_reconnect_required');
+            throw new ManagedMachineError('provider_unavailable');
+        }
+    }
+    if (opened === null) throw new ManagedMachineError('provider_unavailable');
     // The revision the computer was made with: a later one may hold another team's key.
-    return { target, provider, policy, credential,
+    return { target, provider, policy, credential: opened.credential,
         account: { resourceId, resourceRevision },
-        isKeyUnchangedSince: isOwn ? async () => true : since => inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { resourceId, resourceRevision, since })) };
+        isKeyUnchangedSince: opened.isOwn ? async () => true : since => inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { resourceId, resourceRevision, since })) };
 }
 
 /** What the Home knows when it makes a computer from a preset by itself. */
