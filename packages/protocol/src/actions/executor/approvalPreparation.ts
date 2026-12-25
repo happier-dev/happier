@@ -463,10 +463,11 @@ export async function prepareApprovalRequest(params: Readonly<{
     const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
     if (review) return review;
   }
-  // The export itself says what it can't write, so nobody is asked about it. A guest's own admission decides theirs,
-  // and a host without the Session's folder leaves it to the one that has it.
+  // The export itself says what it can't write, so nobody is asked about it. An Agent's call for this Account is signed too.
+  // A token's or another Account's own admission decides theirs, and a host without the Session's folder leaves it to the one that has it.
+  const exportFor = params.context.externalActionExecutionAuthorization?.binding.accountId;
   if (params.actionId === 'artifact.export' && readRecord(params.input).path !== undefined && params.deps.artifactAction
-    && !params.context.externalActionCredential && !params.context.externalActionExecutionAuthorization) {
+    && !params.context.externalActionCredential && (exportFor === undefined || exportFor === params.context.runtimeAccountId)) {
     const failure = readActionFailureEnvelope(await params.deps.artifactAction({ actionId: 'artifact.export', input: params.input,
       readOnly: true, context: params.context, ...(params.context.signal ? { signal: params.context.signal } : {}) }));
     if (failure && failure.errorCode !== 'unsupported_action' && failure.errorCode !== 'artifact_source_unavailable') return failure;

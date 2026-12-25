@@ -61,6 +61,7 @@ import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appSh
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
+import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -2353,7 +2354,28 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     await expect(readFile(join(root, 'workspace/internal.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
     rows.set(artifactId, artifact);
     await writeFile(join(root, 'workspace/downloads/binary.pdf'), 'keep');
-    expect(await effectExecutor.execute('artifact.export', { artifactId, path: 'downloads/binary.pdf' }, approvedContext)).toMatchObject({ ok: false });
+    expect(await effectExecutor.execute('artifact.export', { artifactId, path: 'downloads/binary.pdf' }, approvedContext))
+      .toMatchObject({ ok: false, errorCode: 'EEXIST', error: expect.stringMatching(/already exists/) });
+    // An Agent's call carries the Home's signature. For the Account's own work that changes nothing: refused before anyone is asked.
+    const signedTarget = { kind: 'machine' as const, machineId };
+    const signedContext = (signedAccountId: string): ActionExecutorContext => ({ ...approvedContext, surface: 'agent', authority: 'account_automation',
+      bypassApprovals: false, presentUserConfirmation: undefined, runtimeAccountId: accountId, externalActionTarget: signedTarget,
+      externalActionExecutionAuthorization: { v: 1, token: 'signed-root', binding: { accountId: signedAccountId, principalId: signedAccountId,
+        authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain', serverIdentityId, machineId, custodianAccountId: accountId,
+        installationId: 'installation', actionId: 'artifact.export', requestId: 'signed-export', requestEnvelopeDigest: 'd'.repeat(43),
+        target: signedTarget } } });
+    const signedExecutor = createActionExecutor({ ...deps(), actionAutomations: createEmptyActionAutomationPort(accountId) });
+    for (const [exportInput, errorCode, sentence] of [
+      [{ artifactId: '44444444-4444-4444-8444-444444444444', path: 'missing.md' }, 'not_found', /No document/],
+      [{ artifactId, path: 'downloads/binary.pdf' }, 'EEXIST', /already exists/],
+      [{ artifactId, path: '../private.pdf' }, 'artifact_destination_forbidden', /Session's folder/],
+    ] as const) {
+      expect(await signedExecutor.execute('artifact.export', exportInput, signedContext(accountId)))
+        .toMatchObject({ ok: false, errorCode, error: expect.stringMatching(sentence) });
+    }
+    // Another Account's signed work learns nothing from this check.
+    expect(await signedExecutor.execute('artifact.export', { artifactId, path: 'downloads/binary.pdf' }, signedContext('another-account')))
+      .not.toMatchObject({ errorCode: 'EEXIST' });
     expect(await readFile(join(root, 'workspace/downloads/binary.pdf'), 'utf8')).toBe('keep');
     expect(await effectExecutor.execute('artifact.export', { artifactId, path: '../private.pdf' }, approvedContext))
       .toMatchObject({ ok: false, errorCode: 'artifact_destination_forbidden' });

@@ -53,11 +53,11 @@ export async function checkArtifactWorkspaceDestination(params: ArtifactWorkspac
     if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
     throw error;
   });
-  if (existing) {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'EEXIST', effectAttempted: false,
-      error: `${params.path} already exists. Choose another path, or pass overwrite: true to replace it.` });
-  }
+  if (existing) throw destinationExists(params.path);
 }
+
+const destinationExists = (path: string) => createActionExecuteFailureError({ ok: false, errorCode: 'EEXIST', effectAttempted: false,
+  error: `${path} already exists. Choose another path, or pass overwrite: true to replace it.` });
 
 /** Account bytes use the incumbent confined upload target and transfer finalizer. */
 export async function writeArtifactWorkspaceFile(params: ArtifactWorkspaceDestination & Readonly<{
@@ -79,6 +79,7 @@ export async function writeArtifactWorkspaceFile(params: ArtifactWorkspaceDestin
     const result = await lifecycle.finalizeUploadTransferSession({ uploadId: session.uploadId });
     if (!result.success) {
       const code = result.errorCode ?? 'artifact_destination_transfer_failed';
+      if (code === 'EEXIST') throw destinationExists(params.path);
       throw Object.assign(new Error(code), { code });
     }
     return { path: relative(params.caller.directory, target.destPath).split(sep).join('/'), sizeBytes: params.bytes.byteLength };

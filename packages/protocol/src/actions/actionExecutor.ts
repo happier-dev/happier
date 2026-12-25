@@ -7126,7 +7126,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { artifact: { ...lockedArtifact, header: { kind: lockedKind } } } : opened);
           if (!admitted.success || admitted.data.artifact && admitted.data.artifact.artifactId !== artifactInput.artifactId)
             return invalidActionOutputFailure(admitted.success ? undefined : admitted.error);
-          if (!admitted.data.artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+          if (!admitted.data.artifact) return { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
           const current = admitted.data.artifact;
           const policy = getArtifactKindPolicyV1(current.header.kind);
           // The write can name another kind than the stored document has.
