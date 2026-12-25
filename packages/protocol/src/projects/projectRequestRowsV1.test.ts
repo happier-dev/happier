@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import type { ProjectAccountSnapshotV1 } from './projectAccountSnapshotV1.js';
 import type { ProjectAccountWorkspaceRefV1 } from './projectAccountRowsV1.js';
-import { addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, readReviewedWorkflowFilesV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
+import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, createSentWorkspaceExecutionConfigClientV1, openProjectRequestSetupsV1, prepareStartProjectV1, readReviewedWorkflowFilesV1, readsProjectRequestRowsV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1 } from './projectRequestRowsV1.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { createDefaultWorkspaceExecutionSettingsV1 } from '../workspaces/projectWorkerPreferencesV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { ProjectRequestRowsV1Schema } from './projectAccountRowsV1.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, type ProjectSetupArtifactV1 } from './projectSetupV1.js';
@@ -105,6 +106,35 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
     const started = await prepareStartProjectV1({ rows: added, directory: '/b', machineId: 'machine', readArtifact: async () => null,
       readSavedSecrets: async () => new Map() });
     expect(started.project.rows).toEqual({ workspaceRefs: [folder('b', 'machine', '/b')], setups: [{ key: key('b'), value: { trustedSetup: 'steps-of-b' } }] });
+  });
+
+  it('brings where the person runs the services of the folder, and what that computer reads from it', async () => {
+    const rows = { workspaceRefs: [folder('a', 'machine', '/a'), folder('b', 'machine', '/b', { projectKey: 'a' }), folder('c', 'machine', '/c')] };
+    const placement = { runsOn: { kind: 'primary' as const }, unavailable: 'fail' as const };
+    const saved = { ...createDefaultWorkspaceExecutionSettingsV1(), services: { web: placement } };
+    const read: string[] = [];
+    const readSettings = async ({ workspace }: { workspace: { refId: string } }) => { read.push(workspace.refId);
+      return { status: 'ready' as const, settings: workspace.refId === 'a' ? saved : null }; };
+    const all = ProjectRequestRowsV1Schema.parse(await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} }, rows, readSettings));
+    expect(all.setups?.map(({ value }) => value)).toEqual([{ executionSettings: { a: saved, b: null } }, { executionSettings: { c: null } }]);
+    // The request names its folder, so only that one is read.
+    read.length = 0;
+    const one = await addProjectExecutionSettingsV1({ actionId: 'projects.script.run', input: {}, workspaceRefId: 'b' }, rows, readSettings);
+    expect(read).toEqual(['b']);
+    // Nothing else reads them.
+    expect(await addProjectExecutionSettingsV1({ actionId: 'projects.prepare', input: {} }, rows, readSettings)).toEqual(rows);
+    // The request says nothing about a folder that can't be read, and another one still works.
+    const partly = await addProjectExecutionSettingsV1({ actionId: 'localServices.launcher.start', input: {} }, rows,
+      async input => input.workspace.refId === 'c' ? { status: 'locked' } : await readSettings(input));
+    expect(partly.setups?.map(({ value }) => value)).toEqual([{ executionSettings: { a: saved, b: null } }]);
+
+    const service = (sent: typeof all, refId: string) => createSentWorkspaceExecutionConfigClientV1(sent, () => true)
+      .getService({ workspace: { serverId: 'its-own-name-for-the-home', refId }, serviceName: 'web' });
+    expect(await service(all, 'a')).toMatchObject({ status: 'ready', provenance: 'saved', placement });
+    expect(await service(all, 'c')).toMatchObject({ status: 'ready', provenance: 'default' });
+    // It isn't taken for "nothing saved": that computer refuses instead of choosing by itself.
+    expect(await service(partly, 'c')).toEqual({ status: 'unavailable' });
+    expect(await service(one, 'a')).toEqual({ status: 'unavailable' });
   });
 
   it('reads the digest of the text the person saw, and nothing from a review they couldn\'t see', () => {

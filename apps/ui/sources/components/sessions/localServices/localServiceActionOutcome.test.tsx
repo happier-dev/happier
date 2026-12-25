@@ -108,6 +108,16 @@ describe('readLocalServiceActionOutcome', () => {
             resetServerFeaturesClientForTests();
         }
     });
+    it.each([
+        ['another computer', { status: 'denied', reasonCode: 'project_service_placement_unavailable' }],
+        ['this App', Object.assign(new Error('internal'), { errorCode: 'project_service_placement_unavailable' })],
+    ])("says in words that the saved place of a Service couldn't be read by %s", (_reader, refusal) => {
+        // From the computer that got a Start without the saved place, and from this App when it can't open the place itself.
+        const outcome = readLocalServiceActionOutcome(refusal);
+        if (outcome.kind !== 'failed') throw new Error('Expected a refusal');
+        expect(describeLocalServiceActionFailure({ ...outcome, title: 'Start', serviceName: 'web' }).body)
+            .toBe(t('localServices.actions.failure.namedReason', { service: 'web', reason: t('projectServices.settingsUnavailable') }));
+    });
     it('keeps a lost launcher acknowledgement unknown through the real client and Action executor', async () => {
         const failureCause: ActionFailureCauseV1 = { phase: 'rpc.dispatch', errorClass: 'RpcError',
             errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, httpStatus: null };

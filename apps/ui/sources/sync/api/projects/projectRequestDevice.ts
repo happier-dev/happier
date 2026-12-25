@@ -1,10 +1,11 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { createProjectTrustClientForAccount } from '@/sync/api/account/apiProjectTrust';
 import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
+import { openWorkspaceExecutionConfigClient, type WorkspaceExecutionConfigAccount } from '@/sync/api/workspaces/workspaceExecutionConfigClient';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 type Account = Parameters<typeof createUiProjectAccountRowsClient>[0];
@@ -14,12 +15,17 @@ const readArtifactOf = (account: ReadingAccount, signal?: AbortSignal) => (artif
     account.workflowArtifacts.read(artifactId, { signal, prepareRecipientKeys: false });
 
 /** This device holds the person's keys, so it opens their rows for work on another person's computer. */
-export async function readProjectRequestRowsOnDevice(account: ReadingAccount, machineId: string, request: ProjectRequestV1, signal?: AbortSignal) {
+export async function readProjectRequestRowsOnDevice(account: ReadingAccount & WorkspaceExecutionConfigAccount, machineId: string, request: ProjectRequestV1, signal?: AbortSignal) {
     const trust = createProjectTrustClientForAccount(account);
     const rows = await addWorkflowFileConsentV1(request, await addProjectSetupConsentsV1(request.actionId,
         selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId), () => trust.list(undefined, signal)),
         async project => (await trust.readWorkflowFiles(project, signal)).digestsByPath);
-    return await openProjectRequestSetupsV1(request.actionId, rows, readArtifactOf(account, signal), signal);
+    let config: ReturnType<typeof openWorkspaceExecutionConfigClient> | undefined;
+    const placed = await addProjectExecutionSettingsV1(request, rows, async folder => {
+        const client = await (config ??= openWorkspaceExecutionConfigClient(account, 'identity', signal));
+        return 'status' in client ? client : await client.getSettings(folder);
+    });
+    return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(account, signal), signal);
 }
 
 /** Whether the person agreed to these Workflow files of their Project before, and the way to save that they do now. */

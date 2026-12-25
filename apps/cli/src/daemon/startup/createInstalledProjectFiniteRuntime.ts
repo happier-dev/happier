@@ -1,4 +1,5 @@
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
+import { createSentWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import type { ApiClient } from '@/api/api';
@@ -222,6 +223,8 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
           observation: { ...observation, serverId: requester.accountAuthorization.binding.serverIdentityId } })
           .catch(reportPublicationUnavailable);
       } : undefined;
+    // This computer can't open an encrypted requester's saved places. Their own device sent them with the request.
+    const sentRows = requester?.accountAuthorization.requesterAccountProjection?.projectRequestRows?.sent;
     const { createWorkspaceSyncWorkerPreparation } = await import('@/workspaces/sync/workspaceSyncPreparation');
     return { ...ports, ...accountAccess, ...nativeRuntime(runtimeCurrent, accountAccess.accountId, observationServerIdentityId),
       ...(requester && publishRequesterObservation ? {
@@ -257,7 +260,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
         credentials: workerCredentials,
         ...(requester ? { authorization: requester.accountAuthorization } : {}),
         prepareBetween: (request, signal, admittedRoute) => params.prepareBetween(request, signal, requester ? ingress : undefined, admittedRoute) }),
-      resolveWorkspaceExecutionConfig: workspaceExecutionConfig({
+      resolveWorkspaceExecutionConfig: sentRows ? async () => createSentWorkspaceExecutionConfigClientV1(sentRows, runtimeCurrent) : workspaceExecutionConfig({
         credentials: requesterContext?.credentials ?? currentCredentials,
         serverHttpBaseUrl: accountAccess.serverHttpBaseUrl,
         ...(requesterContext ? { operationContext: requesterContext.savedSecretOperationContext } : {}),

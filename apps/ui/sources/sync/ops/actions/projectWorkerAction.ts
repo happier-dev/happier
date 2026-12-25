@@ -2,11 +2,8 @@ import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema } 
 import { ProjectWorkerActionInputSchemasV1, ProjectWorkerActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1, PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectWorkersActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
-import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { observeProjectServicePlacementActualV1 } from '@happier-dev/protocol/workspaces/projectServicePlacementV1';
-import { getRandomBytes } from '@/platform/cryptoRandom';
-import { createWorkspaceExecutionConfigApiV1 } from '@/sync/api/workspaces/workspaceExecutionConfig';
-import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
+import { openWorkspaceExecutionConfigClient } from '@/sync/api/workspaces/workspaceExecutionConfigClient';
 import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccountRows';
@@ -78,23 +75,8 @@ export function createUiProjectWorkerActionV1(account: LazyActionAccountContext)
         }
         const parsed = ProjectWorkerActionInputSchemasV1[actionId].parse(input);
         if (!areServerProfileIdentifiersEquivalent(parsed.workspace.serverId, account.serverId)) return { status: 'unavailable' };
-        const usage = actionId.endsWith('.get') ? 'identity' : 'fresh-authority';
-        let admitted: Awaited<ReturnType<typeof resolveAccountScopedStorageContext>>;
-        try {
-            const { encryption, identity } = await account.resolveAccountEncryption(signal);
-            admitted = await resolveAccountScopedStorageContext(account.credentials, { encryption, usage,
-                request: account.request, serverId: account.serverId, signal,
-                ...(usage === 'identity' && identity ? { readIdentity: async () => identity } : {}) });
-            account.assertCurrent();
-        } catch (error) {
-            return { status: account.accountLifetime.isCurrent() && error instanceof AccountStorageCurrentnessUnavailableError
-                && error.reason === 'encryption-material-unavailable' ? 'locked' : 'unavailable' };
-        }
-        const client = createWorkspaceExecutionConfigClientV1({
-            ...admitted, randomBytes: getRandomBytes, signal,
-            isCurrent: () => account.accountLifetime.isCurrent(),
-            transport: createWorkspaceExecutionConfigApiV1({ request: account.request }),
-        });
+        const client = await openWorkspaceExecutionConfigClient(account, actionId.endsWith('.get') ? 'identity' : 'fresh-authority', signal);
+        if ('status' in client) return client;
         if (actionId === 'projects.service.placement.get') {
             const request = ProjectWorkerActionInputSchemasV1[actionId].parse(input);
             const desired = await client.getService(request);

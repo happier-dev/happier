@@ -352,6 +352,10 @@ const LOCAL_SERVICE_ACTION_KEYS = {
     // Services Open refused before any tab was admitted (the target has no browser mapping).
     browser_target_unavailable: 'localServices.actions.failure.unavailable',
     browser_adapter_unavailable: 'localServices.actions.failure.unavailable',
+    // The saved place and the worker chosen for the Service, in the words of the Project's own controls.
+    project_service_placement_unavailable: 'projectServices.settingsUnavailable',
+    workspace_sync_source_unavailable: 'projectWorkers.workspaceUnavailable',
+    worker_copy_missing: 'projectWorkers.copyMissingFact',
     // The in-app browser view is what is missing, not the Service or the Machine.
     browser_view_unavailable: 'localServices.actions.failure.browserViewUnavailable',
     inventory_unavailable: 'localServices.actions.failure.unavailable',

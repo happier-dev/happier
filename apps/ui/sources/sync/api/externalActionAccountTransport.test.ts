@@ -2438,6 +2438,21 @@ describe('captured Account Action response decoding', () => {
         // The computer finds this person's Project of the folder with the setup steps they agreed to, and hears of no other computer's.
         expect(opened.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here], setups: [{
             key: { kind: 'project-organization', serverId: binding.serverIdentityId, projectKey: here!.id }, value: { trustedSetup: 'steps-they-agreed-to' } }] });
+        if (variant === 'saved default') {
+            // A Service they start there also learns where they saved that it runs. Unread, the request says nothing about it.
+            const { buildWorkspaceExecutionConfigRowIdV1, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1');
+            const { sealWorkspaceExecutionConfigContentV1 } = await import('@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1');
+            const { createDefaultWorkspaceExecutionSettingsV1 } = await import('@happier-dev/protocol/workspaces/projectWorkerPreferencesV1');
+            const { readProjectRequestRowsOnDevice } = await import('@/sync/api/projects/projectRequestDevice');
+            const saved = { ...createDefaultWorkspaceExecutionSettingsV1(), services: { web: { runsOn: { kind: 'primary' as const }, unavailable: 'fail' as const } } };
+            const rowId = buildWorkspaceExecutionConfigRowIdV1({ serverId: here!.serverId, refId: here!.id });
+            const start = () => readProjectRequestRowsOnDevice(captured, machineId, { actionId: 'localServices.launcher.start', input: {}, workspaceRefId: here!.id });
+            homes.answer(serverId, `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`, { body: { status: 'present', revision: 1,
+                content: sealWorkspaceExecutionConfigContentV1({ mode: 'e2ee', ...sealing, rowId, value: saved }) } });
+            expect((await start()).setups?.map(({ value }) => value)).toEqual([{ trustedSetup: 'steps-they-agreed-to', executionSettings: { [here!.id]: saved } }]);
+            homes.answer(serverId, `${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`, { status: 503, body: { error: 'internal' } });
+            expect((await start()).setups?.map(({ value }) => value)).toEqual([{ trustedSetup: 'steps-they-agreed-to' }]);
+        }
         const carried = JSON.stringify(opened);
         expect(['own-refresh', 'own-client-secret', ...[secret, contentRoot].flatMap(key => [encodeBase64(key), encodeBase64(key, 'base64url')])]
             .some(value => carried.includes(value))).toBe(false);

@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ProjectDefinitionInspectRead } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { PROJECT_DEFINITION_ACTION_IDS } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
-import { readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, readsProjectRequestRowsV1, selectProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { WorkspaceExecutionConfigReadResponseV1Schema, WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -33,7 +34,8 @@ import { writeStoredCredentialsForServerId } from '@/persistence';
 // builder, the signed requester Account admission and projection, placement, accepted-workspace
 // resolution and the definition owner reading and writing `.happier/project.json`. Substituted:
 // Home HTTP only (admission verify, the guest's Account rows, absent trust and execution config).
-type DefinitionActionId = typeof PROJECT_DEFINITION_ACTION_IDS[number];
+type DefinitionActionId = typeof PROJECT_DEFINITION_ACTION_IDS[number] | 'localServices.launcher.start';
+const runsHere = { runsOn: { kind: 'primary' as const }, unavailable: 'fail' as const };
 const off = { enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] } as unknown as HostAgentIsolationLaunchSnapshot;
 const on = { enabled: true, memberProvisioning: 'linuxUsersV1', status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
   workspaceRoots: [] } as unknown as HostAgentIsolationLaunchSnapshot;
@@ -44,9 +46,10 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot | undefined, encrypted = false) {
   let finite: ReturnType<typeof createInstalledProjectFiniteRuntime> | undefined;
+  let ports: Parameters<NonNullable<typeof finite>>[0] | undefined;
   const agentIsolation = { read: () => policy } as unknown as NonNullable<Parameters<typeof createInstalledFilesystemMachineFixture>[0]>['agentIsolation'];
   const f = await createInstalledFilesystemMachineFixture({ agentIsolation,
-    createProjectFiniteRuntime: (...args) => { if (!finite) throw new Error('Installed finite producer not ready'); return finite(...args); } });
+    createProjectFiniteRuntime: (...args) => { if (!finite) throw new Error('Installed finite producer not ready'); ports = args[0]; return finite(...args); } });
   await seedTestServerProfile({ id: f.serverId, homeId: f.homeServerIdentityId, serverUrl: f.serverHttpBaseUrl });
   // The custodian's stored daemon sign-in: the continuation a non-custodian must never reach.
   await writeStoredCredentialsForServerId(f.serverId, f.bootstrap.credentials);
@@ -91,7 +94,7 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
     }
     if (path.endsWith('/project-trust/read')) return { status: 200, data: { status: 'absent' } };
     if (path.endsWith(`${WORKSPACE_EXECUTION_CONFIG_ROUTE_V1}/read`)) return { status: 200,
-      data: WorkspaceExecutionConfigReadResponseV1Schema.parse({ status: 'absent' }) };
+      data: WorkspaceExecutionConfigReadResponseV1Schema.parse(encrypted ? { status: 'present', revision: 0, content: { t: 'encrypted', c: 'c2VhbGVk' } } : { status: 'absent' }) };
     throw new Error(`Unexpected Home request: ${path}`);
   });
   finite = createInstalledProjectFiniteRuntime({ api: { getMachine: async () => { throw new Error('No worker placement expected'); } },
@@ -115,7 +118,9 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
       invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
         // This computer has no key for an encrypted guest's rows: their own device sends what the Action reads.
         ...(encrypted ? { requesterPolicy: { actionId, requestId: `guest-definition-${actionId}`, approvalRequired: false,
-          ...(readsProjectRequestRowsV1(actionId) ? { projectRows: selectProjectRequestRowsV1({ workspaceRefs: [guestRef], organizations: [] }, f.machineId) } : {}) } } : {}) },
+          ...(readsProjectRequestRowsV1(actionId) ? { projectRows: await addProjectExecutionSettingsV1({ actionId, input: {} },
+            selectProjectRequestRowsV1({ workspaceRefs: [guestRef], organizations: [] }, f.machineId),
+            async () => ({ status: 'ready', settings: { ...createDefaultWorkspaceExecutionSettingsV1(), services: { web: runsHere } } })) } : {}) } } : {}) },
       credentials: { token: token('guest'), encryption: null },
       serverId: f.serverId, serverIdentityId: f.homeServerIdentityId, serverHttpBaseUrl: f.serverHttpBaseUrl,
       isCurrent: async () => f.isHomeCurrent() });
@@ -146,7 +151,14 @@ async function guestOnInstalledMachine(policy: HostAgentIsolationLaunchSnapshot 
     return await action({ actionId, input, context: {} } as never).catch((error: unknown) => ({ thrown: error }));
   };
   const manifest = (project: 'own' | 'owner') => readFile(join(roots[project], '.happier/project.json'), 'utf8');
-  return { call, manifest, rowReaders };
+  /** Where the guest saved that this Service runs, as the installed computer reads it for a Start. */
+  const servicePlacement = async () => {
+    const ingress = await signedIngress('localServices.launcher.start');
+    const runtime = ports && await finite?.(ports, ingress);
+    const config = await runtime?.resolveWorkspaceExecutionConfig({}, ingress, 'localServices.launcher.start');
+    return await config?.getService({ workspace: { serverId: f.serverId, refId: guestRef.id }, serviceName: 'web' });
+  };
+  return { call, manifest, rowReaders, servicePlacement };
 }
 
 const refusalCode = (result: unknown) => {
@@ -172,6 +184,12 @@ describe("a Use guest's signed Project definition Action on an installed Machine
     expect(await g.call('projects.manifest.update', 'own', 'present')).toMatchObject({ status: 'saved' });
     expect(await g.call('projects.worktree.ports.reassign', 'own')).toMatchObject({ kind: expect.any(String) });
     expect(refusalCode(await g.call('projects.inspect', 'owner'))).toBe('project_workspace_unavailable');
+  }, 60_000);
+
+  it("knows where an encrypted guest's Service runs from what their own device sent", async () => {
+    const g = await guestOnInstalledMachine(off, true);
+    expect(await g.call('projects.inspect', 'own')).toMatchObject({ definition: expect.anything() });
+    expect(await g.servicePlacement()).toMatchObject({ status: 'ready', provenance: 'saved', placement: runsHere });
   }, 60_000);
 
   it.each([['plain', false], ['encrypted', true]] as const)("shows a guest with a %s Account every part of their own Project's page", async (_label, encrypted) => {

@@ -63,7 +63,7 @@ import { createLocalServicesDaemonFeatureGate } from '../featureGate';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, createLocalServiceActionConfirmationNonceV1, createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, createSentWorkspaceExecutionConfigClientV1, readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ApiClient } from '@/api/api';
 import { createMachineFinitePolicyClient } from '@/api/machine/machineFinitePolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
@@ -82,7 +82,7 @@ import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/da
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
+import { createDefaultWorkspaceExecutionSettingsV1, type WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
@@ -2543,7 +2543,9 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
 
     /** An encrypted guest's request on this computer, with what their own device sent of their Projects. */
     async function asEncryptedGuest(h: Awaited<ReturnType<typeof fixture>>, projectRows: ProjectRequestRowsV1,
-        actionId: 'localServices.launcher.start' | 'localServices.actions.restartManaged' | 'projects.prepare' | 'scm.worktree.remove' = 'localServices.launcher.start'): Promise<typeof h.ingress> {
+        actionId: 'localServices.launcher.start' | 'localServices.actions.restartManaged' | 'projects.prepare' | 'scm.worktree.remove' = 'localServices.launcher.start',
+        executionSettings: WorkspaceExecutionSettingsV1 | null = null): Promise<typeof h.ingress> {
+        projectRows = await addProjectExecutionSettingsV1({ actionId, input: {} }, projectRows, async () => ({ status: 'ready', settings: executionSettings }));
         const channel = await createRequesterCurrentnessSocketHarness();
         cleanups.push(() => channel.close());
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
@@ -2572,9 +2574,7 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         if (!carrier) throw new Error('Requester HTTP custody not admitted');
         // This replaces constructor state, not admission or native review logic.
         Reflect.deleteProperty(h.runtime, 'credentials');
-        // They never saved where this Project's services run, and this computer has no key of theirs.
-        const placements = createWorkspaceExecutionConfigClientV1({ mode: 'e2ee', material: null, isCurrent: admitted.isCurrent,
-            transport: { read: async () => ({ status: 'absent' }), mutate: async () => { throw new Error('read only'); } } });
+        const placements = createSentWorkspaceExecutionConfigClientV1(projectRows, admitted.isCurrent);
         Object.assign(h.runtime, { accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent,
             resolveWorkspaceExecutionConfig: async () => placements });
         const ingress = { ...h.ingress, callerInputAuthorization: carrier,
@@ -2590,6 +2590,16 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         const service = h.owner.listProjectServices().find(candidate => candidate.requester.accountId === 'bob');
         expect(service?.snapshot().state).toBe('running');
         await service?.stop();
+    });
+
+    it('starts a Service for an encrypted guest where they saved that it runs', async () => {
+        const h = await fixture();
+        const start = async (runsOn: ProjectServicePlacementV1['runsOn']) => await h.routes.startTarget!(h.request, await asEncryptedGuest(h, { workspaceRefs: [h.workspace] }, undefined,
+            { ...createDefaultWorkspaceExecutionSettingsV1(), services: { worker: { runsOn, unavailable: 'fail' } } }), { ...h.context, authority: 'present_user' });
+        // This Service may only run beside its folder, so the saved worker is refused by name.
+        expect(await start({ kind: 'workers', destination: { kind: 'machine', machineId: 'their-worker' } })).toMatchObject({ reasonCode: 'primary_only' });
+        expect(await start({ kind: 'primary' })).toMatchObject({ status: 'succeeded' });
+        await h.owner.listProjectServices().find(candidate => candidate.requester.accountId === 'bob')?.stop();
     });
 
     it('restarts the running Service of an encrypted guest from what their own device sent', async () => {

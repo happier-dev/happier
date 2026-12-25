@@ -4,11 +4,12 @@ import { ActionInvokeInputSchema } from '../actions/actionInvokeInput.js';
 import { readDatabaseActionMachineAdmissionV1 } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machineTerminalActionIdsV1.js';
-import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1 } from '../actions/projectActionIdsV1.js';
+import { isProjectCheckoutRemovalActionIdV1, isProjectFiniteActionIdV1, isProjectWorkspaceSyncOpenActionV1, PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_IDS } from '../actions/projectDefinitionActionIdsV1.js';
 import type { ActionExecuteResult } from '../actions/executor/types.js';
 import { enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceRefV1, workspaceAddressFromRefV2 } from '../workspaces/workspaceRefResolutionV1.js';
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
+import { createWorkspaceExecutionConfigClientV1, type WorkspaceExecutionSettingsReadResultV1 } from '../workspaces/workspaceExecutionConfigClientV1.js';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '../workspaces/workspaceSyncTopology.js';
 import { OpenProjectResultV1Schema, type OpenProjectResultV1 } from './openProjectV1.js';
 import { ProjectAccountWorkspaceRefV1Schema, type ProjectAccountOrganizationV1, type ProjectAccountRowKeyV1, type ProjectAccountWorkspaceRefV1, type ProjectRequestRowsV1, type StartProjectV1 } from './projectAccountRowsV1.js';
@@ -100,6 +101,37 @@ export async function addProjectSetupConsentsV1(actionId: string, rows: ProjectR
     if (trustedSetup) setups = withSetupValue(setups, project, { trustedSetup });
   }
   return { ...rows, ...(setups.length ? { setups } : {}) };
+}
+
+/** Adds where the person's Services and scripts run in the folder this request is for. It says nothing about a folder whose saved place can't be read. */
+export async function addProjectExecutionSettingsV1({ actionId, workspaceRefId }: ProjectRequestV1, rows: ProjectRequestRowsV1,
+  readSettings: (input: Readonly<{ workspace: Readonly<{ serverId: string; refId: string }> }>) => Promise<WorkspaceExecutionSettingsReadResultV1>): Promise<ProjectRequestRowsV1> {
+  if (actionId !== 'localServices.launcher.start' && actionId !== 'localServices.actions.restartManaged'
+    && (!isProjectFiniteActionIdV1(actionId) || actionId === PROJECT_PREPARE_ACTION_ID_V1)) return rows;
+  const named = rows.workspaceRefs.filter(({ id }) => id === workspaceRefId);
+  const folders = await Promise.all((named.length ? named : rows.workspaceRefs).map(async ref => {
+    return { ref, read: await readSettings({ workspace: { serverId: ref.serverId, refId: ref.id } }) };
+  }));
+  let setups = rows.setups ?? [];
+  for (const { ref, read } of folders) {
+    if (read.status !== 'ready') continue;
+    const project = projectWorkspaceRefV1(ref);
+    const sent = setups.find(({ key }) => key.serverId === project.serverId && key.projectKey === project.projectKey)?.value.executionSettings;
+    setups = withSetupValue(setups, project, { executionSettings: { ...sent, [ref.id]: read.settings } });
+  }
+  return { ...rows, ...(setups.length ? { setups } : {}) };
+}
+
+/** The other computer's reader for what `addProjectExecutionSettingsV1` sent. A folder the request says nothing about is unavailable, not unset, so this computer never chooses the place. */
+export function createSentWorkspaceExecutionConfigClientV1(rows: ProjectRequestRowsV1, isCurrent: () => boolean | Promise<boolean>) {
+  return createWorkspaceExecutionConfigClientV1({ mode: 'plain', material: null, isCurrent, transport: {
+    read: async ({ address }) => {
+      const settings = rows.setups?.find(({ value }) => value.executionSettings && Object.hasOwn(value.executionSettings, address.refId))?.value.executionSettings?.[address.refId];
+      if (settings === undefined) throw new Error('This request brought no settings for that folder');
+      return settings ? { status: 'present', revision: 0, content: { t: 'plain', v: settings } } : { status: 'absent' };
+    },
+    mutate: async () => { throw new Error('Only the person\'s own device saves them'); },
+  } });
 }
 
 type SetupPorts = Readonly<{ readArtifact(artifactId: string): Promise<ProjectSetupArtifactV1 | null>; signal?: AbortSignal | undefined }>;

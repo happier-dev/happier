@@ -14,7 +14,7 @@ import type {
 import { executeLocalServiceActionWithAdmission, isLocalServiceActionAdmissionCurrent, readLocalServiceSetupConsentReview, type LocalServiceActionAdmission } from './localServiceActionAdmission';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useProjectServiceStartDestination } from '@/components/projects/detail/services/projectServicePlacementObservation';
-import { executeProjectWorkerActionV1 } from '@/sync/ops/actions/projectWorkerActions';
+import { executeProjectWorkerActionV1, ProjectWorkerActionError } from '@/sync/ops/actions/projectWorkerActions';
 import { resolveMachinePool } from '@/sync/ops/machinePools';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -169,7 +169,7 @@ export function useLocalServiceLauncherStartAction(
                 const placement = await executeProjectWorkerActionV1('projects.service.placement.get', {
                     workspace, serviceName: target.declaration.selection.name,
                 }, { expectedAccountId: context.expectedAccountId ?? undefined, signal: context.signal });
-                if (placement.status !== 'ready') throw new Error('project_service_placement_unavailable');
+                if (placement.status !== 'ready') throw new ProjectWorkerActionError('project_service_placement_unavailable');
                 const destination = placement.placement.runsOn;
                 if (destination.kind !== 'workers' || destination.destination.kind !== 'pool') return destination;
                 if (destination.destination.selection === 'ask') throw new Error('choice_required');

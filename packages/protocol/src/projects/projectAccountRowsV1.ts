@@ -3,6 +3,7 @@ import { lazyDefinition } from '../lazyZodSchema.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { ManagedWorkspaceRefV2WriteSchema, WorkspaceRefV2MachineWriteSchema } from '../workspaces/workspaceRefV1.js';
+import { WorkspaceExecutionSettingsV1Schema } from '../workspaces/projectWorkerPreferencesV1.js';
 import { WorkspaceSyncRelationshipV1Schema } from '../sessions/control/handoff/workspaceSyncSchemas.js';
 import { PromptStackEntryV1Schema } from '../prompts/library/promptStacksV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
@@ -93,6 +94,8 @@ export const ProjectRequestRowsV1Schema = lazyDefinition(() => z.strictObject({
             trustedSetup: z.optional(z.string().check(z.minLength(1))),
             /** The digests, by path, of the Workflow files this request uses, as the person agreed to them. That computer compares them with the files it runs. */
             trustedWorkflows: z.optional(z.record(WorkflowRepositoryPathV1Schema, WorkflowRepositoryDigestV1Schema)),
+            /** Where the person's work in a folder of this Project runs, by folder id. `null` says that they saved nothing for it. */
+            executionSettings: z.optional(z.record(IdSchema, z.nullable(WorkspaceExecutionSettingsV1Schema))),
         }) }))),
 }));
 export type ProjectRequestRowsV1 = z.infer<typeof ProjectRequestRowsV1Schema>;

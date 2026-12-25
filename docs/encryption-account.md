@@ -2423,7 +2423,11 @@ a Project, looks at or changes its setup, runs it or a Script, starts or restart
 terminal there, lists or reads the databases of a Project, or starts a background Run on its own, their own device sends what the request needs with it (`requesterPolicy.projectRows`): the folders they
 have on that Machine, and the setup choice, setup steps and secret references
 saved for those Projects. It sends no folder names, no folders on other
-computers and no secret values. The Machine writes nothing to the person's
+computers and no secret values. A Script or a declared service also brings where
+the person saved that this folder's work runs (`executionSettings`), which can
+name their other Machines and Machine Pools by id. The request says
+nothing about a folder whose saved place can't be read, and the Machine then
+refuses the work instead of choosing a place. The Machine writes nothing to the person's
 Account. It returns the opened folder (`accountRows`), and the person's device
 saves it, only for that Machine. Without these rows an Open is refused before
 anything is cloned or created. An Agent on that Machine sends none, so it can't

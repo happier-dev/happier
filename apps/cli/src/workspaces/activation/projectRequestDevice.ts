@@ -1,7 +1,8 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
-import { addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
+import { addProjectExecutionSettingsV1, addProjectSetupConsentsV1, addWorkflowFileConsentV1, openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1, type ProjectRequestV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountServerWorkspaceWorkerPreferenceClient } from '@/api/workspaces/workspaceWorkerPreferences';
 import type { StoredCredentials } from '@/persistence';
 import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
 import { createProjectAccountSnapshotMutation, mutateProjectAccountOrganization, readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -22,7 +23,15 @@ const readArtifactOf = ({ credentials, serverHttpBaseUrl, signal }: Device) => (
 export async function readProjectRequestRowsOnDevice(device: Device, request: ProjectRequestV1) {
   const rows = await addWorkflowFileConsentV1(request, await readRows(device, request.actionId),
     async project => (await trustOf(device).readWorkflowTrust(project)).digestsByPath);
-  return await openProjectRequestSetupsV1(request.actionId, rows, readArtifactOf(device), device.signal);
+  const { credentials, serverHttpBaseUrl, signal } = device;
+  let config: ReturnType<typeof createAccountServerWorkspaceWorkerPreferenceClient> | undefined;
+  const placed = await addProjectExecutionSettingsV1(request, rows, async folder => {
+    const client = await (config ??= createAccountServerWorkspaceWorkerPreferenceClient({ token: credentials.token, credentials, serverHttpBaseUrl,
+      ...(signal ? { signal } : {}), encryptionModeUsage: 'identity', context: {}, actionId: 'projects.service.placement.get',
+      resolveRequestHeaders: () => ({ Authorization: `Bearer ${credentials.token}` }) }));
+    return client ? await client.getSettings(folder) : { status: 'unavailable' };
+  });
+  return await openProjectRequestSetupsV1(request.actionId, placed, readArtifactOf(device), signal);
 }
 
 /** The person's own Project in the folder where their Session on another person's computer starts. */

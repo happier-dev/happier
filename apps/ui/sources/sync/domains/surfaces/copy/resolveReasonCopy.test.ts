@@ -168,6 +168,12 @@ describe('Service refusal recovery copy', () => {
     expect(copy.body).toBe(t(key));
     expect(copy.diagnosticCode).toBe(reasonCode);
   });
+  it.each([
+    ['workspace_sync_source_unavailable', 'projectWorkers.workspaceUnavailable'],
+    ['worker_copy_missing', 'projectWorkers.copyMissingFact'],
+  ] as const)('says why a Service can\'t start on the worker chosen for it (%s)', (reasonCode, key) => {
+    expect(resolveReasonCopy({ kind: 'localServiceAction', reasonCode }).body).toBe(t(key));
+  });
   it('keeps the Machine sentence for a Machine\'s own cloudflared refusal', () => {
     // Deployments temporary Domains still open a quick tunnel on their workload Machine.
     expect(resolveLocalServicePublicPreviewPolicyReasonText('cloudflared_setup_required'))

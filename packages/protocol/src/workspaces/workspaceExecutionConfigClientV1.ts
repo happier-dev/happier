@@ -110,6 +110,8 @@ export function sealWorkspaceExecutionConfigContentV1(input: WorkspaceExecutionC
 
 type Observation = Readonly<{ status: 'ready'; value: WorkspaceExecutionSettingsV1 | null; revision: WorkspaceExecutionConfigRevisionV1 }>
   | Readonly<{ status: 'locked' | 'invalid' | 'unavailable' | 'cancelled' }>;
+export type WorkspaceExecutionSettingsReadResultV1 = Readonly<{ status: 'ready'; settings: WorkspaceExecutionSettingsV1 | null }>
+  | Readonly<{ status: 'locked' | 'invalid' | 'unavailable' }>;
 type MutationInput = Readonly<{
   workspace: WorkspaceExecutionConfigAddressV1; expectedRevision: WorkspaceExecutionConfigRevisionV1;
   expected: WorkspaceWorkerPreferenceExpectationV1;
@@ -150,6 +152,11 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
     const observed = await observe(address.data);
     if (observed.status !== 'ready') return { status: observed.status === 'cancelled' ? 'unavailable' : observed.status };
     return { status: 'ready', ...observationResult(observed.value, observed.revision) };
+  }
+  /** Everything saved for the folder, for a device that sends it along. `null` when nothing is saved. */
+  async function getSettings(input: Readonly<{ workspace: WorkspaceExecutionConfigAddressV1 }>): Promise<WorkspaceExecutionSettingsReadResultV1> {
+    const observed = await observe(input.workspace);
+    return observed.status === 'ready' ? { status: 'ready', settings: observed.value } : { status: observed.status === 'cancelled' ? 'unavailable' : observed.status };
   }
   async function mutateRow<TObservation>(workspace: WorkspaceExecutionConfigAddressV1, semantic: Readonly<{
     compare(value: WorkspaceExecutionSettingsV1 | null): ReturnType<typeof compareWorkspaceWorkerPreferenceMutationV1>;
@@ -235,7 +242,7 @@ export function createWorkspaceExecutionConfigClientV1(options: WorkspaceExecuti
     });
   }
   return {
-    get, getService, setService,
+    get, getService, getSettings, setService,
     set: (input: MutationInput & Readonly<{ next: WorkspaceWorkerPreferenceV1 }>) => mutate(input, input.next),
     reset: (input: MutationInput) => mutate(input, null),
   };
