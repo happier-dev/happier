@@ -5,10 +5,10 @@ import { join } from 'path';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestGitRpcManager, runGit as git } from './testRpcHarness';
 
 describe('git RPC handlers', () => {
-    it('blocks push from detached HEAD with a deterministic error', async () => {
+    it('blocks push from detached HEAD when no branch is named', async () => {
         const remote = mkdtempSync(join(tmpdir(), 'happier-git-rpc-remote-'));
         git(remote, ['init', '--bare']);
 
@@ -21,13 +21,12 @@ describe('git RPC handlers', () => {
         git(workspace, ['push', '-u', 'origin', branchName]);
         git(workspace, ['checkout', '--detach']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PUSH,
             {
                 cwd: '.',
                 remote: 'origin',
-                branch: branchName,
             },
         );
 
@@ -53,7 +52,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'local update']);
         const localHead = git(workspace, ['rev-parse', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PUSH,
             {
@@ -91,7 +90,7 @@ describe('git RPC handlers', () => {
 
         git(workspace, ['fetch', 'origin']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PUSH,
             {
@@ -119,7 +118,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['push', '-u', 'origin', branchName]);
         git(workspace, ['checkout', '--detach']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PULL,
             {
@@ -144,7 +143,7 @@ describe('git RPC handlers', () => {
         git(workspace, ['commit', '-m', 'base']);
         git(workspace, ['remote', 'add', 'origin', remote]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PULL,
             {
@@ -170,7 +169,7 @@ describe('git RPC handlers', () => {
 
         writeFileSync(join(workspace, 'a.txt'), 'dirty\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const response = await call<any, { cwd?: string; remote?: string; branch?: string }>(
             RPC_METHODS.SCM_REMOTE_PULL,
             {

@@ -68,6 +68,8 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
     workingDirectory: string;
     accessPolicy?: FilesystemAccessPolicy;
     onNonRepository: (args: { cwd: string; workingDirectory: string }) => Promise<TResponse> | TResponse;
+    /** The question comes before the checkout: a folder that doesn't exist yet is no repository, not a lost one. */
+    folderMayNotExistYet?: true;
     runWithBackend: (args: {
         context: ScmBackendContext;
         selection: ScmBackendSelection;
@@ -99,10 +101,13 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
             // `undetermined` means no backend could look, so the caller must not be handed the
             // domain fact "this is not a repository" (`F-SCM-1`). The detector's own carried code
             // makes this the source-control-unavailable surface rather than the non-repository one.
-            if (outcome.kind === 'undetermined') {
-                return projectScmBackendFailure(outcome.error) as TResponse;
+            const failure = outcome.kind === 'undetermined' ? projectScmBackendFailure(outcome.error) : null;
+            const folderDoesNotExistYet = input.folderMayNotExistYet
+                && failure?.errorCode === SCM_OPERATION_ERROR_CODES.ROOT_NOT_FOUND;
+            if (outcome.kind === 'undetermined' && !folderDoesNotExistYet) {
+                return failure as TResponse;
             }
-            if (outcome.kind === 'not_a_repository') {
+            if (outcome.kind !== 'selected') {
                 return await input.onNonRepository({
                     cwd: cwdResult.cwd,
                     workingDirectory: normalizedWorkingDirectory,

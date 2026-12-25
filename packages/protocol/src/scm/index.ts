@@ -51,6 +51,7 @@ export * from './workspaceWatch.js';
 import {
   ScmBranchSourceRefSchema,
   ScmRemoteManagementNameSchema,
+  ScmRemoteNameSchema,
   ScmRemoteUrlSchema,
 } from './remoteNormalization.js';
 import { ScmRemoteResponseSchema } from './remoteResponse.js';
@@ -843,8 +844,9 @@ export const ScmRemoteAddRequestSchema = lazyZodSchema(() => z.extend(ScmRequest
 }));
 export type ScmRemoteAddRequest = z.infer<typeof ScmRemoteAddRequestSchema>;
 
+// A repository may already have a remote with a slash in its name; it can be changed and removed.
 export const ScmRemoteSetUrlRequestSchema = lazyZodSchema(() => z.extend(ScmRequestBaseSchema, {
-  name: ScmRemoteManagementNameSchema,
+  name: ScmRemoteNameSchema,
   fetchUrl: z.optional(ScmRemoteUrlSchema),
   pushUrl: z.optional(z.nullable(ScmRemoteUrlSchema)),
 }).check(z.superRefine((value, ctx) => {
@@ -859,7 +861,7 @@ export const ScmRemoteSetUrlRequestSchema = lazyZodSchema(() => z.extend(ScmRequ
 export type ScmRemoteSetUrlRequest = z.infer<typeof ScmRemoteSetUrlRequestSchema>;
 
 export const ScmRemoteRemoveRequestSchema = lazyZodSchema(() => z.extend(ScmRequestBaseSchema, {
-  name: ScmRemoteManagementNameSchema,
+  name: ScmRemoteNameSchema,
 }));
 export type ScmRemoteRemoveRequest = z.infer<typeof ScmRemoteRemoveRequestSchema>;
 

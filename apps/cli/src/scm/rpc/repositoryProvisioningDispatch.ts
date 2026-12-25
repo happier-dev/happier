@@ -465,6 +465,7 @@ export function runScmHostingRepositoryDescribePublishTargetsRoute(input: {
         accessPolicy: input.accessPolicy,
         registry,
         signal: input.signal,
+        folderMayNotExistYet: true,
         onNonRepository: async ({ cwd, workingDirectory }) => {
             const backend = findGitRepositoryProvisioningBackend(registry, 'describePublishTargets',
                 input.request.backendPreference?.kind === 'prefer' ? input.request.backendPreference.backendId : null);

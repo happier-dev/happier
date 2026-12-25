@@ -4,7 +4,7 @@ import { join } from 'path';
 import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { createGitWorkspace, createTestRpcManager, runGit } from './testRpcHarness';
+import { createGitWorkspace, createTestGitRpcManager, runGit } from './testRpcHarness';
 
 describe('scm rpc change discard (git)', () => {
     function createCommittedWorkspace(): string {
@@ -19,7 +19,7 @@ describe('scm rpc change discard (git)', () => {
         const workspace = createCommittedWorkspace();
         writeFileSync(join(workspace, 'a.txt'), 'changed\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const discard = await call<any, { cwd?: string; entries: Array<{ path: string; kind: string }> }>(
             RPC_METHODS.SCM_CHANGE_DISCARD,
             {
@@ -36,7 +36,7 @@ describe('scm rpc change discard (git)', () => {
         const workspace = createCommittedWorkspace();
         writeFileSync(join(workspace, 'b.txt'), 'tmp\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const discard = await call<any, { cwd?: string; entries: Array<{ path: string; kind: string }> }>(
             RPC_METHODS.SCM_CHANGE_DISCARD,
             {

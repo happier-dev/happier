@@ -504,6 +504,9 @@ describe('scm protocol contracts', () => {
             name: 'origin/main',
             fetchUrl: '/tmp/remote.git',
         }).success).toBe(false);
+        // Git allows a slash, so a repository may already have such a remote.
+        expect(ScmRemoteSetUrlRequestSchema.safeParse({ cwd: '.', name: 'fork/alice', pushUrl: null }).success).toBe(true);
+        expect(ScmRemoteRemoveRequestSchema.safeParse({ cwd: '.', name: 'fork/alice' }).success).toBe(true);
         expect(ScmRemoteAddRequestSchema.safeParse({
             cwd: '.',
             name: 'origin',

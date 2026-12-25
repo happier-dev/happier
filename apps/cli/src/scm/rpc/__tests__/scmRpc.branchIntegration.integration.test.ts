@@ -12,7 +12,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it } from 'vitest';
 
-import { createGitWorkspace, createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createGitWorkspace, createTestGitRpcManager, runGit as git } from './testRpcHarness';
 
 function initWorkspace(): string {
     const workspace = createGitWorkspace('happier-git-branch-integration-rpc-');
@@ -50,7 +50,7 @@ describe('git RPC handlers (branch integration)', () => {
         createDivergedBranches(workspace);
         const currentBranch = git(workspace, ['rev-parse', '--abbrev-ref', 'HEAD']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const merge = await call<ScmBranchIntegrationResponse, ScmBranchIntegrationRequest>(
             RPC_METHODS.SCM_BRANCH_MERGE,
             {
@@ -71,7 +71,7 @@ describe('git RPC handlers (branch integration)', () => {
         const baseBranchHead = git(workspace, ['rev-parse', baseBranch]);
         git(workspace, ['checkout', 'feature']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const rebase = await call<ScmBranchIntegrationResponse, ScmBranchIntegrationRequest>(
             RPC_METHODS.SCM_BRANCH_REBASE,
             {
@@ -89,7 +89,7 @@ describe('git RPC handlers (branch integration)', () => {
         git(workspace, ['branch', 'feature']);
         writeFileSync(join(workspace, 'dirty.txt'), 'dirty\n');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const merge = await call<ScmBranchIntegrationResponse, ScmBranchIntegrationRequest>(
             RPC_METHODS.SCM_BRANCH_MERGE,
             {
@@ -109,7 +109,7 @@ describe('git RPC handlers (branch integration)', () => {
         git(workspace, ['branch', 'feature']);
         git(workspace, ['checkout', '--detach']);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const rebase = await call<ScmBranchIntegrationResponse, ScmBranchIntegrationRequest>(
             RPC_METHODS.SCM_BRANCH_REBASE,
             {
@@ -128,7 +128,7 @@ describe('git RPC handlers (branch integration)', () => {
         const workspace = initWorkspace();
         createConflictingBranches(workspace);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const merge = await call<ScmBranchIntegrationResponse, ScmBranchIntegrationRequest>(
             RPC_METHODS.SCM_BRANCH_MERGE,
             {
@@ -142,7 +142,8 @@ describe('git RPC handlers (branch integration)', () => {
             errorCode: SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE,
             operationState: {
                 kind: 'merge',
-                canContinue: true,
+                // Continue waits until the conflicts are resolved.
+                canContinue: false,
                 canAbort: true,
             },
         });
@@ -153,7 +154,7 @@ describe('git RPC handlers (branch integration)', () => {
         );
         expect(conflictedStatus.snapshot?.operationState).toMatchObject({
             kind: 'merge',
-            canContinue: true,
+            canContinue: false,
             canAbort: true,
         });
 
@@ -177,7 +178,7 @@ describe('git RPC handlers (branch integration)', () => {
     it('returns not-in-progress for branch operation control without matching state', async () => {
         const workspace = initWorkspace();
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const continued = await call<ScmBranchIntegrationResponse, ScmBranchOperationControlRequest>(
             RPC_METHODS.SCM_BRANCH_OPERATION_CONTINUE,
             {

@@ -15,7 +15,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createTestRpcManager, runGit as git } from './testRpcHarness';
+import { createTestGitRpcManager, runGit as git } from './testRpcHarness';
 
 function initWorkspace(): string {
     const workspace = mkdtempSync(join(tmpdir(), 'happier-git-remotes-rpc-'));
@@ -42,14 +42,13 @@ function withGitWrapper<T>(options: {
     writeFileSync(
         wrapperPath,
         `#!/bin/sh
-if [ "$1" = "remote" ] && [ "$2" = "set-url" ] && [ "$3" = "--push" ]; then
+case " $* " in *" remote set-url --push "*)
     printf '%s\\n' '${(options.onPushSetUrlFailure ?? 'simulated set-url --push failure').replace(/'/g, `'\"'\"'`)}' >&2
-    exit 1
-fi
-if [ "$1" = "config" ] && [ "$2" = "--unset-all" ] && [ "$3" = "remote.origin.pushurl" ]; then
+    exit 1;;
+*" config --unset-all remote.origin.pushurl "*)
     printf '%s\\n' '${(options.onUnsetPushUrlFailure ?? 'simulated unset pushurl failure').replace(/'/g, `'\"'\"'`)}' >&2
-    exit 1
-fi
+    exit 1;;
+esac
 exec "${realGit}" "$@"
 `,
         'utf8',
@@ -68,7 +67,7 @@ describe('git RPC handlers (remote management)', () => {
         const workspace = initWorkspace();
         const remote = initBareRemote('happier-git-remote-add-');
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const add = await call<ScmRemoteManagementResponse, ScmRemoteAddRequest>(
             RPC_METHODS.SCM_REMOTE_ADD,
             {
@@ -78,13 +77,13 @@ describe('git RPC handlers (remote management)', () => {
             },
         );
 
-        expect(add.success).toBe(true);
+        expect(add.success, JSON.stringify(add)).toBe(true);
 
         const status = await call<ScmStatusSnapshotResponse, ScmStatusSnapshotRequest>(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
             { cwd: '.' },
         );
-        expect(status.success).toBe(true);
+        expect(status.success, JSON.stringify(status)).toBe(true);
         expect(status.snapshot?.repo.remotes).toEqual([
             {
                 name: 'origin',
@@ -99,7 +98,7 @@ describe('git RPC handlers (remote management)', () => {
         const remote = initBareRemote('happier-git-remote-duplicate-');
         git(workspace, ['remote', 'add', 'origin', remote]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const add = await call<ScmRemoteManagementResponse, ScmRemoteAddRequest>(
             RPC_METHODS.SCM_REMOTE_ADD,
             {
@@ -124,7 +123,7 @@ describe('git RPC handlers (remote management)', () => {
         await withGitWrapper({
             onPushSetUrlFailure: 'simulated set-url --push failure',
             run: async () => {
-                const { call } = createTestRpcManager({ workingDirectory: workspace });
+                const { call } = createTestGitRpcManager({ workingDirectory: workspace });
                 const add = await call<ScmRemoteManagementResponse, ScmRemoteAddRequest>(
                     RPC_METHODS.SCM_REMOTE_ADD,
                     {
@@ -142,36 +141,26 @@ describe('git RPC handlers (remote management)', () => {
             },
         });
 
-        const status = await createTestRpcManager({ workingDirectory: workspace }).call<
+        const status = await createTestGitRpcManager({ workingDirectory: workspace }).call<
             ScmStatusSnapshotResponse,
             ScmStatusSnapshotRequest
         >(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
             { cwd: '.' },
         );
-        expect(status.success).toBe(true);
+        expect(status.success, JSON.stringify(status)).toBe(true);
         expect(status.snapshot?.repo.remotes).toEqual([]);
         expect(git(workspace, ['remote'])).toBe('');
     });
 
-    it('supports slash-delimited remote names across add, set-url, and remove', async () => {
+    it('changes and removes a remote whose name has a slash', async () => {
         const workspace = initWorkspace();
         const originalRemote = initBareRemote('happier-git-remote-slash-original-');
         const fetchRemote = initBareRemote('happier-git-remote-slash-fetch-');
         const pushRemote = initBareRemote('happier-git-remote-slash-push-');
+        git(workspace, ['remote', 'add', 'fork/alice', originalRemote]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
-        const add = await call<ScmRemoteManagementResponse, ScmRemoteAddRequest>(
-            RPC_METHODS.SCM_REMOTE_ADD,
-            {
-                cwd: '.',
-                name: ' fork/alice ',
-                fetchUrl: originalRemote,
-            },
-        );
-
-        expect(add.success).toBe(true);
-
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const setUrl = await call<ScmRemoteManagementResponse, ScmRemoteSetUrlRequest>(
             RPC_METHODS.SCM_REMOTE_SET_URL,
             {
@@ -182,7 +171,7 @@ describe('git RPC handlers (remote management)', () => {
             },
         );
 
-        expect(setUrl.success).toBe(true);
+        expect(setUrl.success, JSON.stringify(setUrl)).toBe(true);
 
         const statusAfterSetUrl = await call<ScmStatusSnapshotResponse, ScmStatusSnapshotRequest>(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
@@ -204,7 +193,7 @@ describe('git RPC handlers (remote management)', () => {
             },
         );
 
-        expect(remove.success).toBe(true);
+        expect(remove.success, JSON.stringify(remove)).toBe(true);
 
         const statusAfterRemove = await call<ScmStatusSnapshotResponse, ScmStatusSnapshotRequest>(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
@@ -220,7 +209,7 @@ describe('git RPC handlers (remote management)', () => {
         git(workspace, ['remote', 'add', 'origin', fetchRemote]);
         git(workspace, ['remote', 'set-url', '--push', 'origin', pushRemote]);
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const setUrl = await call<ScmRemoteManagementResponse, ScmRemoteSetUrlRequest>(
             RPC_METHODS.SCM_REMOTE_SET_URL,
             {
@@ -230,7 +219,7 @@ describe('git RPC handlers (remote management)', () => {
             },
         );
 
-        expect(setUrl.success).toBe(true);
+        expect(setUrl.success, JSON.stringify(setUrl)).toBe(true);
 
         const status = await call<ScmStatusSnapshotResponse, ScmStatusSnapshotRequest>(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
@@ -258,7 +247,7 @@ describe('git RPC handlers (remote management)', () => {
         await withGitWrapper({
             onPushSetUrlFailure: 'simulated set-url --push failure',
             run: async () => {
-                const { call } = createTestRpcManager({ workingDirectory: workspace });
+                const { call } = createTestGitRpcManager({ workingDirectory: workspace });
                 const setUrl = await call<ScmRemoteManagementResponse, ScmRemoteSetUrlRequest>(
                     RPC_METHODS.SCM_REMOTE_SET_URL,
                     {
@@ -276,14 +265,14 @@ describe('git RPC handlers (remote management)', () => {
             },
         });
 
-        const status = await createTestRpcManager({ workingDirectory: workspace }).call<
+        const status = await createTestGitRpcManager({ workingDirectory: workspace }).call<
             ScmStatusSnapshotResponse,
             ScmStatusSnapshotRequest
         >(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
             { cwd: '.' },
         );
-        expect(status.success).toBe(true);
+        expect(status.success, JSON.stringify(status)).toBe(true);
         expect(status.snapshot?.repo.remotes).toEqual([
             {
                 name: 'origin',
@@ -305,7 +294,7 @@ describe('git RPC handlers (remote management)', () => {
         await withGitWrapper({
             onUnsetPushUrlFailure: 'simulated unset pushurl failure',
             run: async () => {
-                const { call } = createTestRpcManager({ workingDirectory: workspace });
+                const { call } = createTestGitRpcManager({ workingDirectory: workspace });
                 const setUrl = await call<ScmRemoteManagementResponse, ScmRemoteSetUrlRequest>(
                     RPC_METHODS.SCM_REMOTE_SET_URL,
                     {
@@ -323,14 +312,14 @@ describe('git RPC handlers (remote management)', () => {
             },
         });
 
-        const status = await createTestRpcManager({ workingDirectory: workspace }).call<
+        const status = await createTestGitRpcManager({ workingDirectory: workspace }).call<
             ScmStatusSnapshotResponse,
             ScmStatusSnapshotRequest
         >(
             RPC_METHODS.SCM_STATUS_SNAPSHOT,
             { cwd: '.' },
         );
-        expect(status.success).toBe(true);
+        expect(status.success, JSON.stringify(status)).toBe(true);
         expect(status.snapshot?.repo.remotes).toEqual([
             {
                 name: 'origin',
@@ -343,7 +332,7 @@ describe('git RPC handlers (remote management)', () => {
     it('returns remote-not-found when removing a missing remote', async () => {
         const workspace = initWorkspace();
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const remove = await call<ScmRemoteManagementResponse, ScmRemoteRemoveRequest>(
             RPC_METHODS.SCM_REMOTE_REMOVE,
             {
@@ -361,7 +350,7 @@ describe('git RPC handlers (remote management)', () => {
     it('rejects unsafe remote management values before git sees them', async () => {
         const workspace = initWorkspace();
 
-        const { call } = createTestRpcManager({ workingDirectory: workspace });
+        const { call } = createTestGitRpcManager({ workingDirectory: workspace });
         const add = await call<ScmRemoteManagementResponse, ScmRemoteAddRequest>(
             RPC_METHODS.SCM_REMOTE_ADD,
             {
