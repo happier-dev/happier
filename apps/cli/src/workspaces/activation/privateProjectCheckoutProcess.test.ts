@@ -108,7 +108,10 @@ it.skipIf(process.platform !== 'linux').each(['empty', 'same_machine', 'local_gi
       network: { callMachineRpc: async () => { throw new Error('No remote operation expected'); },
         refreshProjectSnapshot: async () => rows,
         prepareSourceSeed: createPrivateWorkspaceSyncSourceSeedPreparation({
-          targetMachineId: 'machine', credentials: { token: 'fixture', encryption: null }, getTargetPhaseContext: () => ({ signal: new AbortController().signal }),
+          targetMachineId: 'machine', credentials: { token: 'fixture', encryption: null },
+          // Home admitted this copy, so its files come with the signed route, not the Account's own sign-in.
+          getTargetPhaseContext: () => ({ signal: new AbortController().signal, workspaceSyncTargetRouting: { v: 1, phase: 'release',
+            operationId: 'sync-op', accountServerId: 'canonical-home', targetMachineId: 'machine' } }),
         }, {
           openMachineCarrierTunnel: dialSeedCarrier,
           callMachineRpc: async () => { transfers?.clearPublishedTransfer('sync-op'); return { success: true }; },
