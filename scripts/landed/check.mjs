@@ -11,7 +11,7 @@
 // checkout that has a .git folder.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -223,6 +223,7 @@ async function types({ entry, sha, tell }) {
     while (active.size && usedShare() > 0.5) await new Promise(next => setTimeout(next, 5_000));
     tell({ now: [...active.add(folder)] });
     const started = Date.now();
+    const load = loadavg()[2];
     const run = await sh('pnpm --silent run typecheck', { cwd: join(root, folder), minutes: 90 });
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
@@ -234,7 +235,7 @@ async function types({ entry, sha, tell }) {
     // Without the packages it reads, a check reports the gap a thousand times. That is no result.
     if (unbuilt) found.clear();
     const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types');
-    entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, seconds: Math.round((Date.now() - started) / 1000),
+    entry.packages[folder] = { tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, seconds: Math.round((Date.now() - started) / 1000), load: Math.round(Math.max(load, loadavg()[2])), processors: availableParallelism(),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     active.delete(folder);
@@ -428,6 +429,12 @@ const MARK = '\t';
 const row = ({ text, by: commit, known, times = 1 }) => [`${text}${times > 1 ? ` (${times} times)` : ''}`, known ? 'new' : 'first look', commit?.sha ? `${commit.sha.slice(0, 11)} ${commit.subject} [${commit.why}]` : commit?.why ?? 'no commit found', commit?.lane || 'no Lane'].join(MARK);
 const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
+/** What the time went into: each compiler run, what was left for preparing and waiting, how full the worker was. */
+function took({ seconds, projects = [], load, processors }) {
+  const rest = seconds - projects.reduce((sum, one) => sum + Number(/ (\d+) s$/u.exec(one)?.[1] ?? 0), 0);
+  return [...projects, ...rest > 60 ? [`preparing and waiting ${rest} s`] : [], ...load ? [`load ${load} on ${processors} processors`] : []].join(', ');
+}
+
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', ''];
@@ -455,12 +462,12 @@ export function render(state, { running = {}, landing, restart }) {
     const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
     const sum = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests).reduce((total, { times = 1 }) => total + times, 0);
     const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || running[name]?.now?.has(folder));
-    if (shown.length) out.push('', '| package | errors in product code | in tests | seconds | memory and time of its compiler runs | read at |', '|---|---|---|---|---|---|');
+    if (shown.length) out.push('', '| package | errors in product code | in tests | seconds | memory and time of its compiler runs, load of the worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
       const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
       const counts = one.sha ? `${sum(folder, false)} | ${sum(folder, true)}` : ' | ';
-      out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
+      out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
     if (packages.length) out.push('', `${clean} more packages have no error. ${packages.filter(([, one]) => !one.sha && !one.tried).length} packages were never read yet.`, '');

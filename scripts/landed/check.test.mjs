@@ -160,7 +160,7 @@ test('a long step on one worker does not hold up a step on another', async t => 
   // Each worker only knows its own steps. What it says about others is old.
   worker('slow', `${say({ types: { sha: 'new', failures: {}, packages: {} }, generated: { sha: 'wrong', failures: {} } })} setTimeout(() => {}, 60_000);`);
   worker('quick', say({ generated: { sha: 'right', failures: {} } }));
-  const settings = { Steps: 'types generated', Worker: 'here', WorkerDir: join(home, 'slow'), GeneratedWorkerDir: join(home, 'quick') };
+  const settings = { Steps: 'types generated', Worker: 'here', WorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick') };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
@@ -262,9 +262,9 @@ test('a change voids only the packages it can reach', () => {
 
 test('counts an error at the package its file lives in, and sorts what is open by Lane with product code first', () => {
   const at = (file, lane, times) => ({ file, text: `${file}(1): TS1`, times, folder: 'apps/cli', since: 'old', by: { sha: 'abc', lane, why: 'changed this file' } });
-  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': { sha: 'new' } },
+  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], load: 210, processors: 48 }, 'apps/server': { sha: 'new' } },
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
-  assert.match(page, /\| apps\/cli \| 3 \| 1 \|/u);
+  assert.match(page, /\| apps\/cli \| 3 \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, load 210 on 48 processors \|/u);
   assert.match(page, /\| apps\/server \| 1 \| 0 \|/u);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
