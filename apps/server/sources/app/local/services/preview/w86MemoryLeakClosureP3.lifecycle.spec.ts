@@ -96,7 +96,7 @@ describe("w86 Server lifecycle memory leak closure pass #3", () => {
         let unrefCalls = 0;
         let armedLiveTimers = 0;
         const cleanups: Array<() => void> = [];
-        vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+        vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) => {
             const handle = origSetTimeout(fn, ms, ...(args as []));
             armedLiveTimers += 1;
             const origUnref = (handle as unknown as { unref?: () => unknown }).unref;

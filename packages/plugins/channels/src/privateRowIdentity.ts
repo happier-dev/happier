@@ -1,4 +1,7 @@
 const UTF8 = new TextEncoder();
+// Without the browser's type names, because the Server reads this file too.
+type Subtle = typeof globalThis.crypto.subtle;
+type Key = Parameters<Subtle['sign']>[1];
 
 function stableArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
@@ -41,9 +44,9 @@ export function tryDecodeBase64Url(value: string): Uint8Array | null {
 
 /** Imports an already validated private row-identity key for HMAC-SHA256 signing. */
 export async function importHmacSha256Key(
-  subtle: SubtleCrypto,
+  subtle: Subtle,
   keyBytes: Uint8Array,
-): Promise<CryptoKey> {
+): Promise<Key> {
   return await subtle.importKey(
     'raw',
     stableArrayBuffer(keyBytes),
@@ -55,8 +58,8 @@ export async function importHmacSha256Key(
 
 /** Signs four-byte big-endian length-prefixed UTF-8 parts as a full base64url HMAC. */
 export async function signLengthPrefixedUtf8HmacSha256Base64Url(input: Readonly<{
-  subtle: SubtleCrypto;
-  key: CryptoKey;
+  subtle: Subtle;
+  key: Key;
   parts: readonly string[];
 }>): Promise<string> {
   const signature = await input.subtle.sign(

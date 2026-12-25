@@ -51,7 +51,7 @@ describe('W30-H hot-path V8 CPU & allocation cost contracts', () => {
             }
         });
         vi.stubGlobal('TextDecoder', class extends OrigDecoder {
-            constructor(label?: string, options?: TextDecoderOptions) {
+            constructor(label?: string, options?: ConstructorParameters<typeof TextDecoder>[1]) {
                 super(label, options);
                 decoderAllocs += 1;
             }
@@ -134,7 +134,7 @@ describe('W30-H hot-path V8 CPU & allocation cost contracts', () => {
             }
         });
         vi.stubGlobal('TextDecoder', class extends OrigDecoder {
-            constructor(label?: string, options?: TextDecoderOptions) {
+            constructor(label?: string, options?: ConstructorParameters<typeof TextDecoder>[1]) {
                 super(label, options);
                 decoderAllocs += 1;
             }

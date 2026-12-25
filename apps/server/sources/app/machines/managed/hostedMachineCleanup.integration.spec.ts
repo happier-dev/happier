@@ -246,7 +246,7 @@ function createFakeE2bDeleteFetch(options: Readonly<{
     deletedIds: string[];
     managedIdBySandboxId: ReadonlyMap<string, string>;
 }>): typeof fetch {
-    return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         const location = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
         const method = (init?.method ?? 'GET').toUpperCase();
         if (location.origin === 'https://api.e2b.app' && location.pathname === '/v2/sandboxes' && method === 'GET') {
@@ -883,7 +883,7 @@ it('F2 may-exist: keeps encrypted orphan in may-exist on transient destroy failu
     const originalLaunchContent = readStoredOpaquePresetLaunch(fixture.row.launch).content;
     let refuseDeleteOnly = true;
     const deletedIds: string[] = [];
-    const fetchWithTransientDeleteFailure = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const fetchWithTransientDeleteFailure = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
         const method = (init?.method ?? 'GET').toUpperCase();
         if (method === 'DELETE' && refuseDeleteOnly) {
             return new Response(JSON.stringify({ message: 'transient delete failure' }), { status: 503 });

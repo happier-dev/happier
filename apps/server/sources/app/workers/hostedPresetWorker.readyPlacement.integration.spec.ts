@@ -678,7 +678,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                     } })) as typeof http.request);
                 let analyticsReads = 0;
                 const undisplayedActorCount = 998_877;
-                vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
+                vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
                     const address = new URL(String(url));
                     if (address.origin === brokerOrigin && broker) {
                         const reply = await broker.app.inject({ method: 'POST', url: address.pathname,

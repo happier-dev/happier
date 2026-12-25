@@ -72,7 +72,7 @@ class StockMediaRequestError extends Error {
     constructor(readonly status: number) { super('Stock media provider request failed'); }
 }
 
-async function providerJson(url: URL, signal: AbortSignal, headers?: HeadersInit): Promise<unknown> {
+async function providerJson(url: URL, signal: AbortSignal, headers?: RequestInit['headers']): Promise<unknown> {
     const response = await fetch(url, { ...(headers ? { headers } : {}), redirect: 'error', signal });
     if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);

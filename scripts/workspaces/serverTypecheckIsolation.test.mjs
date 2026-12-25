@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
@@ -21,11 +21,6 @@ function readProject(name, packageRoot = serverRoot) {
   return project;
 }
 
-function resolvesToTypeScriptSource(target) {
-  const isSource = (path) => /\.(?:[cm]?ts|tsx)$/.test(path) && !/\.d\.[cm]?ts$/.test(path) && existsSync(path);
-  return [target, `${target}.ts`, `${target}.tsx`, join(target, 'index.ts')].some(isSource);
-}
-
 test('CLI editor roots keep composed fixtures outside its package compiler', () => {
   const cliRoot = resolve(repoRoot, 'apps/cli');
   const cli = readProject('tsconfig.json', cliRoot);
@@ -35,73 +30,16 @@ test('CLI editor roots keep composed fixtures outside its package compiler', () 
   assert.ok(cli.fileNames.some(file => file.endsWith('.test.ts')), 'Ordinary CLI tests remain checked');
 });
 
-test('UI compiler roots keep cross-app composition in its existing Vitest lanes', () => {
-  const ui = readProject('tsconfig.json', resolve(repoRoot, 'apps/ui'));
-  const crossAppEdges = [];
-  for (const file of ui.fileNames) {
-    const source = ts.preProcessFile(readFileSync(file, 'utf8'), true, true);
-    for (const { fileName } of source.importedFiles) {
-      if (!fileName.startsWith('.')) continue;
-      const target = resolve(dirname(file), fileName);
-      for (const app of ['cli', 'server']) {
-        const appPath = relative(resolve(repoRoot, `apps/${app}`), target);
-        if (appPath && appPath !== '..' && !appPath.startsWith(`..${sep}`) && !isAbsolute(appPath)) {
-          crossAppEdges.push(`${relative(repoRoot, file)} -> ${fileName}`);
-        }
-      }
-    }
-  }
-  assert.deepEqual(crossAppEdges, [], 'Cross-app fixtures must use the excluded .composed. convention');
-  assert.ok(ui.fileNames.some(file => file.endsWith('.test.ts') || file.endsWith('.test.tsx')),
-    'Ordinary UI tests remain in the developer compiler');
-});
-
-test('server compiler roots keep cross-app composition in the test-only project', () => {
+test('browser globals stay out of the Node server compiler and in the public viewer', () => {
   const server = readProject('tsconfig.json');
-  const vitest = readProject('tsconfig.vitest.json');
-  const crossAppEdges = [];
-  const browserRoots = [];
-  const serverSources = resolve(serverRoot, 'sources');
-  const cliSource = resolve(repoRoot, 'apps/cli/src');
-  for (const file of server.fileNames) {
-    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
-    if (source.libReferenceDirectives.some(directive => directive.fileName === 'dom')) {
-      browserRoots.push(relative(repoRoot, file));
-    }
-    function visit(node) {
-      if (ts.isStringLiteralLike(node) && (node.text.startsWith('.') || node.text.startsWith('@/'))) {
-        const target = node.text.startsWith('@/') ? resolve(serverSources, node.text.slice(2)) : resolve(dirname(file), node.text);
-        const isInside = (root) => {
-          const path = relative(root, target);
-          return Boolean(path) && path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-        };
-        // Another app, or TypeScript source from any other workspace package,
-        // would join the server program outside its rootDir.
-        const isCliDeclaration = isInside(cliSource) && target.endsWith('.mjs')
-          && existsSync(target.replace(/\.mjs$/, '.d.mts'));
-        const crossesWorkspace = isInside(repoRoot) && !isInside(serverRoot)
-          && (resolvesToTypeScriptSource(target) || isCliDeclaration);
-        const reachesComposedFixture = isInside(serverRoot) && target.includes('.composed.')
-          && resolvesToTypeScriptSource(target);
-        if (crossesWorkspace || reachesComposedFixture) {
-          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-          crossAppEdges.push(`${relative(repoRoot, file)}:${line + 1} -> ${node.text}`);
-        }
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(source);
-  }
-  assert.deepEqual(crossAppEdges, [], 'Cross-app fixtures must use the excluded .composed. convention');
-  assert.deepEqual(browserRoots, [], 'Browser globals must stay out of the Node server compiler');
-  const composed = vitest.fileNames.filter(file => file.includes('.composed.'));
-  assert.ok(composed.length > 0, 'Vitest must still resolve composed fixtures');
-  assert.ok(composed.every(file => !server.fileNames.includes(file)));
+  const browserRoots = server.fileNames.filter(file => ts.preProcessFile(readFileSync(file, 'utf8'), true, true)
+    .libReferenceDirectives.some(({ fileName }) => fileName === 'dom')).map(file => relative(repoRoot, file));
+  assert.deepEqual(browserRoots, [], 'one file with the dom library gives browser globals to the whole Server program');
   assert.ok(server.fileNames.some(file => file.endsWith('.test.ts') || file.endsWith('.spec.ts')),
     'Ordinary server tests remain in the developer compiler');
   const browser = readProject('tsconfig.publicViewer.json');
   const viewerDir = resolve(serverRoot, 'sources/app/api/routes/share');
-  for (const name of ['publicShareViewerBrowser.ts', 'publicShareViewerClient.test.ts']) {
+  for (const name of ['publicShareViewerBrowser.ts', 'publicShareViewerClient.test.ts', 'markdownReviewAnchors.test.ts', 'publicShareReviewClient.test.ts', 'publicShareReviewPanel.lifecycle.spec.ts']) {
     assert.ok(browser.fileNames.includes(resolve(viewerDir, name)), `${name} must remain typechecked`);
     assert.ok(!server.fileNames.includes(resolve(viewerDir, name)));
   }

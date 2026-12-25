@@ -68,7 +68,7 @@ function intervalTrigger(everyMs: number, enabled = true) {
 function spyScheduleWorkerTimers(): Readonly<{ delays: number[]; restore: () => void }> {
     const delays: number[] = [];
     const armed = globalThis.setTimeout;
-    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: Parameters<typeof setTimeout>[0], delay?: number, ...args: unknown[]) => {
+    const spy = vi.spyOn(globalThis, "setTimeout").mockImplementation(((handler: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
         if (new Error().stack?.includes("automationScheduleWorker")) delays.push(Number(delay));
         return armed(handler, delay, ...args);
     }) as typeof setTimeout);

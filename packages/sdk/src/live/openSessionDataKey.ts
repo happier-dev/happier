@@ -96,8 +96,10 @@ function webCryptoBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 
 /** Reuse one non-extractable WebCrypto AES-GCM key across encrypt/decrypt calls for this Session. */
 export function createSessionContentEncryption(key: Uint8Array): SessionContentEncryption {
-  let importedKeyPromise: Promise<CryptoKey> | undefined;
-  const getCryptoKey = (): Promise<CryptoKey> => {
+  // Without the browser's type name, because Node programs read this file too.
+  type Key = Parameters<typeof globalThis.crypto.subtle.encrypt>[1];
+  let importedKeyPromise: Promise<Key> | undefined;
+  const getCryptoKey = (): Promise<Key> => {
     if (!importedKeyPromise) {
       importedKeyPromise = globalThis.crypto.subtle
         .importKey('raw', webCryptoBytes(key), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])

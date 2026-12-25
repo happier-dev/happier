@@ -663,7 +663,7 @@ describe('P8c Machine mode-compliance 18-case matrix & projection cost contracts
             let largeTextDecoderBytes = 0;
             let largeEncodeBase64Calls = 0;
             const origTextDecode = TextDecoder.prototype.decode;
-            const textDecodeSpy = vi.spyOn(TextDecoder.prototype, 'decode').mockImplementation(function (this: TextDecoder, input?: Parameters<TextDecoder['decode']>[0], options?: Parameters<TextDecoder['decode']>[1]) {
+            const textDecodeSpy = vi.spyOn(TextDecoder.prototype, 'decode').mockImplementation(function (this: InstanceType<typeof TextDecoder>, input?: Parameters<typeof origTextDecode>[0], options?: Parameters<typeof origTextDecode>[1]) {
                 const byteLength = input && typeof input === 'object' && 'byteLength' in input ? input.byteLength : 0;
                 if (byteLength >= 1024) {
                     largeTextDecoderCalls += 1;

@@ -112,6 +112,13 @@
     "sources/app/api/routes/share/publicShareViewerBrowser.ts",
     "sources/app/api/routes/share/publicShareViewerClient.ts",
     "sources/app/api/routes/share/publicShareViewerClient.test.ts",
-    "sources/app/api/routes/share/publicSessionVisuals.ts"
+    "sources/app/api/routes/share/publicSessionVisuals.ts",
+    "sources/app/api/routes/share/markdownReviewAnchors.ts",
+    "sources/app/api/routes/share/markdownReviewAnchors.test.ts",
+    "sources/app/api/routes/share/publicShareReactorList.ts",
+    "sources/app/api/routes/share/publicShareReviewClient.ts",
+    "sources/app/api/routes/share/publicShareReviewClient.test.ts",
+    "sources/app/api/routes/share/publicShareReviewPanel.ts",
+    "sources/app/api/routes/share/publicShareReviewPanel.lifecycle.spec.ts"
   ]
 }

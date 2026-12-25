@@ -384,7 +384,7 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
         let brokerCalls = 0;
         let sendDocumentCalls = 0;
         const deliveredForms: FormData[] = [];
-        vi.stubGlobal('fetch', async (url: URL | RequestInfo, init?: RequestInit) => {
+        vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
             const address = new URL(String(url));
             if (address.origin === BROKER_ORIGIN && address.pathname === PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1) {
                 brokerCalls += 1;
@@ -617,7 +617,7 @@ describe('W6-3 — Hosted DataView worker lean select & single-pass digest seal 
 
     it('preserves runPrivateHostedDataView non-digest single-seal behavior and output-limit refusal semantics', async () => {
         const fixture = await seedPlainDigestFixture({ outputBytesLimit: 65536 });
-        vi.stubGlobal('fetch', async (url: URL | RequestInfo) => {
+        vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0]) => {
             const address = new URL(String(url));
             if (address.origin === BROKER_ORIGIN && address.pathname === PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1) {
                 return Response.json({

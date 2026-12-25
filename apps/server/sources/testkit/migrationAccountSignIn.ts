@@ -56,7 +56,8 @@ async function main() {
             headers: { ...headers, ...(payload ? { 'content-type': 'application/json' } : {}) },
             body: payload ? JSON.stringify(payload) : undefined,
         });
-        const body = await response.json();
+        // What a Home answers. The checks below read it.
+        const body: any = await response.json();
         return { statusCode: response.status, json: () => body };
     };
     try {

@@ -40,7 +40,8 @@ function requestHome(baseUrl: string) {
             },
             body: payload ? JSON.stringify(payload) : undefined,
         });
-        const body = await response.json();
+        // What a Home answers. The checks below read it.
+        const body: any = await response.json();
         return { status: response.status, body };
     };
 }

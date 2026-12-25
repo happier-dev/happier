@@ -158,7 +158,7 @@ describe("Cloud supporter perks on SQLite", () => {
                 method: "PATCH", url: "/v1/supporter/profile", headers, payload: { githubLogin: null },
             });
             expect(withdraw.statusCode).toBe(200);
-            expect(new URL((await app.inject({ url: callbackUrl })).headers.location).searchParams.get("error")).toBe("invalid_state");
+            expect(new URL(String((await app.inject({ url: callbackUrl })).headers.location)).searchParams.get("error")).toBe("invalid_state");
             // A replayed completion is spent: it neither republishes the withdrawn login nor touches the grant.
             const beforeReplay = await db.supporterRecord.findUniqueOrThrow({ where: { accountId: id } });
             expect((await confirmGitHubClaim(app, pending, { headers })).statusCode).toBe(404);

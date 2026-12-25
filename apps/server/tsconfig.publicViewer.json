@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "lib": ["es2022", "esnext.asynciterable", "dom"],
+    "lib": ["es2024", "esnext.asynciterable", "dom"],
     "jsx": "react-jsx",
     "tsBuildInfoFile": "node_modules/.cache/tsc/server.publicViewer.typecheck.tsbuildinfo"
   },
@@ -9,7 +9,10 @@
   "include": [
     "sources/app/api/routes/share/publicArtifactViewers.d.ts",
     "sources/app/api/routes/share/publicShareViewerBrowser.ts",
-    "sources/app/api/routes/share/publicShareViewerClient.test.ts"
+    "sources/app/api/routes/share/publicShareViewerClient.test.ts",
+    "sources/app/api/routes/share/markdownReviewAnchors.test.ts",
+    "sources/app/api/routes/share/publicShareReviewClient.test.ts",
+    "sources/app/api/routes/share/publicShareReviewPanel.lifecycle.spec.ts"
   ],
   "exclude": []
 }

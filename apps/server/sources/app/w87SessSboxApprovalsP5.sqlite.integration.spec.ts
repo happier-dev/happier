@@ -393,7 +393,7 @@ describe("W87 Server Session Create, Sandbox & Approvals P5 cost contracts", () 
             let inFlight = 0;
             let maxInFlight = 0;
             const originalFetch = globalThis.fetch;
-            globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
                 const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
                 const method = (init?.method ?? "GET").toUpperCase();
                 if (url.origin !== "https://api.e2b.app") return originalFetch(input, init);
