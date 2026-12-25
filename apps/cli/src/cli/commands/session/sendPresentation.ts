@@ -1,5 +1,6 @@
 import { ok } from '@happier-dev/cli-common/output';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readActionCliPresentationEnvelopeKind } from '@/cli/actions/commandPresentationMetadata';
 
@@ -64,6 +65,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> {
 function describeStartFailure(value: unknown): string | null {
   const detail = normalizeSpawnSessionErrorDetail(value);
   if (!detail) return null;
+  if (detail.kind === 'provider_error') return describeProviderRefusalV1(detail.providerError).replace(/\.$/u, '');
   const code = readSpawnSessionRefusalCode(detail) ?? detail.kind;
   const reason = code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing'
     : 'message' in detail ? readString(detail.message)?.replace(/\.$/u, '') : null;

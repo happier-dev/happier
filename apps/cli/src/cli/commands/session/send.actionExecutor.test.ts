@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ok } from '@happier-dev/cli-common/output';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 
 import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 
@@ -658,6 +660,20 @@ describe('happier session send truthfulness over the canonical admission status'
     } finally {
       output.restore();
     }
+  });
+
+  it('says in words which Provider is off on the computer when a wake is refused for it', async () => {
+    const { handleSessionCommand } = await import('./handleSessionCommand');
+    const errorDetail = { kind: 'provider_error', providerError: createProviderErrorV1('provider_not_enabled_on_machine',
+      { connectionId: 'connection-1', machineId: 'machine-1' }) };
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'failed', localId: 'local-9', code: 'resume_failed', errorDetail } });
+    const text = captureConsoleText();
+    try {
+      await handleSessionCommand(['send', 'sess-1', 'Hello', '--local-id', 'local-9'], credentials);
+    } finally { text.restore(); }
+    expect(text.text()).toContain(describeProviderRefusalV1(errorDetail.providerError));
+    expect(text.text()).toContain('happier providers enable connection-1 --machine machine-1');
+    expect(text.text()).toContain('Re-queue');
   });
 
   it('says an accepted message waits and why its Session could not start', async () => {
