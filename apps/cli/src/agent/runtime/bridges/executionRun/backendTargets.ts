@@ -7,7 +7,8 @@ import { supportsAgentNativeFunctionTools } from '@happier-dev/protocol/plugins/
 import { BackendTargetKeyV2Schema, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { BackendTargetRefV1, BackendTargetRefV2Input } from '@happier-dev/protocol';
+import { BackendTargetRefSchema, type BackendTargetRefV1 } from '@happier-dev/protocol/backends';
+import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
 import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveContributedAgentRoutingId } from '@/plugins/projection/registry/agentRoutingIdentity';
@@ -90,6 +91,10 @@ export function resolveExecutionRunRuntimeBackendTarget(
   }
 
   try {
+    if (typeof backendTarget === 'object' && backendTarget?.kind === 'builtInAgent') {
+      // A lowered target carries the routing id assigned by its admitted catalog.
+      return BackendTargetRefSchema.parse(backendTarget);
+    }
     return convertBackendTargetRefV2ToV1(readBackendTargetRefV2(backendTarget));
   } catch {
     return null;
