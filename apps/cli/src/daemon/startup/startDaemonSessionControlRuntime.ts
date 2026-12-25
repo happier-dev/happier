@@ -13122,7 +13122,7 @@ export async function startDaemonSessionControlRuntime(
           resolveAccountPluginExecutionSelection: async (pluginId, signal) =>
             await params.getApiMachineForSessions()?.resolveAccountPluginExecutionSelection(pluginId, signal)
               ?? { kind: 'unavailable', code: 'plugin_account_execution_unavailable' },
-          prepareRequesterAccountContext: async ({ authorization, purpose, ownExternalSessionCloudRead, approvedAskReplay, signal, verifyWorkspaceSyncPrepareCurrent, verifyServiceMoveChildCurrent, deploymentChildExecution, receivingCustodianAccountId }) => {
+          prepareRequesterAccountContext: async ({ authorization, purpose, ownExternalSessionCloudRead, approvedAskReplay, signal, verifyWorkspaceSyncPrepareCurrent, verifyServiceMoveChildCurrent, deploymentChildExecution, receivingAdmission }) => {
             const privatePurpose = purpose ?? { kind: 'external_action' as const };
             // Installed custody follows this control runtime, not its socket publication.
             const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
@@ -13166,7 +13166,7 @@ export async function startDaemonSessionControlRuntime(
               ...(verifyWorkspaceSyncPrepareCurrent ? { verifyWorkspaceSyncPrepareCurrent } : {}),
               ...(verifyServiceMoveChildCurrent ? { verifyServiceMoveChildCurrent } : {}),
               ...(deploymentChildExecution ? { deploymentChildExecution } : {}),
-              ...(receivingCustodianAccountId ? { receivingCustodianAccountId } : {}),
+              ...(receivingAdmission ? { receivingAdmission } : {}),
               ...(approvedAskReplay ? { approvedAskReplay } : {}),
               requesterSessionCustodyServerId: params.requesterSessionCustodyServerId ?? params.serverId,
               machineId: params.machineId,

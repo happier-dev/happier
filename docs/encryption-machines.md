@@ -422,6 +422,12 @@ envelope can then read the substituted installation key.
   computer belongs to a plain Account, its own calls aren't sealed, so there the
   Home learns the hash and with it could fetch that one image. A computer with an
   older Happier asks to be updated.
+- **Forwarded work on another person's computer.** A deployment step or a moved
+  service runs with the role that computer's owner gave the requester, also when
+  the requester's own computer steers it (`receivingAdmission`). The computer
+  can't open an encrypted requester's root request. For a deployment step it
+  relies on the source computer's signature, which the Home checked, and on the
+  request's digest.
 
 The delivered key stays Home-vouched in two cases. Plain-mode readers and plain
 Machine or Environment content are server-readable by contract. A Machine whose

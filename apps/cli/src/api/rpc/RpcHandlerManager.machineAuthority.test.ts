@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import axios, { AxiosHeaders } from 'axios';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { registerDaemonDeploymentChildRpcHandler } from '@/deployments/daemonDeploymentChildRpc';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
@@ -83,6 +84,42 @@ it.each([
       expect(await run({ ...request, originalActionEnvelope: { ...h.envelope, requestId: 'foreign-root' } }))
         .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
       expect(activations).toBe(1);
+    } finally { await channel.close(); vi.restoreAllMocks(); }
+  });
+
+it.each([{ mode: 'plain' }, { mode: 'e2ee' }, { mode: 'e2ee', switched: true }] as const)(
+  'runs a $mode deploy step steered from the own computer on somebody else’s computer (switched=$switched)', async ({ mode, ...rest }) => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+      const h = await createDeploymentChildRequesterHarness({ encryptionMode: mode, requesterOwnsController: true,
+        ...('switched' in rest ? { switchedAccount: true as const } : {}) });
+      // Profile, Settings and their push transport are genuine Home boundaries.
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (String(url).endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+        if (String(url).endsWith('/v2/account/settings')) return { status: 200, data: { content: h.settingsContent, version: 1 } };
+        if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: h.currentness };
+        throw new Error('Unexpected requester HTTP read');
+      });
+      const rpc = new RpcHandlerManager({ scopePrefix: 'receiver', localMachineId: 'receiver', ...h.receiverEncryption, logger: () => {},
+        // The server has verified the signature; native custody and root derivation stay real.
+        authorizeRequest: async () => ({ ok: true }),
+        prepareRequesterAccountContext: input => h.prepare(input.signal, input.receivingAdmission) });
+      rpc.registerHandler(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD, async (_input, context) => {
+        const admitted = readRequesterAccountActionContext(context?.callerInputAuthorization)?.savedSecretOperationContext.machineAdmission;
+        return admitted ? { ...admitted } : null;
+      });
+      const run = async (originalActionEnvelope: typeof h.envelope) => {
+        const response = await rpc.handleRequest({ method: h.packet.method, requestId: 'rpc_independent_home_relay_id', params: h.packet.params,
+          originalActionEnvelope, workspaceSyncSourceExecution: { ...h.packet, originalActionEnvelope },
+          callerInputAuthorization: h.sealed, callerAuthority: 'present_user',
+          machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'ann', machineId: 'receiver',
+            installationId: 'receiver-installation', role: 'use', encryptionMode: mode } }, undefined, 'authenticated_home_socket');
+        return typeof response === 'string' ? socketRpcCodec.decodeResult(h.receiverContent,
+          { ok: true, result: response }, '71'.repeat(16)) : response;
+      };
+      expect(await run(h.envelope)).toEqual({ actorAccountId: 'bob', custodianAccountId: 'ann', role: 'use' });
+      // Only the exact request that the Home admitted counts.
+      expect(await run({ ...h.envelope, requestId: 'another-request' })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     } finally { await channel.close(); vi.restoreAllMocks(); }
   });
 

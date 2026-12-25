@@ -378,14 +378,16 @@ export async function readReviewedActionOperationCancelAddress(input: Readonly<{
   return !input.signal?.aborted ? parsed.data : null;
 }
 
-/** Select the ordinary foreign Deploy corridor where switched roots need a source proof. */
+/** Select the Deploy corridor where another person's computer steers or receives: it can't open the encrypted root. */
 export function requiresDeploymentChildSourceProof(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationV1['binding'];
   child: Pick<DeploymentChildRoutingV1, 'machineId' | 'installationId'>;
+  receivingCustodianAccountId?: string;
 }>): boolean {
-  const { binding, child } = input;
+  const { binding, child, receivingCustodianAccountId = binding.accountId } = input;
   return binding.deploymentChildRoot === true && 'authentication' in binding
-    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId
+    && binding.accountEncryptionMode === 'e2ee'
+    && (binding.accountId !== binding.custodianAccountId || binding.accountId !== receivingCustodianAccountId)
     && !binding.managedAdmission && !binding.managedContinuation && !binding.managedAccountExecutor
     && (child.machineId !== binding.machineId || child.installationId !== binding.installationId);
 }

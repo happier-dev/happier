@@ -1221,6 +1221,74 @@ describe('admitted requester Action projection', () => {
     } finally { await prepared?.dispose(); }
   });
 
+  it.each([
+    { place: 'somebody else’s computer with Use', custodian: 'ann', role: 'use' as const, refused: true },
+    // Manage lets a source run here, with the person's own sign-in and never the owner's.
+    { place: 'somebody else’s computer with Manage', custodian: 'ann', role: 'manage' as const, refused: false },
+    { place: 'their own computer', custodian: 'bob', role: 'manage' as const, refused: false },
+  ])('reads a vault secret for a service moved from the own computer to $place as that computer admits the person', async ({ custodian, role, refused }) => {
+    const [{ createSecretSourceHostFixture }, { createUnavailablePluginServices }, { definePlugin }, { resolveProjectRequesterSecretEnvironment }] = await Promise.all([
+      import('@/plugins/testkit/secretSources'), import('@/plugins/runtime/invocation/services/unavailable'),
+      import('@happier-dev/plugin-sdk'), import('@/workspaces/projectSetup/projectSetupRequesterInputs')]);
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(33));
+    const installed = { version: 1 as const, installationId: 'recipient-installation', createdAt: 1,
+      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installed);
+    let vaultReads = 0;
+    const services = createUnavailablePluginServices();
+    // The native vault and the plugin's stored sign-in are the boundaries.
+    const vault = await createSecretSourceHostFixture({ services: { ...services, secrets: { ...services.secrets,
+      async status() { return { state: 'configured' as const, revision: 'fixture' }; } } },
+    plugin: definePlugin({ id: 'acme.vault', version: '1.0.0', displayName: 'Fixture vault', entrypoints: { daemon: './daemon.mjs' },
+      secrets: [{ id: 'token', custody: 'account' }],
+      secretSources: { vault: { declaration: { title: 'Fixture vault' },
+        runtime: { async acquire() { vaultReads += 1; return { ok: true, value: 'vault-value' }; } } } } }) });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'own-move-root', binding: {
+      accountId: 'bob', custodianAccountId: 'bob', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', serverIdentityId: 'stable-home', machineId: 'laptop', installationId: 'laptop-installation',
+      actionId: 'projects.service.relocate', requestId: 'move', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId: 'laptop' },
+    } });
+    const purpose = { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_START, params: {},
+      recipient: { machineId: 'recipient', installationId: installed.installationId } } as const;
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
+      credentials: { token: 'bob-private' }, installationPublicKey: keys.publicKey, randomBytes: nacl.randomBytes });
+    const ref = 'happier:shared-secret:v1:linked';
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (url.endsWith('/v1/account/saved-secrets/resources/materials')) return { status: 200, data: { resources: [{
+        resourceId: 'linked', encryptionMode: 'plain', recipientEnvelope: null,
+        storedContent: { t: 'plain', v: { v: 2, name: 'Linked', kind: 'token',
+          source: { kind: 'external', contribution: vault.contribution, account: 'work', reference: 'op://vault/item/field' } } },
+        entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Linked', kind: 'token', ownerAccountId: 'bob',
+          revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+      }] } };
+      throw new Error(`Unexpected requester read ${url}`);
+    });
+    const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
+      machineId: 'recipient', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+      receivingAdmission: { custodianAccountId: custodian, role },
+      verifyServiceMoveChildCurrent: async () => true,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'recipient', serverIdentityId: 'stable-home' }),
+      createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }) });
+    if (!prepared) throw new Error('Missing moved service custody');
+    try {
+      const read = resolveProjectRequesterSecretEnvironment({ accountAuthorization: prepared.authorization,
+        plugins: { secretSources: vault.host } } as unknown as Parameters<typeof resolveProjectRequesterSecretEnvironment>[0],
+      { v: 1, bindings: { TOKEN: { ref } } }).then(environment => environment?.savedSecretMaterializer?.resolve(ref), (error: unknown) => error);
+      expect(await read).toMatchObject(refused ? { name: 'SavedSecretOperationAdmissionError', reason: 'reference_forbidden' }
+        : { status: 'ready', value: 'vault-value' });
+      expect(vaultReads).toBe(refused ? 0 : 1);
+    } finally {
+      await prepared.dispose();
+      await vault.dispose();
+    }
+  });
+
   it.each([['account', false], ['terminal', false], ['environment-token', false], ['account', true]] as const)('keeps the %s deployment root on installed receiver HTTP without substituting backing Account authority (semantic=%s)', async (kind, semantic) => {
     const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
     const installed = { version: 1 as const, installationId: 'receiver-installation', createdAt: 1,
@@ -1302,7 +1370,29 @@ describe('admitted requester Action projection', () => {
     } finally { await prepared?.dispose(); }
   });
 
-  it.each(['own', 'foreign'] as const)('uses installed custody when opening an E2EE archive on an %s receiver', async placement => {
+  it.each(['plain', 'e2ee'] as const)('admits a %s deploy steered from the own computer to a computer of somebody else, as a guest there', async encryptionMode => {
+    const { createDeploymentChildRequesterHarness } = await import('@/testkit/backends/deploymentChildRequesterHarness');
+    const fixture = await createDeploymentChildRequesterHarness({ encryptionMode, requesterOwnsController: true });
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: fixture.settingsContent, version: 1 } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: fixture.currentness };
+      throw new Error('Unexpected deployment admission read');
+    });
+    const prepared = await fixture.prepare();
+    try {
+      const requester = requesterAccountOwner.readRequesterAccountActionContext(prepared.authorization);
+      expect(requester?.credentials.encryption).toBeNull();
+      // Named as the owner here, the requester could use the native sign-ins of the computer's owner.
+      expect(requester?.savedSecretOperationContext.machineAdmission).toMatchObject({ actorAccountId: 'bob', custodianAccountId: 'ann' });
+      const retained = await requester?.retainForOperation?.();
+      expect(requesterAccountOwner.readRequesterAccountActionContext(retained?.authorization)?.savedSecretOperationContext.machineAdmission)
+        .toMatchObject({ actorAccountId: 'bob', custodianAccountId: 'ann' });
+      await retained?.dispose();
+    } finally { await prepared.dispose(); }
+  });
+
+  it.each(['own', 'foreign', 'foreign, steered from the own computer,'] as const)('uses installed custody when opening an E2EE archive on an %s receiver', async placement => {
     const [{ callExactMachineRpc }, { socketRpcCodec }, { SOCKET_RPC_EVENTS }, { sealEncryptedDataKeyEnvelopeV1 },
       { openWorkspaceSyncTargetContent }, { createDeploymentChildRequesterHarness }, { admitDeploymentArchiveChildForHost }] = await Promise.all([
       import('@/session/transport/rpc/machineRpc'), import('@happier-dev/sync-client'),
@@ -1310,7 +1400,8 @@ describe('admitted requester Action projection', () => {
       import('@/api/rpc/workspaceSyncTargetContent'), import('@/testkit/backends/deploymentChildRequesterHarness'),
       import('@/api/deploymentChildExecutionAuthorization'),
     ]);
-    const fixture = await createDeploymentChildRequesterHarness(placement === 'own' ? { requesterOwnsReceiver: true } : { switchedRoot: true });
+    const fixture = await createDeploymentChildRequesterHarness(placement === 'own' ? { requesterOwnsReceiver: true }
+      : placement === 'foreign' ? { switchedRoot: true } : { requesterOwnsController: true });
     const { receiver, installed, secret, bob, receivingCredentials, machineKey, job, root, envelope } = fixture;
     const archiveOrigin = { environmentId: 'environment', deploymentId: 'deployment',
       holderMachineId: 'holder', holderInstallationId: 'holder-installation' };
@@ -2354,7 +2445,7 @@ describe('admitted requester Action projection', () => {
         authorization: sealed, purpose, machineId: 'peer-machine', installationId: 'peer-installation',
         installationPrivateKey: peerInstallation.secretKey, serverId: 'home-profile', serverIdentityId: 'stable-home',
         serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true,
-        ...(receivingCustodianAccountId ? { receivingCustodianAccountId } : {}),
+        ...(receivingCustodianAccountId ? { receivingAdmission: { custodianAccountId: receivingCustodianAccountId, role: 'use' as const } } : {}),
         ownCredentials: { token: fixtureAccountToken(authenticatedOwnAccountId, 'installed-peer-terminal'), encryption: { ...encryption, contentRoot } },
         resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId,
         createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }),

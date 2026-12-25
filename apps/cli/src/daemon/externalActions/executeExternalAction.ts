@@ -190,8 +190,8 @@ export type PrepareExternalActionRequesterAccountContext = (input: Readonly<{
   verifyServiceMoveChildCurrent?: () => Promise<boolean>;
   /** Already Home-admitted original child packet; a private continuation, never Action input. */
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
-  /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
-  receivingCustodianAccountId?: string;
+  /** The receiving Machine's own Home-verified admission for a forwarded cross-Machine child RPC. */
+  receivingAdmission?: Pick<NonNullable<import('@/api/rpc/types').RpcHandlerContext['machineAdmission']>, 'custodianAccountId' | 'role'>;
   /** This replays a stored Ask the person already allowed; no device policy travels with it. */
   approvedAskReplay?: true;
   signal?: AbortSignal;

@@ -1143,14 +1143,19 @@ export function resetVerifiedRequesterAccountSettingsCacheForTests(): void {
   verifiedRequesterAccountSettingsCache.clear();
 }
 
+type ReceivingMachineAdmission = Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'custodianAccountId' | 'role'>;
+
 export async function admitRequesterAccountActionContext(input: RequesterAccountActionAdmissionInput): Promise<RequesterAccountActionContext | null> {
   return await admitRequesterAccountActionContextForAccount(input);
 }
 
 async function admitRequesterAccountActionContextForAccount(
   input: RequesterAccountActionAdmissionInput & Readonly<{
-    /** Own work wakes another person's controller, which needs no Account content. Other forwarded work does and is refused. */
-    foreignWakeController?: true;
+    /** Own work wakes another person's controller or runs a deploy step on their computer, which needs no Account content.
+     * Other forwarded work does and is refused. */
+    foreignReceiver?: true;
+    /** Work forwarded here runs with this computer's admission, not that of the computer that sent it. */
+    receivingAdmission?: ReceivingMachineAdmission;
   }>,
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string | null | undefined>,
   ownCustody?: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials'> & Readonly<{ provenRequest: ProvenRequesterRequestV1 }>,
@@ -1246,7 +1251,7 @@ async function admitRequesterAccountActionContextForAccount(
     const foreignInvocation = foreignRequester && (selectedProviderConnection !== undefined
       || parsed.data.invocationTransportKey !== undefined && expectedMode === 'e2ee');
     // D1: another person's Machine receives the requester's sign-in and no Account key.
-    const accountMaterialWithheld = (input.foreignWakeController === true || invocationRoot.accountId !== invocationRoot.custodianAccountId)
+    const accountMaterialWithheld = (input.foreignReceiver === true || invocationRoot.accountId !== invocationRoot.custodianAccountId)
       && expectedMode === 'e2ee' && credentials.encryption === null;
     const canPrefetchSettingsInParallel = !foreignInvocation && !accountMaterialWithheld && !hasWarmSettingsCandidate
       && expectedMode !== undefined
@@ -1392,8 +1397,9 @@ async function admitRequesterAccountActionContextForAccount(
     const binding = parsed.data.binding;
     const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({ credentials,
       // Keep the Home-signed actor and custodian for the forge's native sign-in decision.
-      machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId,
-        role: binding.admittedMachineRole },
+      machineAdmission: { actorAccountId: binding.accountId, ...(input.receivingAdmission
+        ? { custodianAccountId: input.receivingAdmission.custodianAccountId, role: input.receivingAdmission.role }
+        : { custodianAccountId: binding.custodianAccountId, role: binding.admittedMachineRole }) },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,
       settingsWithheld: foreignInvocation || foreignCustodySettingsWithheld,
       ...(accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
@@ -1567,8 +1573,8 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
   /** Manager-owned admission of the exact forwarded finite child. */
   verifyServiceMoveChildCurrent?: () => Promise<boolean>;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
-  /** Home-verified custodian Account of the receiving Machine for a forwarded cross-Machine child RPC. */
-  receivingCustodianAccountId?: string;
+  /** The receiving Machine's own Home-verified admission for a forwarded cross-Machine child RPC. */
+  receivingAdmission?: ReceivingMachineAdmission;
   /** The daemon's name for this Home in its Session custody records. */
   requesterSessionCustodyServerId?: string;
   /** A stored Ask the person already allowed: its replay carries no device policy. */
@@ -1690,7 +1696,7 @@ export async function prepareInstalledRequesterAccountActionContext(input: Reado
 type PrepareRequesterAccountActionContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
-  receivingCustodianAccountId?: string;
+  receivingAdmission?: ReceivingMachineAdmission;
   requesterSessionCustodyServerId?: string;
   approvedAskReplay?: true;
   purpose: ExternalActionRequesterAccountContextPurposeV1;
@@ -1765,8 +1771,9 @@ async function prepareRequesterAccountActionContextWithCustody(
     const recipient = moveRecipient ?? preparation?.controller ?? finiteWake?.target.controller ?? { machineId: root.data.binding.machineId,
       installationId: root.data.binding.installationId };
     if (recipient.machineId !== input.machineId || recipient.installationId !== input.installationId) return refused('requester_preparation_recipient');
+    const receivingAdmission = moveRecipient || preparation ? input.receivingAdmission : undefined;
     const targetOwnerAccountId = readRequesterAccountContextTargetOwnerAccountIdV1(root.data, input.purpose)
-      ?? ((moveRecipient || preparation) ? input.receivingCustodianAccountId : undefined);
+      ?? receivingAdmission?.custodianAccountId;
     const requesterIsOwner = admitOwnMachineAccount(input.ownCredentials, root.data.binding.accountId, targetOwnerAccountId);
     const ownAccount = requesterIsOwner && (input.ownExternalSessionCloudRead === true || isOriginalOwnAccountActionCustody(root.data.binding)
       || (input.purpose.kind === 'external_action' && (isManagedEnrollmentPolicyChildAccountCustody(root.data.binding)
@@ -1853,12 +1860,12 @@ async function prepareRequesterAccountActionContextWithCustody(
       : credentials.token === input.ownCredentials?.token ? input.resolveAuthenticatedOwnAccountId : undefined;
     const ownCustody = encoded && requesterIsOwner
       ? { ownCredentials: input.ownCredentials, provenRequest: encoded.provenRequest } : undefined;
-    const foreignWakeController = hasBox && !ownCustody && input.purpose.kind === 'managed_finite_wake';
+    const foreignReceiver = hasBox && !ownCustody && (input.purpose.kind === 'managed_finite_wake' || deploymentChild !== null);
     const admitted = retainedSessionAction
       ? sessionCustody && await sessionCustody.projectRetainedActionAccountContext?.(root.data, input.serverIdentityId, input.signal,
         () => sessionCustody.release())
-      : await admitRequesterAccountActionContextForAccount({ ...input, credentials,
-        ...(foreignWakeController ? { foreignWakeController } : {}),
+      : await admitRequesterAccountActionContextForAccount({ ...input, credentials, receivingAdmission,
+        ...(foreignReceiver ? { foreignReceiver } : {}),
         ...(deploymentChild ? { deploymentChild } : {}),
         ...(custody ? { onRetire: () => custody.release() } : {}),
         ...(encoded?.workspaceSyncRows ? { workspaceSyncRows: encoded.workspaceSyncRows } : {}),
@@ -1919,7 +1926,7 @@ async function prepareRequesterAccountActionContextWithCustody(
           // Reuse the admitted encryption witness and retained installed lifetime;
           // neither the original transport nor a second Home admission owns this work.
           const authorization = await projectAdmittedAccountCustody({ authorization: source.authorization,
-            ...(root.data.binding.accountId !== root.data.binding.custodianAccountId && source.credentials.encryption === null ? { accountMaterialWithheld: true as const } : {}),
+            ...((foreignReceiver || root.data.binding.accountId !== root.data.binding.custodianAccountId) && source.credentials.encryption === null ? { accountMaterialWithheld: true as const } : {}),
             ...(source.invocation ? { invocation: source.invocation } : {}),
             serverIdentityId: input.serverIdentityId, signal, bootstrap: {
               credentials: source.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, isCurrent: custody.isCurrent,

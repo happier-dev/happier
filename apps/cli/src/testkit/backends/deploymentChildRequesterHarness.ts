@@ -46,6 +46,10 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     rootInput?: unknown;
     switchedRoot?: true;
     requesterOwnsReceiver?: true;
+    /** The requester's own computer steers the work; the receiver still belongs to somebody else. */
+    requesterOwnsController?: true;
+    /** An own root of an Account that already writes the current frame; `switchedRoot` is the sealed foreign one. */
+    switchedAccount?: true;
     source?: Readonly<{ id: string; revision: number }>;
     receivingIdentity?: Readonly<{ machineId: string; installationId: string; homeIdentityId: string }>;
 }> = {}) {
@@ -68,7 +72,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         encryption: encryptionMode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(74) } };
     const receivingCredentials: StoredCredentials = options.requesterOwnsReceiver
         ? { ...bob, token: `installed.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature` }
-        : ann;
+        : options.requesterOwnsController ? { ...ann, token: `installed.${Buffer.from(JSON.stringify({ sub: 'ann' })).toString('base64url')}.signature` } : ann;
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const job = DeploymentChildRpcV1Schema.parse(options.job ?? { v: 1, kind: 'member', actionId: 'deployments.deploy',
         machineId, installationId: installed.installationId, phase: 'activate', deploymentId: 'deployment',
@@ -84,7 +88,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         serverIdentityId: homeIdentityId, actionId: options.rootActionId ?? job.actionId, requestId: 'private-deployment-request',
         target: { kind: 'machine' as const, machineId: sourceMachineId } };
     const rootInput = getActionSpec(binding.actionId).inputSchema.parse(options.rootInput ?? job.input);
-    const e2eeWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: options.switchedRoot ? 27 : null });
+    const e2eeWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: options.switchedRoot || options.switchedAccount ? 27 : null });
     const switched = options.switchedRoot
         ? prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: 'e2ee' }, nacl.randomBytes)
         : null;
@@ -92,14 +96,15 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
         ? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input: rootInput })
         : sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding, input: rootInput, randomBytes: nacl.randomBytes,
-            ...(switched ?? { writePolicy: e2eeWritePolicy, material: { type: 'dataKey', machineKey } }) });
+            ...(switched ?? { writePolicy: e2eeWritePolicy, material: options.switchedAccount
+                ? { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(75) } : { type: 'dataKey', machineKey } }) });
     const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
     const deploymentPreparationAdmission = projectDeploymentPreparationAdmissionV1(binding.actionId, rootInput);
     const nativeAdmission = projectDeploymentNativeAdmissionV1(binding.actionId, rootInput);
     // Home binds the root's reviewed child plan at mint; this boundary mirrors that mint.
     const reviewedChildPlan = selectDeploymentReviewedChildPlanV1({ actionId: binding.actionId, deploymentPreparationAdmission });
     const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-deployment-root', binding: {
-        ...binding, custodianAccountId: 'controller-owner', accountEncryptionMode: encryptionMode, machineId: sourceMachineId,
+        ...binding, custodianAccountId: options.requesterOwnsController ? 'bob' : 'controller-owner', accountEncryptionMode: encryptionMode, machineId: sourceMachineId,
         installationId: sourceInstallationId, requestEnvelopeDigest,
         ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
         ...(isDeploymentChildRootActionIdV1(binding.actionId, deploymentPreparationAdmission) ? { deploymentChildRoot: true } : {}),
@@ -159,21 +164,25 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     const currentness = { mode: encryptionMode, version: 1, signingKeyFingerprint: encryptionMode === 'plain' ? null : 'bob-signing',
         contentKeyFingerprint: encryptionMode === 'plain' ? null : computeAccountEncryptionMigrateKeyFingerprintV1(
             nacl.box.keyPair.fromSecretKey(machineKey).publicKey), updatedAt: 1,
-        ...(options.switchedRoot ? { accountScopedWriteV2At: 27 } : {}) };
+        ...(options.switchedRoot || options.switchedAccount ? { accountScopedWriteV2At: 27 } : {}) };
     const settingsContent = encryptionMode === 'plain' ? { t: 'plain' as const, v: {} }
         : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: e2eeWritePolicy, kind: 'account_settings',
-            material: options.switchedRoot ? { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(75) }
+            material: options.switchedRoot || options.switchedAccount ? { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(75) }
                 : { type: 'legacy', secret }, payload: {}, randomBytes: nacl.randomBytes }) };
     let current = true;
     return { bob, ann, receivingCredentials, receiver, controller, installed, secret, machineKey, job, root, envelope, purpose, sealed, packet,
         receiverEncryption, receiverContent,
         currentness, settingsContent, profileId, homeIdentityId, serverHttpBaseUrl,
         setCurrent(value: boolean) { current = value; },
-        async prepare(signal?: AbortSignal) {
+        async prepare(signal?: AbortSignal,
+            receivingAdmission?: Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['receivingAdmission']) {
             const prepared = await prepareInstalledRequesterAccountActionContext({ authorization: sealed, purpose,
                 deploymentChildExecution: packet, machineId: job.machineId, serverId: profileId, serverHttpBaseUrl,
                 verifyServiceMoveChildCurrent: async () => current,
-                ...(options.requesterOwnsReceiver ? { receivingCustodianAccountId: 'bob', ownCredentials: receivingCredentials } : {}),
+                ...(options.requesterOwnsController ? { isRetainedCustodyCurrent: async () => current } : {}),
+                ...(options.requesterOwnsReceiver || options.requesterOwnsController
+                    ? { receivingAdmission: receivingAdmission ?? { custodianAccountId: options.requesterOwnsReceiver ? 'bob' : 'ann', role: 'use' as const },
+                        ownCredentials: receivingCredentials } : {}),
                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: job.machineId, serverIdentityId: homeIdentityId }),
                 createExecutor: () => createActionExecutor(createUnavailableActionTransportDeps()), ...(signal ? { signal } : {}) });
             if (!prepared) throw new Error('Missing private requester receiver custody');

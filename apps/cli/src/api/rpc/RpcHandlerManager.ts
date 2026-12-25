@@ -1370,7 +1370,7 @@ export class RpcHandlerManager {
                         || serviceMoveChild && childFamily === 'backup_receiver_setup' && targetMethod === BACKUP_RECEIVER_SETUP_CHILDREN_V1.apply.action)
                         ? { deploymentChildExecution: workspaceSyncSourceExecution.data } : {}),
                     ...(finitePreparation ? { verifyWorkspaceSyncPrepareCurrent: async () => !controller.signal.aborted } : {}),
-                    ...(machineAdmission?.success ? { receivingCustodianAccountId: machineAdmission.data.custodianAccountId } : {}),
+                    ...(machineAdmission?.success ? { receivingAdmission: machineAdmission.data } : {}),
                     signal: controller.signal }));
                 nextPhase('input_binding');
                 if (!prepared) {
@@ -1404,11 +1404,15 @@ export class RpcHandlerManager {
                 const currentness = requester?.accountEncryptionCurrentness;
                 if (deploymentChild && requester && currentness && requiresDeploymentChildSourceProof({
                     binding: callerInputAuthorization.binding, child: deploymentChild,
+                    ...(machineAdmission?.success ? { receivingCustodianAccountId: machineAdmission.data.custodianAccountId } : {}),
                 }) && usesRecipientSealedExternalActionTransportV2({ foreignCustodian: true, accountEncryptionMode: currentness.mode })) {
                     // Home verified the source's inner request id and signature. The
                     // receiving socket uses a separate relay id for cancellation.
+                    // A root from the person's own computer is sealed with their Account key, in the Account's own frame.
+                    const ownRoot = callerInputAuthorization.binding.accountId === callerInputAuthorization.binding.custodianAccountId;
                     if (source !== 'authenticated_home_socket' || !await requester.isCurrent()
                         || originalActionEnvelope.data.v !== 2 || !isExternalActionInvocationTransportFrameV2(originalActionEnvelope.data.payload.c)
+                            && !(ownRoot && isExternalActionInvocationTransportFrameV2(originalActionEnvelope.data.payload.c, 'current'))
                         || execution.authorization.invocationTransportKey || callerInputAuthorization.invocationTransportKey
                         || !isExternalActionAuthorizationBoundToEnvelope(callerInputAuthorization.binding, {
                             actionId: callerInputAuthorization.binding.actionId, machineId: callerInputAuthorization.binding.machineId,
