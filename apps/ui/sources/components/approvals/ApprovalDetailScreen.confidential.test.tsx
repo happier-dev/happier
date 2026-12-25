@@ -128,7 +128,7 @@ function applyCommandSecretRequest(input: Readonly<{ machineId?: string | null; 
     return { approval, artifact, serverId };
 }
 
-async function renderSecretTray(request: ReturnType<typeof applyCommandSecretRequest>, stopped = false) {
+async function renderSecretTray(request: ReturnType<typeof applyCommandSecretRequest>, stopped = false, options?: Parameters<typeof renderScreen>[1]) {
     const { AgentInputPermissionRequests } = await import('@/components/sessions/agentInput/components/AgentInputPermissionRequests');
     const phases: string[] = [];
     const sourceFor = (sessionStopped: boolean) => createTestSessionTranscriptSource({ sessionId: 'session-1', serverId: request.serverId,
@@ -143,7 +143,7 @@ async function renderSecretTray(request: ReturnType<typeof applyCommandSecretReq
             onConfidentialSend={(_request, phase) => { phases.push(phase); }}
             onContentSizeChange={() => {}} onLayout={() => {}} onScroll={() => {}} />
     </SessionTranscriptSourceProvider>;
-    const screen = await renderScreen(renderTray(480));
+    const screen = await renderScreen(renderTray(480), options);
     return { screen, phases, resize: (height: number) => screen.update(renderTray(height)),
         setSessionStopped: (sessionStopped: boolean) => screen.update(renderTray(480, sessionStopped)) };
 }
@@ -1378,6 +1378,33 @@ describe('confidential approval human continuation', () => {
         await reportFactsHeight(130);
         expect(lineInFacts()).toBe(false);
         expect(deliveries).toEqual([]);
+    });
+
+    it('brings the name into view when the person asks to save the secret, although the card scrolls', async () => {
+        vi.stubGlobal('HTMLElement', class {});
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        // The card shows 200 of its facts; the name opens below them.
+        const name = { top: 240, height: 80 };
+        const scrolls: number[] = [];
+        const { screen } = await renderSecretTray(applyCommandSecretRequest(), false, { createNodeMock: ({ props }) => props.testID === 'approval-prompt-facts'
+            ? { getInnerViewRef: () => ({}), scrollTo: ({ y }: { y: number }) => { scrolls.push(y); } }
+            : { measureLayout: (_facts: unknown, onSuccess: (x: number, y: number, width: number, height: number) => void) => onSuccess(0, name.top, 390, name.height) } });
+        await settleTray(screen);
+        await enterOnceValue(screen);
+        await act(async () => { screen.findByTestId('approval-prompt-facts')!.props.onLayout({ nativeEvent: { layout: { height: 200 } } }); });
+        expect(scrolls).toEqual([]);
+
+        await act(async () => { screen.findByTestId('approvals.secret-remember')?.props.onValueChange(true); });
+        let opened = screen.findByTestId('approvals.secret-name')?.parent;
+        while (opened && !opened.props.onLayout) opened = opened.parent;
+        const layOut = () => act(async () => { opened!.props.onLayout({ nativeEvent: { layout: { height: name.height } } }); });
+        await layOut();
+        expect(scrolls).toHaveLength(1);
+        expect(scrolls[0]! + 200).toBeGreaterThanOrEqual(name.top + name.height);
+        expect(scrolls[0]!).toBeLessThanOrEqual(name.top);
+        // A later change of its size leaves the person where they scrolled.
+        await layOut();
+        expect(scrolls).toHaveLength(1);
     });
 
     it.each(['machine offline', 'Session stopped'] as const)('answers the agent with a refusal while its %s', async state => {

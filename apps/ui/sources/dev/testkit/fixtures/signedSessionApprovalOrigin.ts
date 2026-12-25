@@ -1,5 +1,6 @@
 import tweetnacl from 'tweetnacl';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { settleApprovalExecutionOriginReplayInputsV1, type ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -21,12 +22,16 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
     reason: string;
     /** A plugin Action the Session called instead of setting its status. */
     invoke?: Readonly<{ action: Readonly<{ pluginId: string; localId: string }>; input: Readonly<Record<string, string>> }>;
+    /** Another built-in Action the Session called instead of setting its status. */
+    ask?: Readonly<{ actionId: ActionId; input: Readonly<Record<string, unknown>> }>;
+    /** Whose computer runs the Session, when it isn't the asking person's own. */
+    custodianAccountId?: string;
 }>): ApprovalExecutionOriginV1 {
     const { serverId, serverIdentityId, accountId, sessionId, machineId, installationId } = input;
-    const actionId = input.invoke ? 'action.invoke' as const : 'session.status.set_reason' as const;
+    const actionId = input.ask?.actionId ?? (input.invoke ? 'action.invoke' as const : 'session.status.set_reason' as const);
     const requestId = 'signed-session-request';
     const target = { kind: 'machine' as const, machineId };
-    const actionInput = input.invoke ?? { reason: input.reason };
+    const actionInput = input.ask?.input ?? input.invoke ?? { reason: input.reason };
     const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
     const actionRequestAttributionV1 = { requestRef: 'original-input',
         requester: { serverId: serverIdentityId, accountId: input.requesterAccountId ?? accountId },
@@ -39,7 +44,7 @@ export function buildSettledSignedSessionApprovalOrigin(input: Readonly<{
         sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn-1', via: 'action' },
         externalActionTarget: target,
         externalActionExecutionAuthorization: { v: 1, token: 'home-signed-session-call', binding: {
-            serverIdentityId, accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+            serverIdentityId, accountId, custodianAccountId: input.custodianAccountId ?? accountId, authentication: { kind: 'account', tokenEpoch: 0 },
             machineId, installationId, actionId, requestId, target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: actionInput }),
             sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn-1', callerPermissionMode: null, requestId, actionRequestAttributionV1 },

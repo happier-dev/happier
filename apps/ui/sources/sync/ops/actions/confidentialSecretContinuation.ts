@@ -1,3 +1,4 @@
+import { isApprovalRequestV2TerminalStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { PrivateSecretContinuationV1Schema, PrivateActionInputContinuationV1Schema, type PrivateSecretContinuationV1,
   type PrivateActionInputContinuationV1, type PrivateConfidentialContinuationV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 import { ActionExecuteResultSchema, projectUnexpectedActionFailureV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -14,6 +15,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { carriedAskForeignCustodyInput } from './targetActionApprovalReplay';
+import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
 
 export type ConfidentialSecretContinuationResult = Readonly<{
   fill: SecretFillSettlementV1;
@@ -61,6 +63,21 @@ async function answerSecretOnAnotherPersonsMachine(account: Awaited<ReturnType<t
     } });
 }
 
+/**
+ * That computer can't write to this person's Session, so this device tells the Agent, as after every other approval there:
+ * deciding a finished request again only sends its recorded answer. How that went is kept with the request. While it
+ * isn't finished (the computer refused, or nobody knows yet), deciding would approve it anew without its secret.
+ */
+async function sendRecordedAnswer(account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>,
+  scope: AccountSettingsScope, artifactId: string): Promise<void> {
+  try {
+    const request = await account.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
+    if (!isApprovalRequestV2TerminalStatus(request?.header?.approvalStatus)) return;
+    await scopedHomeActionExecutor(scope)('approval.request.decide', { artifactId, decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', serverId: scope.serverId });
+  } catch { /* The secret is there either way; sending never replaces that answer. */ }
+}
+
 /** Account capture and private transport have one policy for both continuation forms. */
 async function dispatchConfidentialContinuation(continuation: PrivateConfidentialContinuationV1,
   input: ConfidentialContinuationContext): Promise<PrivateDispatchResult> {
@@ -91,7 +108,10 @@ async function dispatchConfidentialContinuation(continuation: PrivateConfidentia
     try {
       const answered = 'kind' in continuation && continuation.actionId === SECRET_REQUEST_ACTION_ID_V1
         ? await answerSecretOnAnotherPersonsMachine(account, continuation, input.signal, () => { dispatched = true; }) : null;
-      if (answered) return { kind: 'received', result: answered };
+      if (answered) {
+        if (dispatched) await sendRecordedAnswer(account, input.scope, continuation.artifactId);
+        return { kind: 'received', result: answered };
+      }
       const result = await machineRpcWithServerScope<unknown, PrivateConfidentialContinuationV1>({
         machineId: target.machineId, serverId: input.scope.serverId,
         accountId: input.scope.accountId, method: RPC_METHODS.APPROVAL_REQUEST_SECRET_CONTINUE,

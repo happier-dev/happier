@@ -1,4 +1,5 @@
-import { createContext } from 'react';
+import { createContext, useCallback, useContext, useRef, type RefObject } from 'react';
+import type { View } from 'react-native';
 
 /** Anything the host can measure against the facts' scroll content (a View ref on every platform). */
 export type HappierFactsRevealTarget = Readonly<{
@@ -17,6 +18,21 @@ export type HappierFactsRevealTarget = Readonly<{
 export const HappierApprovalFactsRevealContext = createContext<
   ((target: HappierFactsRevealTarget | null) => void) | null
 >(null);
+
+/**
+ * For what a press opens inside a bounded prompt: hand the returned handler to its `onLayout`, and its first layout
+ * brings `target` into view once. `undefined` where no prompt scrolls.
+ */
+export function useHappierApprovalFactsReveal(target: RefObject<View | null>): (() => void) | undefined {
+  const reveal = useContext(HappierApprovalFactsRevealContext);
+  const revealed = useRef(false);
+  const handleLayout = useCallback(() => {
+    if (revealed.current) return;
+    revealed.current = true;
+    reveal?.(target.current as HappierFactsRevealTarget | null);
+  }, [reveal, target]);
+  return reveal ? handleLayout : undefined;
+}
 
 /**
  * Where the facts scroll to show a body at `top`..`top + height` (content coordinates): the least move that brings

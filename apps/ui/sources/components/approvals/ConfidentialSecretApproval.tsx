@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierApprovalFirstFactContext, joinHappierFacts, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
+import { HappierApprovalFirstFactContext, joinHappierFacts, useHappierApprovalFactsReveal, type HappierApprovalPromptChromeProps } from '@happier-dev/plugin-ui/presentation';
 import { PrivateActionInputContinuationV1Schema, PrivateSecretContinuationV1Schema, type PrivateSecretChoiceV1 } from '@happier-dev/protocol/approvals/privateSecretContinuationV1';
 
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -105,6 +105,13 @@ function AskedField(props: Readonly<{ children: React.ReactNode }>) {
     return <View onLayout={({ nativeEvent: { layout } }) => reportFirstFact(Math.ceil(layout.y + layout.height))}>{props.children}</View>;
 }
 
+/** A field that a press just added below the others: a card that scrolls brings it into view. */
+function OpenedField(props: Readonly<{ children: React.ReactNode }>) {
+    const ref = React.useRef<View>(null);
+    const reveal = useHappierApprovalFactsReveal(ref);
+    return reveal ? <View ref={ref} collapsable={false} onLayout={reveal}>{props.children}</View> : props.children;
+}
+
 /**
  * One credential the request needs: `Type once | Saved secret` (the same choice in the composer tray and on the
  * Inbox page), each replacing the other, with "Save for next time" offered only for a typed value. A Session
@@ -144,11 +151,11 @@ function CredentialEntry(props: Readonly<{ input: ConfidentialActionInput; draft
             rightElement={<Switch testID={`approvals.secret-remember${x}`} value={draft.remember} disabled={props.disabled}
                 accessibilityLabel={t('approvals.confidential.remember')}
                 onValueChange={next => onChange({ ...draft, remember: next, name: next && !draft.name.trim() ? props.defaultName : draft.name })} />} />
-        {draft.remember ? <Item title={t('secrets.fields.name')} mode="info" showChevron={false} accessoryLayout="stacked"
+        {draft.remember ? <OpenedField><Item title={t('secrets.fields.name')} mode="info" showChevron={false} accessoryLayout="stacked"
             rightElement={<FieldTextInput testID={`approvals.secret-name${x}`} value={draft.name} onChangeText={name => onChange({ ...draft, name })}
                 onFocus={props.onEditingChange ? () => props.onEditingChange?.(true) : undefined}
                 onBlur={props.onEditingChange ? () => props.onEditingChange?.(false) : undefined}
-                accessibilityLabel={t('secrets.fields.name')} editable={!props.disabled} autoCapitalize="none" />} /> : null}
+                accessibilityLabel={t('secrets.fields.name')} editable={!props.disabled} autoCapitalize="none" />} /></OpenedField> : null}
         </>}
     </>;
 }

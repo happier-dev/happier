@@ -1,11 +1,11 @@
-import { useCallback, useContext, useRef, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { useContext, useRef, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { View } from 'react-native';
 
 import { useOptionalHappierUiTheme } from '../../environment/context.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 import { happierPageTextMetrics } from '../layout/pageText.js';
 import { HappierText } from '../text/Text.js';
-import { HappierApprovalFactsRevealContext, type HappierFactsRevealTarget } from '../interaction/approvalFactsReveal.js';
+import { HappierApprovalFactsRevealContext, useHappierApprovalFactsReveal } from '../interaction/approvalFactsReveal.js';
 
 /** One exact reference behind the readable page: what it is, then its value verbatim. */
 export type HappierTechnicalDetailsLine = Readonly<{
@@ -103,17 +103,9 @@ function TechnicalDetailsLines(props: Readonly<{
   testID?: string;
   fold: RefObject<View | null>;
 }>): ReactElement {
-  const reveal = useContext(HappierApprovalFactsRevealContext);
-  const ref = useRef<View>(null);
-  const revealed = useRef(false);
-  const { fold } = props;
-  const handleLayout = useCallback(() => {
-    if (revealed.current || !reveal) return;
-    revealed.current = true;
-    reveal((fold.current ?? ref.current) as HappierFactsRevealTarget | null);
-  }, [fold, reveal]);
+  const handleLayout = useHappierApprovalFactsReveal(props.fold);
   return (
-    <View ref={ref} testID={props.testID} style={{ gap: props.space.s4 }} onLayout={reveal ? handleLayout : undefined}>
+    <View testID={props.testID} style={{ gap: props.space.s4 }} onLayout={handleLayout}>
       {props.lines.map((line) => (
         <View
           key={line.key}
