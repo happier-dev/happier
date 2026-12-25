@@ -72,16 +72,18 @@ const XAI_FLAT_CREDENTIAL_KEYS = ['apiKey', 'accessToken', 'refreshToken', 'expi
  * The stored credential. A Machine lent a subscription holds only the flat access projection
  * (no sealed JSON, no refresh token), which reads back as a subscription that cannot refresh.
  */
-async function readStoredXaiCredential(store: Pick<XaiCredentialStore, 'get'>, options?: Readonly<{ signal?: AbortSignal }>): Promise<XaiCredential> {
+async function readStoredXaiCredentialText(store: Pick<XaiCredentialStore, 'get'>, options?: Readonly<{ signal?: AbortSignal }>): Promise<string> {
   const sealed = await store.get(XAI_CREDENTIAL_KEY, options);
-  if (sealed !== null) return readXaiCredential(sealed);
+  if (sealed !== null) return sealed;
   const [accessToken, expiresAtMs, issuer, clientId] = await Promise.all(
     (['accessToken', 'expiresAtMs', 'issuer', 'clientId'] as const).map(key => store.get(key, options)));
   const expiry = Number(expiresAtMs);
-  return readXaiCredential(JSON.stringify({ mode: 'subscription', accessToken,
+  return JSON.stringify({ mode: 'subscription', accessToken,
     ...(expiresAtMs !== null && Number.isFinite(expiry) ? { expiresAtMs: expiry } : {}),
-    ...(issuer ? { issuer } : {}), ...(clientId ? { clientId } : {}) }));
+    ...(issuer ? { issuer } : {}), ...(clientId ? { clientId } : {}) });
 }
+const readStoredXaiCredential = async (...stored: Parameters<typeof readStoredXaiCredentialText>): Promise<XaiCredential> =>
+  readXaiCredential(await readStoredXaiCredentialText(...stored));
 export async function saveCredential(credential: XaiCredential, context: ConnectedAccountAuthenticationContext): Promise<ConnectedAccountAuthCompletionResult> {
   await writeXaiCredential(context.attemptCredentials, credential);
   return { status: 'connected', credentialKind: credential.mode === 'api-key' ? 'token' : 'oauth',
@@ -96,10 +98,11 @@ export function createXaiPortableConnectedAccountRuntime(): ConnectedAccountRunt
     async testConnection(context, options) {
       const signal = options?.signal ?? context.signal;
       signal.throwIfAborted();
+      // A store that can't be read is its own failure, not a sign-in to repeat.
+      const stored = await readStoredXaiCredentialText(context.credentials, { signal });
       let credential: XaiCredential;
-      try { credential = await readStoredXaiCredential(context.credentials, { signal }); }
+      try { credential = readXaiCredential(stored); }
       catch {
-        signal.throwIfAborted();
         return { status: 'needsReauth', code: 'xai_credentials_unavailable', reason: 'Reconnect xAI to test its connection.' };
       }
       let response;
