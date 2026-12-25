@@ -63,8 +63,9 @@ export async function reclaimAbandonedBuildStaging(parent, currentHost, { prefix
       await rm(`${directory}${OWNER_SUFFIX}`, { force: true });
     } catch (error) {
       // Two builders can discover the same abandoned sibling concurrently. In a
-      // shared temporary directory it can also belong to another user.
-      if (!['ENOENT', 'EACCES', 'EPERM'].includes(error?.code)) throw error;
+      // shared temporary directory it can also belong to another user; Node's rm
+      // then answers ENOTDIR for a file it may not delete.
+      if (!['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR'].includes(error?.code)) throw error;
     }
   }));
 }
