@@ -46,6 +46,7 @@ import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
@@ -312,7 +313,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
                 const homeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
-                    ? { pending: true as const, ...params.homeCreation } : undefined;
+                    ? { pending: true as const, ...(params.homeCreation.agentStart
+                        ? { agentStart: projectNativeJsonValueForTransport(params.homeCreation.agentStart) } : {}) } : undefined;
                 // An Agent's start waits for this computer, so one that nobody would make is refused instead of kept.
                 if (snapshot && !controller && !homeCreation) throw new ManagedMachineError('controller_unavailable');
                 if (reuse) {
