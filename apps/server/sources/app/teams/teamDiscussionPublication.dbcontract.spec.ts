@@ -244,8 +244,8 @@ describe.skipIf(provider === 'mysql')(`Team Discussion publication costs (${prov
             // new audience once, before writes, then witnesses it at publication.
             const observed = operations.map((operation, index) => ({ ...operation, index }));
             const resolutions = observed.filter(operation => operation.audienceIds);
-            const [resolve, witness] = resolutions.slice(-2);
-            expect(resolve?.index).toBeLessThan(firstReconcile);
+            const resolve = resolutions.filter(operation => operation.index < firstReconcile).at(-1);
+            const witness = resolutions.at(-1);
             expect(witness?.index).toBeGreaterThan(firstReconcile);
             for (const operation of [resolve, witness]) expect(operation?.audienceIds?.slice().sort()).toEqual(discussionIds);
             if (provider === 'postgres') {
@@ -257,7 +257,7 @@ describe.skipIf(provider === 'mysql')(`Team Discussion publication costs (${prov
                 expect(admission?.accountLockIds).toEqual(cohort);
                 // Archive holds its exclusive admission locks through the witness.
                 expect(terminal?.query).toMatch(/^(NO KEY UPDATE|UPDATE)$/);
-                expect(terminal?.index).toBeLessThan(witness.index);
+                expect(terminal?.index).toBeLessThan(witness!.index);
                 expect(terminal?.accountLockIds).toEqual(cohort);
             }
             return result;

@@ -26,7 +26,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Community Inde
         const slug = `guard-${randomUUID()}`;
         const publication = await publishCommunityIndexListing(publisher.id, {
             slug, version: 'v1', kind: 'asset', title: 'Wave', summary: '', markdownDescription: '',
-            galleryKeys: ['wave'], tags: [], cover: 'wave', category: null, license: 'CC0-1.0', publisherByline: 'Publisher',
+            galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Publisher',
             payload: { kind: 'asset', version: 'v1', itemType: 'sticker', items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png',
                 contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] },
         }, process.env);

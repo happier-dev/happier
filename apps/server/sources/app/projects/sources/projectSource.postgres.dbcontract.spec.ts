@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, type ProjectSourceGrantV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, type ProjectSourceGrantV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { db, getDbProviderFromEnv, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx, readProjectSourceInTx, updateProjectSourceInTx, listProjectSourcesInTx,
@@ -419,7 +419,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             audience: [teamGrant(oldTeam.team.id), ...groupGrants(oldGroups)] }));
         expect(created.ok).toBe(true);
         if (!created.ok) throw new Error(created.error);
-        const prior = new Map((await db.accountChange.findMany({ where: { entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } }))
+        // Each reader's change names the changed Source.
+        const rowChanges = { entityId: { startsWith: PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1 } };
+        const prior = new Map((await db.accountChange.findMany({ where: rowChanges, orderBy: { cursor: 'asc' } }))
             .map(row => [row.accountId, row.cursor]));
         const statements: Prisma.QueryEvent[] = [];
         const client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
@@ -445,7 +447,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             expect(publicationIndex).toBeGreaterThan(writeIndex);
             const reads = statements.slice(writeIndex + 1, publicationIndex).filter(event => /^SELECT\b/.test(event.query.trimStart())
                 && /FROM\s+"public"\."Team(?:Group)?Membership"(?:\s|$)/.test(event.query)).length;
-            const published = await db.accountChange.findMany({ where: { entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } });
+            const published = await db.accountChange.findMany({ where: rowChanges });
             const advanced = published.filter(row => row.cursor > (prior.get(row.accountId) ?? 0)).map(row => row.accountId).sort();
             // Whole-Team grants exclude guests. Explicit Group grants reach the enrolled
             // guest as well as the enrolled member, and confer no access through rank alone.

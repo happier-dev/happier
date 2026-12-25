@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { db } from '@/storage/db';
+import { db, getDbProviderFromEnv } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 
 import { registerTeamRoutes } from './registerTeamRoutes';
@@ -266,7 +266,8 @@ describe('Team usage sharing', () => {
         expect((await post('/v1/teams/usage/shared', owner.id, { v: 1, teamId: otherTeamId, ...days })).json()).toEqual({ error: 'team_forbidden' });
     });
 
-    it('shows the others when one member\'s usage can\'t be read, and says that something is missing', async () => {
+    // Only SQLite can hold a text in a number column.
+    it.runIf(getDbProviderFromEnv(process.env, 'sqlite') === 'sqlite')('shows the others when one member\'s usage can\'t be read, and says that something is missing', async () => {
         const [owner, readable, broken] = [await account(), await account(), await account()];
         const { id: teamId } = await team({ [owner.id]: 'owner', [readable.id]: 'member', [broken.id]: 'member' });
         for (const member of [readable, broken]) {

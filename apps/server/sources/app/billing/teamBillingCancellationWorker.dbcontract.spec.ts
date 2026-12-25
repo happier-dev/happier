@@ -113,7 +113,9 @@ it("recovers first Team payments with lost webhooks and revokes late payments to
             return Response.json({ url: "https://buy.polar.sh/team-first-checkout" });
         }
         if (url.pathname === "/v1/orders/") return page([]);
-        if (url.pathname === "/v1/subscriptions/" && paid) {
+        // Checkout first asks whether the Team has a live subscription already.
+        if (url.pathname === "/v1/subscriptions/" && !paid) return page([]);
+        if (url.pathname === "/v1/subscriptions/") {
             const teamId = url.searchParams.get("metadata[team_id]");
             if (teamId) {
                 subscriptionReads.push(teamId);

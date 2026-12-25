@@ -73,12 +73,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('F
                 return callback(new Proxy(tx, { get(inner, property, innerReceiver) {
                     if (property !== 'userRelationship') return Reflect.get(inner, property, innerReceiver);
                     return new Proxy(inner.userRelationship, { get(model, method, modelReceiver) {
-                        if (method !== 'findUnique') return Reflect.get(model, method, modelReceiver);
-                        return async (...queryArgs: Parameters<typeof model.findUnique>) => {
-                            const result = await model.findUnique(...queryArgs);
-                            const key = queryArgs[0].where.fromUserId_toUserId;
-                            const lastFrom = scenario === 'reciprocal_request' ? second.id : first.id;
-                            if (!paused && key?.fromUserId === lastFrom) {
+                        if (method !== 'findMany') return Reflect.get(model, method, modelReceiver);
+                        return async (...queryArgs: Parameters<typeof model.findMany>) => {
+                            const result = await model.findMany(...queryArgs);
+                            // Both directions of the pair are one read.
+                            if (!paused && queryArgs[0]?.where?.OR?.length === 2) {
                                 paused = true;
                                 read.release();
                                 await resume.promise;

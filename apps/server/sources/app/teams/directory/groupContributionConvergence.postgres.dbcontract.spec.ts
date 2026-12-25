@@ -178,11 +178,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("G
             const callback = args[0];
             if (typeof callback !== "function") return Reflect.apply(target, receiver, args);
             return Reflect.apply(target, receiver, [async (tx: Tx) => {
-                const find = tx.teamGroupMembership.findUnique.bind(tx.teamGroupMembership);
+                const find = tx.teamGroupMembership.findMany.bind(tx.teamGroupMembership);
                 // Prisma is the system boundary; both real owners and queries execute unchanged.
-                tx.teamGroupMembership.findUnique = (async (input: Parameters<typeof find>[0]) => {
+                tx.teamGroupMembership.findMany = (async (input: Parameters<typeof find>[0]) => {
                     const row = await find(input);
-                    if (!interleaved && input.where.teamGroupId_teamMembershipId?.teamGroupId === f.group.id) {
+                    if (!interleaved && Array.isArray(input?.where?.OR) && input.where.OR.some(pair => pair.teamGroupId === f.group.id)) {
                         interleaved = true;
                         peerStarted = true;
                         nativeAdd = Promise.resolve(app.inject({ method: "POST", url: "/v1/teams/groups/members/add",
@@ -191,7 +191,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("G
                         await Promise.race([atGuard, nativeAdd.then(response => { expect(response.statusCode).toBe(200); })]);
                     }
                     return row;
-                }) as unknown as typeof tx.teamGroupMembership.findUnique;
+                }) as unknown as typeof tx.teamGroupMembership.findMany;
                 return callback(new Proxy(tx, { get(owner, property, proxyReceiver) {
                     if (property !== "$queryRawUnsafe") return Reflect.get(owner, property, proxyReceiver);
                     const query = tx.$queryRawUnsafe.bind(tx);

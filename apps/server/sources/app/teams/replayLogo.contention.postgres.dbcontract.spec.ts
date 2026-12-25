@@ -315,7 +315,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             if (kind === "group" || kind === "invitation") {
                 const response = await app.inject({ method: "POST", url: `/v1/teams/${kind === "group" ? "groups" : "invitations"}/create`,
                     headers: { "x-test-user-id": input.actorAccountId }, payload: { v: 1, teamId: input.teamId, requestKey: randomUUID(),
-                        ...(kind === "group" ? { name: "Hot replay group" }
+                        ...(kind === "group" ? { groupId: randomUUID(), name: plainPrivateLabel("Hot replay group") }
                             : { role: "member", historyAccess: "from_membership", recipientEmail: null }) } });
                 expect(response.statusCode, JSON.stringify({ statusCode: response.statusCode, error: response.json().error })).toBe(200);
             } else {

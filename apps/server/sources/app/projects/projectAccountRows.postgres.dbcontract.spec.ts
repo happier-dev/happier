@@ -39,10 +39,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('P
                 if (property !== 'userKVStore') return Reflect.get(inner, property, innerReceiver);
                 return new Proxy(inner.userKVStore, { get(delegate, method, delegateReceiver) {
                     const operation = Reflect.get(delegate, method, delegateReceiver);
-                    if (method !== (state === 'existing' ? 'updateMany' : 'create')) return operation;
+                    if (method !== (state === 'existing' ? 'updateMany' : 'createMany')) return operation;
                     return async (...parameters: unknown[]) => {
-                        const argument = parameters[0] as { data?: { key?: string }; where?: { key?: string } };
-                        if (!interleaved && (argument.where?.key ?? argument.data?.key) === secondPhysicalKey) {
+                        const argument = parameters[0] as { data?: { key?: string } | { key?: string }[]; where?: { key?: string } };
+                        const writtenKeys = [argument.where, argument.data].flat().map(row => row?.key);
+                        if (!interleaved && writtenKeys.includes(secondPhysicalKey)) {
                             interleaved = true;
                             if (state === 'existing') await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: secondPhysicalKey } },
                                 data: { version: 1, value: storedContent(second, 'peer') } });

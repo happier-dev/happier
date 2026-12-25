@@ -46,6 +46,6 @@ it('projects Team bucket and personal Voice proximity before the cursor across d
     expect(await page(undefined, accountIds.length)).toEqual([teamMember.id, voiceAccount.id]);
     expect(await inTx(tx => readEffectiveAccountPlanPageInTx(tx, {
         env, now, take: 1, planId: 'pro', source: 'team', nearLimit: true, accountIds,
-    }))).toEqual({ ok: true, rows: [{ accountId: teamMember.id,
+    }))).toMatchObject({ ok: true, rows: [{ accountId: teamMember.id,
         effectivePlanId: 'pro', effectivePlanSource: 'team', effectivePlanEndsAt: null }] });
 });

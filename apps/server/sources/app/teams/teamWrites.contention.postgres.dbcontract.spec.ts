@@ -15,6 +15,7 @@ import { createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAcc
 import { initEncrypt } from "@/modules/encrypt";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, readPostgresTransactionSqlState, type Tx } from "@/storage/inTx";
+import { formatPostgresTransactionApplicationName } from "@/storage/postgresApplicationName";
 import { registerTeamRoutes } from "./registerTeamRoutes";
 import { registerTeamMemberRoutes } from "./memberships/registerTeamMemberRoutes";
 import { registerTeamGroupRoutes } from "./groups/registerTeamGroupRoutes";
@@ -505,7 +506,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("T
             await input.verify(response.json());
             expect(requestId).toMatch(/^req-[0-9a-z]+$/iu);
             expect(names).toEqual([{
-                application_name: `${kind === "resource_delete" ? "teams.credentials.delete" : `teams.${kind}`}:${requestId}`,
+                application_name: formatPostgresTransactionApplicationName(
+                    kind === "resource_delete" ? "teams.credentials.delete" : `teams.${kind}`, requestId),
                 state: "idle in transaction",
             }]);
         } finally {
