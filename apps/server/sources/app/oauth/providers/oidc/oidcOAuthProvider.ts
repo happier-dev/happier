@@ -45,6 +45,15 @@ export function createOidcOAuthProvider(
                     : {}),
                 ...(nonce ? { nonce } : {}),
             });
+            if (instance.storeRefreshToken && cfg.serverMetadata().issuer === "https://accounts.google.com") {
+                url.searchParams.set("access_type", "offline");
+                const prompt = url.searchParams.get("prompt")?.trim();
+                const prompts = prompt?.split(/\s+/);
+                // OIDC requires a silent prompt to be used alone.
+                if (!prompts?.includes("none") && !prompts?.includes("consent")) {
+                    url.searchParams.set("prompt", prompt ? `${prompt} consent` : "consent");
+                }
+            }
             return url.toString();
         },
         exchangeCodeForAccessToken: async ({ code, state, iss, pkceCodeVerifier, expectedNonce }): Promise<OAuthTokenExchangeResult> => {

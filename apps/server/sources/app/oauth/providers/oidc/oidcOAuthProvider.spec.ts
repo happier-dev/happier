@@ -3,7 +3,8 @@ import * as oidcClient from "openid-client";
 
 import { createOidcOAuthProvider } from "./oidcOAuthProvider";
 
-vi.mock("openid-client", () => ({
+vi.mock("openid-client", async (importOriginal) => ({
+    ...(await importOriginal<typeof oidcClient>()),
     allowInsecureRequests: () => {},
     ClientSecretBasic: vi.fn(() => () => {}),
     ClientSecretPost: vi.fn(() => () => {}),
@@ -26,6 +27,72 @@ afterEach(() => {
 });
 
 describe("oidcOAuthProvider", () => {
+    it.each([
+        { issuer: "https://accounts.google.com", storeRefreshToken: true, prompt: null, expectedPrompt: "consent" },
+        { issuer: "https://accounts.google.com", storeRefreshToken: true, prompt: "select_account", expectedPrompt: "select_account consent" },
+        { issuer: "https://accounts.google.com", storeRefreshToken: true, prompt: "select_account consent", expectedPrompt: "select_account consent" },
+        { issuer: "https://accounts.google.com", storeRefreshToken: true, prompt: "none", expectedPrompt: "none" },
+        { issuer: "https://accounts.google.com", storeRefreshToken: false, prompt: "select_account", expectedPrompt: null },
+        { issuer: "https://accounts.google.com.example.test", storeRefreshToken: true, prompt: "login", expectedPrompt: null },
+    ])("requests Google offline access when storing refresh tokens ($issuer, $storeRefreshToken, $prompt)", async ({
+        issuer, storeRefreshToken, prompt, expectedPrompt,
+    }) => {
+        const authorizationEndpoint = new URL("/authorize", issuer);
+        if (prompt) authorizationEndpoint.searchParams.set("prompt", prompt);
+        const clientId = "offline-consent";
+        const redirectUrl = "https://home.example.test/v1/oauth/workspace/callback";
+        const scope = "openid profile email";
+        const config = new oidcClient.Configuration({
+            issuer,
+            authorization_endpoint: authorizationEndpoint.href,
+            response_types_supported: ["code"],
+            code_challenge_methods_supported: ["S256"],
+        }, clientId);
+        vi.mocked(oidcClient.discovery).mockResolvedValueOnce(config);
+        const provider = createOidcOAuthProvider({
+            id: "workspace",
+            type: "oidc",
+            displayName: "Workspace",
+            issuer,
+            clientId,
+            clientAuthenticationMethod: "client_secret_post",
+            clientSecret: "test-secret",
+            redirectUrl,
+            scopes: scope,
+            httpTimeoutSeconds: 30,
+            claims: { login: "email", email: "email", groups: "groups" },
+            allow: { usersAllowlist: [], emailDomains: [], groupsAny: [], groupsAll: [] },
+            fetchUserInfo: false,
+            storeRefreshToken,
+            ui: { buttonColor: null, iconHint: null },
+        }, `offline-consent:${issuer}:${storeRefreshToken}:${prompt}`);
+
+        const url = await provider.resolveAuthorizeUrl({
+            env: {},
+            state: "state",
+            scope,
+            codeChallenge: "challenge",
+            codeChallengeMethod: "S256",
+            nonce: "nonce",
+        });
+        if (expectedPrompt === null) {
+            expect(url).toBe(oidcClient.buildAuthorizationUrl(config, {
+                redirect_uri: redirectUrl,
+                scope,
+                state: "state",
+                code_challenge: "challenge",
+                code_challenge_method: "S256",
+                nonce: "nonce",
+            }).href);
+        } else {
+            const { searchParams } = new URL(url);
+            expect({
+                accessType: searchParams.getAll("access_type"),
+                prompt: searchParams.getAll("prompt"),
+            }).toEqual({ accessType: ["offline"], prompt: [expectedPrompt] });
+        }
+    });
+
     it("reports sanitized test diagnostics using the same normalized claims and eligibility rules as sign-in", async () => {
         const provider = createOidcOAuthProvider({
             id: "oidc-diagnostics",
