@@ -32,6 +32,8 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sd
 import { HappyError } from '@/utils/errors/errors';
 
 const PAGEVIEW = '$pageview';
+/** A speed measurement the script sends by itself; it has its own card and is no event a person named. */
+const WEB_VITAL = '$web_vital';
 const ROWS = productAnalyticsBreakdownLimit - 1;
 type ProductImpactMetric = Extract<ProductDeployImpact, { kind: 'compared' }>['metrics'][number];
 const MINUTE = 60_000;
@@ -78,7 +80,7 @@ function listOf(
   isEventList: boolean,
   offset: number,
 ): ProductBreakdownList {
-  const visible = result.rows.filter(row => !isEventList || row.key !== PAGEVIEW);
+  const visible = result.rows.filter(row => !isEventList || (row.key !== PAGEVIEW && row.key !== WEB_VITAL));
   const firstOmitted = visible[ROWS];
   const nextRow = firstOmitted ? result.rows.indexOf(firstOmitted) : result.hasMore ? result.rows.length : 0;
   const rows = visible.slice(0, ROWS).map(row => {
@@ -345,7 +347,7 @@ export async function readProductEventNames(
     },
     signal,
   );
-  return result.events.map((entry) => entry.name);
+  return result.events.map((entry) => entry.name).filter((name) => name !== WEB_VITAL);
 }
 
 export async function readProductBreakdown(

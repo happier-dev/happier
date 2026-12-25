@@ -5,7 +5,7 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent 
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
 const minute = 60_000;
@@ -650,7 +650,7 @@ export function createClickHouseAnalyticsStore(options: {
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 query<{ id: string; sampled_at: number; name: string; path: string | null }>(`
                     SELECT id, ${millisecond} AS sampled_at, name, path FROM analytics_events FINAL
-                    WHERE ${where} ORDER BY at DESC, inserted_at DESC, position DESC LIMIT 6`, params),
+                    WHERE ${where} AND name != '${webVitalEvent}' ORDER BY at DESC, inserted_at DESC, position DESC LIMIT 6`, params),
             ]);
             const byTime = new Map<number, Bucket>(buckets.map(bucket => [bucket.at, bucket]));
             return { since, until, buckets: Array.from({ length: (end - since) / minute }, (_, index) => {

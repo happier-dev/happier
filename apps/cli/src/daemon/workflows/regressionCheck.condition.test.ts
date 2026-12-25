@@ -8,12 +8,12 @@ const basis = { liveDeploymentId: 'live', previousDeploymentId: 'previous' };
 const windows = [{ since: 0, until: 1000 }, { since: 1000, until: 2000 }] as const;
 
 async function compareProduct(kind: 'events' | 'funnelConversion' | 'product', before: number, after: number,
-  signups: readonly [number, number] = [0, 0]) {
+  signups: readonly [number, number] = [0, 0], name = 'signup') {
   const at = <T>(window: { since: number }, earlier: T, later: T) => window.since === 0 ? earlier : later;
   const trend = (window: { since: number }) => ({ totalEvents: at(window, before, after), uniqueActors: 1, buckets: [] });
   const breakdown = (window: { since: number }) => {
     const events = at(window, ...signups);
-    return { rows: events ? [{ key: 'signup', events, uniqueActors: events }] : [], hasMore: false };
+    return { rows: events ? [{ key: name, events, uniqueActors: events }] : [], hasMore: false };
   };
   return compareProductRegression({
     resolved: { basis, windows }, kind, invokedAtMs: 2000, funnelRequested: kind === 'funnelConversion',
@@ -83,6 +83,7 @@ it.each([
   ['no sign-ups left behind more events', () => compareProduct('events', 100, 140, [20, 0]), 40, regression],
   ['a handful of sign-ups moving by chance', () => compareProduct('events', 100, 140, [2, 1]), 40, clean],
   ['more sign-ups', () => compareProduct('events', 100, 140, [20, 30]), 40, clean],
+  ['fewer speed measurements, which no visitor sends on purpose', () => compareProduct('events', 100, 140, [90, 10], '$web_vital'), 40, clean],
   // Five visits before and two after can be chance, so the total is judged like a named event.
   ['a handful of events moving by chance', () => compareProduct('events', 5, 2), -60, clean],
   ['a handful of product use moving by chance', () => compareProduct('product', 5, 2), -60, clean],

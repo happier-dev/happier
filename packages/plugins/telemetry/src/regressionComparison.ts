@@ -4,6 +4,7 @@ import { compareDatabaseEvidenceWindowsV1 } from '@happier-dev/databases/stats-c
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { pageview } from './analytics/attribution.js';
 import type { AnalyticsStore, AnalyticsWindow } from './analytics/types.js';
+import { webVitalEvent } from './analytics/webVitals.js';
 import { telemetryComparisonReasons } from './ui/comparisonReasons.js';
 
 type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
@@ -174,9 +175,9 @@ function compareCounts(
     }).map(({ row }) => row);
 }
 
-/** Every named event that moved, falls first; page views are the total's own bulk, not a named event. */
+/** Every named event that moved, falls first; page views are the total's own bulk and speed measurements are sent by the script, so neither is a named event. */
 const compareNamedEvents = (before: Breakdown | null, after: Breakdown | null) =>
-    compareCounts(before, after, row => row.events)?.filter(row => row.key !== pageview);
+    compareCounts(before, after, row => row.events)?.filter(row => row.key !== pageview && row.key !== webVitalEvent);
 
 /** A fall within the counting error of a small number is none. */
 const eventsFell = (before: number, after: number) => before - after > 2 * Math.sqrt(before);

@@ -392,13 +392,15 @@ function storeContract(open: () => Promise<StoreFixture>) {
     it('returns 30 live bars, active pages and newest-first events up to the sample time', async () => {
         const { store } = fixture;
         await store.ingest(partition, events);
+        // Speed measurements count as traffic, but are nothing a visitor did.
+        await store.ingest(partition, [{ id: 'vital', at: now - 2, name: '$web_vital', properties: { metric: 'LCP', value: 10 } }]);
         const live = await store.queryLive({ partition, until: now - 1 });
         expect(live).toMatchObject({
             since: now - 30 * minute, until: now - 1,
             activePages: [row('/other', 2, 2), row('', 1, null), row('/first'), row('/last')],
         });
         expect(live.buckets).toEqual(Array.from({ length: 30 }, (_, index) => ({
-            at: now - (30 - index) * minute, events: index === 29 ? 9 : 0, uniqueActors: index === 29 ? 3 : null,
+            at: now - (30 - index) * minute, events: index === 29 ? 10 : 0, uniqueActors: index === 29 ? 3 : null,
         })));
         expect(live.recentEvents.map(({ id, path }) => [id, path])).toEqual([
             ['i', null], ['h', ''], ['g', null], ['f', '/other'], ['e', '/other'], ['d', null],

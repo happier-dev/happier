@@ -8,7 +8,7 @@ import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent,
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
-import { projectWebVitalsPage, selectWebVitalSamples, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
+import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
 
 export const analyticsDatabaseDefinition = {
@@ -367,6 +367,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     filters: [{ kind: 'event', operator: 'is', value: pageview }] }),
                 database.query<{ id: string; at: number; name: string; path: string | null }>(`
                     SELECT id, at, name, path FROM analyticsEvents WHERE partition = ? AND at >= ? AND at < ?
+                        AND name != '${webVitalEvent}'
                     ORDER BY at DESC, rowid DESC LIMIT 6`, [partition, since, until]),
             ]);
             const byTime = new Map(buckets.map(bucket => [bucket.at, bucket]));

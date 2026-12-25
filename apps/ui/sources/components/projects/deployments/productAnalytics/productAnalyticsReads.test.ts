@@ -155,6 +155,7 @@ describe('readProductAnalytics', () => {
             { key: 'purchase', events: 3, uniqueActors: null },
             { key: 'signed_up', events: 2, uniqueActors: 1 },
             { key: '$pageview', events: 1, uniqueActors: 1 },
+            { key: '$web_vital', events: 4, uniqueActors: 1 },
           ], hasMore: false },
         },
       };
@@ -451,6 +452,7 @@ describe('catalog reads', () => {
       return {
         events: [
           { name: '$pageview', count: 42 },
+          { name: '$web_vital', count: 40 },
           { name: 'signup', count: 12 },
         ],
         hasMore: false,
