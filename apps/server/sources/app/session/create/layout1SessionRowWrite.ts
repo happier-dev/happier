@@ -406,12 +406,15 @@ export async function insertLayout1SessionRowInTx(
         && authorization.actionId === 'session.spawn_new' && authorization.custodianAccountId === prepared.accountId
         ? authorization.machineId
         : !authorization && signedBirth?.custodianAccountId === prepared.accountId ? signedBirth.machineId : undefined;
+    // No device of the person follows a start by their API key, so its birth binds here too. Any other start's own device binds it.
+    const startedByApiToken = authorization && !('binding' in authorization) && authorization.startedByApiTokenId !== undefined;
+    const boundMachineId = signedOwnedMachineId ?? (startedByApiToken && prepared.restrictedSpawnBirth ? authorizedMachineId : undefined);
     let machineAccessBindingCommittedFor: string | undefined;
-    if (!managedBirth && signedOwnedMachineId) {
+    if (!managedBirth && boundMachineId) {
         const binding = await createSessionMachineAccessKeyInTx(tx, {
-            newbornSession: session, machineId: signedOwnedMachineId, data: randomUUID(),
+            newbornSession: session, machineId: boundMachineId, data: randomUUID(),
         });
-        if (binding.ok || binding.reason === 'already-exists') machineAccessBindingCommittedFor = signedOwnedMachineId;
+        if (binding.ok || binding.reason === 'already-exists') machineAccessBindingCommittedFor = boundMachineId;
     }
     if (managedBirth && !inPlace) {
         await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'session', sessionId: session.id });

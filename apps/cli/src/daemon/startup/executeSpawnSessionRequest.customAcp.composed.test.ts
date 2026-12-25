@@ -5612,6 +5612,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const executable = await writeExecutableShim({ dir: storage.home, fileName: 'claude', contents: '#!/bin/sh\necho 2.1.322\n' });
     let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
     const homeCalls: string[] = [];
+    const settledAs: { path: string; sent: string }[] = [];
     const homeWrites = vi.mocked(axios.post);
     const writeHome = homeWrites.getMockImplementation()!;
     homeWrites.mockImplementation(async (url, body, config) => {
@@ -5627,6 +5628,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
         homeCalls.push('grant read');
         return homeResponse(grantRead);
       }
+      const settlement = [`/v1/sessions/${sessionId}/turns/mutations`, `/v2/sessions/${sessionId}/archive`].includes(path);
+      // Sent through the real client, which adds this Session's proof; only the network is replaced.
+      if (settlement) return await axios.request({ ...config, method: 'post', url: String(url), data: body, adapter: async sent => {
+        settledAs.push({ path, sent: String(sent.data) });
+        return homeResponse(path.endsWith('/archive') ? { success: true, archivedAt: 123 } : { ok: true });
+      } });
       return await writeHome(url, body, config);
     });
     const reads = vi.mocked(axios.get);
@@ -5736,7 +5743,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
           undefined, undefined, tracked.trackingKey);
       }
-      return { result: await request, launched, homeCalls, ownerReads, accountTargets, teamReads,
+      return { result: await request, launched, homeCalls, settledAs, ownerReads, accountTargets, teamReads,
         teamModelMaterial: [...prepared.trackedSessionsByKey.values()][0]?.lentTeamModelMaterial,
         lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts,
         secretCustody: [...prepared.trackedSessionsByKey.values()][0]?.commandSecretCustody };
@@ -5804,8 +5811,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it("refuses another person's start whose picked account has no grant, without falling back to the Machine owner's", async () => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'missing' });
+    const { result, launched, homeCalls, ownerReads, settledAs } = await launchWithPickedAccount({ grant: 'missing' });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
+    // The Session it made is theirs. The Home lets this computer say what failed and put it away only with the start they signed.
+    expect(new Set(settledAs.map(({ path }) => path))).toEqual(new Set(['/v1/sessions/cmemberpickedaccount00001/turns/mutations',
+      '/v2/sessions/cmemberpickedaccount00001/archive']));
+    for (const { path, sent } of settledAs) expect(sent, path).toContain('home-signed-spawn');
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
   });
 

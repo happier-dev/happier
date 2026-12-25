@@ -513,9 +513,16 @@ the key, then signs the start under that same sign-in row; the binding names the
 `startedByApiTokenId`, which only says who started the Session. The Machine gets neither
 the key nor a sign-in. Because the key's limits end at the Home, the Home refuses there a
 key that limits models or permission modes, a start that needs an approval or a Before
-rule, and a start whose choices only the person's own device can open
-(`apiTokenGuestStart.ts`). The person's own Account must be plain. The owner's may be
-encrypted: their sealed share record then decides, as for a start from the app.
+rule, and a start whose choices only the person's own device can open or seal to that
+Machine: a Preset or Role, a saved secret, a connected account, a Team credential or
+their own Provider (`apiTokenGuestStart.ts`). The person's own Account must be plain; an
+encrypted one is refused before a Session exists. The owner's may be encrypted: their
+sealed share record then decides, as for a start from the app.
+
+No device of the person follows such a start, so the Home writes the Session's access-key
+row for that Machine in the birth itself, with the check a device's own write meets
+(`createSessionMachineAccessKeyInTx`). For every other start on another person's Machine
+the person's own device writes that row.
 
 A Review an encrypted person runs on another person's Machine writes into their
 encrypted Discussion there. The start, and each new round, is admitted like any other

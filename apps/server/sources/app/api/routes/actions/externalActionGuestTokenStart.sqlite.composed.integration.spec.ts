@@ -17,7 +17,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
     type SessionSecretGrantMachineBodyV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { auth } from '@/app/auth/auth';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
@@ -32,6 +32,7 @@ import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture'
 import { matchesInstalledRestrictedSpawnScope } from '../../../../../../cli/src/auth/restrictedMachineCredentialScope';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { accessKeysRoutes } from '../accessKeys/accessKeysRoutes';
+import { registerSessionArchiveRoutes } from '../session/registerSessionArchiveRoutes';
 import { registerSessionCreateOrLoadRoute } from '../session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerSessionSecretGrantRoutes } from '../session/registerSessionSecretGrantRoutes';
@@ -76,6 +77,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
     registerSessionCreateOrLoadRoute(app);
     registerSessionListingRoutes(app);
     registerSessionSecretGrantRoutes(app);
+    registerSessionArchiveRoutes(app);
     accessKeysRoutes(app);
     const createKey = async (grant: Partial<ApiTokenGrantV1> = {}, parentTokenId?: string) => auth.createApiToken({ accountId: guest.id,
         tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(guest.id, 'Guest key'),
@@ -94,14 +96,22 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
             { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
     }
     /** The shared computer carrying out the signed start it received. */
+    const sign = (signed: ExternalActionExecutionAuthorizationV1, method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) => ({
+        [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: signed.token, [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
+        [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(signed.binding.target),
+        [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: signed.token,
+            effectActionId: actionId, target: signed.binding.target, installationId, requestId: signed.binding.requestId,
+            method, path, body, privateKey: keys.secretKey }) });
     const installed = (signed: ExternalActionExecutionAuthorizationV1) => (method: 'GET' | 'POST', path: string, body?: Record<string, unknown>) =>
         app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: { ...currentAccountStoredContentCompatibilityHeaders,
-            ...(installedBearer ? { authorization: `Bearer ${installedBearer}` } : {}),
-            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: signed.token, [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId,
-            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(signed.binding.target),
-            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: signed.token,
-                effectActionId: actionId, target: signed.binding.target, installationId, requestId: signed.binding.requestId,
-                method, path, body, privateKey: keys.secretKey }) } });
+            ...(installedBearer ? { authorization: `Bearer ${installedBearer}` } : {}), ...sign(signed, method, path, body) } });
+    /** The computer's own sign-in, which it sends beside the proof of a Session's running process. */
+    const machineBearer = async () => {
+        if (installedBearer) return installedBearer;
+        const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal', method: 'approval' } });
+        await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id } });
+        return await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation', signIn: { existing: signIn.id } });
+    };
     const readGrants = (signed: ExternalActionExecutionAuthorizationV1, sessionId: string) => {
         const body: SessionSecretGrantMachineBodyV1 = { operation: 'read', sessionId, machineId, installationId };
         return installed(signed)('POST', `/v1/sessions/${sessionId}/machine-secret-grants`, { ...body, proof: signMachineInstallationProof({
@@ -117,7 +127,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         if (!signed) throw new Error('The shared computer received no signed start');
         return signed;
     };
-    return { app, owner, guest, machineId, received, createKey, start, installed, readGrants, bear, signedStart };
+    return { app, owner, guest, machineId, received, createKey, start, installed, sign, machineBearer, readGrants, bear, signedStart };
 }
 
 it.each(['full', 'restricted'] as const)("starts a person's Session on a %s computer shared with them by their own API key", async accessClass => {
@@ -144,6 +154,11 @@ it.each(['full', 'restricted'] as const)("starts a person's Session on a %s comp
         expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { accountId: true, createdByApiTokenId: true } }))
             .toEqual({ accountId: j.guest.id, createdByApiTokenId: null });
 
+        // No device of the person follows a start by key. The computer reads at once that nothing was picked and goes on.
+        const read = await j.readGrants(signed, sessionId);
+        expect(read.statusCode, read.body).toBe(200);
+        expect(read.json()).toEqual({ ok: true, grants: [] });
+
         // Nothing here is the person: neither the key nor the computer with this start can hand out their secrets.
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: j.machineId }, select: { installationId: true } });
         const publish = { path: `/v1/sessions/${sessionId}/machine-secret-grants`,
@@ -169,6 +184,37 @@ it.each(['full', 'restricted'] as const)("starts a person's Session on a %s comp
         expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
             principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
         expect((await j.installed(signed)('GET', `/v2/sessions/${sessionId}`)).statusCode).toBe(403);
+        expect((await j.readGrants(signed, sessionId)).statusCode).toBe(403);
+    } finally { await j.app.close(); }
+});
+
+it.each(['full', 'restricted'] as const)('lets a %s shared computer put away a Session whose start failed there, and no other one', async accessClass => {
+    const j = await createGuestJourney(accessClass);
+    try {
+        await j.start((await j.createKey()).token);
+        const signed = j.signedStart();
+        const sessionId: string = (await j.bear(signed)).json().session.id;
+        const other = await db.session.create({ data: { accountId: j.guest.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const bearer = await j.machineBearer();
+        const archive = (id: string) => j.app.inject({ method: 'POST', url: `/v2/sessions/${id}/archive`, payload: {}, headers: {
+            ...currentAccountStoredContentCompatibilityHeaders, ...j.sign(signed, 'GET', bindRestrictedSessionSocketSigningPathV1(id)), authorization: `Bearer ${bearer}` } });
+        expect((await archive(other.id)).statusCode).toBe(403);
+        const archived = await archive(sessionId);
+        expect(archived.statusCode, archived.body).toBe(200);
+        expect(await db.session.findMany({ where: { accountId: j.guest.id, archivedAt: null }, select: { id: true } })).toEqual([{ id: other.id }]);
+    } finally { await j.app.close(); }
+});
+
+it('says at once what an encrypted Account needs instead of a key, before a Session is made', async () => {
+    const j = await createGuestJourney('full');
+    try {
+        const key = await j.createKey();
+        await db.account.update({ where: { id: j.guest.id }, data: { encryptionMode: 'e2ee', accountScopedWriteV2At: new Date() } });
+        const refused = await j.start(key.token);
+        expect(refused.json(), refused.body).toMatchObject({ execution: { ok: false, errorCode: 'requester_account_material_unavailable',
+            error: expect.stringContaining('encrypted') } });
+        expect(j.received).toEqual([]);
+        expect(await db.session.count({ where: { accountId: j.guest.id } })).toBe(0);
     } finally { await j.app.close(); }
 });
 
@@ -244,7 +290,7 @@ it('keeps the key that started the Session as its starter', async () => {
         for (const id of [sessionId, other.id]) {
             await db.session.update({ where: { id }, data: { runtimeMachineTarget: { homeId, accountId: j.guest.id, sessionId: id,
                 machineId: j.machineId, installationId } } });
-            await db.accessKey.create({ data: { accountId: j.guest.id, sessionId: id, machineId: j.machineId, data: 'plain-fixture' } });
+            if (id === other.id) await db.accessKey.create({ data: { accountId: j.guest.id, sessionId: id, machineId: j.machineId, data: 'plain-fixture' } });
         }
         const send = (target: string) => j.app.inject({ method: 'POST', url: `/v1/actions/${SESSION_MESSAGE_SEND_ACTION_ID_V1}`,
             headers: { authorization: `Bearer ${sessionKey.token}` }, payload: { v: 1, requestId: randomUUID(),
@@ -292,6 +338,11 @@ it.each([
     // Only the person's own device can open these. The shared computer would have to look in its owner's settings.
     { name: 'a start with a Preset', input: { profileId: 'my-preset' }, names: 'profileId' },
     { name: 'a start with a Role', input: { roleId: 'my-role' }, names: 'roleId' },
+    { name: 'a start with a saved secret', input: { secretReferenceOverlay: { v: 1, bindings: { API_KEY: { ref: 'happier:shared-secret:v1:my-secret', revision: 1 } } } }, names: 'secretReferenceOverlay' },
+    { name: 'a start with a connected account', input: { connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai': { source: 'connected', selection: 'profile', profileId: 'my-account' } } } }, names: 'connectedServices' },
+    { name: "a start with the person's own Provider", input: { modelSelection: { v: 1, updatedAt: 1, ref: {
+        agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_mine', modelId: 'my-model' } } }, names: 'modelSelection' },
 ])('refuses $name by its field', async ({ input, names }) => {
     const j = await createGuestJourney('full');
     try {
@@ -402,6 +453,7 @@ async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'gue
             material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, input, binding: { serverIdentityId: await getOrCreateServerIdentityId(),
                 accountId, authentication: { kind: 'account', tokenEpoch }, actionId, ...bound } }));
     };
+    const published: { path: string; status: number }[] = [];
     const publish = (signed: ExternalActionExecutionAuthorizationV1, sessionId: string, dataKey: Uint8Array | undefined,
         selected: Parameters<typeof publishRestrictedSpawnSessionV1>[0]['selected']) => publishRestrictedSpawnSessionV1({
         authorization: signed, installation: signed.sessionSpawnInstallation!, sessionId, dataKey, selected, randomBytes, checkCurrent: () => {},
@@ -409,9 +461,10 @@ async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'gue
         request: async (method, path, payload, headers) => {
             const sent = await j.app.inject({ method, url: path, payload: payload as Record<string, unknown>,
                 headers: { authorization: `Bearer ${bearer}`, ...headers } });
+            published.push({ path, status: sent.statusCode });
             return { status: sent.statusCode, ok: sent.statusCode === 200, body: sent.json() };
         } });
-    return { ...j, seed, bearer, signIn, ask, askEncrypted, publish };
+    return { ...j, seed, bearer, signIn, ask, askEncrypted, publish, published };
 }
 
 it.each([
@@ -441,6 +494,12 @@ it.each([
         await j.publish(signed, sessionId, undefined, picked === 'nothing picked' ? [] : [
             { credential: { kind: 'savedSecret', resourceId: `secret-${j.guest.id}`, resourceRevision: 1 },
                 open: async () => ({ kind: 'savedSecret', value: 'guest-secret' }) }]);
+
+        // This start has a device of the person, and on somebody else's computer it alone binds it: it never meets a row of the Home.
+        // A birth on the person's own computer has always bound it, which their device accepts.
+        expect(j.published.filter(({ path }) => path.startsWith('/v1/access-keys/'))).toEqual([{ path: `/v1/access-keys/${sessionId}/${j.machineId}`,
+            status: starter === 'guest' ? 200 : 409 }]);
+        expect(await db.accessKey.count({ where: { sessionId } })).toBe(1);
 
         const running = await j.installed(signed)('GET', `/v2/sessions/${sessionId}`);
         expect(running.statusCode, running.body).toBe(200);

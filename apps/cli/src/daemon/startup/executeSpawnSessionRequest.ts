@@ -198,6 +198,7 @@ import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
+import { addScopedSessionHomeCallProof } from '../spawn/scopedSessionHomeCalls';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readProfileSettingsFromAccountSnapshot,
@@ -2782,6 +2783,11 @@ export async function executeSpawnSessionRequest(
                 && result.errorDetail.childExit !== undefined && !runnerReported();
             if (committed.created && (!childLaunchSubmitted || runnerEndedUnreported) && !retainResourcesForUntrackedHostedChild) {
                 await committed.starting?.settle(committed.sessionId);
+                // Another person's Session belongs to them, so this Machine settles it with the start they signed.
+                if (scopedSessionRequester) {
+                    await addScopedSessionHomeCallProof({ token: params.credentials.token, serverId: configuration.activeServerId,
+                        serverHttpBaseUrl: resolveServerHttpBaseUrl() }, committed.sessionId, scopedSessionRequester).catch(() => null);
+                }
                 await settleCommittedSessionLaunchFailure({ token: params.credentials.token,
                     sessionId: committed.sessionId, failure: result }).catch(() => {
                     logger.warn('[DAEMON RUN] Could not record the committed Session launch failure', { sessionId: committed.sessionId });
