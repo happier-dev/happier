@@ -1584,18 +1584,25 @@ describe('Environment → Settings: checks, backups, previews', () => {
 
   it('opens the health-check trigger editor for this Environment on its controller without creating a trigger', async () => {
     const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     await homes.reset();
     const serverId = await homes.addHome({ name: 'Checks', serverUrl: 'https://checks.test',
       serverIdentityId: 'srv_checks', accountId: 'account-owner', currentAccount: true });
+    // No check saved yet: Add check reads the saved ones before it opens the form.
+    homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 } });
     const account = await captureLazyActionAccountContext(serverId);
     const detail = createDeploymentEnvironmentDetailV1();
+    // The Home could run the check too; the form opens on the controller because that computer is online.
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createHydratedPlainMachineFixture({
+      id: detail.environment.controllerMachineId!, accountId: 'account-owner', machine: { active: true, activeAt: Date.now() } })]);
     const { screen, controller, settle } = await renderTab('settings', detail, {}, { lifetime: account.accountLifetime,
       environmentActions: { setController: vi.fn(), updateEnvironment: vi.fn() } });
     const id = 'project-deployments.environment.settings.checks-alerts';
     try {
       expect(await settle(`${id}.add`)).not.toBeNull();
       await screen.pressByTestIdAsync(`${id}.add`);
-      expect(await settle(`${id}.setup`)).not.toBeNull();
+      await waitForHomeGovernance(() => expect(screen.findAllByType(PluginEventAutomationEditor)).toHaveLength(1));
       expect(screen.findByType(PluginEventAutomationEditor).props).toMatchObject({
         serverId: account.accountLifetime.scope.serverId, authoringMachineId: detail.environment.controllerMachineId,
         newSourceSetup: { seed: { monitoringMachineId: detail.environment.controllerMachineId,

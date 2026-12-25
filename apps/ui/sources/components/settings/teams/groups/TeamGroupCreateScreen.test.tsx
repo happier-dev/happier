@@ -1,4 +1,4 @@
-import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -127,17 +127,20 @@ describe('TeamGroupCreateScreen', () => {
         const credentials = mode === 'e2ee' ? { token: createAccountTokenForTests('account-ada'),
             secret: encodeBase64(new Uint8Array(32).fill(41), 'base64url') } : undefined;
         const encryption = credentials ? await createEncryptionFromAuthCredentials(credentials) : null;
-        const serverId = await harness.addHome({ name: 'Description Home', serverUrl: 'https://description.example',
-            accountId: 'account-ada', teamsEnabled: true, accountEncryptionMode: mode,
-            ...(credentials ? { credentials } : {}) });
-        if (mode === 'e2ee') harness.answer(serverId, 'GET /v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(41) }) });
+        const homeOptions = { name: 'Description Home', serverUrl: 'https://description.example',
+            accountId: 'account-ada', teamsEnabled: true };
+        // A label is sealed only to a key its owner signed, so this Home publishes the person's signed recipient.
+        const sealing = credentials ? await addSealingAccountHomeForTests(harness, { ...homeOptions,
+            serverIdentityId: 'srv_group_create_description_home', credentials }) : null;
+        const serverId = sealing?.serverId ?? await harness.addHome({ ...homeOptions, accountEncryptionMode: mode });
         await harness.selectHomes([serverId]);
         harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageGroups: true }) }) });
         harness.answer(serverId, PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, { body: { contentEncryptionMode: mode,
             recipients: encryption ? [{ account: { kind: 'account', accountId: 'account-ada', firstName: null,
                 lastName: null, username: null, avatarUrl: null }, readiness: { status: 'available',
                 contentPublicKey: encodeBase64(encryption.contentDataKey),
-                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) }, envelopeStatus: 'missing' }] : [] } });
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) }, envelopeStatus: 'missing',
+                recipientEd25519Pk: sealing?.currentness.recipientEd25519Pk, signedXWingRecipient: sealing?.currentness.signedXWingRecipient }] : [] } });
         harness.answer(serverId, GROUP_CREATE_PATH, { status: 503, body: { error: 'temporarily_unavailable' } });
         const screen = await renderCreate(serverId);
         await waitForTestId(screen, 'team-group-create-name');
