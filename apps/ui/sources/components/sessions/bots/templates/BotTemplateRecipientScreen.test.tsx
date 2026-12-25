@@ -40,6 +40,8 @@ import { MACHINE_ACCESS_CLASS_HTTP_HEADER_V1 } from '@happier-dev/protocol/machi
 import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRowMutationV1Schema,
     ProfileRowReadRequestV1Schema, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
+import { NewSessionMachineSelectionContent } from '@/components/sessions/new/components/NewSessionMachineSelectionContent';
 import { BotFacePet } from '../face/BotFacePet';
 import { NewBotDraftFace } from '@/components/sessions/bots/NewBotDraftHeader';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -114,6 +116,59 @@ describe('recipient template page', () => {
         await screen.pressByTestIdAsync('bot-template:file:garden:reference.bin');
         await screen.pressByTestIdAsync('bot-template:file:garden:reference.bin:download');
         await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage'));
+        await screen.unmount();
+    });
+
+    it.each([{ left: ['own-box'] }, { left: [] }])('leaves out computers that do not take a template start (left: $left)', async ({ left }) => {
+        const named = (id: string, sessionStart?: 'scoped') => createMachineFixture({ id, activeAt: Date.now(),
+            metadata: { ...createMachineFixture({ id }).metadata!, displayName: id },
+            ...(sessionStart ? { access: { custodian: { accountId: 'artifact-account', displayName: 'Test Account' }, role: 'manage' as const,
+                resourceMode: 'plain' as const, accessState: 'ready' as const, sessionStart } } : {}) });
+        const machines = [named('locked-box', 'scoped'), ...left.map(id => named(id))];
+        const rows = machines.map(machine => createPlainMachineRowFixture({ id: machine.id, accountId: 'artifact-account', machine }));
+        home = await createPlainArtifactHomeFixture(`https://template-computers-${left.length}.test`, { currentAccount: true,
+            handleRequest: async (path, init) => {
+                if (path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+                if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (path === '/v1/machines') return Response.json(rows);
+                if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
+                    machineId => rows.find(row => row.id === machineId) ?? null);
+                return null;
+            } });
+        storage.setState({ isSessionDraftsReady: true });
+        storage.getState().applyMachines(machines, true, { sourceServerId: home.home.id });
+        storage.setState({ machineListByServerId: { [home.home.id]: machines }, machineListStatusByServerId: { [home.home.id]: 'idle' } });
+        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
+            content: { v: 1, identity: { name: 'Garden', description: '' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION,
+                id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+            role: { name: 'Garden', instructions: roleInstructionsFromTextV1(''), runsAs: { kind: 'session' as const },
+                workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+        const artifact = { v: 1 as const, state: 'released' as const, release };
+        home.boundary.replaceStoredRow({ id: 'computers-template', ownerAccountId: 'artifact-account', access: 'owner',
+            publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(artifact)), headerVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(artifact) }), bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><MainAppTabStateProvider><AppPaneProvider>
+            <BotTemplateRecipientScreen source={{ kind: 'artifact', serverId: home.home.id, artifactId: 'computers-template' }} serverId={home.home.id} />
+        </AppPaneProvider></MainAppTabStateProvider></InjectedAuthProvider>);
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
+        await screen.pressByTestIdAsync('bot-template-make-own');
+        await vi.waitFor(() => expect(screen.findByTestId('bot-template-create-reason')).not.toBeNull());
+        const reason = 'botTemplateRecipient.noComputerForCopy';
+        if (left.length) expect(screen.getTextContent()).not.toContain(reason);
+        else expect.soft(screen.getTextContent()).toContain(reason);
+        expect.soft(screen.getTextContent()).not.toContain('locked-box');
+        // The picker this page hands to its machine chip.
+        const popover: NonNullable<React.ComponentProps<typeof AgentInput>['machinePopover']> = screen.findByType<typeof AgentInput>(AgentInput).props.machinePopover!;
+        const picker = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            {popover.renderContent({ maxHeight: 600, requestClose: () => {} })}</InjectedAuthProvider>);
+        await vi.waitFor(() => {
+            const { groups } = picker.findByType<typeof NewSessionMachineSelectionContent>(NewSessionMachineSelectionContent).props;
+            expect(groups?.flatMap(group => group.machines.map(machine => machine.id))).toEqual(left);
+        });
+        await picker.unmount();
         await screen.unmount();
     });
 

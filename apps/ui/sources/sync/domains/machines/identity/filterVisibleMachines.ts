@@ -27,6 +27,14 @@ export function isMachineVisibleForLaunchSelection(machine: MachineSelectionVisi
     return isMachineVisibleForSelection(machine) && !isMachineReplaced(machine) && !isCloudComputerGone(machine);
 }
 
+/**
+ * Home's own answer whether this Account's start needs a sign-in made for that Session alone. A start prepared here
+ * (a Bot from a template) brings the person's sign-in instead, so `createUiPreparedSessionBirthV1` is refused there.
+ */
+export function takesPreparedSessionBirth(machine: Pick<Machine, 'access'>): boolean {
+    return machine.access?.sessionStart !== 'scoped';
+}
+
 /** An installed controller can be named while asleep, but never after retirement. */
 export function isManagedControllerCandidate(machine: MachineSelectionVisibilityFacts & Pick<Machine, 'installationId'>): boolean {
     return !!machine.installationId && !machine.revokedAt && !isMachineReplaced(machine) && !isCloudComputerGone(machine);

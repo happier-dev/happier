@@ -37,6 +37,8 @@ export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & 
     metadata: Readonly<Record<string, unknown>>; revision: number;
     executionTarget?: Readonly<{ machineId: string; agentId: string }>;
   }>>;
+  /** Throws the start's own refusal when the computer will not take it, so nothing is saved for a Bot that can't start. */
+  requireStartTarget?(target: Readonly<{ serverId: string; machineId: string }>, context: ActionExecutorContext): Promise<void>;
   /** The registered private field writer preserves concurrent Session fields and expects an absent instance. */
   writeInstance(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
     context: ActionExecutorContext): Promise<void>;
@@ -176,6 +178,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
             if (failed) throw failed;
             return result.result;
           };
+          await recipient.requireStartTarget?.({ serverId, machineId: executionTarget.machineId }, context);
           let role: ReturnType<typeof RoleActionOutputSchemasV1['roles.create']['parse']>;
           try {
             role = RoleActionOutputSchemasV1['roles.create'].parse(await invoke('roles.create', 'template_role', roleInput));

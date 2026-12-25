@@ -1318,6 +1318,7 @@ const botTemplateRecipientTranslations = {
       ...Shared_botTemplateRecipientTranslations.copy(['Utwórz własną kopię', 'Utwórz bota', 'Źródło szablonu', 'Przyjęta wersja {version}', 'Śledź aktualizacje', 'Niezależna kopia', 'Reguły pamięci', 'Umiejętności', 'Wymagania', 'Wymagane', 'Opcjonalne', 'Dane wejściowe', 'Wykonywalny', 'Binarny · Base64', 'Pobierz', "Szablon się zmienił. Sprawdź bieżącą wersję przed utworzeniem kopii.", "Wybierz miejsce uruchomienia kopii. Utwórz uruchamia bota z instrukcjami szablonu."], 'pl'),
       conversations: "Rozmowy zewnętrzne",
       connectAfterCreation: "Połącz rozmowę po utworzeniu bota.",
+      noComputerForCopy: "Żadna z tych maszyn nie może uruchomić bota utworzonego z szablonu. Użyj własnej maszyny z pełnym dostępem.",
       suggestedAutomations: "Sugerowane automatyzacje",
       automationStartsOff: "Włącz ją w Informacje › Automatyzacje, gdy bot będzie już Twój.",
       updateSetupSuggestions: "Aktualizuje odwołanie do szablonu. Połączone rozmowy i ustawienia automatyzacji zostają bez zmian.",

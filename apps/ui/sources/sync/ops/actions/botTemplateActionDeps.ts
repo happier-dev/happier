@@ -12,6 +12,7 @@ import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor
 import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
+import { readUiPreparedBirthTarget } from './preparedSessionBirth';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
@@ -188,6 +189,9 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
                 request: account.request, serverId: account.serverId,
             }).reportAcceptedVersion(input, context.signal),
             readSession: (ref, context) => readUiOwnedSessionForAction(account, ref, context),
+            requireStartTarget: async ({ machineId }, context) => {
+                if (!await readUiPreparedBirthTarget(account, machineId, context.signal)) unavailable('target_unavailable');
+            },
             writeInstance: (ref, instance, context) => writeInstance(ref, instance, null, context),
             updateInstance: writeInstance,
         },

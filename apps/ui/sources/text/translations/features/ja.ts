@@ -1318,6 +1318,7 @@ const botTemplateRecipientTranslations = {
       ...Shared_botTemplateRecipientTranslations.copy(['自分のコピーを作成', 'Botを作成', 'テンプレートのソース', '採用バージョン {version}', '更新をフォロー', '独立したコピー', 'メモリルール', 'スキル', '必要なもの', '必須', '任意', '入力', '実行可能', 'バイナリ · Base64', 'ダウンロード', "テンプレートが変更されました。コピーを作成する前に現在のバージョンを確認してください。", "コピーの実行場所を選んでください。作成するとテンプレートの指示でBotが開始します。"], 'ja'),
       conversations: "外部の会話",
       connectAfterCreation: "ボットを作成してから会話をリンクします。",
+      noComputerForCopy: "これらのマシンでは、テンプレートから作成したボットを実行できません。フルアクセスの自分のマシンを使ってください。",
       suggestedAutomations: "おすすめの自動化",
       automationStartsOff: "追加したら「情報 › 自動化」でオンにできます。",
       updateSetupSuggestions: "テンプレートの参照先を更新します。リンク済みの会話と自動化の設定はそのまま残ります。",

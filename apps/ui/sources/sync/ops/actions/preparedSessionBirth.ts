@@ -38,6 +38,7 @@ import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransport';
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { takesPreparedSessionBirth } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { readMachineInstallationPublicKey } from '@/sync/domains/machines/machineInstallationPublicKey';
 import { resolveRunnerMachineContentKeyTrustV1 } from '@/sync/domains/machines/runnerMachineContentKeyTrust';
 import { resolveScopedMachineTransport } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool';
@@ -120,6 +121,37 @@ function readPreparedBirthExecutorKeyPin(account: LazyActionAccountContext, acco
     return readOwnMachineExecutorKeyPinV1({ homeId: account.serverIdentityId, accountId: account.accountId, contentRoot, machine });
 }
 
+/**
+ * Reads live whether this computer takes a start prepared here, and how. The birth decides by it, and a template asks it
+ * before it saves the Role and preset the start would use.
+ */
+export async function readUiPreparedBirthTarget(account: LazyActionAccountContext, machineId: string, signal?: AbortSignal) {
+    account.assertCurrent();
+    const accountEncryption = await account.resolveAccountEncryption(signal);
+    const { accountMode } = accountEncryption;
+    account.assertCurrent();
+    const readTransport = account.readTransport;
+    if (!readTransport) return null;
+    const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1, includeAccessClass: true,
+        machineIds: [machineId], signal })).get(machineId);
+    account.assertCurrent();
+    const installationId = machine?.installationId;
+    const installationPublicKey = readMachineInstallationPublicKey(machine?.installationPublicKey);
+    // Below, the person's own computer gets their sign-in. Their own Restricted one never does, so it must run first.
+    if (!machine || !installationId || !installationPublicKey
+        || !takesPreparedSessionBirth(machine) && machine.access?.custodian.accountId === account.accountId) return null;
+    // The person's own Full Cloud Machine takes the current format once the recovery key was replaced: nothing else
+    // opens a new Session key then. Before that its starts keep the format every supported Home accepts for it.
+    const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
+        && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
+        && (!machine.managedMachineRef || (machine.accessClass === 'full'
+            && Boolean(accountEncryption.identity?.rotatedContentKeyFingerprint)));
+    const writesSessionSelf = accountMode === 'e2ee'
+        && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
+    if (!writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
+    return { machine, installationId, installationPublicKey, accountEncryption, ownContentRootTarget, writesSessionSelf };
+}
+
 /** Browser adapters for the same committed birth lifecycle consumed by the CLI. */
 export async function createUiPreparedSessionBirthV1(
     account: LazyActionAccountContext,
@@ -130,29 +162,10 @@ export async function createUiPreparedSessionBirthV1(
     if (!input || !continuation.hostOnboarding) {
         return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
     }
-    account.assertCurrent();
-    const accountEncryption = await account.resolveAccountEncryption(args.signal);
+    const target = await readUiPreparedBirthTarget(account, input.executionTarget.machineId, args.signal);
+    if (!target) return { type: 'error', code: 'target_unavailable', retryable: true };
+    const { machine, installationId, installationPublicKey, accountEncryption, ownContentRootTarget, writesSessionSelf } = target;
     const { accountMode, encryption } = accountEncryption;
-    account.assertCurrent();
-    const readTransport = account.readTransport;
-    if (!readTransport) return { type: 'error', code: 'target_unavailable', retryable: true };
-    const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1, includeAccessClass: true,
-        machineIds: [input.executionTarget.machineId], signal: args.signal })).get(input.executionTarget.machineId);
-    account.assertCurrent();
-    const installationId = machine?.installationId;
-    const installationPublicKey = readMachineInstallationPublicKey(machine?.installationPublicKey);
-    // Below, the person's own computer gets their sign-in. Their own Restricted one never does, so it must run first.
-    if (!machine || !installationId || !installationPublicKey
-        || machine.access?.sessionStart === 'scoped' && machine.access.custodian.accountId === account.accountId) return { type: 'error', code: 'target_unavailable', retryable: true };
-    // The person's own Full Cloud Machine takes the current format once the recovery key was replaced: nothing else
-    // opens a new Session key then. Before that its starts keep the format every supported Home accepts for it.
-    const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId
-        && machine.access?.resourceMode === 'e2ee' && machine.kind === 'persistent' && !machine.deploymentApp
-        && (!machine.managedMachineRef || (machine.accessClass === 'full'
-            && Boolean(accountEncryption.identity?.rotatedContentKeyFingerprint)));
-    const writesSessionSelf = accountMode === 'e2ee'
-        && accountEncryption.pqEnrollmentAvailable === true && ownContentRootTarget;
-    if (!writesSessionSelf) await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, accountEncryptionMode: accountMode, machine });
     const nativeSandbox = await resolvePreparedBirthNativeSandbox(account, input, machine, accountEncryption, args.signal);
     const modelSelection = readAuthoredSessionModelSelection(input) ?? undefined;
     const modelBinding = modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource'

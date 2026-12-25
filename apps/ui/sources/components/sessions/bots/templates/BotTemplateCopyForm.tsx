@@ -30,7 +30,8 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { PortablePetFace } from '@/components/sessions/bots/face/PortablePetFace';
 import { Modal } from '@/modal';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useMachineListForServer } from '@/sync/domains/state/storage';
+import { isMachineVisibleForLaunchSelection, takesPreparedSessionBirth } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplatePreview } from './BotTemplatePreview';
 import { BotTemplatePageLayout, BotTemplateWhatItDoes } from './BotTemplatePageLayout';
@@ -101,6 +102,7 @@ export default function BotTemplateCopyForm(props: CopyProps) {
     }, [execution.execute, execution.isCurrent, preview, onVersionChanged, petsAvailable, serverId, accountId, draftId, releaseKey]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         params: props.params, targetServerId: execution.binding?.scope.serverId, demanded: true, executeSpawnAction,
+        acceptsMachine: takesPreparedSessionBirth,
         setParams: patch => setParams(current => current ? mergeNewSessionHostParams(current, patch) : current),
         openDraft: entry => setParams(current => ({ ...current, draftId: entry.draftId })),
         onHandedOff: props.onHandedOff,
@@ -117,6 +119,8 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
     const model = useNewSessionScreenModel({ draftId: props.draftId });
     const machineId = model.variant === 'simple' ? model.simpleProps.selectedMachineId ?? null : null;
     const serverId = (model.variant === 'simple' ? model.simpleProps.targetServerId : null) ?? props.execution.binding?.scope.serverId;
+    const launchMachines = useMachineListForServer(serverId ?? '', true, true, 'launch')?.filter(isMachineVisibleForLaunchSelection) ?? [];
+    const noComputerForCopy = launchMachines.length > 0 && !launchMachines.some(takesPreparedSessionBirth);
     const presence = useMachinePresenceSummary(serverId, machineId, props.execution.binding);
     const [setup, setSetup] = React.useState(EMPTY_BOT_TEMPLATE_SETUP);
     const [softwareValid, setSoftwareValid] = React.useState(true);
@@ -148,7 +152,8 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
                 // A disabled Create says why: the composer's own blocker, or that it is still checking where it runs.
                 : !model.simpleProps.canCreate && !model.simpleProps.isCreating
                     ? <Text variant="meta" style={styles.alert} accessibilityRole="alert" testID="bot-template-create-reason">
-                        {model.simpleProps.connectionStatus?.text ?? t('botTemplates.checkingWhereItRuns')}</Text>
+                        {noComputerForCopy ? t('botTemplateRecipient.noComputerForCopy')
+                            : model.simpleProps.connectionStatus?.text ?? t('botTemplates.checkingWhereItRuns')}</Text>
                     : <CopySummary botCreation={model.botCreation} software={installSummary} />}
             footer={<><RoundButton testID="bot-template-cancel" title={t('common.cancel')} display="secondary"
                 disabled={model.simpleProps.isCreating} onPress={props.onCancel} />

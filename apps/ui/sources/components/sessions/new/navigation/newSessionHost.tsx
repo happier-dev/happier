@@ -18,6 +18,7 @@ import type { PermissionMode } from '@/constants/PermissionModes';
 import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 
 /**
  * Where the one New Session surface lives.
@@ -66,6 +67,8 @@ export type NewSessionEmbeddedHost = Readonly<{
      * retry. Absent, the app spawns.
      */
     executeSpawnAction?: SessionSpawnNewActionExecutor;
+    /** A host whose creation not every computer takes: the composer leaves the others out. A stable function. */
+    acceptsMachine?: (machine: Machine) => boolean;
     /**
      * `inPlace`: handing off to the created Session navigates nowhere — the host presents it in
      * the same place (`onHandedOff`). Default `push`: the created Session's route is pushed.

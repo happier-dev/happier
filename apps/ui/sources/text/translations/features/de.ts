@@ -1321,6 +1321,7 @@ const botTemplateRecipientTranslations = {
       ...Shared_botTemplateRecipientTranslations.copy(['Eigene Kopie erstellen', 'Bot erstellen', 'Vorlagenquelle', 'Übernommene Version {version}', 'Vorlagenupdates folgen', 'Unabhängige Kopie', 'Gedächtnisregeln', 'Skills', 'Voraussetzungen', 'Erforderlich', 'Optional', 'Eingaben', 'Ausführbar', 'Binär · Base64', 'Herunterladen', "Die Vorlage wurde geändert. Prüfe die aktuelle Version vor dem Erstellen deiner Kopie.", "Wähle den Ausführungsort. Erstellen startet deinen Bot mit den Vorlagenanweisungen."], 'de'),
       conversations: "Externe Unterhaltungen",
       connectAfterCreation: "Verknüpfe eine Unterhaltung, sobald der Bot erstellt ist.",
+      noComputerForCopy: "Keiner dieser Rechner kann einen Bot aus einer Vorlage ausführen. Nutze einen eigenen Rechner mit vollem Zugriff.",
       suggestedAutomations: "Vorgeschlagene Automatisierungen",
       automationStartsOff: "Schalte sie unter Info › Automatisierungen ein, sobald der Bot dir gehört.",
       updateSetupSuggestions: "Aktualisiert den Verweis auf die Vorlage. Bestehende Verknüpfungen und Automatisierungseinstellungen bleiben, wie du sie hinterlassen hast.",

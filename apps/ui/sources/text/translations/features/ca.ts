@@ -1325,6 +1325,7 @@ const botTemplateRecipientTranslations = {
       ...Shared_botTemplateRecipientTranslations.copy(['Crea la meva còpia', 'Crea el Bot', 'Origen de la plantilla', 'Versió acceptada {version}', 'Segueix les actualitzacions', 'Còpia independent', 'Regles de memòria', 'Habilitats', 'Requisits', 'Obligatori', 'Opcional', 'Entrades', 'Executable', 'Binari · Base64', 'Baixa', "La plantilla ha canviat. Revisa la versió actual abans de crear la còpia.", "Tria on executar la còpia. Crea inicia el Bot amb les instruccions de la plantilla."], 'ca'),
       conversations: "Converses externes",
       connectAfterCreation: "Vincula una conversa un cop creat el Bot.",
+      noComputerForCopy: "Cap d’aquestes màquines pot executar un Bot fet a partir d’una plantilla. Fes servir una màquina teva amb accés complet.",
       suggestedAutomations: "Automatitzacions suggerides",
       automationStartsOff: "Activa-la a Informació › Automatitzacions quan el Bot sigui teu.",
       updateSetupSuggestions: "Actualitza la referència de la plantilla. Les converses vinculades i la configuració de les automatitzacions es queden com les has deixat.",

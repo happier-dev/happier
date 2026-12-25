@@ -506,7 +506,14 @@ it.each([
 });
 
 it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireApproval: true },
-    { mode: 'e2ee', requireApproval: true }] as const)('instantiates released content and private instance through browser birth before Pending activation ($mode/approval=$requireApproval)', async ({ mode, requireApproval }) => {
+    { mode: 'e2ee', requireApproval: true }] as const)('instantiates released content and private instance through browser birth before Pending activation ($mode/approval=$requireApproval)', args => runTemplateCopy(args));
+
+it.each([{ refusedBy: 'own Restricted computer', errorCode: 'target_unavailable' }, { refusedBy: 'shared Restricted computer', errorCode: 'access_denied' }] as const)(
+    'saves nothing for a template Bot when the $refusedBy does not take its start',
+    refusal => runTemplateCopy({ mode: 'plain', requireApproval: false, refusal }));
+
+async function runTemplateCopy({ mode, requireApproval, refusal }: Readonly<{ mode: 'plain' | 'e2ee'; requireApproval: boolean;
+    refusal?: Readonly<{ refusedBy: 'own Restricted computer' | 'shared Restricted computer'; errorCode: string }> }>) {
     const serverId = await homes.addHome({ name: 'Template Home', serverUrl: 'https://browser-template.test',
         serverIdentityId: 'srv_template_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: mode, botsEnabled: true });
     const storedCredentials = await TokenStorage.getCredentialsForServerUrl('https://browser-template.test', { serverId });
@@ -550,7 +557,9 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     const installationKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
     homes.answer(serverId, '/v1/machines/offline-template-machine', { body: { machine: {
         ...createPlainMachineRowFixture({ id: 'offline-template-machine', accountId: 'recipient' }),
-        accessClass: 'full',
+        accessClass: refusal ? 'restricted' : 'full',
+        ...(refusal ? { access: { role: 'manage', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped',
+            custodian: { accountId: refusal.refusedBy === 'own Restricted computer' ? 'recipient' : 'somebody-else', displayName: 'Test Account' } } } : {}),
         installationId: 'asleep-installation', installationPublicKey: encodeBase64(installationKeys.publicKey, 'base64'),
         ...(mode === 'e2ee' ? confirmedBirthInstallation('offline-template-machine', new Uint8Array(32).fill(7), 'srv_template_birth', 'asleep-installation') : {}),
     } } });
@@ -669,6 +678,15 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
             ...(mode === 'e2ee' ? { initialAccess: { grants: [{ subject: { kind: 'team', teamId: 'team' }, accessLevel: 'view', canApprovePermissions: false }] } } : {}) },
     }, { surface: 'ui', authority: 'present_user', serverId });
     expect(confirmations).toBe(requireApproval ? 1 : 0);
+    if (refusal) {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: refusal.errorCode });
+        expect(events).toEqual([]);
+        expect(presetRows.size).toBe(0);
+        const roles = await executor.execute('roles.list', {}, { surface: 'ui', authority: 'present_user', serverId });
+        if (!roles.ok) throw new Error(`Roles unavailable: ${roles.errorCode}`);
+        expect(JSON.stringify(roles.result)).not.toContain('Help carefully.');
+        return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'browser-template-bot', initialInput: { status: 'accepted' } } });
     const response = boundary.handle('https://browser-template.test/v2/sessions/browser-template-bot', {});
     const stored = await response!.json();
@@ -708,4 +726,4 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     expect(homes.requestsFor('/v1/actions/template.instantiate/execution-authorization')).toHaveLength(0);
     expect(homes.requests.filter(request => request.path.includes('/machines/') && request.path !== '/v1/machines/read-batch'
         && !(request.method === 'GET' && request.path === '/v1/machines/offline-template-machine'))).toEqual([]);
-});
+}

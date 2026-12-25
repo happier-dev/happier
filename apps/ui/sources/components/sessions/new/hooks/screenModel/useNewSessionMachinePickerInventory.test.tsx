@@ -99,6 +99,26 @@ describe('mounted New Session machine inventory', () => {
         } finally { storage.setState(previous, true); }
     });
 
+    it('lists only the computers its host accepts, in every row family', async () => {
+        const previous = storage.getState();
+        const [offered, left] = [createMachineFixture({ id: 'offered' }), createMachineFixture({ id: 'left-out' })];
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(null);
+        try {
+            storage.setState({ machineListByServerId: { home: [offered, left] }, machineListStatusByServerId: { home: 'idle' } });
+            const inventory: NewSessionMachinePickerInventory = { allowedServerIds: ['home'], activeServerId: getActiveServerSnapshot().serverId,
+                targetServerId: 'home', recentMachinePaths: [{ machineId: left.id, path: '/repo' }, { machineId: offered.id, path: '/repo' }],
+                favoriteMachineIds: [left.id, offered.id] };
+            const read = async (value: NewSessionMachinePickerInventory) => {
+                const hook = await renderHook(() => useNewSessionMachinePickerInventory(value));
+                const { groups, recentMachines, favoriteMachineItems } = hook.getCurrent();
+                await hook.unmount();
+                return [groups[0]!.machines, recentMachines, favoriteMachineItems].map(rows => rows.map(machine => machine.id).sort());
+            };
+            expect(await read(inventory)).toEqual(Array(3).fill(['left-out', 'offered']));
+            expect(await read({ ...inventory, acceptsMachine: machine => machine.id !== left.id })).toEqual(Array(3).fill(['offered']));
+        } finally { storage.setState(previous, true); }
+    });
+
     it('keeps Pool rows and recovery status fresh through the same mounted inventory owner', async () => {
         const previous = storage.getState();
         const serverId = (await upsertAndActivateServer({
