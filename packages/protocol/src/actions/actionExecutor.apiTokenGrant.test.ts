@@ -138,18 +138,25 @@ describe('ActionExecutor API token grant admission', () => {
     expect(input.authoredInput).toMatchObject({ messageMeta: { modelSelectionV1: { updatedAt: 1234 } } });
   });
 
-  it('sets up only the computers the token names, however many the call lists', async () => {
-    const applied: unknown[] = [];
-    const executor = createActionExecutor({ machineSetupApply: async ({ input }) => { applied.push(input); return { operationId: 'setup', runId: 'run' }; } });
-    const target = (machineId: string) => ({ homeId: 'home', machineId, desiredRevision: 0, recipePlans: [], sources: [{ kind: 'direct' as const, setup: {} }] });
-    const ctx = context(['machines.setup.apply'], []);
+  it.each([
+    ['machines.setup.plan', { mode: 'effects' }],
+    ['machines.setup.apply', { desiredRevision: 0, recipePlans: [] }],
+  ] as const)('%s reaches only the computers the token names, however many the call lists', async (actionId, fields) => {
+    const calls: unknown[] = [];
+    const executor = createActionExecutor({
+      machineSetupPlan: async ({ input }) => { calls.push(input); return { ok: true, result: { targets: [] } }; },
+      machineSetupApply: async ({ input }) => { calls.push(input); return { operationId: 'setup', runId: 'run' }; },
+    });
+    const target = (machineId: string) => ({ homeId: 'home', machineId, sources: [{ kind: 'direct' as const, setup: {} }], ...fields });
+    const ctx = context([actionId], []);
     ctx.externalActionCredential!.grant.targets = { sessions: [], machines: ['own', 'second'] };
-    const run = async (...machineIds: string[]) => await executor.execute('machines.setup.apply',
+    const run = async (...machineIds: string[]) => await executor.execute(actionId,
       { homeId: 'home', machineId: 'own', targets: machineIds.map(target) }, { ...ctx, externalActionTarget: { kind: 'machine', machineId: 'own' } });
-    expect(await run('own', 'second')).toMatchObject({ ok: true, result: { runId: 'run' } });
+    await run('own', 'second');
+    expect(calls).toHaveLength(1);
     expect(await run('own', 'other')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
-      details: { reason: 'target_not_granted', actionId: 'machines.setup.apply' } });
-    expect(applied).toHaveLength(1);
+      details: { reason: 'target_not_granted', actionId } });
+    expect(calls).toHaveLength(1);
   });
 
   it('binds an operation Environment to its signed root before the original-host transport', async () => {
