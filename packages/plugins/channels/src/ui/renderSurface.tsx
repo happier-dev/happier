@@ -2920,7 +2920,7 @@ function ConversationEditPageHeader(props: Readonly<{
       title={props.t('plugins.channels.page.editTitle', 'Edit conversation')}
       description={props.t(
         'plugins.channels.page.editDescription',
-        'Who can write in, and how new threads start. Nothing changes until you review and save.',
+        'Who may write, where messages go and how they’re answered. Nothing changes until you review and save.',
       )}
       {...(identity?.leading === undefined ? {} : { leading: identity.leading })}
       {...(identity === null ? {} : { meta: identity.meta })}
@@ -3996,6 +3996,8 @@ type BindingEditorDraft = Readonly<{
   endpointLabel: string;
   allowedPrincipalIds: readonly string[];
   defaultApprovalProfileId?: string | null;
+  /** The name of a profile picked here; a saved link only holds the id. */
+  approvalProfileLabel?: string;
   allowBotSenders: boolean;
   inputMode: BindingInputMode;
   inboundDebounceMs: string;
@@ -4025,35 +4027,86 @@ function bindingEditorTargetFromBinding(binding: ConversationBindingV1): Binding
   };
 }
 
+/** A person as both reviews name them: the known name with the id, or the id alone. */
+function bindingPersonLabel(id: string, label: string | undefined): string {
+  return label !== undefined && label !== id ? `${label} (${id})` : id;
+}
+
+/** What a linked Session is allowed, as the review reads it before linking and before saving. */
+function bindingSessionTargetPolicyFacts(target: BindingEditorSessionTarget, t: Translate): readonly ReviewFact[] {
+  return [
+    {
+      label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
+      value: bindingDeliveryModeLabel(target.policy.deliveryMode, t),
+    },
+    {
+      label: t('plugins.channels.surface.bindingCreatePermissionCeiling', 'The most the agent may do'),
+      value: bindingPermissionIntentLabel(target.policy.permissionCeiling, t),
+    },
+    {
+      label: t('plugins.channels.surface.bindingCreateApprovals', 'Approve from the chat'),
+      value: bindingApprovalAudienceLabel(target, t),
+    },
+    {
+      label: t('plugins.channels.surface.bindingCreateNewSessionCommand', 'Allow /new'),
+      value: target.policy.newSession.kind === 'off'
+        ? t('plugins.channels.surface.bindingCreateNewSessionDisabled', 'Off')
+        : t('plugins.channels.surface.bindingCreateNewSessionEnabled', 'Create a new Session'),
+    },
+  ];
+}
+
+/** The message rules every linked chat has, as both reviews read them. */
+function bindingPolicyFacts(
+  fields: Pick<BindingPolicyFields, 'allowBotSenders' | 'defaultApprovalProfileId' | 'approvalProfileLabel' | 'linkPreviewPolicy' | 'senderFeedback'>,
+  targetKind: BindingEditorTarget['kind'],
+  t: Translate,
+): readonly ReviewFact[] {
+  return [
+    {
+      label: t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write'),
+      value: fields.allowBotSenders
+        ? t('plugins.channels.surface.bindingCreateAllowBotsAllowed', 'Allowed')
+        : t('plugins.channels.surface.bindingCreateAllowBotsBlocked', 'Blocked'),
+    },
+    ...(bindingTargetUsesApprovalProfile(targetKind) ? [{
+      label: t('plugins.channels.surface.bindingApprovalProfile', 'Approval profile'),
+      value: bindingApprovalProfileLabel(fields, t),
+    }] : []),
+    {
+      label: t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews'),
+      value: bindingCreateLinkPreviewPolicyLabel(fields.linkPreviewPolicy, t),
+    },
+    {
+      label: t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on'),
+      value: bindingCreateSenderFeedbackLabel(fields.senderFeedback, t),
+    },
+  ];
+}
+
 /**
  * Both binding editors show the destination, admitted principals, permission
  * scope and consequence. Action policy owns approval.
  */
 function BindingEditConfirmationSummary(props: Readonly<{
   draft: BindingEditorDraft;
+  /** People picked in this edit, whose names are known; a saved link only holds their ids. */
+  pickedPeople?: readonly Readonly<{ id: string; label?: string }>[];
   t: Translate;
 }>): React.ReactElement {
   const { draft, t } = props;
+  const nameOf = (id: string) => bindingPersonLabel(id, props.pickedPeople?.find((person) => person.id === id)?.label);
   const summarizeRecipe = useRouterRecipeSummary(t);
   const targetLabel = useBindingEditorTargetLabel(draft.target, t);
   return (
     <Stack gap="medium">
       <ReviewFacts
-        title={t('plugins.channels.surface.bindingEditSummary', 'Your changes')}
+        title={t('plugins.channels.surface.bindingCreateSummary', 'Summary')}
         facts={[
           { label: t('plugins.channels.surface.bindingCreateConversation', 'Conversation'), value: draft.endpointLabel },
-          { label: t('plugins.channels.surface.bindingCreateAllowedSender', 'Who may write'), value: draft.allowedPrincipalIds.join(', ') },
+          { label: t('plugins.channels.surface.bindingCreateAllowedSender', 'Who may write'), value: draft.allowedPrincipalIds.map(nameOf).join(', ') },
           { label: bindingTargetKindLabel(draft.target.kind, t), value: targetLabel },
-          ...(draft.target.kind === 'session' ? [
-            {
-              label: t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
-              value: bindingDeliveryModeLabel(draft.target.policy.deliveryMode, t),
-            },
-            {
-              label: t('plugins.channels.surface.bindingCreatePermissionCeiling', 'The most the agent may do'),
-              value: bindingPermissionIntentLabel(draft.target.policy.permissionCeiling, t),
-            },
-          ] : draft.target.kind === 'discussion' ? [
+          ...(draft.target.kind === 'session' ? bindingSessionTargetPolicyFacts(draft.target, t) : draft.target.kind === 'discussion' ? [
             {
               label: t('plugins.channels.surface.bindingDiscussionDelivery', 'Discussion delivery'),
               value: bindingDeliveryModeLabel(draft.target.policy.deliveryMode, t),
@@ -4073,24 +4126,18 @@ function BindingEditConfirmationSummary(props: Readonly<{
               value: routerRouteSummary(route, t, summarizeRecipe),
             })),
           ]),
-          ...(draft.target.kind === 'session' ? [{
-            label: t('plugins.channels.surface.bindingCreateApprovals', 'Approve from the chat'),
-            value: bindingApprovalAudienceLabel(draft.target, t),
-          }] : []),
           {
             label: t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages'),
             value: bindingInputModeLabel(draft.inputMode, t),
           },
           { label: t('plugins.channels.surface.bindingEditDebounce', 'Message grouping delay'), value: bindingInboundDelayLabel(Number(draft.inboundDebounceMs), t) },
+          ...bindingPolicyFacts(draft, draft.target.kind, t),
           {
-            label: t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews'),
-            value: bindingCreateLinkPreviewPolicyLabel(draft.linkPreviewPolicy, t),
+            label: t('plugins.channels.surface.bindingReviewState', 'This conversation'),
+            value: draft.enabled
+              ? t('plugins.channels.surface.bindingReviewStateOn', 'On')
+              : t('plugins.channels.surface.bindingReviewStateOff', 'Off'),
           },
-          {
-            label: t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on'),
-            value: bindingCreateSenderFeedbackLabel(draft.senderFeedback, t),
-          },
-          { label: t('plugins.channels.surface.bindingEditEnabled', 'Turn this conversation on'), value: bindingEnabledLabel(draft.enabled, t) },
         ]}
       />
     </Stack>
@@ -5177,7 +5224,8 @@ function BindingCreateStepActions(props: Readonly<{
           onPress={props.onBack}
         />
       )}
-      <Row gap="small" align="center">
+      {/* On a phone this pair can take its own line; it keeps to the closing side there. */}
+      <Row gap="small" align="center" justify="end" style={{ flexGrow: 1 }}>
         <Button
           title={props.cancelTitle ?? props.t('plugins.channels.surface.bindingCreateCancel', 'Cancel')}
           variant="plain"
@@ -6120,6 +6168,7 @@ function BindingCreateJourney(props: Readonly<{
   const [inputModeOverride, setInputModeOverride] = React.useState<BindingInputMode | undefined>();
   const [deliveryModeOverride, setDeliveryModeOverride] = React.useState<BindingSessionDeliveryMode | undefined>();
   const [defaultApprovalProfileId, setDefaultApprovalProfileId] = React.useState<string | null>();
+  const [approvalProfileLabel, setApprovalProfileLabel] = React.useState<string>();
   const [automationResultDelivery, setAutomationResultDelivery] = React.useState<'finalResult' | 'none'>('none');
   const [permissionCeiling, setPermissionCeiling] = React.useState<AgentPermissionIntentV1>(CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1);
   const [approvals, setApprovals] = React.useState<BindingEditorSessionTarget['policy']['approvals']>({ kind: 'off' });
@@ -6183,10 +6232,7 @@ function BindingCreateJourney(props: Readonly<{
     : deliverableInputModes[0]!;
   const selectedPrincipalSummary = principalSelection === undefined
     ? props.t('plugins.channels.surface.bindingCreatePrincipalFallback', 'Person')
-    : principalSelection.selected.map((principal) => {
-      const label = principalLabels[principal.id];
-      return label !== undefined && label !== principal.id ? `${label} (${principal.id})` : principal.id;
-    }).join(', ');
+    : principalSelection.selected.map((principal) => bindingPersonLabel(principal.id, principalLabels[principal.id])).join(', ');
   const admittedPrincipalIds = principalSelection?.selected.map((principal) => principal.id) ?? [];
   // A thread router needs a parent new threads can start under; a thread or an
   // issue is itself a leaf.
@@ -7249,9 +7295,10 @@ function BindingCreateJourney(props: Readonly<{
                   linkPreviewPolicy,
                   senderFeedback,
                   ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }),
+                  ...(approvalProfileLabel === undefined ? {} : { approvalProfileLabel }),
                 }}
                 signal={props.signal}
-                showApprovalProfile={target.kind === 'session' || target.kind === 'threadRouter'}
+                showApprovalProfile={bindingTargetUsesApprovalProfile(target.kind)}
                 disabled={actionLocked}
                 botSendersLocked={false}
                 deliverableInputModes={deliverableInputModes}
@@ -7261,6 +7308,7 @@ function BindingCreateJourney(props: Readonly<{
                   if (patch.linkPreviewPolicy !== undefined) setLinkPreviewPolicy(patch.linkPreviewPolicy);
                   if (patch.senderFeedback !== undefined) setSenderFeedbackOverride(patch.senderFeedback);
                   if (patch.defaultApprovalProfileId !== undefined) setDefaultApprovalProfileId(patch.defaultApprovalProfileId);
+                  if (patch.approvalProfileLabel !== undefined) setApprovalProfileLabel(patch.approvalProfileLabel);
                 }}
                 t={props.t}
               />
@@ -7541,28 +7589,9 @@ function BindingCreateJourney(props: Readonly<{
                       label: props.t('plugins.channels.surface.bindingCreateInputMode', 'Incoming messages'),
                       value: bindingInputModeLabel(inputMode, props.t),
                     },
-                    ...(target.kind === 'session' ? [
-                      {
-                        label: props.t('plugins.channels.surface.bindingCreateDeliveryMode', 'What goes back'),
-                        value: bindingDeliveryModeLabel(deliveryMode, props.t),
-                      },
-                      {
-                        label: props.t('plugins.channels.surface.bindingCreatePermissionCeiling', 'The most the agent may do'),
-                        value: bindingPermissionIntentLabel(permissionCeiling, props.t),
-                      },
-                      {
-                        label: props.t('plugins.channels.surface.bindingCreateApprovals', 'Approve from the chat'),
-                        value: createSessionTarget === undefined
-                          ? props.t('plugins.channels.surface.bindingCreateApprovalsOff', 'Off')
-                          : bindingApprovalAudienceLabel(createSessionTarget, props.t),
-                      },
-                      {
-                        label: props.t('plugins.channels.surface.bindingCreateNewSessionCommand', 'Allow /new'),
-                        value: newSessionDraft === undefined
-                          ? props.t('plugins.channels.surface.bindingCreateNewSessionDisabled', 'Off')
-                          : props.t('plugins.channels.surface.bindingCreateNewSessionEnabled', 'Create a new Session'),
-                      },
-                    ] : target.kind === 'discussion' ? [
+                    ...(target.kind === 'session' ? (
+                      createSessionTarget === undefined ? [] : bindingSessionTargetPolicyFacts(createSessionTarget, props.t)
+                    ) : target.kind === 'discussion' ? [
                       { label: props.t('plugins.channels.surface.bindingDiscussionDelivery', 'Discussion delivery'),
                         value: bindingDeliveryModeLabel('repliesOnly', props.t) },
                     ] : target.kind === 'threadRouter' ? [
@@ -7609,20 +7638,11 @@ function BindingCreateJourney(props: Readonly<{
                         ),
                       },
                     ]),
-                    {
-                      label: props.t('plugins.channels.surface.bindingCreateAllowBots', 'Let other bots write'),
-                      value: allowBotSenders
-                        ? props.t('plugins.channels.surface.bindingCreateAllowBotsAllowed', 'Allowed')
-                        : props.t('plugins.channels.surface.bindingCreateAllowBotsBlocked', 'Blocked'),
-                    },
-                    {
-                      label: props.t('plugins.channels.surface.bindingCreateLinkPreview', 'Link previews'),
-                      value: bindingCreateLinkPreviewPolicyLabel(linkPreviewPolicy, props.t),
-                    },
-                    {
-                      label: props.t('plugins.channels.surface.bindingCreateSenderFeedback', 'When a message isn’t passed on'),
-                      value: bindingCreateSenderFeedbackLabel(senderFeedback, props.t),
-                    },
+                    ...bindingPolicyFacts(
+                      { allowBotSenders, defaultApprovalProfileId, approvalProfileLabel, linkPreviewPolicy, senderFeedback },
+                      target.kind,
+                      props.t,
+                    ),
                     ...(currentConnection?.selectedTransport === 'durablePush' ? [{
                       label: props.t('plugins.channels.surface.bindingCreateWebhookBoundary', 'How messages are checked'),
                       value: props.t(
@@ -7673,6 +7693,8 @@ function BindingCreateJourney(props: Readonly<{
  */
 type BindingPolicyFields = Readonly<{
   defaultApprovalProfileId?: string | null;
+  /** The name of a profile picked here; a saved link only holds the id. */
+  approvalProfileLabel?: string;
   allowBotSenders: boolean;
   inputMode: BindingInputMode;
   inboundDebounceMs: string;
@@ -7714,9 +7736,23 @@ function deliverableBindingInputModes(input: Readonly<{
   });
 }
 
+/** Only what starts or steers a Session asks for approvals. */
+function bindingTargetUsesApprovalProfile(kind: BindingEditorTarget['kind']): boolean {
+  return kind === 'session' || kind === 'threadRouter';
+}
+
+function bindingApprovalProfileLabel(
+  fields: Pick<BindingPolicyFields, 'defaultApprovalProfileId' | 'approvalProfileLabel'>,
+  t: Translate,
+): string {
+  return fields.approvalProfileLabel ?? (fields.defaultApprovalProfileId == null
+    ? t('plugins.channels.surface.bindingApprovalProfileAccount', 'Your approval settings')
+    : t('plugins.channels.surface.bindingApprovalProfileSaved', 'Saved profile'));
+}
+
 function BindingApprovalProfileField(props: Readonly<{
-  profileId: string | null | undefined;
-  onChange: (profileId: string | null) => void;
+  fields: Pick<BindingPolicyFields, 'defaultApprovalProfileId' | 'approvalProfileLabel'>;
+  onChange: (patch: Partial<BindingPolicyFields>) => void;
   disabled: boolean;
   signal: AbortSignal;
   /** Set by the section the row stands in. */
@@ -7724,7 +7760,6 @@ function BindingApprovalProfileField(props: Readonly<{
   t: Translate;
 }>): React.ReactElement {
   const host = usePluginHostApi();
-  const [picked, setPicked] = React.useState<Readonly<{ profileId: string | null; label: string }>>();
   const [pending, setPending] = React.useState(false);
   const [refusal, setRefusal] = React.useState<ProviderSelectionRefusal>();
   const selecting = React.useRef(false);
@@ -7736,11 +7771,10 @@ function BindingApprovalProfileField(props: Readonly<{
     try {
       const result = await host.selectActionInput({
         hostAction: { action: 'session.approval_profile.set', projection: 'approvalProfile' },
-        approvalProfileId: props.profileId ?? null,
+        approvalProfileId: props.fields.defaultApprovalProfileId ?? null,
       }, { signal: props.signal });
       if (props.signal.aborted || result.kind !== 'approvalProfile') return;
-      setPicked(result);
-      props.onChange(result.profileId);
+      props.onChange({ defaultApprovalProfileId: result.profileId, approvalProfileLabel: result.label });
     } catch (error) {
       if (!props.signal.aborted) setRefusal(providerSelectionRefusal(error));
     } finally {
@@ -7749,14 +7783,10 @@ function BindingApprovalProfileField(props: Readonly<{
     }
   };
   const title = props.t('plugins.channels.surface.bindingApprovalProfile', 'Approval profile');
-  const subtitle = picked !== undefined && picked.profileId === props.profileId ? picked.label
-    : props.profileId == null
-      ? props.t('plugins.channels.surface.bindingApprovalProfileAccount', 'Your approval settings')
-      : props.t('plugins.channels.surface.bindingApprovalProfileSaved', 'Saved profile');
   return (
     <Item
       title={title}
-      subtitle={subtitle}
+      subtitle={bindingApprovalProfileLabel(props.fields, props.t)}
       showDivider={props.showDivider}
       {...(refusal === undefined ? {} : {
         detail: hostRefusalDescription(refusal.error, props.t(
@@ -7862,8 +7892,8 @@ function BindingPolicyControls(props: Readonly<{
       />
       {props.showApprovalProfile ? (
         <BindingApprovalProfileField
-          profileId={fields.defaultApprovalProfileId}
-          onChange={(defaultApprovalProfileId) => onChange({ defaultApprovalProfileId })}
+          fields={fields}
+          onChange={onChange}
           signal={props.signal}
           disabled={props.disabled}
           t={props.t}
@@ -8729,8 +8759,9 @@ function BindingEditJourney(props: Readonly<{
                 accessoryOutsidePressable
                 accessory={(
                   <Button
-                    variant="secondary"
-                    title={props.t('plugins.channels.surface.bindingEditTarget', 'Change target')}
+                    variant="plain"
+                    title={props.t('plugins.channels.surface.bindingEditAudienceChange', 'Change')}
+                    accessibilityLabel={props.t('plugins.channels.surface.bindingEditTarget', 'Change where messages go')}
                     disabled={actionLocked || !providerControlsAvailable || finalizingDelete}
                     onPress={() => {
                       setFeedback(undefined);
@@ -8745,7 +8776,7 @@ function BindingEditJourney(props: Readonly<{
           <BindingPolicyControls
             fields={draft}
             signal={props.signal}
-            showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
+            showApprovalProfile={bindingTargetUsesApprovalProfile(draft.target.kind)}
             disabled={actionLocked || finalizingDelete}
             botSendersLocked={selectedAudienceIncludesBot}
             debounceValid={debounceMs !== undefined}
@@ -8945,7 +8976,7 @@ function BindingEditJourney(props: Readonly<{
       {stage === 'review' && draft !== undefined ? (
         <ContentInset><Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingEditReview', 'Review changes')} focusTarget={stageFocusTarget} />
-          <BindingEditConfirmationSummary draft={draft} t={props.t} />
+          <BindingEditConfirmationSummary draft={draft} pickedPeople={selectedPrincipals} t={props.t} />
         </Stack></ContentInset>
       ) : null}
       {feedbackNotice}
@@ -9961,7 +9992,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       <BindingPolicyControls
         fields={draft}
         signal={props.signal}
-        showApprovalProfile={draft.target.kind === 'session' || draft.target.kind === 'threadRouter'}
+        showApprovalProfile={bindingTargetUsesApprovalProfile(draft.target.kind)}
         disabled={actionLocked || finalizingDelete}
         botSendersLocked={false}
         debounceValid={debounceMs !== undefined}

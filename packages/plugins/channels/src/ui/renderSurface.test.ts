@@ -5778,7 +5778,7 @@ describe('Channels mounted binding creation', () => {
         name: 'Final result',
         state: { checked: false },
       }));
-      await fixture.press(await fixture.getByRole('button', { name: 'Change target' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Change where messages go' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: 'session.list',
@@ -5903,7 +5903,7 @@ describe('Channels mounted binding creation', () => {
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Edit conversation' }));
       await expect(fixture.getByRole('heading', { name: 'Edit conversation' })).resolves.toBeDefined();
-      await fixture.press(await fixture.getByRole('button', { name: 'Change target' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Change where messages go' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: 'session.list',
@@ -6105,11 +6105,19 @@ describe('Channels mounted binding editor', () => {
       await fixture.press(await fixture.findByRole('switch', { name: 'Turn this conversation on' }));
       if (change !== 'unchanged') {
         await fixture.press(await fixture.findByRole('button', { name: 'Choose approval profile' }));
-        await vi.waitFor(async () => { await expect(fixture.getByText('Chosen profile')).resolves.toBeDefined(); });
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Chosen profile'));
       }
+      await fixture.press(await fixture.findByRole('switch', { name: 'Let other bots write' }));
       if (mode === 'online') await fixture.press(await fixture.findByRole('button', { name: 'Review changes' }));
+      // Everything the Save is about to write can be read in the review first.
+      await expect(fixture.getByRole('heading', { name: 'Summary' })).resolves.toBeDefined();
+      const review = document.body.textContent;
+      expect(review).toContain('Let other bots writeAllowed');
+      expect(review).toContain('Allow /newOff');
+      expect(review).toContain(`Approval profile${change === 'unchanged' ? 'Saved profile' : 'Chosen profile'}`);
+      expect(review).toContain('This conversationOff');
       await fixture.press(await fixture.findByRole('button', { name: 'Save conversation' }));
-      await vi.waitFor(() => expect(updateInputs).toEqual([expect.objectContaining({ bindingId: 'binding-1', enabled: false })]));
+      await vi.waitFor(() => expect(updateInputs).toEqual([expect.objectContaining({ bindingId: 'binding-1', enabled: false, allowBotSenders: true })]));
       if (change === 'unchanged') expect(updateInputs[0]).not.toHaveProperty('defaultApprovalProfileId');
       else expect(updateInputs[0]).toHaveProperty('defaultApprovalProfileId', chosen);
       if (mode === 'offline') {
@@ -6172,7 +6180,7 @@ describe('Channels mounted binding editor', () => {
         await openBindingEndpointSelection(fixture);
         await selectPrincipalAndOpenTarget(fixture);
       } else {
-        await fixture.press(await fixture.getByRole('button', { name: 'Change target' }));
+        await fixture.press(await fixture.getByRole('button', { name: 'Change where messages go' }));
       }
       await fixture.press(await fixture.getByRole('button', { name: 'Show Discussions' }));
       await fixture.press(await fixture.findByRole('button', { name: 'Show more Discussions' }));
@@ -6558,6 +6566,8 @@ describe('Channels mounted binding editor', () => {
         name: 'Continue',
       }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
+      expect(document.body.textContent).toContain(`${externalPrincipal.label} (external-reviewer-7)`);
+      expect(document.body.textContent).toContain('Another reviewer (external-reviewer-8)');
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
 
       await vi.waitFor(() => {
@@ -6741,7 +6751,7 @@ describe('Channels mounted binding editor', () => {
       await expect(fixture.getByRole('heading', { name: 'Edit conversation' })).resolves.toBeDefined();
 
       // Target first: re-resolving the audience afterwards must not discard it.
-      await fixture.press(await fixture.getByRole('button', { name: 'Change target' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Change where messages go' }));
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
           action: 'session.list',
@@ -7013,7 +7023,7 @@ describe('Channels mounted binding editor', () => {
     try {
       await fixture.press(await fixture.getByRole('button', { name: 'Edit conversation' }));
       await expect(fixture.getByRole('heading', { name: 'Edit conversation' })).resolves.toBeDefined();
-      await fixture.press(await fixture.getByRole('button', { name: 'Change target' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Change where messages go' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Current session' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Review changes' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Save conversation' }));
@@ -10290,7 +10300,7 @@ describe('Channels offline Account-local binding policy', () => {
       await expect(fixture.queryByRole('button', {
         name: 'Choose the conversation and people again',
       })).resolves.toBeUndefined();
-      await expect(fixture.queryByRole('button', { name: 'Change target' })).resolves.toBeUndefined();
+      await expect(fixture.queryByRole('button', { name: 'Change where messages go' })).resolves.toBeUndefined();
       await expect(fixture.queryByRole('button', { name: 'Unlink…' })).resolves.toBeUndefined();
       expect(account.collection.batches).toHaveLength(0);
     } finally {
@@ -10317,7 +10327,7 @@ describe('Channels offline Account-local binding policy', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Edit conversation' }));
       // Rotating to a DIFFERENT target still needs the machine's Session and
       // Automation catalogs, so the identity chooser stays absent.
-      await expect(fixture.queryByRole('button', { name: 'Change target' })).resolves.toBeUndefined();
+      await expect(fixture.queryByRole('button', { name: 'Change where messages go' })).resolves.toBeUndefined();
 
       // The Session target POLICY is decided entirely from the Account, so it
       // is offered here exactly as the daemon-backed editor offers it.
