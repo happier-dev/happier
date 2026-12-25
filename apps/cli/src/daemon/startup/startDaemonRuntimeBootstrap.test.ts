@@ -29,9 +29,8 @@ import { createManagedActivityInventory } from '../lifecycle/managedActivity';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachinePreparedTransferRpcHandlers } from '@/api/machine/rpcHandlers.preparedTransfers';
-import { createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope } from '@happier-dev/transfers/node';
+import { createFiniteTransferRecipient, openFiniteTransfer } from '@happier-dev/transfers/node';
 import { PreparedTransferRpcResponseV1Schema } from '@happier-dev/protocol/machines/transfer/preparedTransferRpcV1';
-import { TransferChunkEnvelopeSchema } from '@happier-dev/protocol/machines/transfer/transferStream';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 // The daemon owner verifies the running closure; these fixtures run from source.
 const UNVERIFIED_RUNTIME = { entrypoint: null, tree: null, builtAt: null, manifestVerified: false } as const;
@@ -208,8 +207,10 @@ describe('startDaemonRuntimeBootstrap', () => {
       const published = await lifecycle.publishTransferWhenReady({ transferId: 'home-only', payload });
       expect(published.endpointCandidates.every(endpoint => endpoint.kind === 'http')).toBe(true);
       const manager = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger() {} });
-      registerMachinePreparedTransferRpcHandlers({ rpcHandlerManager: manager, request: lifecycle.requestPreparedTransfer });
-      const recipient = createTransferRecipientKeyPair();
+      // The admission the Home gives a routed request; rpcHandlers.preparedTransfers.integration.test.ts covers where it comes from.
+      const admission = { homeId: 'home', accountId: 'alice', grantId: published.transferId };
+      registerMachinePreparedTransferRpcHandlers({ rpcHandlerManager: manager, request: input => lifecycle.requestPreparedTransfer(input, admission) });
+      const recipient = await createFiniteTransferRecipient();
       const request = { t: 'prepared_machine_transfer_v1', authorizationToken: published.transferToken,
         recipientPublicKeyBase64: recipient.recipientPublicKeyBase64 };
       const basePath = new URL(published.endpointCandidates[0]!.url).pathname;
@@ -219,11 +220,9 @@ describe('startDaemonRuntimeBootstrap', () => {
       const response = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK,
         { ...request, path: `${basePath}/chunks/0`, httpMethod: 'GET' }));
       expect(response.status).toBe(200);
-      const chunk = TransferChunkEnvelopeSchema.parse(JSON.parse(response.body));
-      if (chunk.kind !== 'chunk' || !chunk.encryptedDataKeyEnvelopeBase64) throw new Error('Encrypted prepared chunk unavailable');
-      expect(decryptEncryptedTransferChunkEnvelope({ transferId: published.transferId, sequence: chunk.sequence,
-        payloadBase64: chunk.payloadBase64, encryptedDataKeyEnvelopeBase64: chunk.encryptedDataKeyEnvelopeBase64,
-        recipientSecretKeySeed: recipient.recipientSecretKeySeed })).toEqual(payload);
+      const receiver = await openFiniteTransfer({ context: { ...admission, transferId: published.transferId, direction: 'download' },
+        manifest: JSON.parse(open.body), recipient });
+      expect(Buffer.from(await receiver.openChunk(0, JSON.parse(response.body).payloadBase64))).toEqual(payload);
       lifecycle.clearPublishedTransfer(published.transferId);
       await result.stopDirectPeerServer();
       expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 100 });
