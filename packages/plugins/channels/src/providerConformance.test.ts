@@ -100,13 +100,15 @@ async function telegramAdapter(): Promise<ProviderConformanceAdapter> {
       await journey.poll();
     },
     async gap(journey) {
-      updates = [];
+      // After a long quiet time Telegram numbers its updates anew, below the saved position.
+      updates = [{ update_id: 1, message: { message_id: 1, date: Math.floor(receivedAtMs / 1000), chat: { id: 456, type: 'private' }, text: 'renumbered' } }];
       const checkpoint = [...journey.state.rows.values()].find(row => row.value['record-kind'] === 'checkpoint');
       if (!checkpoint) throw new Error('Missing Telegram checkpoint');
       const payload = record(checkpoint.value.payload);
-      await journey.state.put({ ...checkpoint.value, payload: { ...payload, opaqueToken: { ...record(payload.opaqueToken), caughtUpAtMs: 0 } } },
+      await journey.state.put({ ...checkpoint.value, payload: { ...payload, opaqueToken: { ...record(payload.opaqueToken), offset: '1000', caughtUpAtMs: 0 } } },
         { expectedRevision: checkpoint.revision });
       await journey.poll();
+      updates = [];
     },
     recover: baselineReset, dispose: () => provider.dispose(),
   };

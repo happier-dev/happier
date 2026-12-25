@@ -226,17 +226,10 @@ export function createDiscordSetupResult(
     setupGuidance: {
       externalUrl: buildDiscordInviteUrl(applicationId),
       requiredPermissionsLabel: requiredPermissionsText(),
+      // The bot just signed in, so its application and token exist; the invitation carries the permissions.
       steps: [
-        { title: { key: 'channels.discord.guide.create', fallback: 'Create an application in the Discord Developer Portal' },
-          externalUrl: 'https://discord.com/developers/applications' },
-        { title: { key: 'channels.discord.guide.token', fallback: 'Create or reset its bot token and paste it into a Discord Bot Connected Account' },
-          externalUrl: 'https://docs.discord.com/developers/quick-start/getting-started' },
         { title: { key: 'channels.discord.guide.invite', fallback: 'Invite the bot to your server with the required permissions' },
-          externalUrl: buildDiscordInviteUrl(applicationId),
-          copyableValues: [
-            { label: { key: 'channels.discord.guide.permissions', fallback: 'Required permissions' }, value: requiredPermissionsText() },
-            { label: { key: 'channels.discord.guide.bitfield', fallback: 'Permissions bitfield' }, value: requiredPermissionsBitfield().toString() },
-          ] },
+          externalUrl: buildDiscordInviteUrl(applicationId) },
       ],
     },
   };

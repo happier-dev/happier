@@ -140,6 +140,7 @@ export {
 export { Avatar, type AvatarProps } from './Avatar.js';
 export { DetailPage, DetailsPane, DetailsPaneFooter, useDetailPageLead, type DetailPageProps, type DetailsPaneProps } from './DetailsPane.js';
 export { DetailsPaneOpenAsPageButton, type DetailsPaneOpenAsPageButtonProps } from './DetailsPaneOpenAsPageButton.js';
+export { HappierDisclosureCaret } from './DisclosureCaret.js';
 export { DiffStat, type DiffStatProps } from './DiffStat.js';
 export { ValueChange, ValueChangeMark, type ValueChangeProps, type ValueChangeMarkProps } from './ValueChange.js';
 export { FactStrip, type FactStripProps } from './FactStrip.js';

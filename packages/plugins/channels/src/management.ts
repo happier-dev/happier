@@ -2088,10 +2088,8 @@ function connectionRows(input: Readonly<{
       enabled: true,
       deletionState: 'none',
       pendingOldTransportStop: null,
-      // Live transports start at the authenticated connection's native horizon.
-      // Pull transports publish this fact atomically with their first cursor.
-      historyGap: input.createInput.selectedTransport === 'checkpointedPull' ? null
-        : { reason: 'providerHistoryUnavailable', reportedAt: input.now },
+      // A new connection starts now; only a later interruption or move leaves a gap to tell about.
+      historyGap: null,
       providerReadiness: null,
       pollFailure: null,
     },

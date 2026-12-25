@@ -356,11 +356,10 @@ describe('Channels first-party provider composition', () => {
             + '?client_id=application-1&scope=bot&permissions=309237713920',
           requiredPermissionsLabel:
             'View Channels, Send Messages, Send Messages in Threads, Read Message History, Create Public Threads (only for workflow-started conversations)',
-          steps: expect.arrayContaining([
-            expect.objectContaining({ externalUrl: 'https://discord.com/developers/applications' }),
+          steps: [
             expect.objectContaining({ externalUrl: 'https://discord.com/oauth2/authorize'
               + '?client_id=application-1&scope=bot&permissions=309237713920' }),
-          ]),
+          ],
         },
       });
       expect(discordAccounts.materialize).toHaveBeenCalledWith(

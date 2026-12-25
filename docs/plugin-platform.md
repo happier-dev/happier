@@ -15172,8 +15172,9 @@ lets existing development rows survive promotion without reconstruction or
 deletion; the 0.3 migration consolidation removes that transition arm under the
 2026-10-31 owner ruling. Connections have no message-age
 setting, common age cutoff or expansion floor. A healthy reconnect admits unseen
-catch-up still returned by the provider; only first-connect and actual continuity
-gaps establish the provider's from-now baseline and history-gap notice.
+catch-up still returned by the provider. A first connection starts at the
+provider's from-now baseline without a notice; an actual continuity gap or a move
+to another Machine establishes that baseline and records a history-gap notice.
 Once content has been dropped, native message and principal identity deduplicate
 replay without reconstructing the body or creating another input.
 Connection, binding and checkpoint invalidations affect that connection's

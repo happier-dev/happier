@@ -138,18 +138,14 @@ export async function setupSlackChannels(input: unknown, context: PluginInvocati
     supportedTransports: ['socket'], recommendedTransport: 'socket', replayContinuity: 'sessionBound',
     setupGuidance: { externalUrl: 'https://api.slack.com/apps',
       requiredPermissionsLabel: 'Enable Socket Mode and message events; bot: chat:write, files:read, files:write, users:read, conversation read/history scopes; app token: connections:write. Invite the bot to each conversation.',
+      // Socket Mode and both tokens were just verified; these are the steps Happier cannot see.
       steps: [
-        { title: { key: 'channels.slack.guide.create', fallback: 'Create a Slack app in the workspace that will own this connection' }, externalUrl: 'https://api.slack.com/apps' },
-        { title: { key: 'channels.slack.guide.socket', fallback: 'Enable Socket Mode for the app' }, externalUrl: 'https://docs.slack.dev/apis/events-api/using-socket-mode/' },
-        { title: { key: 'channels.slack.guide.appToken', fallback: 'Generate an app-level token with the connections:write scope' },
-          externalUrl: 'https://docs.slack.dev/reference/scopes/connections.write/',
-          copyableValues: [{ label: { key: 'channels.slack.guide.appTokenScope', fallback: 'App-level token scope' }, value: 'connections:write' }] },
         { title: { key: 'channels.slack.guide.scopes', fallback: 'Configure bot scopes and subscribe to message events' }, externalUrl: 'https://docs.slack.dev/reference/app-manifest/',
           copyableValues: [
             { label: { key: 'channels.slack.guide.botScopes', fallback: 'Bot scopes' }, value: 'chat:write, files:read, files:write, users:read, channels:read, channels:history, groups:read, groups:history, im:read, im:history, mpim:read, mpim:history' },
             { label: { key: 'channels.slack.guide.botEvents', fallback: 'Bot events' }, value: 'message.channels, message.groups, message.im, message.mpim' },
           ] },
-        { title: { key: 'channels.slack.guide.install', fallback: 'Install the app, invite its bot to each conversation, and save the bot and app-level tokens in a Slack Bot Connected Account' } },
+        { title: { key: 'channels.slack.guide.invite', fallback: 'Invite the bot to each conversation' } },
       ],
     },
   });

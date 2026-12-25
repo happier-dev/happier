@@ -727,13 +727,17 @@ export function HappierListItem({
   // A catalog row keeps the catalog geometry (mark box, floor, air) on a page; in a column it is a described
   // navigation row on the column's glyph column, so the column's marks share one axis and its titles one edge.
   const pageCatalogRow = catalogRow && !navigationRow;
+  // Inside a Collection's table or list a row takes the dense collection anatomy (full bleed, hairline,
+  // whole-row hover and open fills, the open row's leading edge); see `HappierCollectionTableRowContext`.
+  const collectionItem = useHappierCollectionTableRow();
+  // Standing in a page section, a catalog row takes the section's own edges as its page rows do: its mark starts and
+  // its control ends on the heading's edges, or on the inset of a drawn sheet. A Collection places its rows itself.
+  const catalogSection = pageCatalogRow && collectionItem === null ? pageSectionContext : null;
+  const catalogInsetPx = catalogSection?.rowInsetPx ?? resolveHappierCollectionListRowPadding(0).paddingLeft;
   // A list row in a widget body stands on the body's edge: the frame's inset is the only one, so its glyph sits
   // under the frame's mark (the host's `Item` follows the same context).
   const bodyEdgeRow = useContext(HappierBodyEdgeContext) && rowRole !== 'menu';
   const navigationPalette = useOptionalHappierUiPalette(theme ?? environmentTheme);
-  // Inside a Collection's table or list a row takes the dense collection anatomy (full bleed, hairline,
-  // whole-row hover and open fills, the open row's leading edge); see `HappierCollectionTableRowContext`.
-  const collectionItem = useHappierCollectionTableRow();
   // The Collection shows its rows' actions at rest: they stay in the row's own cell, drawn, on every pointer.
   const rowActionsAtRest = useContext(HappierCollectionRowActionsAtRestContext) && collectionItem !== null;
   const treeRow = useContext(HappierCollectionTreeRowContext);
@@ -1004,8 +1008,9 @@ export function HappierListItem({
           columnGap: pageCatalogRow ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap : HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap,
           // The row's design height; a wrapped title grows it, never the glyph.
           minHeight: rowHeight - 2 * NAVIGATION_ROW_FOCUS_RING_WIDTH,
-          paddingLeft: resolveHappierCollectionListRowPadding(0).paddingLeft - NAVIGATION_ROW_FOCUS_RING_WIDTH,
-          paddingRight: resolveHappierCollectionListRowPadding(0).paddingRight - NAVIGATION_ROW_FOCUS_RING_WIDTH,
+          // Only a pressable row draws the focus band around its content.
+          paddingLeft: catalogInsetPx - (catalogSection !== null && !isInteractive ? 0 : NAVIGATION_ROW_FOCUS_RING_WIDTH),
+          paddingRight: catalogInsetPx - (catalogSection !== null && !isInteractive ? 0 : NAVIGATION_ROW_FOCUS_RING_WIDTH),
           paddingVertical: pageCatalogRow
             ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.paddingVertical - NAVIGATION_ROW_FOCUS_RING_WIDTH
             : NAVIGATION_ROW_TEXT_FLOOR_PX,
@@ -1281,6 +1286,7 @@ export function HappierListItem({
     </HappierPressable>
   ) : renderSemanticContent(busy === true, includeAccessory);
   // The press target fills the row under its content; the content lies over it and lets presses through.
+  const sectionBleedPx = (pageSection ?? catalogSection)?.rowBleedPx;
   const row = layered ? (
     <View style={fillCell ? [ROW_LAYER_STYLE, CELL_FILL_STYLE] : ROW_LAYER_STYLE}>
       {pressTarget}
@@ -1370,7 +1376,7 @@ export function HappierListItem({
       flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
       minWidth: 0,
       // The control keeps the row's trailing inset, as its text keeps the leading one.
-      ...(accessory && !stackPageAccessory ? { paddingEnd: resolvedTheme?.spacing.medium ?? 0 } : {}),
+      ...(accessory && !stackPageAccessory ? { paddingEnd: catalogSection?.rowInsetPx ?? resolvedTheme?.spacing.medium ?? 0 } : {}),
     }}>
       <View style={includeAccessory || stackPageAccessory ? null : { flex: 1, minWidth: accessoryWraps ? '50%' : 0 }}>
         {row}
@@ -1437,7 +1443,7 @@ export function HappierListItem({
         onFocus: () => setActionsFocused(true),
         onBlur: () => setActionsFocused(false),
       } : {})}
-      style={[itemStyle, pageSection?.rowBleedPx && collectionItem === null ? { marginHorizontal: -pageSection.rowBleedPx } : undefined, isGridRow ? {
+      style={[itemStyle, sectionBleedPx && collectionItem === null ? { marginHorizontal: -sectionBleedPx, width: 'auto' } : undefined, isGridRow ? {
         flexDirection: stackPageAccessory ? 'column' : 'row',
         alignItems: stackPageAccessory ? 'stretch' : 'center',
         flexWrap: accessoryWraps ? 'wrap' : 'nowrap',
@@ -1479,6 +1485,18 @@ export function HappierListItem({
           color={collectionPalette(resolvedTheme, navigationPalette).listRowRule ?? collectionPalette(resolvedTheme, navigationPalette).rowDivider}
           multiline
           selected={selected === true || openRow}
+        />
+      ) : null}
+      {catalogSection !== null && resolvedTheme ? (
+        // A section's catalog rows are parted by the same rule, from their text column to their trailing edge.
+        <ListRowRule
+          {...(showDivider === undefined ? {} : { followed: showDivider })}
+          startPx={catalogInsetPx + (icon !== undefined && icon !== null
+            ? HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox + HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap : 0)}
+          endPx={catalogInsetPx}
+          color={collectionPalette(resolvedTheme, navigationPalette).listRowRule ?? collectionPalette(resolvedTheme, navigationPalette).rowDivider}
+          multiline={described}
+          selected={selected === true}
         />
       ) : null}
       {navigationRow && resolvedTheme ? (

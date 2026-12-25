@@ -83,7 +83,7 @@ export function SettingsConversationsSection(props: Readonly<{
           layout="line"
           title={props.connections.length === 0
             ? t('plugins.channels.settings.conversationsNoneYet', 'Once something is connected, link its chats and issues to a session in Channels.')
-            : t('plugins.channels.settings.conversationsNone', 'No chat is linked yet. Link one to a session in Channels.')}
+            : t('plugins.channels.settings.conversationsNone', 'No chat is linked yet.')}
         />
       ) : (
         <>

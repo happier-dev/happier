@@ -34,6 +34,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { HappierBodyEdgeContext, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import {
+  HappierPageSectionContext,
   HappierPageSectionDefaultSurfaceContext,
   HappierPageSectionHeader,
   HappierPageSectionText,
@@ -2668,12 +2669,15 @@ function renderListItem(
  * text column; while open, the row lifts.
  */
 const EXPANDED_BODY_GLYPH_COLUMN_PX = 20;
+/** Where a catalog row's text starts, after its inset. */
+const CATALOG_TEXT_COLUMN_PX = HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markBox + HAPPIER_COLLECTION_LIST_METRICS.catalogRow.markGap;
 const CLOSED_FRAME_STYLE = { borderWidth: 0 } as const;
 
 function ListItemExpansion(
   props: Readonly<{
     expanded: boolean;
     hasIcon: boolean;
+    catalog: boolean;
     row: ReactElement;
     children: ReactNode;
     testID?: string;
@@ -2685,12 +2689,23 @@ function ListItemExpansion(
   const motion = host?.disclosureMotion ?? HAPPIER_INSTANT_DISCLOSURE_MOTION;
   // The body's text under the row's: both stand one plain-row inset inside the open frame.
   const bodyEdge = useContext(HappierBodyEdgeContext);
-  const inset =
-    resolveHappierPlainListTextInset(bodyEdge ? 0 : theme.spacing.medium) +
-    (props.hasIcon ? EXPANDED_BODY_GLYPH_COLUMN_PX + theme.spacing.small : 0);
+  const section = useHappierPageSection();
+  const catalogSection = props.catalog ? section : null;
+  const inset = catalogSection !== null
+    ? catalogSection.rowInsetPx + (props.hasIcon ? CATALOG_TEXT_COLUMN_PX : 0)
+    : resolveHappierPlainListTextInset(bodyEdge ? 0 : theme.spacing.medium) +
+      (props.hasIcon ? EXPANDED_BODY_GLYPH_COLUMN_PX + theme.spacing.small : 0);
+  // The frame takes a catalog row's reach into the margin, so the row and its body keep the section's edges inside it.
+  const frameBleedPx = catalogSection?.rowBleedPx;
+  const row = catalogSection === null ? props.row : (
+    <HappierPageSectionContext.Provider value={{ ...catalogSection, rowBleedPx: undefined }}>{props.row}</HappierPageSectionContext.Provider>
+  );
+  // Rows in the body stand on the body's own edge, under the row's text.
+  const body = <ListItemDisclosedBodyContext.Provider value>{props.children}</ListItemDisclosedBodyContext.Provider>;
   return (
     <View
       style={[
+        frameBleedPx === undefined ? null : { marginHorizontal: -frameBleedPx },
         resolveHappierDisclosureFrameStyle({
           expanded: props.expanded,
           borderColor: theme.colors.border,
@@ -2703,7 +2718,7 @@ function ListItemExpansion(
       <HappierDisclosure
         expanded={props.expanded}
         onExpandedChange={noopExpandedChange}
-        header={props.row}
+        header={row}
         showDivider={false}
         reducedMotion={reducedMotion || host?.disclosureMotion === undefined}
         motion={motion}
@@ -2714,11 +2729,13 @@ function ListItemExpansion(
         <View
           style={{
             paddingLeft: inset,
-            paddingRight: theme.spacing.medium,
+            paddingRight: catalogSection?.rowInsetPx ?? theme.spacing.medium,
             paddingBottom: theme.spacing.medium,
           }}
         >
-          <ListItemDisclosedBodyContext.Provider value>{props.children}</ListItemDisclosedBodyContext.Provider>
+          {section === null ? body : (
+            <HappierPageSectionContext.Provider value={{ ...section, rowInsetPx: 0, rowBleedPx: undefined }}>{body}</HappierPageSectionContext.Provider>
+          )}
         </View>
       </HappierDisclosure>
     </View>
@@ -2737,7 +2754,9 @@ function ListItem(props: ListItemProps): ReactElement {
     <ListItemExpansion
       expanded={open}
       hasIcon={rowProps.icon !== undefined && rowProps.icon !== null}
-      row={<ListItemRow {...rowProps} accessibilityExpanded={open} />}
+      catalog={rowProps.rowRole === 'catalogRow'}
+      // The open frame parts the row from its neighbours; no rule runs between the row and its own body.
+      row={<ListItemRow {...rowProps} {...(open ? { showDivider: false } : {})} accessibilityExpanded={open} />}
       {...(rowProps.testID === undefined ? {} : { testID: rowProps.testID })}
     >
       {expandedContent}

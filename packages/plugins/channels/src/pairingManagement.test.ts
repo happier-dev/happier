@@ -1215,7 +1215,7 @@ describe('Channels pairing management writer', () => {
         inputMode: 'allAllowedMessages',
         inboundDebounceMs: 750,
         linkPreviewPolicy: 'suppress',
-        senderFeedback: 'off',
+        senderFeedback: 'eligibleRefusals',
         authorityEpoch: 1,
         enabled: true,
         deletionState: 'none',

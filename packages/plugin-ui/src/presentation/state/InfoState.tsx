@@ -68,7 +68,8 @@ export function HappierSurfaceStateFrame(props: Readonly<{
   children: ReactNode;
 }>) {
   const metrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
-  const inSection = useHappierSectionContent();
+  const inHostSection = useHappierSectionContent();
+  const inSection = useHappierPageSection() !== null || inHostSection;
   const fit = useContext(HappierSurfaceStateFit);
   const lift = fit !== 'fill' || inSection ? 0 : metrics?.liftPx ?? 0;
   const padding = fit === 'compact' ? 0 : 24;

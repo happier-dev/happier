@@ -93,7 +93,6 @@ import {
   ConversationConnectionTransportOriginV1Schema,
   getConversationConnectionExecutionRouting,
   getSelfStampedPluginCallerExecutionOrigin,
-  recordConversationConnectionHistoryGap,
   recordConversationConnectionProviderReadiness,
   type ConversationConnectionPollFailureEvidenceV1,
   type ConversationConnectionPollFailureV1,
@@ -6492,8 +6491,7 @@ async function commitCurrentCheckpointedPoll(input: Readonly<{
     connection: connection.value,
     source,
   });
-  const noticesHistoryGap = input.checkpoint === undefined;
-  const decoded = input.authenticatedPullRequestObserved !== true && !noticesHistoryGap ? undefined
+  const decoded = input.authenticatedPullRequestObserved !== true ? undefined
     : readConversationConnectionUpdateRow({ row: connection.row, connectionId: input.connectionId });
   const readiness = input.authenticatedPullRequestObserved === true && decoded?.lifecycle.providerReadiness?.code === 'providerCredentialInvalid'
     ? recordConversationConnectionProviderReadiness({ current: decoded.lifecycle,
@@ -6503,16 +6501,7 @@ async function commitCurrentCheckpointedPoll(input: Readonly<{
     throw pluginError('channels_checkpointed_poll_conflict', 'Credential recovery lost its current connection authority.', true);
   }
   const clearsCredentialReadiness = readiness?.kind === 'recorded';
-  // A null cursor establishes the provider's native skip-existing baseline.
-  // Commit its first notice with that cursor so retries cannot recreate a
-  // dismissed baseline notice. Valid-cursor catch-up never enters this arm.
-  const baselineNotice = noticesHistoryGap && decoded !== undefined
-    ? recordConversationConnectionHistoryGap({ current: decoded.lifecycle,
-      reportedAuthorityEpoch: input.authorityEpoch, reportedAt: Date.now(),
-      fact: { reason: 'providerHistoryUnavailable' } })
-    : undefined;
-  const recordsBaselineNotice = baselineNotice?.kind === 'recorded';
-  const writesConnection = connection.value.payload.pollFailure !== null || clearsCredentialReadiness || recordsBaselineNotice;
+  const writesConnection = connection.value.payload.pollFailure !== null || clearsCredentialReadiness;
   const writesCheckpoint = input.checkpoint === undefined
     || input.checkpoint.value.payload.authorityEpoch !== connection.value.payload.authorityEpoch
     || !pluginJsonValuesEqual(input.checkpoint.value.payload.opaqueToken, input.checkpointAfter)
@@ -6534,11 +6523,9 @@ async function commitCurrentCheckpointedPoll(input: Readonly<{
     ...(writesConnection
       ? [{
           kind: 'put' as const,
-          value: decoded !== undefined && (recordsBaselineNotice || clearsCredentialReadiness)
+          value: decoded !== undefined && clearsCredentialReadiness
             ? withConversationConnectionPayload({ row: connection.row, updatedAt: now,
-              payload: { ...decoded.payload, pollFailure: null,
-                ...(clearsCredentialReadiness ? { providerReadiness: readiness.connection.providerReadiness } : {}),
-                ...(recordsBaselineNotice ? { historyGap: baselineNotice.connection.historyGap } : {}) } })
+              payload: { ...decoded.payload, pollFailure: null, providerReadiness: readiness.connection.providerReadiness } })
             : connectionPollFailureValue({ connection, pollFailure: null, now }),
           expectedRevision: connection.row.revision,
         }]

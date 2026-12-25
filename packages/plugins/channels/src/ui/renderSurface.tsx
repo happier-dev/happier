@@ -49,6 +49,8 @@ import {
   FlowSheet,
   Form,
   FreshnessLine,
+  HAPPIER_COLLECTION_LIST_METRICS,
+  HappierDisclosureCaret,
   HappierRadioChoiceList,
   HappierRadioMark,
   Heading,
@@ -58,6 +60,7 @@ import {
   Item,
   ItemGroup,
   CodeBlock,
+  ContentInset,
   Link,
   List,
   LoadingState,
@@ -1192,17 +1195,18 @@ function ConversationPrivacyNote(props: Readonly<{
 function ConnectionPreparationReview(props: Readonly<{
   presentation: PreparedConnectionPresentation;
   accountEncryptionMode: 'plain' | 'e2ee';
+  /** How messages arrive, as a row of the same sheet: chosen here, or stated when the app has one way. */
+  transport?: React.ReactElement;
   testID: string;
   t: Translate;
 }>): React.ReactElement {
   const unavailable = props.t('plugins.channels.surface.summaryUnavailable', 'Unavailable');
-  // One framed key/value group: each fact a row with its value in the meta column. The transport is
-  // chosen (and stated) by the control that follows the review, so it is not repeated here.
+  // One key/value group: each fact a row with its value in the meta column. An app that names no account is known by
+  // the bot or mailbox it signed in as.
   const facts = [
     { key: 'provider', label: props.t('plugins.channels.surface.provider', 'Provider'), value: props.presentation.providerDisplayName },
-    { key: 'account', label: props.t('plugins.channels.surface.connectionAccount', 'Connected Account'), value: props.presentation.connectedAccountLabel ?? unavailable },
+    { key: 'account', label: props.t('plugins.channels.surface.connectionAccount', 'Connected Account'), value: props.presentation.connectedAccountLabel ?? props.presentation.destinationLabel ?? unavailable },
     { key: 'machine', label: props.t('plugins.channels.surface.selectedMachineSummary', 'Runs on your selected machine'), value: props.presentation.machineDisplayName ?? unavailable },
-    { key: 'destination', label: props.t('plugins.channels.surface.bindingCreateConversation', 'Destination'), value: props.presentation.destinationLabel ?? unavailable },
   ];
   return (
     <Stack gap="small" testID={props.testID}>
@@ -1210,13 +1214,16 @@ function ConnectionPreparationReview(props: Readonly<{
         {facts.map((fact) => (
           <Item key={fact.key} testID={`${props.testID}-${fact.key}`} title={fact.label} detail={fact.value} />
         ))}
+        {props.transport}
         <Item
           testID={`${props.testID}-continuity`}
           title={props.t('plugins.channels.surface.connectionReviewContinuity', 'If something interrupts it')}
           subtitle={connectionPolicyOutcome(props.presentation, props.t)}
         />
       </ItemGroup>
-      <ConversationPrivacyNote accountEncryptionMode={props.accountEncryptionMode} t={props.t} />
+      <ContentInset>
+        <ConversationPrivacyNote accountEncryptionMode={props.accountEncryptionMode} t={props.t} />
+      </ContentInset>
     </Stack>
   );
 }
@@ -1512,16 +1519,6 @@ function buildBindingPresentations(
   })), t);
 }
 
-function bestEffortBeforeDurableAdmissionDescription(t: Translate): string {
-  return t(
-    'plugins.channels.surface.bestEffortBeforeDurableAdmissionDescription',
-    'Messages that arrive while the selected machine is offline or restarting may not reach Happier.',
-  );
-}
-
-
-
-
 /** A moment a person reads back (a reported gap, when a delivery was queued): date and time. */
 function formatEventTime(atMs: number, t: Translate): string {
   const date = new Date(atMs);
@@ -1543,11 +1540,6 @@ function historyGapDescription(t: Translate): string {
   // The retained reportedAt is observation time, never a provider cutoff.
   return t('plugins.channels.surface.historyGapProviderHistoryUnavailableDescription',
     'Older messages may not have been imported');
-}
-
-function ConnectionHistoryGapDisclosure(props: Readonly<{ t: Translate }>): React.ReactElement {
-  return <Banner testID="channels-history-gap-disclosure" tone="neutral"
-    title={historyGapDescription(props.t)} />;
 }
 
 function providerReadinessDescription(
@@ -1625,9 +1617,6 @@ function pollBlockedDescription(connection: ChannelsConnection, t: Translate): s
 
 function connectionContinuityDescriptions(connection: ChannelsConnection, t: Translate): readonly string[] {
   const descriptions: string[] = [];
-  if (connection.attention.bestEffortBeforeDurableAdmission) {
-    descriptions.push(bestEffortBeforeDurableAdmissionDescription(t));
-  }
   if (connection.attention.historyGap !== null) {
     descriptions.push(historyGapDescription(t));
   }
@@ -1706,14 +1695,10 @@ function ConnectionContinuityDisclosures(props: Readonly<{
   connection: ChannelsConnection;
   t: Translate;
 }>): React.ReactElement | null {
-  const historyGap = props.connection.attention.historyGap;
   const providerReadiness = props.connection.attention.providerReadiness;
-  const hasBestEffortBeforeDurableAdmission = props.connection.attention.bestEffortBeforeDurableAdmission;
   const pollFailure = props.connection.attention.pollFailure;
   const outwardDelivery = props.connection.attention.outwardDelivery;
-  if (!hasBestEffortBeforeDurableAdmission
-    && historyGap === null
-    && providerReadiness === null
+  if (providerReadiness === null
     && pollFailure === null
     && !outwardDelivery.retryDue
     && !outwardDelivery.notDelivered
@@ -1722,21 +1707,6 @@ function ConnectionContinuityDisclosures(props: Readonly<{
 
   return (
     <Stack gap="small">
-      {hasBestEffortBeforeDurableAdmission ? (
-        <Banner
-          testID="channels-best-effort-before-durable-admission"
-          // How this bot listens, not a fault: nothing in settings changes it, so it stays quiet.
-          tone="neutral"
-          title={props.t(
-            'plugins.channels.surface.bestEffortBeforeDurableAdmissionTitle',
-            'This bot listens live',
-          )}
-          description={bestEffortBeforeDurableAdmissionDescription(props.t)}
-        />
-      ) : null}
-      {historyGap !== null ? (
-        <ConnectionHistoryGapDisclosure t={props.t} />
-      ) : null}
       {providerReadiness !== null ? (
         <Banner
           testID="channels-provider-readiness-disclosure"
@@ -3090,11 +3060,8 @@ function ConversationDetail(props: Readonly<{
       />
 
       {connection?.attention.historyGap != null && props.connectionTest !== undefined ? (
-        <Stack gap="small">
-          <ConnectionHistoryGapDisclosure t={t} />
-          <ConnectionHistoryGapNoticeControls connection={connection}
-            resource={props.connectionTest.resource} onRefresh={props.connectionTest.onRefresh} t={t} />
-        </Stack>
+        <ConnectionHistoryGapNotice connection={connection}
+          resource={props.connectionTest.resource} onRefresh={props.connectionTest.onRefresh} t={t} />
       ) : null}
 
       {isRouter ? attentionBanner : null}
@@ -3421,7 +3388,7 @@ function ConversationsEmptyPage(props: Readonly<{
       <EmptyState
         testID="channels-page-no-bots"
         layout="page"
-        icon="send"
+        scene="firstRun"
         title={providerNames.length === 0
           ? t('plugins.channels.page.noBotsTitleGeneric', 'Talk to your sessions from the apps your team already uses')
           : t('plugins.channels.page.noBotsTitleProviders', 'Talk to your sessions from {providers}', {
@@ -3436,7 +3403,7 @@ function ConversationsEmptyPage(props: Readonly<{
           <Button
             testID="channels-page-connect-bot"
             variant="primary"
-            title={t('plugins.channels.page.connectBot', 'Connect a bot')}
+            title={t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
             onPress={props.onConnectBot}
           />
         )}
@@ -3447,7 +3414,7 @@ function ConversationsEmptyPage(props: Readonly<{
     <EmptyState
       testID="channels-page-no-conversations"
       layout="page"
-      icon="send"
+      scene="firstRun"
       title={t('plugins.channels.page.noConversationsTitle', 'Link a conversation to a session')}
       description={bots.length === 1
         ? t('plugins.channels.page.noConversationsOneBot', '{bot} is connected. Choose a chat and the session it should talk to.', {
@@ -6767,14 +6734,18 @@ function BindingCreateJourney(props: Readonly<{
     <Stack gap="medium" testID="channels-binding-create">
       {/* A link needs a connection first: say so rather than offer a button that cannot succeed. */}
       {availableConnections.length === 0 || stage !== 'closed' || props.openerShownAbove ? null : (
-        <Button
-          testID="channels-binding-create-open"
-          title={props.t('plugins.channels.surface.bindingCreateAction', 'Add binding')}
-          variant="secondary"
-          focusTarget={openerFocusTarget}
-          disabled={actionLocked || pairingContext !== undefined}
-          onPress={openJourney}
-        />
+        <ContentInset>
+          <Row>
+            <Button
+              testID="channels-binding-create-open"
+              title={props.t('plugins.channels.surface.bindingCreateAction', 'Add binding')}
+              variant="secondary"
+              focusTarget={openerFocusTarget}
+              disabled={actionLocked || pairingContext !== undefined}
+              onPress={openJourney}
+            />
+          </Row>
+        </ContentInset>
       )}
       {availableConnections.length > 0 ? null : props.connectionSetup ?? (
         <Text
@@ -9412,13 +9383,15 @@ function OnlineBindingsContent({
   }, [onRefreshConnections]);
   const connectionSetup = bindingsProps.location.step === 'link' && targetPluginId !== undefined ? (
     <Stack gap="medium" testID="channels-page-link-connect-bot">
-      <Text
-        tone="secondary"
-        value={bindingsProps.t(
-          'plugins.channels.page.linkConnectBotDescription',
-          'First connect a bot: choose its provider, then the Connected Account that holds its credential.',
-        )}
-      />
+      <ContentInset>
+        <Text
+          tone="secondary"
+          value={bindingsProps.t(
+            'plugins.channels.page.linkConnectBotDescription',
+            'First connect the app this conversation is in.',
+          )}
+        />
+      </ContentInset>
       <ProviderSetupPicker
         signal={signal}
         targetPluginId={targetPluginId}
@@ -10252,68 +10225,6 @@ function AccountLocalBindingsSurface(props: Readonly<{
   );
 }
 
-type ConnectionPolicyDraft = Readonly<{
-  revision: number;
-  enabled: boolean;
-  /**
-   * The exact saved policy this draft started from. It is the dirtiness
-   * authority: without it a rebase cannot tell an untouched editor from one
-   * holding work that has not been written yet.
-   */
-  base: Readonly<{ enabled: boolean }>;
-}>;
-
-function connectionPolicyDraft(connection: ChannelsConnection): ConnectionPolicyDraft {
-  const base = Object.freeze({
-    enabled: connection.enabled,
-  });
-  return {
-    revision: connection.revision,
-    enabled: base.enabled,
-    base,
-  };
-}
-
-/**
- * Work a rebase would throw away.
- *
- * Two separate facts have to hold. An untouched editor has nothing to lose, so
- * it always rebases. An edited one still has nothing to lose when the incoming
- * policy already says exactly what the draft says — which is precisely the
- * revision the person's own successful save produced, and reporting that as a
- * change made elsewhere would be false.
- */
-function connectionPolicyDraftHasUnsavedWork(
-  draft: ConnectionPolicyDraft,
-  connection: ChannelsConnection,
-): boolean {
-  return draft.enabled !== draft.base.enabled && draft.enabled !== connection.enabled;
-}
-
-/**
- * A newer revision rebases an editor with no unsaved work silently — there is
- * nothing worth interrupting for. Otherwise the draft is kept and stays behind
- * that revision, which is exactly what `connectionPolicyDraftSourceChanged`
- * then discloses: saving against a revision the person never read would
- * overwrite the other writer's change.
- */
-function currentConnectionPolicyDraft(
-  draft: ConnectionPolicyDraft,
-  connection: ChannelsConnection,
-): ConnectionPolicyDraft {
-  if (draft.revision === connection.revision) return draft;
-  return connectionPolicyDraftHasUnsavedWork(draft, connection)
-    ? draft
-    : connectionPolicyDraft(connection);
-}
-
-function connectionPolicyDraftSourceChanged(
-  draft: ConnectionPolicyDraft,
-  connection: ChannelsConnection,
-): boolean {
-  return draft.revision !== connection.revision;
-}
-
 /**
  * One connection as a row: name, provider, where it runs, and its state when it needs the reader. The
  * settings list expands it in place; the link step chooses one bot from these same rows.
@@ -10333,6 +10244,8 @@ function ConnectionListRow(props: Readonly<{
     repairable: boolean;
     /** The machine this connection waits for while it is off. */
     waiting: PluginUiWaitingMachine | null;
+    /** What opens under the row's name. */
+    detail: React.ReactNode;
     selection?: undefined;
   }>
   | Readonly<{ selection: Readonly<{ selected: boolean; disabled: boolean; onSelect: () => void }> }>
@@ -10374,9 +10287,30 @@ function ConnectionListRow(props: Readonly<{
   // A healthy row is quiet: its app, and a paused policy when there is one. Choosing a bot keeps the bot's health
   // on its own line under the name; the link step says the placement once for the list.
   const detail = props.selection === undefined || props.connection.enabled ? '' : connectionPolicyLabel(props.connection, props.t);
+  const fix = props.selection !== undefined || props.expanded ? null
+    : waiting !== null && githubPermissionRefusal === undefined ? (waiting.action === undefined ? null : (
+      <Button
+        testID={`${testIDBase}-waiting-action-${props.connection.connectionId}`}
+        variant="secondary"
+        size="small"
+        title={waiting.action.label}
+        accessibilityLabel={`${waiting.action.label}: ${waiting.title}`}
+        onPress={waiting.action.onPress}
+      />
+    )) : cause === undefined || !props.repairable ? null : (
+      <Button
+        testID={`${testIDBase}-fix-${props.connection.connectionId}`}
+        variant="secondary"
+        size="small"
+        title={props.t('plugins.channels.surface.connectionFix', 'Fix')}
+        accessibilityLabel={`${props.t('plugins.channels.surface.connectionFix', 'Fix')}: ${label}`}
+        onPress={props.onExpand}
+      />
+    );
   return (
       <List.Item
       testID={`${testIDBase}-${props.connection.connectionId}`}
+      {...(props.selection === undefined ? { rowRole: 'catalogRow' as const } : {})}
       {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
       title={label}
       {...(props.selection !== undefined || cause === undefined ? { subtitle: props.selection === undefined ? facts : subtitle } : {})}
@@ -10384,7 +10318,9 @@ function ConnectionListRow(props: Readonly<{
       icon={(
         <BrandMark
           pluginId={props.connection.providerPluginId}
-          size="small"
+          {...(props.selection === undefined
+            ? { pixelSize: HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx }
+            : { size: 'small' as const })}
           externallyLabelled
           testID={props.selection === undefined
             ? `channels-provider-brand-${props.connection.connectionId}`
@@ -10404,32 +10340,15 @@ function ConnectionListRow(props: Readonly<{
               </Text>
             ),
           }),
-          ...(waiting !== null && githubPermissionRefusal === undefined ? (waiting.action === undefined || props.expanded ? {} : {
-            accessory: (
-              <Button
-                testID={`${testIDBase}-waiting-action-${props.connection.connectionId}`}
-                variant="secondary"
-                size="small"
-                title={waiting.action.label}
-                accessibilityLabel={`${waiting.action.label}: ${waiting.title}`}
-                onPress={waiting.action.onPress}
-              />
-            ),
-            accessoryOutsidePressable: true,
-          }) : cause === undefined || !props.repairable || props.expanded ? {} : {
-            accessory: (
-              <Button
-                testID={`${testIDBase}-fix-${props.connection.connectionId}`}
-                variant="secondary"
-                size="small"
-                title={props.t('plugins.channels.surface.connectionFix', 'Fix')}
-                accessibilityLabel={`${props.t('plugins.channels.surface.connectionFix', 'Fix')}: ${label}`}
-                onPress={props.onExpand}
-              />
-            ),
-            accessoryOutsidePressable: true,
-          }),
-          accessibilityExpanded: props.expanded,
+          accessory: (
+            <Row gap="small" align="center">
+              {fix}
+              <HappierDisclosureCaret expanded={props.expanded} />
+            </Row>
+          ),
+          accessoryOutsidePressable: fix !== null,
+          expanded: props.expanded,
+          expandedContent: props.detail,
           onPress: props.onExpand,
         }
         : {
@@ -10488,8 +10407,6 @@ function ConnectionRow(props: Readonly<{
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
-  const theme = usePluginTheme();
-  const [draft, setDraft] = React.useState(() => connectionPolicyDraft(props.connection));
   const updateAction = useExecutePluginAction(
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate,
   );
@@ -10497,84 +10414,15 @@ function ConnectionRow(props: Readonly<{
   const executePolicy = props.policyOperation?.execute ?? updateAction.execute;
   const resetPolicy = props.policyOperation?.reset ?? updateAction.reset;
   const providerDependentOperationsAvailable = props.providerDependentOperationsAvailable !== false;
-  const mutationPendingRef = React.useRef(false);
-  const currentDraft = currentConnectionPolicyDraft(draft, props.connection);
   const updateUnavailable = props.connection.deletionState !== 'none';
-  const mutationOutcomeUnknown = policyExecution.status === 'outcomeUnknown';
-  const provider = useConversationProviderDisplayName(props.connection.providerPluginId)
-    ?? props.t('plugins.channels.surface.providerFallback', 'Integration provider');
   const waiting = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
-
-  const policyConflict = policyExecution.status === 'error' && policyExecution.code === 'channels_connection_update_conflict';
-  const sourceChanged = connectionPolicyDraftSourceChanged(currentDraft, props.connection) || policyConflict;
-
-  React.useEffect(() => {
-    // Commit the rebase decision that render already made. A dirty editor is
-    // returned unchanged here, so React bails out and the draft survives.
-    setDraft((previous) => currentConnectionPolicyDraft(previous, props.connection));
-  }, [props.connection]);
-
-  const resetMutationExecution = React.useCallback(() => {
-    mutationPendingRef.current = false;
-    resetPolicy();
-  }, [resetPolicy]);
-  const onPolicyReread = React.useCallback(() => {
-    if (policyConflict) setDraft(connectionPolicyDraft(props.connection));
-    resetMutationExecution();
-  }, [policyConflict, props.connection, resetMutationExecution]);
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
-    // A compare-and-swap refusal also needs a fresh read before another Save.
-    outcomeUnknown: mutationOutcomeUnknown || policyConflict,
+    // A refused change also needs a fresh read before the next one.
+    outcomeUnknown: policyExecution.status === 'outcomeUnknown' || policyExecution.status === 'error',
     resource: props.resource,
     onRefresh: props.onRefresh,
-    onReconciled: onPolicyReread,
+    onReconciled: resetPolicy,
   });
-
-  const onEnabledChange = React.useCallback((enabled: boolean) => {
-    setDraft((previous) => ({
-      ...currentConnectionPolicyDraft(previous, props.connection),
-      enabled,
-    }));
-  }, [props.connection]);
-
-  /**
-   * The explicit way out of a source change: the retained draft is replaced by
-   * the current saved policy, so the person reads what is actually stored
-   * before deciding again. It also rereads the Resource, which is what makes a
-   * still-newer revision visible immediately.
-   */
-  const reloadPolicyDraft = React.useCallback(() => {
-    if (!policyConflict) setDraft(connectionPolicyDraft(props.connection));
-    requestRefresh();
-  }, [policyConflict, props.connection, requestRefresh]);
-
-  const save = React.useCallback(async () => {
-    if (updateUnavailable || mutationOutcomeUnknown || sourceChanged || mutationPendingRef.current) return;
-    mutationPendingRef.current = true;
-    let outcomeUnknown = false;
-    try {
-      const settled = await executePolicy({
-        connectionId: props.connection.connectionId,
-        expectedRevision: props.connection.revision,
-        enabled: currentDraft.enabled,
-      });
-      if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
-        props.onRefresh();
-      }
-      outcomeUnknown = settled.status === 'outcomeUnknown';
-    } finally {
-      if (!outcomeUnknown) mutationPendingRef.current = false;
-    }
-  }, [
-    currentDraft.enabled,
-    mutationOutcomeUnknown,
-    props.connection.connectionId,
-    props.connection.revision,
-    props.onRefresh,
-    executePolicy,
-    sourceChanged,
-    updateUnavailable,
-  ]);
 
   const recommendedControl = connectionRecoveryControlOf(props.connection.recommendedRecovery);
   const controlElements: ReadonlyArray<readonly [ConnectionRecoveryControl, React.ReactNode]> = [
@@ -10657,59 +10505,144 @@ function ConnectionRow(props: Readonly<{
   };
 
   return (
-    <>
-      <ConnectionListRow
-        connection={props.connection}
-        showGithubPermissionRefusal={props.showGithubPermissionRefusal}
-        {...(props.twinIdentity === undefined ? {} : { twinIdentity: props.twinIdentity })}
-        expanded={props.expanded}
-        repairable={recoveryControls.recommended !== null && recommendedControl !== undefined
-          && connectionRecoveryControlDraws(recommendedControl, props.connection)}
-        waiting={waiting}
-        {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
-        onExpand={props.onExpand}
-        t={props.t}
-      />
-      {props.expanded ? (
-        // The detail follows its row as a region of the sheet, not as another item of the list: its
-        // policy and decision sections are lists of their own.
-        <Stack
-          testID={`channels-connection-expanded-${props.connection.connectionId}`}
-          gap="large"
-          style={{ paddingHorizontal: theme.spacing.large, paddingVertical: theme.spacing.large }}
-        >
-          {/*
-          The connection's one recommended recovery leads its detail, drawn by the
-          existing control that owns that Action; the other repairs stay quiet below.
-        */}
-        {/* What needs the reader comes first, then its one recommended repair. */}
-        {waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />}
-        <ConnectionContinuityDisclosures connection={props.connection} t={props.t} />
-        {recoveryControls.recommended}
-        <ConnectionPolicyEditor
-          connection={props.connection}
-          waitingSaid={waiting !== null}
-          provider={provider}
-          draft={currentDraft}
-          execution={policyConflict ? { status: 'idle' } : policyExecution}
-          providerDependentOperationsAvailable={providerDependentOperationsAvailable}
-          resource={props.resource}
-          sourceChanged={sourceChanged}
-          onEnabledChange={onEnabledChange}
-          onRefresh={requestRefresh}
-          onReload={reloadPolicyDraft}
-          onSave={save}
-          t={props.t}
+    <ConnectionListRow
+      connection={props.connection}
+      showGithubPermissionRefusal={props.showGithubPermissionRefusal}
+      {...(props.twinIdentity === undefined ? {} : { twinIdentity: props.twinIdentity })}
+      expanded={props.expanded}
+      repairable={recoveryControls.recommended !== null && recommendedControl !== undefined
+        && connectionRecoveryControlDraws(recommendedControl, props.connection)}
+      waiting={waiting}
+      {...(props.showDivider === undefined ? {} : { showDivider: props.showDivider })}
+      onExpand={props.onExpand}
+      detail={updateUnavailable ? (
+        <Banner
+          testID="channels-connection-update-unavailable"
+          tone="secondary"
+          title={props.t('plugins.channels.surface.updateUnavailableTitle', 'This connection is being deleted')}
+          description={props.t('plugins.channels.surface.updateUnavailableDescription', 'One of your computers finishes this as soon as it’s on. You don’t have to do anything else.')}
         />
-        {recoveryControls.blocks}
-        {!updateUnavailable && recoveryControls.actions.some(Boolean) ? (
-          <Row testID="channels-connection-actions" gap="small" wrap>
-            {recoveryControls.actions}
-          </Row>
-        ) : null}
+      ) : (
+        // What needs the reader comes first, then its one recommended repair; a healthy bot opens on its settings.
+        <Stack testID={`channels-connection-expanded-${props.connection.connectionId}`} gap="medium">
+          {waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />}
+          <ConnectionContinuityDisclosures connection={props.connection} t={props.t} />
+          <ConnectionHistoryGapNotice
+            connection={props.connection}
+            resource={props.resource}
+            dismissible={providerDependentOperationsAvailable}
+            onRefresh={requestRefresh}
+            t={props.t}
+          />
+          {recoveryControls.recommended}
+          {providerDependentOperationsAvailable || waiting !== null ? null : (
+            <Banner
+              testID="channels-connection-provider-actions-unavailable"
+              tone="secondary"
+              title={props.t(
+                'plugins.channels.surface.providerActionsUnavailableTitle',
+                'The connection’s computer can’t be reached',
+              )}
+              description={props.t(
+                'plugins.channels.surface.providerActionsUnavailableDescription',
+                'You can still turn it on or off. The other actions work again when the connection’s computer can be reached.',
+              )}
+            />
+          )}
+          <ConnectionPolicy
+            connection={props.connection}
+            execution={policyExecution}
+            execute={executePolicy}
+            onRefresh={requestRefresh}
+            t={props.t}
+          />
+          {recoveryControls.blocks}
+          {recoveryControls.actions.some(Boolean) ? (
+            <Row testID="channels-connection-actions" gap="small" wrap>
+              {recoveryControls.actions}
+            </Row>
+          ) : null}
+        </Stack>
+      )}
+      t={props.t}
+    />
+  );
+}
+
+/** Whether the bot is on, saved the moment the switch moves, and how messages reach it. */
+function ConnectionPolicy(props: Readonly<{
+  connection: ChannelsConnection;
+  execution: ConnectionPolicyOperation['execution'];
+  execute: ConnectionPolicyOperation['execute'];
+  onRefresh: () => void;
+  t: Translate;
+}>): React.ReactElement {
+  const { connection, execution, t } = props;
+  const [asked, setAsked] = React.useState<Readonly<{ revision: number; enabled: boolean }> | undefined>();
+  const enabledLabel = t('plugins.channels.surface.enabledPolicy', 'Enabled');
+  const setEnabled = async (enabled: boolean) => {
+    setAsked({ revision: connection.revision, enabled });
+    const settled = await props.execute({
+      connectionId: connection.connectionId,
+      expectedRevision: connection.revision,
+      enabled,
+    });
+    if (settled.status === 'success') props.onRefresh();
+    else setAsked(undefined);
+  };
+  return (
+    <Stack gap="small">
+      <ItemGroup testID="channels-connection-policy">
+        <Item
+          showDivider
+          title={enabledLabel}
+          subtitle={t(
+            'plugins.channels.surface.enabledPolicyDescription',
+            'Happier takes in messages here and answers them.',
+          )}
+          accessoryOutsidePressable
+          accessory={(
+            <Form.Toggle
+              testID="channels-connection-enabled"
+              label={enabledLabel}
+              // The switch keeps what the person asked for until the saved connection says it.
+              value={asked?.revision === connection.revision ? asked.enabled : connection.enabled}
+              onChange={(enabled) => { void setEnabled(enabled); }}
+              disabled={execution.status === 'pending' || execution.status === 'outcomeUnknown'}
+            />
+          )}
+        />
+        <Item
+          title={t('plugins.channels.surface.transport', 'How messages arrive')}
+          detail={transportOutcomeLabel(connection.selectedTransport, t)}
+        />
+      </ItemGroup>
+      {execution.status === 'error' && !isPluginActionConfirmationDeclined(execution) ? (
+        <Stack testID="channels-save-error">
+          <Action.Failure execution={execution}
+            onRetry={props.onRefresh} retryLabel={t('plugins.channels.surface.refresh', 'Refresh')}
+          />
         </Stack>
       ) : null}
-    </>
+      {execution.status === 'outcomeUnknown' ? (
+        <Banner
+          testID="channels-save-outcome-unknown"
+          tone="warning"
+          title={t('plugins.channels.surface.saveUnknownTitle', 'Could not confirm the save')}
+          description={t(
+            'plugins.channels.surface.saveUnknownDescription',
+            'It may have worked. Reload and look before you try again.',
+          )}
+          action={(
+            <Action.Refresh
+              testID="channels-save-outcome-unknown-reconcile"
+              title={t('plugins.channels.surface.refresh', 'Refresh')}
+              onRefresh={props.onRefresh}
+            />
+          )}
+        />
+      ) : null}
+    </Stack>
   );
 }
 
@@ -10748,12 +10681,14 @@ function connectionRecoveryControlDraws(control: ConnectionRecoveryControl, conn
 const CONNECTION_ACTION_ROW_CONTROLS: ReadonlySet<ConnectionRecoveryControl> = new Set(['transfer', 'pollRetry', 'retest', 'lifecycle']);
 /** An action-row item keeps its own width until its flow or notice needs the whole row. */
 const CONNECTION_ACTION_ROW_ITEM_STYLE = { maxWidth: '100%' } as const;
+/** Deleting stands apart, at the row's end. */
+const CONNECTION_ACTION_ROW_LAST_ITEM_STYLE = { ...CONNECTION_ACTION_ROW_ITEM_STYLE, marginLeft: 'auto' } as const;
 
 /**
  * Which existing control carries a recommended recovery. The recommendation only
  * names an Action; the control that already owns that Action runs it, with its
  * own confirmation, outcome and reread. A recommendation without a control here
- * (resume, baseline, scheduled retry) is carried by the policy editor's own rows.
+ * (resume, baseline, scheduled retry) is carried by the connection's own rows.
  */
 function connectionRecoveryControlOf(
   recommendation: ChannelsConnection['recommendedRecovery'],
@@ -10805,8 +10740,8 @@ function ConnectionReconnectControl(props: Readonly<{
 }
 
 /**
- * Cold offline policy retains the same editor and currentness UX, but its
- * complete desired-state write goes straight to the admitted Account
+ * Cold offline policy keeps the same switch, but its complete desired-state
+ * write goes straight to the admitted Account
  * Collection. Provider-dependent recovery and delivery controls remain
  * unavailable rather than becoming an Action fallback.
  */
@@ -10859,195 +10794,15 @@ function AccountLocalConnectionRow(props: Readonly<{
   );
 }
 
-function ConnectionPolicyEditor(props: Readonly<{
-  connection: ChannelsConnection;
-  provider: string;
-  draft: ConnectionPolicyDraft;
-  execution: PluginActionExecution;
-  /** The waiting banner above already says this machine is off, so this does not say it again. */
-  waitingSaid: boolean;
-  providerDependentOperationsAvailable: boolean;
-  resource: ResourcePresentation;
-  /** The saved policy advanced past the revision this draft was read from. */
-  sourceChanged: boolean;
-  onEnabledChange: (enabled: boolean) => void;
-  onRefresh: () => void;
-  onReload: () => void;
-  onSave: () => Promise<void>;
-  t: Translate;
-}>): React.ReactElement {
-  const deleting = props.connection.deletionState !== 'none';
-  const outcomeUnknown = props.execution.status === 'outcomeUnknown';
-  const saving = props.execution.status === 'pending';
-  const mutationUnavailable = outcomeUnknown;
-  const saveUnavailable = deleting || mutationUnavailable || props.sourceChanged;
-
-  const save = React.useCallback(async () => {
-    if (saveUnavailable) return;
-    await props.onSave();
-  }, [props.onSave, saveUnavailable]);
-
-  const formDisabled = saving || mutationUnavailable;
-  const enabledLabel = props.t('plugins.channels.surface.enabledPolicy', 'Enabled');
-  if (deleting) return (
-    <Stack testID="channels-connection-detail" gap="large">
-      <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
-      <Banner
-        testID="channels-connection-update-unavailable"
-        tone="secondary"
-        title={props.t('plugins.channels.surface.updateUnavailableTitle', 'This connection is being deleted')}
-        description={props.t('plugins.channels.surface.updateUnavailableDescription', 'One of your computers finishes this as soon as it’s on. You don’t have to do anything else.')}
-      />
-    </Stack>
-  );
-  // The row above names the connection and its state; the detail starts with what needs the reader,
-  // then the policy as settings rows, then the facts it runs on.
-  return (
-    <Stack testID="channels-connection-detail" gap="large">
-      <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
-      {props.sourceChanged ? (
-        <SourceChangedWhileEditingNotice
-          testID="channels-connection-source-changed"
-          reloadTestID="channels-connection-source-changed-reload"
-          title={props.t(
-            'plugins.channels.surface.connectionSourceChangedTitle',
-            'This connection changed while you were editing',
-          )}
-          description={props.t(
-            'plugins.channels.surface.connectionSourceChangedDescription',
-            'Your changes aren’t saved yet. Reload to see the newer settings; that replaces your changes.',
-          )}
-          onReload={props.onReload}
-          t={props.t}
-        />
-      ) : null}
-      {props.providerDependentOperationsAvailable ? (
-        <ConnectionHistoryGapNoticeControls
-          connection={props.connection}
-          resource={props.resource}
-          onRefresh={props.onRefresh}
-          t={props.t}
-        />
-      ) : null}
-
-      {!props.providerDependentOperationsAvailable && !props.waitingSaid ? (
-        <Banner
-          testID="channels-connection-provider-actions-unavailable"
-          tone="secondary"
-          title={props.t(
-            'plugins.channels.surface.providerActionsUnavailableTitle',
-            'The connection’s computer can’t be reached',
-          )}
-          description={props.t(
-            'plugins.channels.surface.providerActionsUnavailableDescription',
-            'You can save these settings now. The other actions work again when the connection’s computer can be reached.',
-          )}
-        />
-      ) : null}
-
-      <ItemGroup
-        testID="channels-connection-policy"
-        title={props.t('plugins.channels.surface.connectionPolicyTitle', 'Settings')}
-        action={(
-          <Action.Refresh
-            testID="channels-detail-resource-refresh"
-            title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-            onRefresh={props.onRefresh}
-          />
-        )}
-      >
-        <Item
-          title={enabledLabel}
-          subtitle={props.t(
-            'plugins.channels.surface.enabledPolicyDescription',
-            'Happier takes in messages here and answers them.',
-          )}
-          accessoryOutsidePressable
-          accessory={(
-            <Form.Toggle
-              testID="channels-connection-enabled"
-              label={enabledLabel}
-              value={props.draft.enabled}
-              onChange={props.onEnabledChange}
-              disabled={formDisabled}
-            />
-          )}
-        />
-      </ItemGroup>
-      {props.execution.status === 'success' ? (
-        <Status
-          testID="channels-save-outcome"
-          tone="secondary"
-          label={props.t(
-            'plugins.channels.surface.saved',
-            'Saved. The connection’s computer follows when it’s on.',
-          )}
-        />
-      ) : null}
-
-      {props.execution.status === 'error' ? (
-        <Stack testID="channels-save-error">
-          <Action.Failure execution={props.execution}
-            onRetry={props.onRefresh} retryLabel={props.t('plugins.channels.surface.refresh', 'Refresh')}
-          />
-        </Stack>
-      ) : null}
-
-      {props.execution.status === 'outcomeUnknown' ? (
-        <Banner
-          testID="channels-save-outcome-unknown"
-          tone="warning"
-          title={props.t('plugins.channels.surface.saveUnknownTitle', 'Could not confirm the save')}
-          description={props.t(
-            'plugins.channels.surface.saveUnknownDescription',
-            'It may have worked. Reload and look before you try again.',
-          )}
-          action={(
-            <Action.Refresh
-              testID="channels-save-outcome-unknown-reconcile"
-              title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-              onRefresh={props.onRefresh}
-            />
-          )}
-        />
-      ) : null}
-
-      <Row>
-        <Button
-          testID="channels-connection-save"
-          title={saving
-            ? props.t('plugins.channels.surface.saving', 'Saving…')
-            : props.t('plugins.channels.surface.save', 'Save changes')}
-          busy={saving}
-          disabled={saveUnavailable}
-          onPress={save}
-        />
-      </Row>
-
-      <Metadata
-        title={props.t('plugins.channels.surface.connectionDetailsTitle', 'Details')}
-        entries={[
-          {
-            label: props.t('plugins.channels.surface.provider', 'Provider'),
-            value: props.provider,
-          },
-          {
-            label: props.t('plugins.channels.surface.transport', 'How messages arrive'),
-            value: transportLabel(props.connection.selectedTransport, props.t),
-          },
-        ]}
-      />
-    </Stack>
-  );
-}
-
 /**
  * The registered Action dismisses the notice without changing the provider
  * cursor or retained input. Polling owns automatic cursor recovery.
  */
-function ConnectionHistoryGapNoticeControls(props: Readonly<{
+function ConnectionHistoryGapNotice(props: Readonly<{
   connection: ChannelsConnection;
   resource: ResourcePresentation;
+  /** Dismissing is an Action of the connection's computer; while that is unreachable the notice only informs. */
+  dismissible?: boolean;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
@@ -11093,19 +10848,27 @@ function ConnectionHistoryGapNoticeControls(props: Readonly<{
   const unavailable = !resourceCurrent || busy || outcomeUnknown;
   return (
     <Stack testID="channels-history-gap-notice-controls" gap="small">
-      <Button
-        testID="channels-history-gap-notice-dismiss"
-        variant="secondary"
-        title={busy
-          ? props.t('plugins.channels.surface.historyGapBaselineAccepting', 'Dismissing notice…')
-          : props.t('plugins.channels.surface.historyGapBaselineAccept', 'Dismiss notice')}
-        accessibilityLabel={props.t(
-          'plugins.channels.surface.historyGapBaselineAccept',
-          'Dismiss notice',
+      <Banner
+        testID="channels-history-gap-disclosure"
+        tone="neutral"
+        title={historyGapDescription(props.t)}
+        action={props.dismissible === false ? undefined : (
+          <Button
+            testID="channels-history-gap-notice-dismiss"
+            variant="secondary"
+            size="small"
+            title={busy
+              ? props.t('plugins.channels.surface.historyGapBaselineAccepting', 'Dismissing notice…')
+              : props.t('plugins.channels.surface.historyGapBaselineAccept', 'Dismiss notice')}
+            accessibilityLabel={props.t(
+              'plugins.channels.surface.historyGapBaselineAccept',
+              'Dismiss notice',
+            )}
+            busy={busy}
+            disabled={unavailable}
+            onPress={() => { void dismissNotice(); }}
+          />
         )}
-        busy={busy}
-        disabled={unavailable}
-        onPress={() => { void dismissNotice(); }}
       />
       {noticeAction.execution.status === 'error' ? (
         <Banner
@@ -11201,7 +10964,7 @@ function ConnectionLifecycleControls(props: Readonly<{
   const busy = deleteAction.execution.status === 'pending';
   const title = props.t('plugins.channels.surface.delete', 'Delete connection');
   return (
-    <Stack testID="channels-connection-lifecycle-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
+    <Stack testID="channels-connection-lifecycle-controls" gap="small" style={CONNECTION_ACTION_ROW_LAST_ITEM_STYLE}>
       <Button
         testID="channels-connection-delete"
         variant="destructive"
@@ -13011,17 +12774,17 @@ function ProviderSetupButton(props: Readonly<{
   t: Translate;
 }>): React.ReactElement {
   const { title: providerDisplayName, description, testIdSuffix } = useProviderSetupChoicePresentation(props.t)(props.choice);
-  // An app not connected yet: its mark, name and what it needs first, with Connect at the row's end, the same row the
-  // PRs & Issues first run draws for a source.
+  // An app not connected yet: its mark, name and what it needs first, with Connect at the row's end.
   return (
     <Item
       showDivider={props.showDivider}
       title={providerDisplayName}
       {...(description === undefined ? {} : { subtitle: description })}
+      rowRole="catalogRow"
       icon={(
         <BrandMark
           pluginId={props.choice.operation.contributor.pluginId}
-          size="small"
+          pixelSize={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx}
           externallyLabelled
           testID={`channels-provider-setup-brand-${testIdSuffix}`}
         />
@@ -13145,6 +12908,8 @@ function ProviderSetupPicker(props: Readonly<{
   connectedProviderPluginIds?: ReadonlySet<string>;
   /** The Connect sheet's app step, opened by the Connections header "+" or "Add…". */
   connectSheet?: Readonly<{ open: boolean; onOpenChange: (open: boolean) => void }>;
+  /** Said above the apps while one is being chosen; the review takes its place too. */
+  introduction?: React.ReactNode;
   t: Translate;
 }>): React.ReactElement | null {
   const hostApi = usePluginHostApi();
@@ -13995,7 +13760,9 @@ function ProviderSetupPicker(props: Readonly<{
   return (
     <Stack gap="small" testID="channels-provider-setup-picker">
       {/* The review takes the list's place, so the next step is where the person is looking. */}
+      {preparedConnection !== undefined ? null : props.introduction}
       {preparedConnection !== undefined ? null : <ItemGroup
+        surface="none"
         title={props.t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
         description={connectedOperations.length === 0
           ? props.t(
@@ -14024,6 +13791,7 @@ function ProviderSetupPicker(props: Readonly<{
               'A second {apps} connection, such as another bot or workspace.',
               { apps: connectedProviderNames },
             )}
+            rowRole="catalogRow"
             icon={<Icon name="add" />}
             accessoryOutsidePressable
             accessory={(
@@ -14198,25 +13966,13 @@ function ProviderSetupPicker(props: Readonly<{
         />
       ) : null}
       {preparedConnection !== undefined ? (
-        <Stack gap="medium" testID="channels-provider-setup-connection-form">
+        <Stack gap="large" testID="channels-provider-setup-connection-form">
           <ConnectionPreparationReview
             presentation={preparedConnection.presentation}
             accountEncryptionMode={surface.accountEncryptionMode}
             testID="channels-provider-setup-review"
-            t={props.t}
-          />
-          {preparedConnection.setupGuidance === undefined ? null : (
-            <ProviderSetupGuidanceSteps
-              guidance={preparedConnection.setupGuidance}
-              providerDisplayName={preparedConnection.presentation.providerDisplayName}
-              disabled={actionUnavailable}
-              t={props.t}
-            />
-          )}
-          {/* The two choices the person makes, as one settings sheet: a transport that has no
-              alternative is stated, not offered as a field. */}
-          <ItemGroup testID="channels-provider-setup-choices">
-            {preparedConnection.supportedTransports.length > 1 ? (
+            // An app with one way to receive messages states it; there is nothing to choose.
+            transport={preparedConnection.supportedTransports.length > 1 ? (
               <Item
                 title={props.t('plugins.channels.surface.transport', 'How messages arrive')}
                 subtitle={props.t(
@@ -14250,9 +14006,18 @@ function ProviderSetupPicker(props: Readonly<{
                 detail={transportOutcomeLabel(preparedConnection.selectedTransport, props.t)}
               />
             )}
-          </ItemGroup>
+            t={props.t}
+          />
+          {preparedConnection.setupGuidance === undefined ? null : (
+            <ProviderSetupGuidanceSteps
+              guidance={preparedConnection.setupGuidance}
+              providerDisplayName={preparedConnection.presentation.providerDisplayName}
+              disabled={actionUnavailable}
+              t={props.t}
+            />
+          )}
           {intakeOff === null ? null : <ConnectIntakeNotice intakeOff={intakeOff} t={props.t} />}
-          <BindingCreateStepActions
+          <ContentInset><BindingCreateStepActions
             disabled={createAction.execution.status === 'pending' || endpointEnsurePending}
             onCancel={cancelReview}
             primary={(
@@ -14267,7 +14032,7 @@ function ProviderSetupPicker(props: Readonly<{
               />
             )}
             t={props.t}
-          />
+          /></ContentInset>
         </Stack>
       ) : null}
       {endpointSetupRequired !== undefined ? (
@@ -14496,13 +14261,15 @@ function ProviderSetupGuidanceSteps(props: Readonly<{
     },
   ];
   return (
-    <Stack gap="small" testID="channels-provider-setup-guidance">
-      <Heading
-        level={4}
-        value={t('plugins.channels.surface.providerSetupRemediationTitle', 'Finish the setup')}
-      />
-      <SetupSteps steps={[...(providerSteps ?? summarySteps), verifyStep]} />
-    </Stack>
+    <ContentInset>
+      <Stack gap="small" testID="channels-provider-setup-guidance">
+        <Heading
+          level={4}
+          value={t('plugins.channels.surface.providerSetupRemediationTitle', 'Finish the setup')}
+        />
+        <SetupSteps steps={[...(providerSteps ?? summarySteps), verifyStep]} />
+      </Stack>
+    </ContentInset>
   );
 }
 
@@ -14545,10 +14312,6 @@ function ConnectionsContent(props: Readonly<{
     () => props.bindingPresentations.map((presentation) => presentation.binding),
     [props.bindingPresentations],
   );
-  const expandedConnection = props.expandedConnectionId === undefined
-    ? undefined
-    : props.connections.find((connection) => connection.connectionId === props.expandedConnectionId);
-  const hasExpandedConnection = expandedConnection !== undefined;
   const [webhookLeftOn, setWebhookLeftOn] = React.useState(false);
   const onLifecycleSettled = React.useCallback((connectionId: string, webhookReleased: boolean) => {
     setPendingDeletedConnectionId(connectionId);
@@ -14618,7 +14381,7 @@ function ConnectionsContent(props: Readonly<{
   }, [pendingDeletedConnectionId, props.connections, props.resource]);
 
   // The page's identity leads: the Account's connections, with "+" opening the Connect sheet; "Connect an app"
-  // follows at the foot. With nothing connected yet the apps lead: the page's header already says what they are for.
+  // follows at the foot. With nothing connected yet the apps are the page, under one introduction (lab r4 ch-empty).
   const nothingConnected = props.connectionState === 'ready' && props.connections.length === 0;
   const canConnect = props.targetPluginId !== undefined;
   return (
@@ -14634,6 +14397,39 @@ function ConnectionsContent(props: Readonly<{
           )}
         />
       ) : null}
+      {/*
+        First setup must not dead-end after the connection exists. The two
+        domain Actions stay separate; this composes their UI journeys with one
+        direct next step, before everything else on the page, that opens the incumbent binding-create journey with
+        the just-created connection selected.
+      */}
+      {props.createdConnectionId === undefined || props.onContinueCreatedConnection === undefined ? null : (
+        <ContentInset><Stack gap="small" testID="channels-connection-created-continue">
+          <Status
+            testID="channels-connection-created-continue-status"
+            tone="secondary"
+            label={props.createdConnectionRejoined === true
+              ? props.t(
+                'plugins.channels.surface.connectionAlreadyConnected',
+                'This app is already connected. Add the conversation it should deliver to.',
+              )
+              : props.t(
+                'plugins.channels.surface.connectionCreatedAwaitingBinding',
+                'Connection created. Add the conversation it should deliver to.',
+              )}
+          />
+          <Button
+            testID="channels-connection-created-continue-open"
+            title={props.t('plugins.channels.surface.bindingCreateAction', 'Link a conversation')}
+            onPress={() => {
+              if (props.createdConnectionId !== undefined) {
+                props.onContinueCreatedConnection?.(props.createdConnectionId);
+              }
+            }}
+          />
+        </Stack></ContentInset>
+      )}
+
       {nothingConnected && canConnect ? (
         <>
           {announceDeletedConnection ? (
@@ -14648,11 +14444,13 @@ function ConnectionsContent(props: Readonly<{
       ) : (
       <ItemGroup
         testID="channels-connections-section"
+        // A section that indexes connections is flat (DESIGN "Materials"; lab r4 ch-list), in every state.
+        surface="none"
         title={props.t('plugins.channels.surface.connections', 'Connections')}
         description={props.t('plugins.channels.surface.connectionsDescription', 'Apps and accounts Happier can talk through')}
         // A lone "+" stays at the title line's end on a phone (shared section-action rule).
         actionLayout="trailing"
-        action={hasExpandedConnection || !canConnect ? undefined : (
+        action={!canConnect ? undefined : (
           <IconButton
             testID="channels-connections-add"
             accessibilityLabel={props.t('plugins.channels.surface.connectionsAdd', 'Add a connection')}
@@ -14670,9 +14468,7 @@ function ConnectionsContent(props: Readonly<{
               label={props.t('plugins.channels.surface.connectionDeleted', 'Connection deleted.')}
             />
           ) : null}
-          {hasExpandedConnection ? null : (
-            <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
-          )}
+          <ResourceFreshnessNotice resource={props.resource} onRefresh={props.onRefresh} t={props.t} />
           {props.connectionState === 'loading' ? (
             <PageLoadingRows
               testID="channels-connections-loading"
@@ -14717,40 +14513,7 @@ function ConnectionsContent(props: Readonly<{
       </ItemGroup>
       )}
 
-      {/*
-        First setup must not dead-end after the connection exists. The two
-        domain Actions stay separate; this composes their UI journeys with one
-        direct next step that opens the incumbent binding-create journey with
-        the just-created connection selected.
-      */}
-      {props.createdConnectionId === undefined || props.onContinueCreatedConnection === undefined ? null : (
-        <Stack gap="small" testID="channels-connection-created-continue">
-          <Status
-            testID="channels-connection-created-continue-status"
-            tone="secondary"
-            label={props.createdConnectionRejoined === true
-              ? props.t(
-                'plugins.channels.surface.connectionAlreadyConnected',
-                'This app is already connected. Add the conversation it should deliver to.',
-              )
-              : props.t(
-                'plugins.channels.surface.connectionCreatedAwaitingBinding',
-                'Connection created. Add the conversation it should deliver to.',
-              )}
-          />
-          <Button
-            testID="channels-connection-created-continue-open"
-            title={props.t('plugins.channels.surface.bindingCreateAction', 'Link a conversation')}
-            onPress={() => {
-              if (props.createdConnectionId !== undefined) {
-                props.onContinueCreatedConnection?.(props.createdConnectionId);
-              }
-            }}
-          />
-        </Stack>
-      )}
-
-      {/* Nothing connected: the apps lead and Conversations follows them (as on PRs & Issues); otherwise Conversations
+      {/* Nothing connected: the apps lead and Conversations follows them (lab r4 ch-empty); otherwise Conversations
           comes first and "Connect an app" sits at the foot (ch-list). */}
       {nothingConnected ? null : props.beforeConnectApp}
 
@@ -14758,6 +14521,7 @@ function ConnectionsContent(props: Readonly<{
         // Which apps are left depends on the list, so the section keeps its place with rows still to come.
         <ItemGroup
           testID="channels-provider-setup-loading"
+          surface="none"
           title={props.t('plugins.channels.surface.providerSetupTitle', 'Connect an app')}
         >
           <PageLoadingRows
@@ -14774,11 +14538,39 @@ function ConnectionsContent(props: Readonly<{
           onConnectionCreated={props.onConnectionCreated}
           connectedProviderPluginIds={connectedProviderPluginIds}
           connectSheet={connectSheet}
+          {...(nothingConnected ? { introduction: <ConnectionsIntroduction t={props.t} /> } : {})}
           t={props.t}
         />
       )}
       {nothingConnected ? props.beforeConnectApp : null}
     </Stack>
+  );
+}
+
+/** Nothing connected yet: the apps people already use, and what linking one does. "Connect an app" follows. */
+function ConnectionsIntroduction(props: Readonly<{ t: Translate }>): React.ReactElement {
+  const surface = useSurfaceContext();
+  const providerPluginIds = React.useMemo(() => currentProviderSetupOperations(
+    surface.targetedContributions,
+    surface.targetedContributions?.target.pluginId ?? '',
+  ).map((operation) => operation.contributor.pluginId), [surface.targetedContributions]);
+  return (
+    <ItemGroup surface="none" testID="channels-connections-introduction">
+      <Row gap="medium" justify="center">
+        {providerPluginIds.map((pluginId) => (
+          <BrandMark key={pluginId} pluginId={pluginId}
+            pixelSize={HAPPIER_COLLECTION_LIST_METRICS.catalogRow.identityMarkPx} externallyLabelled />
+        ))}
+      </Row>
+      <EmptyState
+        size="details"
+        title={props.t('plugins.channels.surface.inviteTitle', 'Talk to your sessions from the apps your team already uses')}
+        description={props.t(
+          'plugins.channels.surface.inviteDescription',
+          'Link a chat, a mailbox, a channel or an issue to a session. People there ask the agent and get its replies.',
+        )}
+      />
+    </ItemGroup>
   );
 }
 
@@ -14881,7 +14673,6 @@ function DaemonChannelsSurface(props: Readonly<{
     Readonly<{ connectionId: string; requestId: number }> | undefined
   >();
   const onConnectionCreated = React.useCallback((connectionId: string, outcome: 'created' | 'rejoined') => {
-    setExpandedConnectionId(connectionId);
     setPendingBindingConnection({ connectionId, rejoined: outcome === 'rejoined' });
     refresh();
   }, [refresh]);
@@ -14920,10 +14711,13 @@ function DaemonChannelsSurface(props: Readonly<{
           <PageHeader
             testID="channels-settings-header"
             title={t('plugins.channels.page.title', 'Channels')}
-            description={t(
-              'plugins.channels.settings.description',
-              'Talk to your sessions from Telegram, Slack, Discord, email and GitHub. People there never need Happier.',
-            )}
+            // With nothing connected the introduction below says it, once.
+            {...(channels.connectionState === 'ready' && channels.connections.length === 0 ? {} : {
+              description: t(
+                'plugins.channels.settings.description',
+                'Talk to your sessions from Telegram, Slack, Discord, email and GitHub. People there never need Happier.',
+              ),
+            })}
             leading={<BrandMark size="medium" externallyLabelled />}
             actionsLayout="hang"
           />

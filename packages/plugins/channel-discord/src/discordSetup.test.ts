@@ -64,12 +64,8 @@ describe('Discord setup facts', () => {
         externalUrl: buildDiscordInviteUrl('application-123'),
         requiredPermissionsLabel: 'View Channels, Send Messages, Send Messages in Threads, Read Message History, Create Public Threads (only for workflow-started conversations)',
         steps: [
-          { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: 'https://discord.com/developers/applications' },
-          { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: expect.any(String) },
-          { title: expect.objectContaining({ fallback: expect.any(String) }), externalUrl: buildDiscordInviteUrl('application-123'), copyableValues: [
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: 'View Channels, Send Messages, Send Messages in Threads, Read Message History, Create Public Threads (only for workflow-started conversations)' },
-            { label: expect.objectContaining({ fallback: expect.any(String) }), value: '309237713920' },
-          ] },
+          // The bot already signed in: only inviting it is left.
+          { title: expect.objectContaining({ key: 'channels.discord.guide.invite' }), externalUrl: buildDiscordInviteUrl('application-123') },
         ],
       },
     });

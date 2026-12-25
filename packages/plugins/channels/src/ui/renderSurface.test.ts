@@ -259,7 +259,7 @@ const finalizingBindingsResource = jsonResource({
   }],
 }, 'f');
 
-function connectionsResourceForTransport(selectedTransport: 'checkpointedPull' | 'durablePush'): ResourceContent {
+function connectionsResourceForTransport(selectedTransport: 'checkpointedPull' | 'durablePush' | 'socket'): ResourceContent {
   return jsonResource({
     connections: [{
       connectionId: 'connection-1',
@@ -1825,7 +1825,6 @@ describe('Channels mounted provider setup recovery', () => {
       await startProviderSetup(fixture);
       await expect(fixture.getByText('Work account')).resolves.toBeDefined();
       await expect(fixture.getByText('Development Mac')).resolves.toBeDefined();
-      await expect(fixture.getByText('#engineering')).resolves.toBeDefined();
       expect(document.body.textContent).toContain('Messages sent during an interruption may be lost.');
       await expect(fixture.getByText('Read messages, Send messages')).resolves.toBeDefined();
       // Guided setup: open the provider, copy what is pasted elsewhere, then create and test.
@@ -8150,7 +8149,7 @@ describe('Channels binding deletion presentation', () => {
   });
 });
 
-describe('Channels connection policy editing across a source change', () => {
+describe('Channels connection switch', () => {
   function connectionsResourceAtRevision(input: Readonly<{
     revision: number;
     enabled: boolean;
@@ -8203,25 +8202,13 @@ describe('Channels connection policy editing across a source change', () => {
       await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-update-unavailable"]')?.textContent)
         .toContain('This connection is being deleted'));
       expect(document.querySelector('[data-testid="channels-connection-enabled"]')).toBeNull();
-      expect(document.querySelector('[data-testid="channels-connection-save"]')).toBeNull();
       expect(document.querySelector('[data-testid="channels-connection-actions"]')).toBeNull();
     } finally { await fixture.dispose(); }
   });
 
-  it('keeps an in-progress policy edit when the connection changes elsewhere and locks saving until an explicit reload', async () => {
-    // A background reread used to silently rebase the draft: the edit the
-    // person was typing vanished with no notice, and Save would then have
-    // written against a revision they never saw.
-    let current = connectionsResourceAtRevision({
-      revision: 1,
-      enabled: true,
-      digestDigit: 'b',
-    });
-    const executeAction = vi.fn(async () => {
-      throw new Error('A source-changed policy editor must not submit.');
-    });
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'fixture-instance-114', mountNonce: 'fixture-mount-114' },
+  function openConnections(current: () => ResourceContent, executeAction: NonNullable<PluginUiTestkitHostHandlers['executeAction']>, name: string) {
+    return createPluginUiTestkit({
+      identity: { instanceId: name, mountNonce: name },
       authorPlugin: { id: 'happier.channels', version: '0.0.0' },
       surface: renderSurface,
       surfaceContext: createChannelsSurfaceContext(),
@@ -8232,149 +8219,91 @@ describe('Channels connection policy editing across a source change', () => {
         readResource: async ({ resource }) => {
           const localId = resourceFixtureLocalId(resource);
           if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
-          if (localId === CONNECTIONS_RESOURCE.localId) return current;
+          if (localId === CONNECTIONS_RESOURCE.localId) return current();
           throw new Error(`Unexpected Resource: ${localId}`);
         },
+        // The connections list is live: another client's change arrives through the Resource watch.
+        watchResource: () => ({ digest: current().digest }),
       },
     });
+  }
+  const switchState = () => document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked');
 
-    try {
-      await pressByTestId('channels-connection-connection-1');
-      await pressByTestId('channels-connection-enabled');
-      expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
-
-      // Another writer advances the connection while the edit is open.
-      current = connectionsResourceAtRevision({
-        revision: 2,
-        enabled: true,
-        digestDigit: 'c',
-      });
-      await pressByTestId('channels-detail-resource-refresh');
-
-      expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked')).toBe('false');
-      const notice = document.querySelector<HTMLElement>('[data-testid="channels-connection-source-changed"]');
-      expect(notice).not.toBeNull();
-      const save = document.querySelector<HTMLElement>('[data-testid="channels-connection-save"]');
-      expect(save?.getAttribute('aria-disabled')).toBe('true');
-      await act(async () => { save?.click(); });
-      expect(executeAction).not.toHaveBeenCalled();
-
-      // Reload is the explicit way out: the draft rebases onto the current
-      // policy, the notice clears and saving is admitted again.
-      await pressByTestId('channels-connection-source-changed-reload');
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
-      });
-      expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked')).toBe('true');
-      expect(document.querySelector('[data-testid="channels-connection-save"]')?.getAttribute('aria-disabled'))
-        .not.toBe('true');
-    } finally {
-      await fixture.dispose();
-    }
-  });
-
-  it('does not report the editor own successful save as a change made elsewhere', async () => {
-    // The retained-draft rule must not fire on the revision the person just
-    // caused: their edit is what the new policy says, so there is nothing to
-    // lose and nothing to warn about.
-    let current = connectionsResourceAtRevision({
-      revision: 1,
-      enabled: true,
-      digestDigit: 'b',
-    });
+  it('saves the moment the switch moves, and shows what was asked for while the saved state follows', async () => {
+    let current = connectionsResourceAtRevision({ revision: 1, enabled: true, digestDigit: 'b' });
+    let settle: (() => void) | undefined;
     const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput) => {
-      current = connectionsResourceAtRevision({
-        revision: 2,
-        enabled: false,
-        digestDigit: 'c',
-      });
+      await new Promise<void>(resolve => { settle = resolve; });
+      current = connectionsResourceAtRevision({ revision: 2, enabled: false, digestDigit: 'c' });
       return { kind: 'ready' as const, connectionId: 'connection-1', revision: 2, authorityEpoch: 1 };
     });
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'fixture-instance-115', mountNonce: 'fixture-mount-115' },
-      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
-      handlers: {
-        selectActionInput: async () => ({ kind: 'cancelled' as const }),
-        executeAction,
-        readResource: async ({ resource }) => {
-          const localId = resourceFixtureLocalId(resource);
-          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
-          if (localId === CONNECTIONS_RESOURCE.localId) return current;
-          throw new Error(`Unexpected Resource: ${localId}`);
-        },
-      },
-    });
-
+    const fixture = await openConnections(() => current, executeAction, 'connection-switch-saves');
     try {
       await pressByTestId('channels-connection-connection-1');
       await pressByTestId('channels-connection-enabled');
-      await pressByTestId('channels-connection-save');
-      await vi.waitFor(() => {
-        expect(executeAction).toHaveBeenCalledTimes(1);
-      });
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
       // Owner ruling 2026-10-29: provider-derived dedupe replaces the connection age policy.
-      expect(executeAction.mock.calls[0]?.[0].input).toEqual({
-        connectionId: 'connection-1', expectedRevision: 1, enabled: false,
+      expect(executeAction.mock.calls[0]?.[0]).toMatchObject({
+        action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate,
+        input: { connectionId: 'connection-1', expectedRevision: 1, enabled: false },
       });
-
-      await vi.waitFor(() => {
-        expect(document.querySelector('[data-testid="channels-save-outcome"]')).not.toBeNull();
-      });
-      expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
-      expect(document.querySelector('[data-testid="channels-connection-save"]')?.getAttribute('aria-disabled'))
-        .not.toBe('true');
-    } finally {
-      await fixture.dispose();
-    }
+      expect(switchState()).toBe('false');
+      await act(async () => { settle?.(); });
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-disabled')).not.toBe('true'));
+      expect(switchState()).toBe('false');
+      expect(executeAction).toHaveBeenCalledTimes(1);
+    } finally { await fixture.dispose(); }
   });
 
-  it('rebases a clean policy editor onto a newer revision without a source-changed notice', async () => {
-    // The notice exists for lost work. With nothing edited there is nothing to
-    // lose, so a background reread stays invisible.
-    let current = connectionsResourceAtRevision({
-      revision: 1,
-      enabled: true,
-      digestDigit: 'b',
+  it('follows a change made elsewhere and saves the next one against it', async () => {
+    let current = connectionsResourceAtRevision({ revision: 1, enabled: true, digestDigit: 'b' });
+    const executeAction = vi.fn(async (_request: PluginUiTestkitExecuteActionInput) => {
+      current = connectionsResourceAtRevision({ revision: 3, enabled: true, digestDigit: 'd' });
+      return { kind: 'ready' as const, connectionId: 'connection-1', revision: 3, authorityEpoch: 1 };
     });
-    const fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'fixture-instance-116', mountNonce: 'fixture-mount-116' },
-      authorPlugin: { id: 'happier.channels', version: '0.0.0' },
-      surface: renderSurface,
-      surfaceContext: createChannelsSurfaceContext(),
-      adapter: createChannelsSemanticAdapter(emptyDataClient, undefined, { overlays: true }),
-      handlers: {
-        selectActionInput: async () => ({ kind: 'cancelled' as const }),
-        executeAction: async () => {
-          throw new Error('A clean rebase must not invoke an Action.');
-        },
-        readResource: async ({ resource }) => {
-          const localId = resourceFixtureLocalId(resource);
-          if (localId === BINDINGS_RESOURCE.localId) return bindingsResource;
-          if (localId === CONNECTIONS_RESOURCE.localId) return current;
-          throw new Error(`Unexpected Resource: ${localId}`);
-        },
-      },
-    });
-
+    const fixture = await openConnections(() => current, executeAction, 'connection-switch-follows');
     try {
       await pressByTestId('channels-connection-connection-1');
-      current = connectionsResourceAtRevision({
-        revision: 2,
-        enabled: false,
-        digestDigit: 'c',
-      });
-      await pressByTestId('channels-detail-resource-refresh');
+      expect(switchState()).toBe('true');
+      current = connectionsResourceAtRevision({ revision: 2, enabled: false, digestDigit: 'c' });
+      await act(async () => { fixture.invalidateResource(CONNECTIONS_RESOURCE, current.digest); });
+      await vi.waitFor(() => expect(switchState()).toBe('false'));
+      expect(executeAction).not.toHaveBeenCalled();
+      await pressByTestId('channels-connection-enabled');
+      await vi.waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
+      expect(executeAction.mock.calls[0]?.[0].input).toEqual({ connectionId: 'connection-1', expectedRevision: 2, enabled: true });
+    } finally { await fixture.dispose(); }
+  });
 
-      expect(document.querySelector('[data-testid="channels-connection-source-changed"]')).toBeNull();
-      expect(document.querySelector('[data-testid="channels-connection-enabled"]')?.getAttribute('aria-checked')).toBe('false');
-      expect(document.querySelector('[data-testid="channels-connection-save"]')?.getAttribute('aria-disabled'))
-        .not.toBe('true');
-    } finally {
-      await fixture.dispose();
-    }
+  it('puts the switch back and says why when the change is refused', async () => {
+    const current = connectionsResourceAtRevision({ revision: 1, enabled: true, digestDigit: 'b' });
+    const executeAction = vi.fn(async () => {
+      throw new PluginError({ code: 'channels_connection_update_conflict', message: 'The connection changed.', retryable: true });
+    });
+    const fixture = await openConnections(() => current, executeAction, 'connection-switch-refused');
+    try {
+      await pressByTestId('channels-connection-connection-1');
+      await pressByTestId('channels-connection-enabled');
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-save-error"]')).not.toBeNull());
+      expect(switchState()).toBe('true');
+    } finally { await fixture.dispose(); }
+  });
+
+  it('opens a healthy bot without a banner, whatever way it listens', async () => {
+    const healthy = JSON.parse(new TextDecoder().decode(connectionsResourceForTransport('socket').bytes));
+    healthy.connections[0].attention = { ...healthy.connections[0].attention, historyGap: null, pollFailure: null,
+      bestEffortBeforeDurableAdmission: true };
+    const fixture = await openConnections(() => jsonResource(healthy, 'e'), async () => { throw new Error('Nothing is changed.'); }, 'connection-healthy');
+    try {
+      await pressButtonWithAccessibleLabelFragment(healthy.connections[0].integrationPrincipalLabel);
+      const detail = await vi.waitFor(() => {
+        const node = document.querySelector('[data-testid="channels-connection-expanded-connection-1"]');
+        expect(node).not.toBeNull();
+        return node!;
+      });
+      expect(detail.querySelectorAll('[role="status"], [role="alert"]')).toHaveLength(0);
+      expect(detail.textContent).toContain('Receives messages while this machine is online');
+    } finally { await fixture.dispose(); }
   });
 });
 
@@ -8717,7 +8646,6 @@ describe('Channels connection lifecycle actions', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
       await expect(fixture.getByText('Operations account')).resolves.toBeDefined();
       await expect(fixture.getByText('Office workstation')).resolves.toBeDefined();
-      await expect(fixture.getByText('#operations')).resolves.toBeDefined();
       await expect(fixture.getByRole('radio', {
         name: 'Receives messages even while this machine is offline',
         state: { checked: false },
@@ -9409,13 +9337,8 @@ describe('Channels connection lifecycle actions', () => {
       expect(document.querySelectorAll('[data-testid="channels-history-gap-disclosure"]')).toHaveLength(1);
       expect(document.querySelector('[data-testid="channels-history-gap-disclosure"]')?.textContent)
         .toContain('Older messages may not have been imported');
-      // One primary per card: Save keeps the primary face and the notice dismissal is secondary.
-      const saveFace = document.querySelector<HTMLElement>('[data-testid="channels-connection-save"]')?.style.backgroundColor;
-      if (surface === 'connection') {
-        expect(saveFace).toBeTruthy();
-        expect(document.querySelector<HTMLElement>('[data-testid="channels-history-gap-notice-dismiss"]')?.style.backgroundColor)
-          .not.toBe(saveFace);
-      }
+      // The way out stands inside the notice it answers.
+      expect(document.querySelector('[data-testid="channels-history-gap-disclosure"] [data-testid="channels-history-gap-notice-dismiss"]')).not.toBeNull();
       await pressByTestId('channels-history-gap-notice-dismiss');
       await vi.waitFor(() => {
         expect(executeAction).toHaveBeenCalledTimes(1);
@@ -9456,6 +9379,7 @@ describe('Channels connection lifecycle actions', () => {
           if (localId === CONNECTIONS_RESOURCE.localId) return current;
           throw new Error(`Unexpected Resource: ${localId}`);
         },
+        watchResource: () => ({ digest: current.digest }),
       },
     });
 
@@ -9468,7 +9392,7 @@ describe('Channels connection lifecycle actions', () => {
         reason: 'applicationAdmissionLost',
         digestDigit: 'f',
       });
-      await pressByTestId('channels-detail-resource-refresh');
+      await act(async () => { fixture.invalidateResource(CONNECTIONS_RESOURCE, current.digest); });
       expect(executeAction).not.toHaveBeenCalled();
 
       await pressByTestId('channels-history-gap-notice-dismiss');
@@ -9655,7 +9579,7 @@ describe('Channels offline Account-local binding policy', () => {
       const originalRevision = row()?.revision;
       const submit = async () => {
         if (operation === 'connection') {
-          await pressByTestId('channels-connection-save');
+          await pressByTestId('channels-connection-enabled');
         } else if (operation === 'binding') {
           await fixture.press(await fixture.findByRole('button', { name: 'Turn on' }));
         } else {
@@ -9666,7 +9590,6 @@ describe('Channels offline Account-local binding policy', () => {
         if (operation === 'connection') {
           await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-connection-connection-1"]')).not.toBeNull());
           await pressByTestId('channels-connection-connection-1');
-          await pressByTestId('channels-connection-enabled');
         } else if (operation !== 'binding') {
           await pressButtonWithAccessibleLabelFragment('Example conversation');
           await vi.waitFor(() => expect(document.querySelector('[data-testid="channels-delivery-resolution-controls"]')).not.toBeNull());
@@ -9815,7 +9738,7 @@ describe('Channels offline Account-local binding policy', () => {
     } finally { await fixture.dispose(); }
   });
 
-  it('shows the Machine refusal on the empty Channels page in place of Connect a bot', async () => {
+  it('shows the Machine refusal on the empty Channels page in place of Connect an app', async () => {
     const addMachine = vi.fn();
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'channels-offline-empty', mountNonce: 'channels-offline-empty' },
@@ -9840,7 +9763,7 @@ describe('Channels offline Account-local binding policy', () => {
     } finally { await fixture.dispose(); }
   });
 
-  // Settings → Connections is where "Connect a bot" lands. Without its Machine the page keeps its identity and says
+  // Settings → Connections is where "Connect an app" lands. Without its Machine the page keeps its identity and says
   // why no bot can be added here, instead of an empty list with no way forward (DESIGN-LAB-COMPARE-1129).
   it('names the page and explains why a bot cannot be added while the Machine is unavailable', async () => {
     const fixture = await createPluginUiTestkit({
@@ -12070,6 +11993,12 @@ describe('Channels first connection continuation', () => {
           document.querySelector('[data-testid="channels-connection-created-continue"]'),
         ).not.toBeNull();
       });
+      // The next step leads the page; the new bot below it stays closed.
+      const next = document.querySelector('[data-testid="channels-connection-created-continue"]')!;
+      const row = document.querySelector(`[data-testid="channels-connection-${createdConnectionId}"]`);
+      expect(row).not.toBeNull();
+      expect(next.compareDocumentPosition(row!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(document.querySelector(`[data-testid="channels-connection-expanded-${createdConnectionId}"]`)).toBeNull();
       // One way on, not the same button twice.
       expect(document.querySelector('[data-testid="channels-binding-create-open"]')).toBeNull();
       await pressByTestId('channels-connection-created-continue-open');
@@ -12394,7 +12323,7 @@ describe('Channels page (the one owner of linked conversations)', () => {
       connections: noConnectionsResource,
     });
     try {
-      await fixture.press(await fixture.findByRole('button', { name: 'Connect a bot' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Connect an app' }));
       expect(opened(openedSurfaces)).toEqual(['connections:']);
     } finally {
       await fixture.dispose();

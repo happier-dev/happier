@@ -297,6 +297,7 @@ only messages that arrive at your Home can, and only on a computer that Home run
 | Slack | Channels and direct messages, through the Home's own app or events sent to a public Home address | Socket Mode |
 | Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | Your own bot |
 | Telegram | One private chat, with **Telegram sends them** | Groups, topics and every chat with **Happier checks regularly** |
+| Email | Mail received through Resend | A mailbox the computer reads itself |
 
 **Slack without copying a token.** In unreleased 0.3 development source, a Home
 whose operator runs a Slack app offers two rows under **Connect an app**:
@@ -555,9 +556,9 @@ receiving ordinary channel messages.
 
 In **unreleased 0.3 development source**, Channels has no common message-age
 cutoff or per-connection age setting. A healthy reconnect catches up unseen
-messages the service still returns. First connections and real history gaps
-start at the service's available baseline and show a dismissible note when
-older messages were not imported. The service's own retention and replay
+messages the service still returns. A new connection starts with the next
+message. A real history gap starts at the service's available baseline and shows
+a note you can dismiss: older messages may not have been imported. The service's own retention and replay
 capabilities determine which messages remain available.
 
 The current development source has no fixed connection/binding count, generic

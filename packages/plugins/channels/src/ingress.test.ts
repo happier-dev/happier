@@ -13510,8 +13510,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       expect(currentCheckpoint(harness.rows)).toMatchObject({
         value: { payload: { opaqueToken: { cursor: 'baseline-race' } } },
       });
-      expect(record(record(harness.rows.get('connection-1')?.value ?? {}).payload).historyGap)
-        .toMatchObject({ reason: 'providerHistoryUnavailable' });
+      expect(record(record(harness.rows.get('connection-1')?.value ?? {}).payload).historyGap).toBeNull();
       expect(record(record(harness.rows.get(retryDue.rowId)?.value ?? {}).payload).lifecycle)
         .toMatchObject({ phase: 'attempting' });
     } finally {
@@ -13876,8 +13875,6 @@ describe('Conversation history baseline acceptance', () => {
       });
       const poll = () => runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
       await poll();
-      await dismissConversationStreamNoticeForInvocation({ connectionId: 'connection-1',
-        expectedRevision: payloadNumber(record(harness.rows.get('connection-1')?.value.payload), 'configurationRevision') }, harness.context);
       replaceConnectionPayload(harness.rows, gap === 'age' ? { maximumObservationAgeMs: 60_000 }
         : { maximumObservationAgeMs: 200_000, observationAgeExpansionFloorOccurredAt: 950_000 });
       gapWrites = 0;
@@ -13891,7 +13888,7 @@ describe('Conversation history baseline acceptance', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('records one first-connect notice, preserves dismissal across healthy catch-up, and presents a second real gap', async () => {
+  it('starts a new connection without a notice and presents only a real later gap', async () => {
     let noticePublications = 0;
     const results: JsonValue[] = [
       { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'first-tail' } },
@@ -13909,25 +13906,19 @@ describe('Conversation history baseline acceptance', () => {
     const poll = () => runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     const payload = () => record(harness.rows.get('connection-1')?.value.payload);
     await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
-    const firstNotice = payload().historyGap;
-    expect(firstNotice).toMatchObject({ reason: 'providerHistoryUnavailable', reportedAt: expect.any(Number) });
-    expect(noticePublications).toBe(1);
+    expect(payload().historyGap).toBeNull();
     await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
-    expect(payload().historyGap).toEqual(firstNotice);
-    expect(noticePublications).toBe(1);
-    await dismissConversationStreamNoticeForInvocation({ connectionId: 'connection-1',
-      expectedRevision: payloadNumber(payload(), 'configurationRevision') }, harness.context);
     await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
     expect(payload().historyGap).toBeNull();
+    expect(noticePublications).toBe(0);
+    const healthyRevision = payloadNumber(payload(), 'configurationRevision');
+    await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
+    const notice = payload().historyGap;
+    expect(notice).toMatchObject({ reason: 'providerHistoryUnavailable', reportedAt: expect.any(Number) });
+    expect(payloadNumber(payload(), 'configurationRevision')).toBeGreaterThan(healthyRevision);
+    await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
+    expect(payload().historyGap).toEqual(notice);
     expect(noticePublications).toBe(1);
-    const dismissedRevision = payloadNumber(payload(), 'configurationRevision');
-    await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
-    const secondNotice = payload().historyGap;
-    expect(secondNotice).toMatchObject({ reason: 'providerHistoryUnavailable', reportedAt: expect.any(Number) });
-    expect(payloadNumber(payload(), 'configurationRevision')).toBeGreaterThan(dismissedRevision);
-    await expect(poll()).resolves.toMatchObject({ kind: 'committed' });
-    expect(payload().historyGap).toEqual(secondNotice);
-    expect(noticePublications).toBe(2);
     expect(harness.executeAdmittedTargetedOperationWithExecutionOrigin).toHaveBeenCalledTimes(6);
     expect(harness.send).not.toHaveBeenCalled();
   });
@@ -13957,8 +13948,6 @@ describe('Conversation history baseline acceptance', () => {
     ];
     const harness = createIngressHarness({ getPollResult: () => results.shift()! });
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
-    if (source === 'provider') await dismissConversationStreamNoticeForInvocation({ connectionId: 'connection-1',
-      expectedRevision: payloadNumber(record(harness.rows.get('connection-1')?.value.payload), 'configurationRevision') }, harness.context);
     const firstEvidence = source === 'retained' ? record(record(setConnectionHistoryGap(harness.rows).value).payload).historyGap : undefined;
     await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context))
       .resolves.toMatchObject({ kind: 'committed' });
@@ -13982,8 +13971,6 @@ describe('Conversation history baseline acceptance', () => {
     ];
     const harness = createIngressHarness({ getPollResult: () => results.shift()! });
     await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
-    await dismissConversationStreamNoticeForInvocation({ connectionId: 'connection-1',
-      expectedRevision: payloadNumber(record(harness.rows.get('connection-1')?.value.payload), 'configurationRevision') }, harness.context);
     await expect(runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context))
       .resolves.toMatchObject({ kind: 'committed' });
     expect(record(record(currentCheckpoint(harness.rows)?.value).payload).opaqueToken).toEqual({ cursor: 'current-tail' });

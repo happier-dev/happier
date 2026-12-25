@@ -1419,7 +1419,8 @@ describe('createConversationConnectionForInvocation targeted provider selection'
           transport: { kind: 'socket' },
           providerConnectionKey: 'example:connection',
           providerConfig: { opaque: true },
-          historyGap: { reason: 'providerHistoryUnavailable', reportedAt: expect.any(Number) },
+          // Starting now is what a new connection does; only a later gap is worth a notice.
+          historyGap: null,
         },
       },
     });

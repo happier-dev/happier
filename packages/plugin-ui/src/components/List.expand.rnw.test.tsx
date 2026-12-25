@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../surfaceFixture.testSupport.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
 import { DiffViewer } from './Content.js';
-import { List } from './List.js';
+import { Item, ItemGroup, List } from './List.js';
 import { ListCollectionControlContext } from './listCollectionControl.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import { Text } from './Text.js';
@@ -97,7 +98,7 @@ describe('plugin-ui List.Item expand in place', () => {
     const closedBox = { top: closed.marginTop, bottom: closed.marginBottom, border: closed.borderTopWidth };
     expect(closed.borderTopColor).toMatch(/transparent|rgba\(0, 0, 0, 0\)/);
     expect(closed.backgroundColor).toMatch(/^(transparent|rgba\(0, 0, 0, 0\))?$/);
-    expect(closed.boxShadow === '' || closed.boxShadow === 'none').toBe(true);
+    expect(closed.boxShadow).toMatch(/^$|none$/);
     const row = () => view.container.querySelector<HTMLElement>('[data-testid="conversation-row"] [role="button"], [role="button"][data-testid="conversation-row"]')!;
     act(() => row().click());
     act(() => row().click());
@@ -105,7 +106,7 @@ describe('plugin-ui List.Item expand in place', () => {
     const refolded = getComputedStyle(frame());
     expect({ top: refolded.marginTop, bottom: refolded.marginBottom, border: refolded.borderTopWidth }).toEqual(closedBox);
     expect(refolded.borderTopColor).toBe(closed.borderTopColor);
-    expect(refolded.boxShadow === '' || refolded.boxShadow === 'none').toBe(true);
+    expect(refolded.boxShadow).toMatch(/^$|none$/);
     view.unmount();
   });
 
@@ -141,5 +142,45 @@ describe('plugin-ui List.Item expand in place', () => {
       expect(new Set(edges).size, `${JSON.stringify(control)}: ${edges.join(', ')}`).toBe(1);
       view.unmount();
     }
+  });
+
+  it('stands a section’s catalog row on the heading: its mark on the text edge, its control on the trailing edge, its open body under its name', () => {
+    const context = createSurfaceContext();
+    const px = (value: string) => Number.parseFloat(value) || 0;
+    /** Every margin, border and padding between an element and the section, on one side. */
+    const edge = (node: HTMLElement, root: HTMLElement, side: 'Left' | 'Right') => {
+      let total = 0;
+      for (let at: HTMLElement | null = node; at !== null && at !== root; at = at.parentElement) {
+        const style = getComputedStyle(at);
+        // A row that reaches into the margin on both sides grows; a full width would only shift it.
+        if (px(style.marginLeft) < 0) expect(style.width).not.toBe('100%');
+        total += px(style[`margin${side}`]) + (at === node ? 0 : px(style[`padding${side}`]) + px(style[`border${side}Width`]));
+      }
+      return total;
+    };
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <View testID="section-root">
+          <ItemGroup title="Connections" surface="none">
+            <List.Item rowRole="catalogRow" title="Closed bot" subtitle="Slack" expanded={false} expandedContent={<Text value="closed body" />}
+              icon={<View testID="closed-mark" />} accessory={<View testID="closed-caret" />} onPress={() => undefined} />
+            <List.Item rowRole="catalogRow" title="Open bot" subtitle="Telegram" expanded expandedContent={<Item title="Enabled" />}
+              icon={<View testID="open-mark" />} onPress={() => undefined} />
+          </ItemGroup>
+        </View>
+      </PluginUiProvider>,
+    );
+    const root = view.container.querySelector<HTMLElement>('[data-testid="section-root"]')!;
+    const at = (id: string) => root.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+    const leaf = (value: string) => [...root.querySelectorAll<HTMLElement>('*')]
+      .find(node => node.childElementCount === 0 && node.textContent === value)!;
+    const heading = edge(leaf('Connections'), root, 'Left');
+    expect(edge(at('closed-mark'), root, 'Left')).toBe(heading);
+    expect(edge(at('closed-caret'), root, 'Right')).toBe(heading);
+    // The open frame's own rim is the one pixel between them.
+    expect(edge(at('open-mark'), root, 'Left')).toBe(heading + 1);
+    const { markBox, markGap } = HAPPIER_COLLECTION_LIST_METRICS.catalogRow;
+    expect(edge(leaf('Enabled'), root, 'Left')).toBe(heading + 1 + markBox + markGap);
+    view.unmount();
   });
 });

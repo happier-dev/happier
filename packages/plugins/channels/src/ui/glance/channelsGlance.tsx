@@ -484,7 +484,7 @@ function ChannelsHomeWidget(props: Readonly<{ snapshot: ChannelsConversationSnap
         testID="channels-widget-empty"
         title={t('plugins.channels.column.empty', 'No conversations yet')}
         description={noBots
-          ? t('plugins.channels.widget.noBotsAnyProvider', 'Connect a bot to talk to your sessions from a chat, a mailbox, a channel or an issue.')
+          ? t('plugins.channels.widget.noBotsAnyProvider', 'Connect an app to talk to your sessions from a chat, a mailbox, a channel or an issue.')
           : t('plugins.channels.widget.noConversations', 'Link a conversation to a session.')}
         action={<Button
           testID="channels-widget-open"
