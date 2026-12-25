@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import rawAxios from 'axios';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
@@ -75,12 +75,12 @@ import { registerSessionListingRoutes } from '../../../../server/sources/app/api
 import { registerSessionMessageRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionMessageRoutes';
 import { registerSessionSecretGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionSecretGrantRoutes';
 import { registerSessionTurnMutationRoute } from '../../../../server/sources/app/api/routes/session/registerSessionTurnMutationRoute';
-import { machineUpdateHandler } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
+import { encodedMachineEnvelope } from '../../../../server/sources/app/api/socket/machinePublication';
+import { machineUpdateHandler, observeMachineAliveFromSocket } from '../../../../server/sources/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '../../../../server/sources/app/api/socket/machineSocketInstallationProof';
 import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '../../../../server/sources/app/api/testkit/socketHarness';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { auth } from '../../../../server/sources/app/auth/auth';
-import { emitHostedPresetWake } from '../../../../server/sources/app/automations/automationScheduleWake';
 import { createBrokerTestDatabase } from '../../../../server/sources/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '../../../../server/sources/app/deployments/privateBroker/privateDeploymentBroker';
 import { computeProviderSettings } from '../../../../server/sources/app/deployments/privateBroker/privateProvisionBroker.testFixture';
@@ -114,11 +114,21 @@ const agent = { pluginId: 'happier.agent.claude', localId: 'claude' };
 const account = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'my-claude-key' };
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
+beforeAll(async () => {
+  const unused = async (): Promise<never> => { throw new Error('No connected account is used here'); };
+  const connectedAccounts: StablePluginConnectedAccountsOwner = { getBinding: unused, requestSelection: unused, materialize: unused,
+    listAccounts: unused, materializeListedAccount: unused, watch: () => { throw new Error('No connected account is used here'); } };
+  await createDaemonPluginRuntimeOwner({ happyHomeDir: configuration.happyHomeDir, staleCandidateCleanup: 'disabled',
+    reloadController: pluginReloadController, connectedAccounts }).initialize();
+});
+afterAll(() => pluginReloadController.shutdown());
+
 /**
  * The road of an encrypted Workflow whose computers are all off, from the person's signed form to their opened result.
- * Stand-ins: the provider's web address, the computer's operating system, the socket wire and the Agent's own process.
+ * Stand-ins: the provider's web address, the computer's operating system, the socket wire (its messages reach the Home's real handlers) and the
+ * Agent's own process.
  */
-it('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer', async () => {
+it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', async order => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const submitToken = randomBytes(32).toString('base64url');
@@ -154,12 +164,43 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
   };
 
   // The computer is another program: its real Happier identity and enrollment, on a provider's stand-in.
+  onTestFinished(() => rmSync(configuration.happyHomeDir, { recursive: true, force: true }));
   const guestIdentity = await readOrCreateInstallationIdentity();
   const facts = { installationId: guestIdentity.installationId, installationEd25519Pk: guestIdentity.publicKey,
     installationXWingPk: await readInstallationXWingPublicKey(guestIdentity) };
+  let machineSocket!: ReturnType<typeof createAuthenticatedFakeSocket>;
+  let online: Promise<void> | undefined;
+  const atHome = async (event: string, request: unknown) => {
+    let answer: unknown;
+    await getSocketHandler(machineSocket, event)(request, (value: unknown) => { answer = value; });
+    return answer;
+  };
+  /** A connected daemon sends its state at once, while the Home still handles the connection. Either can be first. */
+  const goOnline = async (machineId: string) => {
+    machineSocket = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId, userId: accountId, authAuthority: 'account_automation',
+      [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: facts.installationId }, nsp: { server: createSocketRoomDiscoveryHarness(async () => []) } });
+    const socket = machineSocket as unknown as Parameters<typeof machineUpdateHandler>[1];
+    machineUpdateHandler(accountId, socket, { operationSocketBatchLimits: { ok: false, errorCode: 'socket_capacity_insufficient' } });
+    const messages = [
+      async () => {
+        const { dataEncryptionKey, daemonStateVersion } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        expect(await atHome('machine-update-state', { machineId, daemonState: 'sealed state', expectedVersion: daemonStateVersion,
+          expectedDataEncryptionKey: encodedMachineEnvelope(dataEncryptionKey) })).toMatchObject({ result: 'success' });
+      },
+      async () => await observeMachineAliveFromSocket({ userId: accountId, socket, timestamp: Date.now(), continuingBeat: false,
+        managedActivity: { kind: 'unknown', reasons: ['coverage_unknown'] } }),
+    ];
+    for (const send of order === 'status first' ? messages : messages.reverse()) await send();
+  };
   const web = createBoatWeb(homeId, Date.now, () => {
     const guest = createHostedPlainGuest(homeId, undefined, facts);
     return { ...guest, run: async (command: string, stdin = '') => {
+      const machineId = guest.registration()?.machineId;
+      if (machineId && command.includes('daemon')) {
+        // A new computer takes some seconds to connect. By then the Home has finished making it.
+        online = worker.settled().then(() => goOnline(machineId));
+        return JSON.stringify({ ok: true });
+      }
       if (command.includes('enroll-remote')) {
         const { bootstrapRegistration, managedEnrollment } = JSON.parse(stdin);
         const registration = ManagedBootstrapRegistrationV1Schema.parse(bootstrapRegistration);
@@ -261,12 +302,14 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
   onTestFinished(() => worker.stop());
   const why = () => errors.map(error => error instanceof Error ? error.stack : String(error)).join('\n');
   const readRun = () => db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } });
+  await vi.waitFor(() => expect(online, why()).toBeDefined(), { timeout: 60_000, interval: 50 });
+  await online;
   const machineId = await vi.waitFor(async () => {
     const row = await db.managedMachine.findUnique({ where: { id: managedId }, include: { enrolledMachine: true } });
     expect(row?.enrolledMachine?.active, `${why()} ${JSON.stringify(await readRun())}`).toBe(true);
     expect((await readRun()).assignments).toMatchObject([{ machineId: row!.enrolledMachineId }]);
     return row!.enrolledMachineId!;
-  }, { timeout: 90_000, interval: 100 });
+  }, { timeout: 20_000, interval: 100 });
   expect(web.sandboxes.size).toBe(1);
 
   // From here on the computer's daemon has only what it stored when it enrolled.
@@ -275,12 +318,6 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
   const installed = await readConfirmedRestrictedMachineInstallation({ scope, token });
   if (!installed?.hostedDelegation) throw new Error('Expected what the person signed for this computer');
   onTestFinished(installDaemonMachineAdmissionTransport({ serverId: configuration.activeServerId, transport: async () => { throw new Error('The Run sends its own tasks'); } }));
-  const unused = async (): Promise<never> => { throw new Error('No connected account is used here'); };
-  const connectedAccounts: StablePluginConnectedAccountsOwner = { getBinding: unused, requestSelection: unused, materialize: unused,
-    listAccounts: unused, materializeListedAccount: unused, watch: () => { throw new Error('No connected account is used here'); } };
-  onTestFinished(() => pluginReloadController.shutdown());
-  await createDaemonPluginRuntimeOwner({ happyHomeDir: configuration.happyHomeDir, staleCandidateCleanup: 'disabled',
-    reloadController: pluginReloadController, connectedAccounts }).initialize();
   // The daemon's own start of a step, up to the Agent's process.
   const startStep: WorkflowSessionStartup = async ({ creationKey, request, actionAdmission, isAcceptedStep }) => {
     if (!actionAdmission) throw new Error('Expected the admitted step');
@@ -299,15 +336,6 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
     await writeSessionMarker({ ...marker, metadata: createSessionMetadata({ flavor: 'claude', machineId, directory, startedBy: 'daemon',
       permissionMode: actionAdmission.input.permissionMode ?? 'default', launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) }).metadata });
     return { sessionId };
-  };
-  const machineSocket = createAuthenticatedFakeSocket({ data: { clientType: 'machine-scoped', machineId, userId: accountId, authAuthority: 'account_automation',
-    [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: facts.installationId }, nsp: { server: createSocketRoomDiscoveryHarness(async () => []) } });
-  machineUpdateHandler(accountId, machineSocket as unknown as Parameters<typeof machineUpdateHandler>[1], {
-    operationSocketBatchLimits: { ok: false, errorCode: 'socket_capacity_insufficient' } });
-  const atHome = async (event: string, request: unknown) => {
-    let answer: unknown;
-    await getSocketHandler(machineSocket, event)(request, (value: unknown) => { answer = value; });
-    return answer;
   };
   expect(await atHome(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId,
     capabilities: { sessionInputAdmission: { protocolVersions: [1] }, sessionMessageReply: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
@@ -400,8 +428,7 @@ it('runs a signed Workflow on a computer the Broker made, gives the person the r
       .filter(form => stored.includes(form))).toEqual([]);
   }
 
-  // The computer told the Home that it is free. The Home has the Broker delete it.
-  emitHostedPresetWake({ kind: 'machine', machineId });
+  // The Run is over, so the Home has the Broker delete the computer.
   await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
   expect(web.state.created).toBe(1);
 }, 300_000);

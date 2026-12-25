@@ -108,6 +108,7 @@ import { setQueuedWorkflowRunWaitInTx } from '@/app/workflows/workflowRunService
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleRunsOfEndedManagedMachineInTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { renewPrivateProvisionBrokerReceipt, submitPrivateProvisionLifecycle, throwPrivateProvisionRefusal } from '@/app/machines/managed/readPrivateProvisionBrokerReceipt';
+import { prepareHostedRestrictedWorkflowReadyGrant } from '@/app/automations/automationArmingGrant';
 import { subscribeHostedPresetWake, type HostedPresetWakeHint } from '@/app/automations/automationScheduleWake';
 
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
@@ -1474,7 +1475,7 @@ export function startHostedPresetWorker(options: Readonly<{
     serverRole?: 'all' | 'api' | 'worker';
     fallbackPollMs?: number;
     provisionSandbox?: HostedPresetSandboxProvisioner;
-    /** Invoked ONLY after shared enrollment and first ready observation of the credential-bound installation. */
+    /** Invoked ONLY after shared enrollment and first ready observation of the credential-bound installation (defaults to preparing a restricted Workflow start). */
     onReadyPlacement?: (placement: HostedReadyPlacementV1) => Promise<HostedReadyRunGrant | void> | HostedReadyRunGrant | void;
     /** Optional host hook to wake a reused stopped hosted Machine (defaults to provider `power: start`). */
     wakeStoppedMachine?: HostedMachinePower;
@@ -1488,6 +1489,7 @@ export function startHostedPresetWorker(options: Readonly<{
     const controller = new AbortController();
     const hearingSince = Date.now();
     const provisionSandbox = options.provisionSandbox ?? createHostedPresetSandboxProvisioner({ env: process.env, fetch: options.fetch });
+    const onReadyPlacement = options.onReadyPlacement ?? prepareHostedRestrictedWorkflowReadyGrant;
     const clockNow = options.now ?? (() => new Date());
     let active: Promise<void> | null = null;
     let dirty = false;
@@ -1691,7 +1693,7 @@ export function startHostedPresetWorker(options: Readonly<{
         let hostedRunGrant: HostedReadyRunGrant | void;
         try {
             // Forward any typed refusal from the ready-placement consumer unchanged without fallback.
-            hostedRunGrant = await options.onReadyPlacement?.(placement);
+            hostedRunGrant = await onReadyPlacement(placement);
         } catch (error) {
             if (signal.aborted) return 'not_bound';
             const errorCode = error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'

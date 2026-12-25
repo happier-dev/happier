@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import type { Prisma } from '@prisma/client';
 import { describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
@@ -41,7 +42,7 @@ import { listHostedManagedMachineIdsForAccountInTx } from './hostedMachineCleanu
 import { storeOpaquePresetLaunch } from './managedRows';
 
 describe('Private hosted preset enrollment', () => {
-    it.each(['new', 'stopped', 'refused'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
+    it.each(['new', 'stopped', 'refused', 'receipt missing', 'receipt not signed by the Broker', 'receipt of another computer', 'receipt of another Run'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
         const homeId = `srv_${'r'.repeat(32)}`;
         const harness = await createLightSqliteHarness({ tempDirPrefix: 'private-hosted-enrollment-',
             initAuth: true, initEncrypt: true, env: { ...computeProviderSettings(['first'], 'e2b'), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
@@ -125,6 +126,7 @@ describe('Private hosted preset enrollment', () => {
             await inTx(tx => recordSandboxCreditEntryInTx(tx, {
                 accountId, kind: 'purchased', credits: 10_000, key: 'private-enrollment-test-credit',
             }));
+            const wrongReceipt = guestState.startsWith('receipt');
             const material = ArmedWorkflowRunMaterialV1Schema.parse({
                 v: 1, scope: { homeId, accountId, automationId, templateVersion: 1, armingGrantId, presetId },
                 definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' }, inlineDefinition: { version: 1,
@@ -135,9 +137,10 @@ describe('Private hosted preset enrollment', () => {
                     ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(currentRecipient.publicKey),
                         bindingFingerprint: computeContentPublicKeyFingerprint(currentRecipient.publicKey) } },
             });
-            const receipt = await createPrivateProvisionBrokerReceipt({ arm, operation: { scheduledFor: scheduledAt, expiresAt },
-                material: { material, delegateSigningSeed: base64(delegateSigningSeed) }, installation,
+            const signReceipt = (scheduledFor: number, computer: typeof installation) => createPrivateProvisionBrokerReceipt({ arm,
+                operation: { scheduledFor, expiresAt }, material: { material, delegateSigningSeed: base64(delegateSigningSeed) }, installation: computer,
                 nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: nativeResource } } });
+            const receipt = await signReceipt(scheduledAt, installation);
             if (!receipt) throw new Error('Expected the Broker to sign for the computer it made');
             const { receiptSignature: _receiptSignature, ...body } = receipt;
             const { installationBinding, installation: { installationId } } = receipt;
@@ -153,7 +156,7 @@ describe('Private hosted preset enrollment', () => {
                     .rejects.toMatchObject({ code: 'automation_rearm_required' });
             }
             expect(await db.machine.findUnique({ where: { id: machineId } })).toBeNull();
-            if (guestState === 'stopped') {
+            if (guestState === 'stopped' || wrongReceipt) {
                 // The replay began before enrollment and already owns its credit hold.
                 await reserveHostedSandboxLease({ now: pool.now(), accountId, managedMachineId: managedId,
                     provider: 'first', resourceTier, maxSeconds: maxLeaseSeconds });
@@ -161,6 +164,22 @@ describe('Private hosted preset enrollment', () => {
                 await db.managedMachine.update({ where: { id: managedId }, data: {
                     observation: { availability: 'present', power: 'stopped', observedAt: Date.now() },
                 } });
+            }
+            if (wrongReceipt) {
+                // Another writer changed what the Home kept about the computer after it registered.
+                const stored = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId }, select: { admittedInput: true } });
+                const state = structuredClone(stored.admittedInput) as { privateProvisionBroker: Record<string, unknown> };
+                if (guestState === 'receipt missing') delete state.privateProvisionBroker.receipt;
+                // The Broker really signed these two, but for something else.
+                else if (guestState === 'receipt of another computer') {
+                    state.privateProvisionBroker.receipt = await signReceipt(scheduledAt, { ...installation, installationId: randomUUID() });
+                } else if (guestState === 'receipt of another Run') {
+                    state.privateProvisionBroker.receipt = await signReceipt(scheduledAt + 60_000, installation);
+                } else state.privateProvisionBroker.receipt = { ...receipt, receiptSignature: base64(await signAccountMlDsa65(
+                    createPrivateProvisionBrokerReceiptSigningInputV1(body), signingSeed, randomBytes)) };
+                await db.managedMachine.update({ where: { id: managedId }, data: { admittedInput: state as Prisma.InputJsonObject,
+                    observation: { availability: 'present', power: 'running', observedAt: Date.now() } } });
+                await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
             }
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.test');
             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'worker-submit-token');
@@ -228,6 +247,13 @@ describe('Private hosted preset enrollment', () => {
                 // Confirmed on the first pass, so the pending erasure retries only cloud_machines.
                 expect(readAccountCloses()).toEqual([{ operation: 'account.close', homeId: expect.any(String), accountId }]);
                 await expect(db.simpleCache.findUnique({ where: { key: `account-erasure.self.v1:${accountId}` } })).resolves.toBeNull();
+                return;
+            }
+            if (wrongReceipt) {
+                expect(await db.automationRunAssignment.count({ where: { runId } })).toBe(0);
+                expect(await db.automationRun.findUnique({ where: { id: runId } })).toMatchObject({
+                    state: 'failed', errorCode: 'automation_rearm_required',
+                });
                 return;
             }
             expect(workerErrors).toEqual([]);

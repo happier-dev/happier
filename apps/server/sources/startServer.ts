@@ -151,7 +151,6 @@ const importApiModules = () => Promise.all([
 const importRuntimeWorkerModules = () => Promise.all([
     import('@/app/billing/billingReconciliationWorker'),
     import('@/app/workers/hostedPresetWorker'),
-    import('@/app/automations/automationArmingGrant'),
     import('@/app/teams/directory/runtime/worker'),
     import('@/app/voice/providerIdentityBackfill/worker'),
     import('@/app/retention/runtime/startRetentionWorker'),
@@ -634,8 +633,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         if (workerRoles.has('runtime_worker')) {
             const [
                 { startBillingReconciliationWorker },
-                { createHostedPresetSandboxProvisioner, startHostedPresetWorker },
-                { prepareHostedRestrictedWorkflowReadyGrant },
+                { startHostedPresetWorker },
                 { startEnterpriseIdentitySyncWorker },
                 { startVoiceProviderIdentityBackfillWorker },
                 { startRetentionWorker },
@@ -646,8 +644,6 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             const billingReconciliationWorker = startBillingReconciliationWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('billing-reconciliation-worker', billingReconciliationWorker.stop);
             const hostedPresetWorker = startHostedPresetWorker({
-                provisionSandbox: createHostedPresetSandboxProvisioner({ env: process.env }),
-                onReadyPlacement: prepareHostedRestrictedWorkflowReadyGrant,
                 redisEnabled: shouldEnableRedisAdapter,
                 serverRole: role,
             });

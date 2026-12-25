@@ -3153,7 +3153,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             });
             expect(refused).toMatchObject({
                 state: 'failed',
-                errorCode: 'no_trusted_machine_online',
+                errorCode: 'automation_rearm_required',
                 managedCreationId: null,
                 assignments: [],
             });

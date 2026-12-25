@@ -45,7 +45,6 @@ function installRoleEvalMocks(): void {
   vi.doMock("@/app/workers/hostedPresetWorker", () => {
     moduleEvalCounts.hostedPresetWorker += 1;
     return {
-      createHostedPresetSandboxProvisioner: vi.fn(() => vi.fn()),
       startHostedPresetWorker: vi.fn(() => ({ stop: vi.fn(async () => {}) })),
     };
   });

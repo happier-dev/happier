@@ -1233,6 +1233,9 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
         });
         const guest = managed?.enrolledMachine;
         if (!managed || guest?.accessClass !== 'restricted') return undefined;
+        const admission = readManagedAdmissionState(managed.admittedInput);
+        // The Broker that made this computer sealed its start in the receipt. Binding verifies that receipt.
+        if (admission.privateProvisionBroker?.receipt) return undefined;
 
         const { presetId } = managed;
         if (!presetId || placement.automationRunId !== runId
@@ -1243,7 +1246,7 @@ export async function prepareHostedRestrictedWorkflowReadyGrant(
 
         const target = { accountId, homeId, presetId, runId };
         const start = await readCurrentHostedWorkflowStartInTx(tx, target);
-        const digest = readManagedAcquisitionDigest(readManagedAdmissionState(managed.admittedInput));
+        const digest = readManagedAcquisitionDigest(admission);
         if (!start || start.grant.automationId !== automationId || start.grant.templateVersion !== templateVersion
             || start.grant.armingDelegation.capability !== 'restrictedEnrollmentAndFirstRun'
             || digest !== computeHostedPresetAcquireRequestEnvelopeDigest({
