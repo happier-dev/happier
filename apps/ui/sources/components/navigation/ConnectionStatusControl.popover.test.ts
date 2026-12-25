@@ -912,7 +912,9 @@ describe('ConnectionStatusControl (native popover config)', () => {
 
         expect(findAction('account-find-homes')).toBeUndefined();
         expect(findAction('account-link-current-home')).toBeUndefined();
-        expect(findAction('account-identity')?.onPress).toBeUndefined();
+        // A Home without a service of its own still has account settings behind the row.
+        await act(async () => { findAction('account-identity')?.onPress?.(); });
+        expect(routerMocks.push).toHaveBeenLastCalledWith('/settings/account');
     });
 
     it('keeps a retryable notice in the popover when sign-in-service discovery fails', async () => {

@@ -93,7 +93,7 @@ export function AccountPopoverContent(props: Readonly<{
     onAddHome: () => void;
     onManageHomes: () => void;
     /** Settings, the popover's first row (owner R3, 2026-11-09): the phone avatar opens this popover, not Settings. */
-    onOpenSettings: () => void;
+    onOpenSettings: (route?: '/settings/account') => void;
     onClose: () => void;
     /** The Connection details step's facts (owned by the connection-status control). */
     renderDetails: () => React.ReactNode;
@@ -172,7 +172,7 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
                     testID: 'connection-popover-settings',
                     label: t('settings.title'),
                     icon: <Icon name="gear" size={16} color={secondaryIconColor} />,
-                    onPress: props.onOpenSettings,
+                    onPress: () => props.onOpenSettings(),
                 }]}
             />
             <IdentitySection
@@ -180,6 +180,7 @@ function RootStep(props: React.ComponentProps<typeof AccountPopoverContent> & Re
                 homeUnreachable={props.homeSummary.kind === 'unavailable'}
                 rowRef={props.identityRowRef}
                 onOpenAccount={() => props.onStepChange('account')}
+                onOpenAccountSettings={() => props.onOpenSettings('/settings/account')}
             />
 
             <OrganizationPolicyFieldNotice field="home" />
@@ -286,6 +287,7 @@ function IdentitySection(props: Readonly<{
     homeUnreachable: boolean;
     rowRef: React.RefObject<RowRef | null>;
     onOpenAccount: () => void;
+    onOpenAccountSettings: () => void;
 }>) {
     const { theme } = useUnistyles();
     const profile = useProfile(selectAccountPopoverIdentityProfile, ACCOUNT_POPOVER_IDENTITY_PROFILE_KEYS);
@@ -327,7 +329,9 @@ function IdentitySection(props: Readonly<{
                 ? <RetryIconButton testID="connection-popover-account-service-retry" onPress={retry} />
                 : null,
         rightElementOutsidePressable: !identity.canOpenAccount && unavailable,
-        onPress: identity.canOpenAccount ? props.onOpenAccount : undefined,
+        // Once it is known that the service has no step here, the row leads to the account settings.
+        onPress: identity.canOpenAccount ? props.onOpenAccount
+            : identity.kind === 'pending' || identity.kind === 'loading' ? undefined : props.onOpenAccountSettings,
     };
     return <ActionListSection actions={[item]} />;
 }

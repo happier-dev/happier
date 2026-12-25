@@ -51,6 +51,26 @@ describe('AccountPopoverContent pairing entry', () => {
         expect(rows.every((row) => Boolean(row.props.subtitle))).toBe(true);
     });
 
+    it('opens the account settings from the identity row of a Home without a sign-in service', async () => {
+        const onOpenSettings = vi.fn();
+        const screen = await renderScreen(<AccountPopoverContent
+            step="root" onStepChange={() => {}}
+            servers={[]} targets={[]} activeGroupId={null}
+            activeServerId="home-a" displayServerId="home-a" displayServerProfile={null}
+            displayHomeLabel="Home A" pendingServerId={null}
+            homeSummary={resolveHomeConnectionSummary({ healthKind: 'healthy' })}
+            machineSummary={{ kind: 'unknown' }} showsMachineGuidance={false}
+            runtimeOrigin={null} homeCarrier={null}
+            switchServer={async () => 'switched'} onRetry={async () => {}} retryBusy={false}
+            onRestore={() => {}} onAddHome={() => {}} onManageHomes={() => {}} onOpenSettings={onOpenSettings}
+            onClose={() => {}} renderDetails={() => null}
+        />);
+
+        await screen.pressByTestIdAsync('connection-popover-identity');
+
+        expect(onOpenSettings).toHaveBeenCalledWith('/settings/account');
+    });
+
     it('closes the popover and opens the shared pairing modal for the displayed Home', async () => {
         const { Modal } = await import('@/modal');
         const onClose = vi.fn();

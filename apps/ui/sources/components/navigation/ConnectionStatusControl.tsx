@@ -773,9 +773,9 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
             if (result !== true) fireAndForget(result, { tag: 'ConnectionStatusControl.nav.addHome' });
         });
     }, [router, runPopoverAction]);
-    const handleOpenSettings = React.useCallback(() => {
+    const handleOpenSettings = React.useCallback((route: '/settings/account' | typeof SETTINGS_ROUTE = SETTINGS_ROUTE) => {
         runPopoverAction('navigates', () => {
-            const result = runGuardedNavigation(() => router.push(SETTINGS_ROUTE));
+            const result = runGuardedNavigation(() => router.push(route));
             if (result !== true) fireAndForget(result, { tag: 'ConnectionStatusControl.nav.settings' });
         });
     }, [router, runPopoverAction]);
