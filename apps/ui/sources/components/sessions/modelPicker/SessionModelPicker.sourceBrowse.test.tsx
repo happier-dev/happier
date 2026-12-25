@@ -444,7 +444,7 @@ describe('SessionModelPicker source browsing', () => {
       serverIdentityId: 'srv_provider_guest_picker',
       machines: [machine], catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
-        displayName: 'Guest models', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+        displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
       }] } });
     const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })
       .find(candidate => candidate.backendTargetKey === AGENT);
@@ -487,7 +487,7 @@ describe('SessionModelPicker source browsing', () => {
     const guest = await account.restore({ accountId: 'picker-guest', currentAccount: true, serverIdentityId,
       machines: [machine], waivedActions: ['providers.connections.enabled.set'], catalog: { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [{
         v: 1, id: connectionId, source: { kind: 'custom', template }, role: 'named',
-        displayName: 'Guest models', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+        displayName: 'Guest models', displayNameMode: 'custom', deployment: { kind: 'external' }, revision: 1, createdAt: 1, updatedAt: 1,
       }], manualModelsByConnectionId: { [connectionId]: [{ id: 'guest-model', name: 'Guest model', addedAt: 1 }] } } });
     const actionIds = ['providers.models.projection', 'providers.connections.describe', 'providers.connections.enabled.set'] as const;
     for (const actionId of actionIds) {
