@@ -9,7 +9,7 @@ import type {
   AgentSessionModelsSnapshot,
   AgentSessionModesSnapshot,
 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { AgentInputImageUnavailableError, AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentInputImageUnavailableError } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   createAgentSessionPreAdmissionBuffer,
   createAgentSessionPreAdmissionOutput,
@@ -19,167 +19,24 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
-import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { normalizeOpenCodeSkills } from './skills.js';
-import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import {
   buildOpenCodePromptParts,
   OpenCodePromptProjectionError,
 } from './promptParts.js';
 import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
 import { isOpenCodeInputRefusal, OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
-import { createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import { createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, type OpenCodeNativeEventInput } from './openCodeRuntimeEvents.js';
 import type { OpenCodeActiveSkillsReaderRegistrar } from '../controls.js';
 import { OPEN_CODE_TURN_COMPLETION_FALLBACK_INTERVAL_MS } from './timeoutPolicy.js';
 import { createOpenCodeIncomingTurnCheckpoint } from './turnCheckpoint.js';
 
-
-type NativeEventInput = AgentSessionRuntimeEvent extends infer Event
-  ? Event extends AgentSessionRuntimeEvent
-    ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>
-    : never
-  : never;
 
 type OpenCodeNativeSessionRuntime = AgentSessionRuntime & Readonly<{
   isTurnInFlight(): boolean;
   waitForTurnCompletion(): Promise<void>;
 }>;
 
-
-function toRuntimeJson(value: unknown) {
-  const parsed = AgentRuntimeJsonValueSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-function mapRuntimeEvent(
-  event: Exclude<OpenCodeRuntimeEvent, { kind: 'model-catalog-observed' | 'mode-catalog-observed' }>,
-): NativeEventInput | null {
-  if (event.kind === 'usage-observed') {
-    const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...usage } = event;
-    return usage;
-  }
-  if (event.kind === 'available-commands') {
-    return { kind: 'available-commands', commands: event.commands };
-  }
-  if (event.kind === 'turn-start') {
-    return { kind: 'turn-start', turnId: event.turnId, startedBy: event.startedBy ?? 'host' };
-  }
-  if (event.kind === 'turn-progress') {
-    return { kind: 'turn-progress', turnId: event.turnId, ...(event.retry ? { retry: event.retry } : {}) };
-  }
-  if (event.kind === 'message-delta') {
-    return { kind: 'message-delta', turnId: event.turnId, channel: event.channel, text: event.text,
-      ...(event.messageId ? { messageId: event.messageId } : {}) };
-  }
-  if (event.kind === 'turn-complete') {
-    return { kind: 'turn-complete', turnId: event.turnId };
-  }
-  if (event.kind === 'turn-failed') {
-    return {
-      kind: 'turn-failed',
-      turnId: event.turnId,
-      diagnostic: projectOpenCodeRuntimeIssueDiagnostic(event.issue),
-    };
-  }
-  if (event.kind === 'turn-cancelled') {
-    return {
-      kind: 'turn-cancelled',
-      turnId: event.turnId,
-      cause: projectOpenCodeTurnCancellationCause(event.reason),
-    };
-  }
-  if (event.kind === 'tool-call') {
-    return {
-      kind: 'tool-call',
-      ...(event.turnId ? { turnId: event.turnId } : {}),
-      toolCallId: event.toolCallId,
-      toolName: event.toolName,
-      input: toRuntimeJson(event.toolInput),
-    };
-  }
-  if (event.kind === 'tool-result') {
-    return {
-      kind: 'tool-result',
-      ...(event.turnId ? { turnId: event.turnId } : {}),
-      toolCallId: event.toolCallId,
-      output: toRuntimeJson(event.output),
-      ...(event.isError === undefined ? {} : { isError: event.isError }),
-    };
-  }
-  if (event.kind === 'transcript-user-text') {
-    return {
-      kind: 'transcript-message-committed',
-      messageId: event.localId,
-      role: 'user',
-      text: event.text,
-    };
-  }
-  if (event.kind === 'context-compaction') {
-    if (event.phase === 'started') {
-      return {
-        kind: 'context-compaction',
-        compactionId: event.compactionId,
-        phase: 'started',
-        trigger: event.trigger,
-      };
-    }
-    if (event.phase === 'progress') {
-      return {
-        kind: 'context-compaction',
-        compactionId: event.compactionId,
-        phase: 'progress',
-        trigger: event.trigger,
-      };
-    }
-    if (event.phase === 'completed') {
-      return {
-        kind: 'context-compaction',
-        compactionId: event.compactionId,
-        phase: 'completed',
-        trigger: event.trigger,
-      };
-    }
-    if (event.phase === 'failed') {
-      return {
-        kind: 'context-compaction',
-        compactionId: event.compactionId,
-        phase: 'failed',
-        trigger: event.trigger,
-        diagnostic: event.diagnostic ?? diagnostic('opencode_compaction_failed'),
-      };
-    }
-    return {
-      kind: 'context-compaction',
-      compactionId: event.compactionId,
-      phase: 'cancelled',
-      trigger: event.trigger,
-      ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}),
-    };
-  }
-  const body = asRecord(event.body);
-  const sidechainId = readNonBlankOpaqueIdentifier(body?.sidechainId);
-  const sidechain = sidechainId ? { sidechainId } : {};
-  const toolCallId = readNonBlankOpaqueIdentifier(body?.callId);
-  if (body?.type === 'tool-call' && toolCallId) {
-    const toolName = normalizeString(body.name);
-    if (!toolName) return null;
-    return { kind: 'tool-call', toolCallId, toolName, input: toRuntimeJson(body.input), ...sidechain };
-  }
-  if (body?.type === 'tool-result' && toolCallId) {
-    return { kind: 'tool-result', toolCallId, output: toRuntimeJson(body.output), ...sidechain,
-      ...(typeof body.isError === 'boolean' ? { isError: body.isError } : {}) };
-  }
-  const message = typeof body?.message === 'string' ? body.message : '';
-  if (!message) return null;
-  return {
-    kind: 'transcript-message-committed',
-    messageId: event.localId,
-    role: body?.type === 'thinking' ? 'reasoning' : 'assistant',
-    text: message,
-    ...(event.turnId ? { turnId: event.turnId } : {}),
-    ...sidechain,
-  };
-}
 
 function waitForCompletionEventOrFallback(
   terminalWaiters: Set<() => void>,
@@ -286,14 +143,14 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
     /** False once the message itself was refused, so it isn't shown as a passing outage. */
     retryable: boolean;
     deferredRuntimeEvents: AgentSessionPreAdmissionBuffer<Readonly<{
-      input: NativeEventInput;
+      input: OpenCodeNativeEventInput;
       emittedAtMs: number;
     }>>;
   };
   let pendingSend: PendingSend | null = null;
 
   const { emit: publish, prepareReplay } = createAgentSessionPreAdmissionOutput((
-    input: NativeEventInput,
+    input: OpenCodeNativeEventInput,
     emittedAtMs = Date.now(),
   ): void => {
     const event = Object.freeze({
@@ -403,7 +260,7 @@ export function createOpenCodeSessionRuntime(params: Readonly<{
         for (const wake of Array.from(terminalWaiters)) wake();
       }
     }
-    const mapped = mapRuntimeEvent(event);
+    const mapped = mapOpenCodeRuntimeEvent(event);
     if (!mapped) return;
     // The incumbent turn already owns its output. Hold only its terminal
     // event until the steer receipt so the original input waiter settles last.

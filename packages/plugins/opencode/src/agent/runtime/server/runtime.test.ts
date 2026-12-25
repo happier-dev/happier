@@ -883,6 +883,54 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { await run.dispose(); }
   });
 
+  it('shows the live text and the commands of a Run and its child', async () => {
+    const client = createClientFixture();
+    const operations = await createStartedRuntime({ client, executionRunId: 'live-run' });
+    const run = createOpenCodeExecutionRunConversation({ operations, executionRunId: 'live-run',
+      disposeOperations: () => operations.resetOrDisposeRuntime() });
+    const events: AgentExecutionRunConversationEventV1[] = [];
+    run.watch(event => events.push(event));
+    const emit = (type: string, properties: Record<string, unknown>) => operations.handleProviderEvent({ payload: { type, properties } });
+    const part = (sessionID: string, value: Record<string, unknown>) => emit('message.part.updated', { part: { sessionID, ...value } });
+    const command = (sessionID: string, callID: string) => {
+      const tool = { id: `part-${callID}`, messageID: `message-${sessionID}`, type: 'tool', tool: 'bash', callID };
+      return [
+        () => part(sessionID, { ...tool, state: { status: 'running', input: { command: 'pwd' }, time: { start: 1 } } }),
+        () => part(sessionID, { ...tool, state: { status: 'completed', input: { command: 'pwd' }, output: '/repo', title: 'pwd', metadata: {}, time: { start: 1, end: 2 } } }),
+      ] as const;
+    };
+    try {
+      await run.send({ inputIds: ['input'], input: { text: 'work' }, delivery: { kind: 'newTurn', turnId: 'run-turn' } });
+      await emit('session.status', { sessionID: 'ses-1', status: { type: 'busy' } });
+      const messages = await client.sessionMessages({ sessionId: 'ses-1' });
+      const user = messages.at(-1) as Readonly<{ info: Readonly<{ id: string }> }>;
+      await emit('message.updated', { info: { id: 'message-ses-1', sessionID: 'ses-1', role: 'assistant', parentID: user.info.id, time: { created: Date.now() } } });
+      for (const step of command('ses-1', 'own-command')) await step();
+      await emit('session.created', { info: { id: 'live-child', parentID: 'ses-1' } });
+      await emit('message.updated', { info: { id: 'message-live-child', sessionID: 'live-child', role: 'assistant', time: { created: Date.now() } } });
+      for (const step of command('live-child', 'child-command')) await step();
+      await part('ses-1', { id: 'text', messageID: 'message-ses-1', type: 'text', text: 'All' });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'run-turn', channel: 'assistant',
+        messageId: 'opencode:ses-1:message-ses-1', text: 'All' }));
+      const tools = events.filter(event => event.kind === 'tool-call' || event.kind === 'tool-result');
+      const own = tools.filter(event => event.toolCallId === 'own-command');
+      expect(own.map(event => event.kind)).toEqual(['tool-call', 'tool-result']);
+      expect(own.every(event => event.turnId === 'run-turn' && event.sidechainId === undefined)).toBe(true);
+      const child = tools.filter(event => event.sidechainId === 'live-child');
+      expect(child.map(event => event.kind)).toEqual(['tool-call', 'tool-result']);
+
+      client.setMessages([...messages, { info: { id: 'message-ses-1', role: 'assistant', sessionID: 'ses-1', parentID: user.info.id,
+        finish: 'stop', time: { created: Date.now(), completed: Date.now() } }, parts: [{ id: 'text', type: 'text', text: 'All done' }] }]);
+      await emit('session.idle', { sessionID: 'ses-1' });
+      // The finished text carries the id of the live text, so a reader replaces it instead of showing it twice.
+      expect(events.filter(event => event.kind === 'transcript-message-committed' && event.sidechainId === undefined)).toEqual([
+        expect.objectContaining({ turnId: 'run-turn', messageId: 'opencode:ses-1:message-ses-1', text: 'All done' }),
+      ]);
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-complete', turnId: 'run-turn' });
+      expect(events.every(event => !('executionRunId' in event) && !('sessionId' in event))).toBe(true);
+    } finally { await run.dispose(); }
+  });
+
   it.each(['history', 'provider-error'] as const)('does not grant a replacement turn authority to a cancelled turn %s read', async observation => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();

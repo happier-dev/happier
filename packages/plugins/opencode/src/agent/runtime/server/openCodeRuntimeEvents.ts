@@ -1,17 +1,21 @@
 import { projectPluginFailureText } from '@happier-dev/plugin-sdk';
 import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
-import { asRecord, normalizeString } from './openCodeParsing.js';
+import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
 import { isOpenCodeServerAuthFailure, OpenCodeServerHttpError } from './openCodeServerClient.js';
-import type {
-  AgentSessionRuntimeEvent,
-} from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentRuntimeJsonValueSchema, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type {
   OpenCodeRuntimeEvent,
   OpenCodeRuntimeIssue,
   OpenCodeRuntimeScope,
 } from './runtimeEvents.js';
+
+export type OpenCodeNativeEventInput = AgentSessionRuntimeEvent extends infer Event
+  ? Event extends AgentSessionRuntimeEvent
+    ? Omit<Event, 'sequence' | 'sessionId' | 'emittedAtMs'>
+    : never
+  : never;
 
 export function projectOpenCodeTurnCancellationCause(
   reason: string | undefined,
@@ -207,6 +211,142 @@ export function projectOpenCodeRuntimeIssueDiagnostic(issue: OpenCodeRuntimeIssu
       ...(issue.nativeProviderFailure ? { nativeProviderFailure: issue.nativeProviderFailure } : {}),
       ...(issue.failureCause ? { failureCause: issue.failureCause } : {}),
     },
+  };
+}
+
+function toRuntimeJson(value: unknown) {
+  const parsed = AgentRuntimeJsonValueSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+/** The one translation of OpenCode's events to Happier's, for a Session and a Run. */
+export function mapOpenCodeRuntimeEvent(
+  event: Exclude<OpenCodeRuntimeEvent, { kind: 'model-catalog-observed' | 'mode-catalog-observed' }>,
+): OpenCodeNativeEventInput | null {
+  if (event.kind === 'usage-observed') {
+    const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...usage } = event;
+    return usage;
+  }
+  if (event.kind === 'available-commands') {
+    return { kind: 'available-commands', commands: event.commands };
+  }
+  if (event.kind === 'turn-start') {
+    return { kind: 'turn-start', turnId: event.turnId, startedBy: event.startedBy ?? 'host' };
+  }
+  if (event.kind === 'turn-progress') {
+    return { kind: 'turn-progress', turnId: event.turnId, ...(event.retry ? { retry: event.retry } : {}) };
+  }
+  if (event.kind === 'message-delta') {
+    return { kind: 'message-delta', turnId: event.turnId, channel: event.channel, text: event.text,
+      ...(event.messageId ? { messageId: event.messageId } : {}) };
+  }
+  if (event.kind === 'turn-complete') {
+    return { kind: 'turn-complete', turnId: event.turnId };
+  }
+  if (event.kind === 'turn-failed') {
+    return {
+      kind: 'turn-failed',
+      turnId: event.turnId,
+      diagnostic: projectOpenCodeRuntimeIssueDiagnostic(event.issue),
+    };
+  }
+  if (event.kind === 'turn-cancelled') {
+    return {
+      kind: 'turn-cancelled',
+      turnId: event.turnId,
+      cause: projectOpenCodeTurnCancellationCause(event.reason),
+    };
+  }
+  if (event.kind === 'tool-call') {
+    return {
+      kind: 'tool-call',
+      ...(event.turnId ? { turnId: event.turnId } : {}),
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      input: toRuntimeJson(event.toolInput),
+    };
+  }
+  if (event.kind === 'tool-result') {
+    return {
+      kind: 'tool-result',
+      ...(event.turnId ? { turnId: event.turnId } : {}),
+      toolCallId: event.toolCallId,
+      output: toRuntimeJson(event.output),
+      ...(event.isError === undefined ? {} : { isError: event.isError }),
+    };
+  }
+  if (event.kind === 'transcript-user-text') {
+    return {
+      kind: 'transcript-message-committed',
+      messageId: event.localId,
+      role: 'user',
+      text: event.text,
+    };
+  }
+  if (event.kind === 'context-compaction') {
+    if (event.phase === 'started') {
+      return {
+        kind: 'context-compaction',
+        compactionId: event.compactionId,
+        phase: 'started',
+        trigger: event.trigger,
+      };
+    }
+    if (event.phase === 'progress') {
+      return {
+        kind: 'context-compaction',
+        compactionId: event.compactionId,
+        phase: 'progress',
+        trigger: event.trigger,
+      };
+    }
+    if (event.phase === 'completed') {
+      return {
+        kind: 'context-compaction',
+        compactionId: event.compactionId,
+        phase: 'completed',
+        trigger: event.trigger,
+      };
+    }
+    if (event.phase === 'failed') {
+      return {
+        kind: 'context-compaction',
+        compactionId: event.compactionId,
+        phase: 'failed',
+        trigger: event.trigger,
+        diagnostic: event.diagnostic ?? createOpenCodeRuntimeDiagnostic('opencode_compaction_failed'),
+      };
+    }
+    return {
+      kind: 'context-compaction',
+      compactionId: event.compactionId,
+      phase: 'cancelled',
+      trigger: event.trigger,
+      ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}),
+    };
+  }
+  const body = asRecord(event.body);
+  const sidechainId = readNonBlankOpaqueIdentifier(body?.sidechainId);
+  const sidechain = sidechainId ? { sidechainId } : {};
+  const toolCallId = readNonBlankOpaqueIdentifier(body?.callId);
+  if (body?.type === 'tool-call' && toolCallId) {
+    const toolName = normalizeString(body.name);
+    if (!toolName) return null;
+    return { kind: 'tool-call', toolCallId, toolName, input: toRuntimeJson(body.input), ...sidechain };
+  }
+  if (body?.type === 'tool-result' && toolCallId) {
+    return { kind: 'tool-result', toolCallId, output: toRuntimeJson(body.output), ...sidechain,
+      ...(typeof body.isError === 'boolean' ? { isError: body.isError } : {}) };
+  }
+  const message = typeof body?.message === 'string' ? body.message : '';
+  if (!message) return null;
+  return {
+    kind: 'transcript-message-committed',
+    messageId: event.localId,
+    role: body?.type === 'thinking' ? 'reasoning' : 'assistant',
+    text: message,
+    ...(event.turnId ? { turnId: event.turnId } : {}),
+    ...sidechain,
   };
 }
 

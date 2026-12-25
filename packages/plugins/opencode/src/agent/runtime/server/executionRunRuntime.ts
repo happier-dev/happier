@@ -12,8 +12,7 @@ import {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { OpenCodeRuntimeTurnOperations } from './operations.js';
-import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
-import { buildOpenCodeProviderErrorIssue, createOpenCodeRuntimeDiagnostic as diagnostic, projectOpenCodeTurnCancellationCause, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
+import { buildOpenCodeProviderErrorIssue, createOpenCodeRuntimeDiagnostic as diagnostic, mapOpenCodeRuntimeEvent, projectOpenCodeRuntimeIssueDiagnostic } from './openCodeRuntimeEvents.js';
 import type { OpenCodeRuntimeEvent } from './runtimeEvents.js';
 import { buildOpenCodePromptParts, OpenCodePromptProjectionError } from './promptParts.js';
 import { OpenCodePromptIdentityUnresolvedError } from './promptSubmissionError.js';
@@ -71,49 +70,10 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
   const unsubscribe = params.operations.subscribeRuntimeEvents((event) => {
     if (!('executionRunId' in event) || event.executionRunId !== params.executionRunId) return;
     publishProviderIdentity(event.emittedAtMs);
-    if (event.kind === 'turn-start') {
-      activeTurnId = event.turnId;
-      publishTurnEvent({
-        kind: 'turn-start', turnId: event.turnId, startedBy: 'host',
-        ...(pending?.request.inputIds[0] ? { startingInputId: pending.request.inputIds[0] } : {}),
-        emittedAtMs: event.emittedAtMs,
-      });
-      return;
-    }
-    if (event.kind === 'turn-progress') {
-      publishTurnEvent({ kind: 'turn-progress', turnId: event.turnId, emittedAtMs: event.emittedAtMs,
-        ...(event.retry ? { retry: event.retry } : {}) });
-      return;
-    }
-    if (event.kind === 'usage-observed') {
-      const { executionRunId: _executionRunId, ...usage } = event;
-      publishTurnEvent(usage);
-      return;
-    }
-    if (event.kind === 'transcript-agent-message-committed') {
-      const body = asRecord(event.body);
-      const text = typeof body?.message === 'string' ? body.message : '';
-      const sidechainId = readNonBlankOpaqueIdentifier(body?.sidechainId);
-      if (text && (body?.type === 'message' || body?.type === 'thinking')) {
-        publishTurnEvent({
-          kind: 'transcript-message-committed',
-          ...(event.turnId ? { turnId: event.turnId } : {}),
-          ...(sidechainId ? { sidechainId } : {}),
-          messageId: event.localId,
-          role: body.type === 'thinking' ? 'reasoning' : 'assistant',
-          text,
-          emittedAtMs: event.emittedAtMs,
-        });
-      }
-      return;
-    }
-    if (event.kind === 'turn-complete') {
-      activeTurnId = null;
-      publishTurnEvent({ kind: 'turn-complete', turnId: event.turnId, emittedAtMs: event.emittedAtMs, ...readOutputLimitFailure(event) });
-      return;
-    }
+    if (event.kind === 'model-catalog-observed' || event.kind === 'mode-catalog-observed') return;
+    if (event.kind === 'turn-start') activeTurnId = event.turnId;
+    if (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled') activeTurnId = null;
     if (event.kind === 'turn-failed') {
-      activeTurnId = null;
       // The send result carries a definite refusal. There is no provider turn for the Run to settle.
       if (event.issue.code === 'opencode_prompt_rejected') return;
       // The Run host retires the active input on its first terminal fact.
@@ -121,23 +81,15 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         publish({ kind: 'input-custody-unknown', inputIds: event.unresolvedInputIds, emittedAtMs: event.emittedAtMs,
           issue: diagnostic('opencode_input_custody_unknown', event.issue.sanitizedPreview, event.issue) });
       }
-      publishTurnEvent({
-        kind: 'turn-failed',
-        turnId: event.turnId,
-        emittedAtMs: event.emittedAtMs,
-        diagnostic: projectOpenCodeRuntimeIssueDiagnostic(event.issue),
-      });
-      return;
     }
-    if (event.kind === 'turn-cancelled') {
-      activeTurnId = null;
-      publishTurnEvent({
-        kind: 'turn-cancelled',
-        turnId: event.turnId,
-        cause: projectOpenCodeTurnCancellationCause(event.reason),
-        emittedAtMs: event.emittedAtMs,
-      });
-    }
+    const mapped = mapOpenCodeRuntimeEvent(event);
+    if (!mapped) return;
+    publishTurnEvent({
+      ...mapped,
+      ...(event.kind === 'turn-start' && pending?.request.inputIds[0] ? { startingInputId: pending.request.inputIds[0] } : {}),
+      ...(event.kind === 'turn-complete' ? readOutputLimitFailure(event) : {}),
+      emittedAtMs: event.emittedAtMs,
+    });
   });
 
   publishProviderIdentity();
