@@ -12,6 +12,10 @@ import type { SessionPromptPlanResolver } from '@/agent/prompting/coding/session
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import type { ExecutionRunHostRuntimeMessageHandler } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { StoredCredentials } from '@/persistence';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { createEmptyBackendExecutionSurfaces, type EngineAdapterResolution, type ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistryTypes';
 import { projectEngineRuntimeContributionFromAgent } from '@/agent/runtime/registry/engineRegistry/contributions';
 import { createLease, createNativeAgentRuntimeSessionPlanFixture,
@@ -412,7 +416,11 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
 export async function startRun(
   engine: SimulatedEngine,
   text: string,
-  runOptions?: Readonly<{ bounded?: true; observeMessage?: ExecutionRunHostRuntimeMessageHandler }>,
+  runOptions?: Readonly<{ bounded?: true; observeMessage?: ExecutionRunHostRuntimeMessageHandler;
+    /** The Workflow whose step started the Run. */
+    workflowRunId?: string;
+    /** The Home of the person who started it, which keeps their usage. */
+    homeUrl?: string }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
   const asks = createAskStore();
@@ -422,13 +430,21 @@ export async function startRun(
   const displayName = 'Vendor key';
   const revision = 1;
   const accountId = 'fixture-account';
-  const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
+  const homeUrl = runOptions?.homeUrl;
+  const accountSnapshot = { source: 'network' as const, settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
+    settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready' as const, savedSecretResources: [],
+    mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
+  const signIn = homeUrl ? ((credentials: StoredCredentials) => {
+    const snapshot = { ...accountSnapshot,
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: homeUrl, isCurrent: async () => true });
+    return { resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }) };
+  })({ token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null }) : {};
+  const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
     sendAcp: async (...row) => { written.push(row); },
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
     ...(launchSecret ? { resolveAccountSettingsSnapshot: async () => ({
-      source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-      settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
-      mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [], bindings: [] } },
+      ...accountSnapshot,
       savedSecretResources: [{
         resourceId: secretId, ownerAccountId: accountId, displayName, kind: 'apiKey',
         encryptionMode: 'plain', revision, materialStatus: 'ready',
@@ -449,11 +465,14 @@ export async function startRun(
       ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ioMode: 'request_response',
+    ...(homeUrl ? { requesterWorkAttributionV1: { serverId: configuration.activeServerId, accountId, machineId: ENGINE_MACHINE_ID, installationId: 'engine-installation' } } : {}),
+    ...(runOptions?.workflowRunId ? { workflowRunId: runOptions.workflowRunId } : {}),
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
     getPermissionRequestStore: () => asks.store });
   return Object.assign(converse(host, written), { readRun: () => host.getPublic(runId),
+    readUsage: async () => (await projectExecutionRunGetResponse(host.get(runId)!, {}, host)).usage,
     stopRun: () => host.stop(runId),
     reopenAfterHostExit: async (message: string) => {
       await host.dispose();

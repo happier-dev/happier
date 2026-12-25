@@ -119,8 +119,9 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   }, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; }, get running() { return running; },
-    say: text => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
-      message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }] } }),
+    say: (text, use) => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+      message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }],
+        ...(use ? { usage: { input_tokens: use.input, output_tokens: use.output } } : {}) } }),
     finishTurn: () => result({}),
     async askForTool({ name, input }) {
       const { behavior, updatedPermissions } = await askPermission(name, input);

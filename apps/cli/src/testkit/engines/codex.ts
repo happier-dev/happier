@@ -47,12 +47,16 @@ export const withCodexEngine: WithSimulatedEngine = async run => {
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
-        async say(text) {
+        async say(text, use) {
           const { threadId, turnId } = readNative();
           const item = { id: `message-${++calls}`, type: 'agentMessage', text };
           emitNotification('item/started', { threadId, turnId, item: { ...item, text: '' } });
           emitNotification('item/agentMessage/delta', { threadId, turnId, itemId: item.id, delta: text });
           emitNotification('item/completed', { threadId, turnId, item });
+          if (!use) return;
+          const usage = { inputTokens: use.input, cachedInputTokens: 0, outputTokens: use.output, reasoningOutputTokens: 0, totalTokens: use.input + use.output };
+          emitNotification('rawResponse/completed', { threadId, turnId, responseId: `response-${calls}`, usage });
+          emitNotification('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { total: usage, last: usage, modelContextWindow: 200_000 } });
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
         askForTool({ name, input }) {

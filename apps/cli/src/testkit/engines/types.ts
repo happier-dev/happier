@@ -16,6 +16,7 @@ export type VendorPrompt = Readonly<{
   resumed: string | null;
 }>;
 
+export type VendorUse = Readonly<{ input: number; output: number }>;
 export type VendorAnswer = 'allowed' | 'allowed from now on' | 'refused';
 export type VendorTool = Readonly<{ name: string; input: Readonly<Record<string, unknown>> }>;
 
@@ -30,8 +31,8 @@ export interface SimulatedVendor {
   readonly stops: number;
   /** How many of its processes are alive. */
   readonly running: number;
-  /** Answer text of the running turn. */
-  say(text: string): Promise<void>;
+  /** Answer text of the running turn; `use` is what the model call behind it used, reported the vendor's way. */
+  say(text: string, use?: VendorUse): Promise<void>;
   finishTurn(): Promise<void>;
   /** Ask the person for a tool; resolves with what the vendor was told. A vendor told 'allowed from now on' does not ask again by itself. */
   askForTool(tool: VendorTool): Promise<VendorAnswer>;

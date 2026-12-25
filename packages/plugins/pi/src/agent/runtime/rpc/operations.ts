@@ -2128,10 +2128,13 @@ async function createPiConversationRuntimeOperations(
       return availableCommandsKnown && availableExtensionCommandNames.has(name);
     },
     refreshCommands: () => { void refreshAvailableCommands(); },
-    ...(happierSessionId ? { observeAssistantUsage(record, turnId, observedAtMs) {
+    observeAssistantUsage(record, turnId, observedAtMs) {
       const event = projectPiAssistantUsage({ record, turnId, observedAtMs });
-      if (event) publishRuntimeEvent(event);
-    }, observeUsage(promptCacheLastUseAtMs?: number) {
+      // A Run can't prove which history is its own, so Pi's saved history counts this answer for the Account.
+      if (event) publishRuntimeEvent(happierSessionId ? event
+        : { ...event, accounting: { ...event.accounting, replayObservationId: event.observationId } });
+    },
+    ...(happierSessionId ? { observeUsage(promptCacheLastUseAtMs?: number) {
       usageObservationChain = usageObservationChain.then(async () => {
         const response = await rpc.send({ type: 'get_session_stats' }, 30_000);
         const observedAtMs = Date.now();

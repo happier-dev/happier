@@ -2,7 +2,8 @@ import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/age
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
+import { PI_ASSISTANT_USAGE_RECORD_TYPE } from '../../../../../packages/plugins/pi/src/agent/tools/extensionSource';
+import type { SimulatedEngine, SimulatedVendor, VendorPrompt, VendorUse } from './types';
 
 type PiVendor = SimulatedVendor & {
   /** The turn ends with the model provider's error, as Pi passes it on. */
@@ -27,6 +28,8 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   const answers = new Map<string, (confirmed: boolean) => void>();
   let live: Native | null = null;
   let answer = '';
+  let used: Readonly<{ nativeSessionId: string; use: VendorUse }> | null = null;
+  let liveSessionId = '';
   let stops = 0;
   let running = 0;
   let calls = 0;
@@ -35,8 +38,9 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   let messageRefusal: string | null = null;
   let answerLost = false;
   const readLive = () => { if (!live) throw new Error('Pi has no running turn'); return live; };
-  const say = async (text: string) => {
+  const say = async (text: string, use?: VendorUse) => {
     answer += text;
+    if (use) used = { nativeSessionId: liveSessionId, use };
     await readLive().emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } });
   };
   const endTurn = async (message: Readonly<Record<string, string>>) => {
@@ -45,6 +49,11 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     const assistant = { role: 'assistant', content: answer ? [{ type: 'text', text: answer }] : [], ...message };
     await native.emit({ type: 'message_end', message: assistant });
     await native.emit({ type: 'turn_end', message: assistant });
+    // Happier's own extension inside Pi reports each saved answer's use before Pi announces the end.
+    if (used) await native.emit({ type: PI_ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId: used.nativeSessionId, inferenceId: `entry-${++calls}`,
+      usage: { input: used.use.input, output: used.use.output, cacheRead: 0, cacheWrite: 0, totalTokens: used.use.input + used.use.output },
+      model: 'claude-opus-5-5', stopReason: 'stop', timestamp: Date.now() });
+    used = null;
     await native.emit({ type: 'agent_end', willRetry: false });
   };
   const spawn = async (spec: Parameters<Native['spawn']>[0]) => {
@@ -82,6 +91,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed };
         if (answerLost) { answerLost = false; prompts.push(prompt); native.finish(exited({ kind: 'signal', signal: 'SIGKILL' })); return; }
         live = native;
+        liveSessionId = sessionId;
         answer = '';
         await reply();
         await native.emit({ type: 'agent_start' });
