@@ -43,6 +43,8 @@ export const SelectedSkillsFactsSchema = z.strictObject({
   appliedSelection: z.optional(asHostProtocolZod(SessionSkillSelectionV1Schema)),
   delivery: z.optional(asHostProtocolZod(SelectedSkillDeliverySchema)),
   indexItems: z.array(SelectedSkillIndexItemSchema),
+  /** More Skills may belong to this Session than the plan names. */
+  incomplete: z.optional(z.literal(true)),
   /** The Project the Run took from its Session, kept in its launch record. */
   inheritedProject: z.optional(asHostProtocolZod(QualifiedProjectKeyV1Schema)),
 });

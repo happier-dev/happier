@@ -11,10 +11,10 @@ import { createStartSkillSource, type StartSkills } from './startSkills';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { resolveAgentSkillsCapability, resolveAgentNativeSkillDirectories } from '@/agent/skills/resolveAgentSkillsCapability';
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
-import { resolveSessionCapabilitiesV1, type ResolveSessionCapabilitiesV1Result } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
+import { listSessionSkillCandidatesV1, resolveSessionCapabilitiesV1, type ResolveSessionCapabilitiesV1Result } from '@happier-dev/protocol/reach/resolveSessionCapabilitiesV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { resolveSkillPlanKindV1 } from '@happier-dev/protocol/prompts/library/skills/resolveSessionSkillPlanV1';
-import { FIRST_PARTY_SKILLS_V1, type ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
+import type { ReadOnlySkillV1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { prepareSessionSkillPlan } from './prepareSessionSkillPlan';
 import { readAccountPluginSkills } from '../library/readAccountPluginSkills';
 import { ensureSkillSessionDirHttp, releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
@@ -36,7 +36,7 @@ import { prepareSessionStackSkillMigration } from '@/agent/runtime/startupMetada
 import { resolveSessionStackSkillSelectionForMigration } from '@/agent/runtime/mergeSessionMetadataForStartup';
 import { traceSkillPreparationPhase } from './traceSkillPreparationPhase';
 import type { RunnerSkillsUnavailableReason } from './skillNoticeDetail';
-import { SessionSkillSelectionV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
+import { SessionSkillSelectionV1Schema, type SessionCapabilitySelectionV1, type SessionSkillSelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
@@ -67,6 +67,8 @@ export type RunnerSkillsResult = Readonly<{
   appliedSelection?: import('@happier-dev/protocol/reach/sessionCapabilitySelectionV1').SessionSkillSelectionV1;
   delivery?: AgentSessionSkillDelivery; plan: SessionSkillPlanV1;
   indexItems: readonly SkillLibraryItemV1[]; unavailable?: true;
+  /** The rules of a Session's person may add more than the plan names; their device couldn't judge every one. */
+  incomplete?: true;
   unavailableReason?: RunnerSkillsUnavailableReason;
   failureDetails?: readonly Readonly<{ skillId: string; detail: string }>[];
 }>;
@@ -224,8 +226,9 @@ async function deliverSelectedSkills({ input, selected, selection, agentSkills, 
 }
 
 /**
- * The Skills a person chose for their Session on this Machine, whose Account is closed here. Their files came with the start
- * and stay in memory; one that didn't come is named as unreadable. No rule, Project or library of either person is read.
+ * The Skills a person's choice and rules bring to their Session on this Machine, whose Account is closed here. Their files came with
+ * the start and stay in memory; one that didn't come is named as unreadable. Their device applied the rules, so what a rule brought
+ * stays unless a Run leaves it out. No rule, Project or library of either person is read here.
  */
 async function resolveStartSkills(input: Extract<RunnerSkillsPreparationInput, { run: RunSkillsScope }>, startSkills: StartSkills,
   transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
@@ -233,22 +236,24 @@ async function resolveStartSkills(input: Extract<RunnerSkillsPreparationInput, {
   const emptyPlan: SessionSkillPlanV1 = { plan: resolveSkillPlanKindV1({ agentSkills, agentHasActionChannel: input.agentHasActionChannel }),
     items: [], nativeDisables: [], diagnostics: [] };
   if (emptyPlan.plan === 'none') return { plan: emptyPlan, indexItems: [], selectedIds: [] };
-  const selection = input.capabilitySelection ? input.capabilitySelection.skills
-    : { v: 1 as const, forceIncludeSkillIds: startSkills.chosen.map(item => item.skillId), forceExcludeSkillIds: [], excludeNativeSkillNames: [] };
+  const own = input.capabilitySelection?.skills;
+  const selection: SessionSkillSelectionV1 = { v: 1, forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...own,
+    forceIncludeSkillIds: [...new Set([...startSkills.chosen.filter(item => item.rule || !input.capabilitySelection).map(item => item.skillId), ...(own?.forceIncludeSkillIds ?? [])])] };
   const names = new Map(startSkills.chosen.map(item => [item.skillId, item.name]));
   const selected = resolveSessionCapabilitiesV1({ mcp: null, isFeatureEnabled: () => true, agentAcceptsUserMcp: false,
     context: { machineId: input.machineId, machinePlatform: process.platform === 'win32' ? 'win32' : 'posix',
       directory: input.directory, projectKey: null, agentId: input.agentId },
-    skills: { items: (selection?.forceIncludeSkillIds ?? []).map(skillId => ({ skillId, name: names.get(skillId) ?? skillId })), rules: [] },
-    selection: selection ? { skills: selection } : {} }).skills;
+    skills: { items: selection.forceIncludeSkillIds.map(skillId => ({ skillId, name: names.get(skillId) ?? skillId })), rules: [] },
+    selection: { skills: selection } }).skills;
   const selectedIds = selected.items.filter(item => item.selected).map(item => item.id);
   const lifecycle = input.lifecycle ?? 'start';
   if (lifecycle === 'observe') return { selectedIds, plan: emptyPlan, indexItems: [] };
   const current = async () => { if (input.isCurrent && !await input.isCurrent()) throw new Error('scope-retired'); };
   try {
-    return await deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts: createStartSkillSource(startSkills), lifecycle, current,
+    const result = await deliverSelectedSkills({ input, selected, selection, agentSkills, artifacts: createStartSkillSource(startSkills), lifecycle, current,
       detached: false, additionalProjectDirectories: await resolveAgentNativeSkillDirectories(input.agentId, {
         catalog: input.contributes, sessionMetadata: input.sessionMetadata }) }, transports);
+    return startSkills.incomplete ? { ...result, incomplete: true } : result;
   } catch (error) {
     return { plan: emptyPlan, indexItems: [], unavailable: true,
       unavailableReason: error instanceof Error && error.message === 'scope-retired' ? 'scope-retired' : 'skill_plan_unavailable' };
@@ -358,9 +363,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
     const normalizedRules = realpathReachRules(rules, normalizePath);
     // Reach and Session overrides name every possible delivery candidate.
     // Full Account inventory belongs to library/preview reads, not launch.
-    const candidates = [...new Set([...rules.map(rule => rule.skillId),
-      ...(selection.skills?.forceIncludeSkillIds ?? []), ...(selection.skills?.forceExcludeSkillIds ?? []),
-      ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)])];
+    const candidates = listSessionSkillCandidatesV1(rules, selection.skills);
     const selected = resolveSessionCapabilitiesV1({ context, mcp: null,
       isFeatureEnabled: featureId => featureEnabled[featureId] === true,
       skills: { items: candidates.map(skillId => ({ skillId, name: skillId })), rules: normalizedRules },

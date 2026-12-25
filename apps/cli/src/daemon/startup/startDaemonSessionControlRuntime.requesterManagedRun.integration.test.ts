@@ -137,13 +137,13 @@ it("gives an E2EE guest's Session and its Run the skills that came with their st
   try {
     expect(fixture.requester?.bootstrap.settingsWithheld).toBe(true);
     fixture.tracked.startSkills = { chosen: [{ skillId: 'library', name: 'release-notes', digest: 'version' }, { skillId: 'deleted', name: 'deleted' }],
-      contents: new Map([['library', { skillId: 'library', files }]]) };
+      contents: new Map([['library', { skillId: 'library', files }]]), incomplete: true };
     expect.soft(await read({ kind: 'selected_run_capabilities', runId: 'guest-run', executionRunOccurrenceId: 'guest-occurrence',
       skills: true, agentId: 'opencode', directory: fixture.directory })).toMatchObject({ ok: true, result: { facts: { skills: { plan: brought } } } });
     // A Session of one person on another's Machine has a process of its own, without a shared host.
     delete fixture.tracked.hostedSession;
     const session = await read({ kind: 'selected_skills', lifecycle: 'start' });
-    expect.soft(session).toMatchObject({ ok: true, result: { facts: { kind: 'selected_skills', plan: brought } } });
+    expect.soft(session).toMatchObject({ ok: true, result: { facts: { kind: 'selected_skills', plan: brought, incomplete: true } } });
     const { items } = AgentRuntimeDaemonServiceResponseV1Schema.parse(session).ok
       ? (session as { result: { facts: { plan: { items: { skillId: string; name: string; digest: string }[] } } } }).result.facts.plan : { items: [] };
     const { skillId, name, digest } = items.find(item => item.skillId === 'library')!;

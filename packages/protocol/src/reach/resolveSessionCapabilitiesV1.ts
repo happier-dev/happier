@@ -4,7 +4,7 @@ import { SessionMcpSelectionV1Schema } from '../mcp/servers/sessionSelectionV1.j
 import type { SkillRuleV1 } from './reachRuleV1.js';
 import { resolveReachV1, type ReachContextV1, type ReachDecisionV1 } from './resolveReachV1.js';
 import { applySessionSelectionV1, SessionSkillSelectionV1Schema, type SessionCapabilitySelectionV1, type CapabilitySelectionReasonV1 } from './sessionCapabilitySelectionV1.js';
-import { resolveSkillReachV1 } from '../prompts/library/skills/firstPartySkillsV1.js';
+import { FIRST_PARTY_SKILLS_V1, resolveSkillReachV1 } from '../prompts/library/skills/firstPartySkillsV1.js';
 import type { FeatureId } from '../features/catalog.js';
 
 export type CapabilityItemStateV1 = Readonly<{ kind: 'mcp_server' | 'skill'; id: string; name: string; title?: string;
@@ -44,6 +44,12 @@ export function resolveSessionCapabilitiesV1(input: Readonly<{ context: ReachCon
       unselectableReason: 'managed_off', forceIncluded, forceExcluded, managedEnabled: true }),
       reachEnabled: reach.enabled, selectable: reach.available, decidedBy: reach.decidedBy, sessionOverride: forceExcluded ? 'removed' : forceIncluded ? 'added' : null };
   }), excludeNativeSkillNames: skillSelection.excludeNativeSkillNames } };
+}
+
+/** Every Skill a Session could get: rules, the choices for this Session and Happier's own. No library inventory is needed. */
+export function listSessionSkillCandidatesV1(rules: readonly Pick<SkillRuleV1, 'skillId'>[], selection: SessionCapabilitySelectionV1['skills']): readonly string[] {
+  return [...new Set([...rules.map(rule => rule.skillId), ...(selection?.forceIncludeSkillIds ?? []), ...(selection?.forceExcludeSkillIds ?? []),
+    ...FIRST_PARTY_SKILLS_V1.map(skill => skill.skillId)])];
 }
 
 export type ResolvedMcpServerV1 = Readonly<{ serverId: string; name: string; bindingId: string | null; enabled: boolean; config: McpServerCatalogEntryV1 }>;

@@ -4,6 +4,7 @@ import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js'
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
 import { prepareRestrictedSessionStartV1, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
@@ -19,6 +20,7 @@ const profile = (fields: Record<string, unknown> = {}, source: Partial<AiLaunchP
 
 function prepare(input: Readonly<{
   agent?: ReturnType<typeof agentEntry> | null; profile?: AiLaunchProfile | null; revision?: number | null; poolAccount?: string; signInDefault?: ConnectedServiceBindingsV2;
+  skillRules?: Awaited<ReturnType<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillRules']>>;
   skillArtifacts?: Readonly<Record<string, Readonly<{ header: unknown; body?: unknown }>>>;
   spawnInput?: Partial<Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput']>;
 }>) {
@@ -30,16 +32,19 @@ function prepare(input: Readonly<{
     readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? [] : refs.map(ref => [ref, `value-of-${ref}`]))),
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
     readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
+    readSkillRules: vi.fn(async () => input.skillRules ?? null),
     readSkillArtifact: vi.fn(async (skillId: string) => input.skillArtifacts?.[skillId] ?? null) };
   return { reads, result: prepareRestrictedSessionStartV1({ ...reads, spawnInput: {
     ...(input.agent !== undefined ? { agentTarget } : {}), ...(input.profile !== undefined ? { profileId: 'profile-1' } : {}), ...input.spawnInput } }) };
 }
 
 describe('start values for another person\'s Machine', () => {
-  it('reads no catalog and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
+  it('reads only the rules for Skills and adds nothing when the start selected neither an Agent entry nor a profile', async () => {
     const { reads, result } = prepare({});
     await expect(result).resolves.toEqual({ ok: true });
-    for (const read of Object.values(reads)) expect(read).not.toHaveBeenCalled();
+    const { readSkillRules, ...catalogReads } = reads;
+    expect(readSkillRules).toHaveBeenCalledOnce();
+    for (const read of Object.values(catalogReads)) expect(read).not.toHaveBeenCalled();
   });
 
   it('sends the selected entry and profile body, and turns their default secrets into grants', async () => {
@@ -89,7 +94,7 @@ describe('start values for another person\'s Machine', () => {
     const prepared = await prepareRestrictedSessionStartV1({ spawnInput: { profileId: 'lead-profile' },
       admittedPreset: { presetId: 'profile-1', requirements: [], bindings: {} },
       readAgentDefinition: async () => null, readLaunchProfile, readSavedSecretRevisions: async () => new Map(),
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null });
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null });
     expect(readLaunchProfile).toHaveBeenCalledExactlyOnceWith('profile-1');
     expect(prepared).toMatchObject({ ok: true, startValues: { launchProfile: { id: 'profile-1' } } });
   });
@@ -106,7 +111,7 @@ describe('start values for another person\'s Machine', () => {
         AGENT_TOKEN: { t: 'savedSecret', secretId: agentOnly },
       }),
       readSavedSecretRevisions,
-      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null,
+      readSavedSecretValues: async () => new Map(), readAgentSignInDefault: async () => null, readPoolAccount: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null,
     });
     expect(prepared).toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',
       effectAttempted: false, details: { name: 'AGENT_TOKEN', reason: 'unavailable' } });
@@ -202,10 +207,53 @@ describe('start values for another person\'s Machine', () => {
     if (!prepared.ok) throw new Error(prepared.error);
     // A Skill of Happier itself is on that Machine already, and one that can't be read is named without a version.
     expect(prepared.startValues).toEqual({ skills: [{ skillId: 'library', name: 'release-notes', digest: expect.any(String) },
-      { skillId: 'deleted', name: 'deleted' }, { skillId: 'happier:workflows', name: expect.any(String) }] });
+      { skillId: 'deleted', name: 'deleted' }, { skillId: 'happier:workflows', name: expect.any(String) }],
+      // Their rules could not be read here, so more may be missing than the packet names.
+      skillsIncomplete: true });
     expect(reads.readSkillArtifact.mock.calls).toEqual([['library'], ['deleted']]);
     expect(prepared.startSkills).toEqual([{ skillId: 'library', sourceFolderName: 'Release_Notes', files }]);
     expect(readStartSkillArtifactV1(prepared.startSkills![0]!)).toMatchObject({ header: { kind: 'prompt_bundle.v2', skillLock: { sourceFolderName: 'Release_Notes' } } });
+  });
+
+  describe('Skills the person turned on by a rule', () => {
+    const machineId = 'other-machine';
+    const files = (name: string) => [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: Buffer.from(`---\nname: ${name}\ndescription: Useful\n---\nSteps`).toString('base64') }];
+    const stored = (name: string) => ({ header: { v: 1, kind: 'prompt_bundle.v2', title: name, bundleSchemaId: 'skills.skill_md_v1',
+      skillLock: { provenance: { kind: 'written' }, updatePolicy: 'manual' } }, body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: files(name) }) });
+    const rule = (skillId: string, target: SkillRuleV1['target'], fields: Partial<SkillRuleV1> = {}): SkillRuleV1 =>
+      ({ id: `${skillId}:${target.t}`, skillId, target, enabled: true, createdAt: 1, updatedAt: 1, ...fields });
+    const everywhere = { t: 'allMachines' as const };
+    const start = (rules: readonly SkillRuleV1[], projectKey?: string | null) => prepare({
+      skillRules: { rules, machineId, readProjectKey: async () => projectKey, isFeatureEnabled: featureId => featureId === 'workflows' },
+      skillArtifacts: { always: stored('always'), here: stored('here'), chosen: stored('chosen'), 'in-project': stored('in-project') },
+      spawnInput: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, directory: { kind: 'path', path: '/work/app' },
+        capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: ['chosen'], forceExcludeSkillIds: ['taken-out', 'happier:hatch-pet'], excludeNativeSkillNames: [] } } },
+    }).result.then(prepared => {
+      if (!prepared.ok) throw new Error(prepared.error);
+      return { named: Object.fromEntries(prepared.startValues!.skills!.map(({ digest, skillId, ...skill }) => [skillId, { ...skill, ...(digest ? { files: true } : {}) }])),
+        brought: prepared.startSkills?.map(skill => skill.skillId).sort(), incomplete: prepared.startValues!.skillsIncomplete };
+    });
+
+    it('brings them like the chosen ones and names those of a plugin or of Happier itself', async () => {
+      await expect(start([rule('always', everywhere), rule('here', { t: 'workspace', machineId, workspaceRoot: '/work' }), rule('in-project', { t: 'project', projectKey: 'project-1' }),
+        rule('taken-out', everywhere), rule('off', everywhere, { enabled: false }), rule('elsewhere', { t: 'machine', machineId: 'own-machine' }),
+        rule('for-codex', everywhere, { agentId: 'happier.agent.codex/codex' }), rule('plugin:acme.tools/lint', everywhere)], 'project-1')).resolves.toEqual({
+        named: { chosen: { name: 'chosen', files: true }, always: { name: 'always', files: true, rule: true }, here: { name: 'here', files: true, rule: true },
+          'in-project': { name: 'in-project', files: true, rule: true }, 'plugin:acme.tools/lint': { name: 'plugin:acme.tools/lint', rule: true },
+          'happier:happier': { name: 'happier', rule: true }, 'happier:workflows': { name: 'workflows', rule: true } },
+        brought: ['always', 'chosen', 'here', 'in-project'], incomplete: undefined });
+    });
+
+    it('says that more may be missing where only the other computer can tell whether a folder rule applies', async () => {
+      const result = await start([rule('always', everywhere), rule('here', { t: 'workspace', machineId, workspaceRoot: '/link-to-work' })], null);
+      expect(result).toMatchObject({ brought: ['always', 'chosen'], incomplete: true });
+    });
+
+    it('brings only the chosen ones while the Project of the folder is unknown and a rule names a Project', async () => {
+      // The rule could turn the Skill off there, so no rule decides.
+      await expect(start([rule('always', everywhere), rule('always', { t: 'project', projectKey: 'project-1' }, { enabled: false })])).resolves.toEqual({
+        named: { chosen: { name: 'chosen', files: true } }, brought: ['chosen'], incomplete: true });
+    });
   });
 
   describe('with a model of the person\'s own AI account', () => {
@@ -219,7 +267,7 @@ describe('start values for another person\'s Machine', () => {
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
       readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
-      readAgentSignInDefault: async () => null, readSkillArtifact: async () => null };
+      readAgentSignInDefault: async () => null, readSkillArtifact: async () => null, readSkillRules: async () => null };
 
     const reads = (accountId: string, credentialKind: 'token' | null = 'token') => ({
       readConnectedAccountModels: async (_ref: unknown, services: unknown) => ({ status: 'success' as const,

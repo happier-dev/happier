@@ -102,6 +102,27 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, { signal }));
     },
+    readSkillRules: async () => {
+      const { machineId } = input;
+      const operationContext = await readOperation();
+      const snapshot = operationContext.readSnapshot();
+      if (!machineId || !snapshot) return null;
+      const [{ createCliPromptLibraryStore }, { readPromptLibraryCatalogRecordV1 }, { resolveFirstPartySkillFeatures }] = await Promise.all([
+        import('@/settings/prompts/promptLibraryStore'), import('@happier-dev/protocol/prompts/library/promptLibraryCatalogV1'),
+        import('@/prompts/skills/runtime/resolveFirstPartySkillFeatures')]);
+      const [projection, features] = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => Promise.all([
+        createCliPromptLibraryStore({ credentials, operationContext, signal }).readCatalog(signal, 'skill-rules'),
+        resolveFirstPartySkillFeatures({ serverUrl: serverHttpBaseUrl, settings: snapshot.settings, signal })]));
+      const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'skill-rules' });
+      if (read.status !== 'ready' || read.record.key !== 'skill-rules') return null;
+      return { rules: read.record.value.rules, machineId, isFeatureEnabled: featureId => features[featureId] === true,
+        readProjectKey: async directory => {
+          const { resolveSessionProjectKey } = await import('@/workspaces/resolveSessionProjectKey');
+          const project = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveSessionProjectKey({
+            credentials, metadata: {}, machineId, directory, operationContext, signal }));
+          return project.kind === 'resolved' ? project.projectKey : project.kind === 'none' ? null : undefined;
+        } };
+    },
     readPoolAccount: async group => {
       const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
       const pool = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readQualifiedConnectedAccountGroupV4({

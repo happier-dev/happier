@@ -3,12 +3,14 @@ import { readStartSkillArtifactV1, type RestrictedSessionStartValuesV1 } from '@
 import type { SkillContentSource } from '../library/readSkillLibraryContent';
 
 /**
- * The Skills a person chose for one Session on another person's Machine: every name, and the files of those their device
+ * The Skills a person's choice and rules bring to one Session on another person's Machine: every name, and the files of those their device
  * could read. Kept in memory while the Session runs, like its lent accounts.
  */
 export type StartSkills = Readonly<{
   chosen: NonNullable<RestrictedSessionStartValuesV1['skills']>;
   contents: ReadonlyMap<string, StartSkillV1>;
+  /** Their rules may add more than `chosen` names. */
+  incomplete?: true;
 }>;
 
 export function createStartSkillSource(startSkills: StartSkills): SkillContentSource {

@@ -923,6 +923,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 return material.ok ? [[ref, material.value] as const] : [];
             }))).flat()),
             readSkillArtifact: skillId => account.workflowArtifacts.read(skillId, { signal: params.signal, prepareRecipientKeys: false }),
+            readSkillRules: async () => {
+                const { readUiStartSkillRules } = await import('@/sync/ops/actions/readUiStartSkillRules');
+                return await readUiStartSkillRules(account, spawnMachineId, params.signal);
+            },
             readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
                 request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });

@@ -28,6 +28,7 @@ function admitSkillsFacts(skills: RunnerSkillsResult, { runId, capabilitySelecti
     ...(runId === undefined && skills.appliedSelection ? { appliedSelection: skills.appliedSelection } : {}),
     ...(skills.delivery ? { delivery: skills.delivery } : {}),
     indexItems: skills.indexItems,
+    ...(runId === undefined && skills.incomplete ? { incomplete: true } : {}),
     ...(skills.reach?.inheritedProject ? { inheritedProject: skills.reach.inheritedProject } : {}),
   });
 }

@@ -811,6 +811,26 @@ describe('runner skill resolution', () => {
     expect(readRequiredRunSkillFailure(run, selection)).toBe('content_unreadable');
   });
 
+  it("keeps the Skills that came by a rule in a Run that chose its own, as on the person's own Machine", async () => {
+    const { input, store } = await fixture();
+    const { credentials: _credentials, accountSnapshot: _snapshot, operationContext: _context, pluginSkills: _plugins, ...common } = input;
+    const content = (skillId: string) => [skillId, { skillId, files: [{ path: 'SKILL.md', contentKind: 'utf8' as const,
+      contentBase64: Buffer.from(`---\nname: ${skillId}\ndescription: Useful\n---\nPrivate steps`).toString('base64') }] }] as const;
+    const startSkills = { chosen: [{ skillId: 'chosen', name: 'chosen', digest: 'version' }, { skillId: 'by-rule', name: 'by-rule', digest: 'version', rule: true as const },
+      { skillId: 'also-by-rule', name: 'also-by-rule', digest: 'version', rule: true as const }], incomplete: true as const,
+      contents: new Map(['chosen', 'by-rule', 'also-by-rule'].map(content)) };
+    const prepare = (forced: Partial<Record<'forceIncludeSkillIds' | 'forceExcludeSkillIds', string[]>> | null, ownerKey = 'session/runs/run') => resolveRunnerSkills({
+      ...common, ownerKey, sessionMetadata: null, run: { kind: 'sealed', startSkills },
+      ...(forced ? { capabilitySelection: { skills: { v: 1, forceIncludeSkillIds: [], forceExcludeSkillIds: [], excludeNativeSkillNames: [], ...forced } } } : {}) },
+      { ensureSessionDir: value => store.ensureSkillSessionDir(value) });
+    const session = await prepare(null, input.ownerKey);
+    expect([...session.selectedIds!].sort()).toEqual(['also-by-rule', 'by-rule', 'chosen']);
+    expect(session.incomplete).toBe(true);
+    const run = await prepare({ forceIncludeSkillIds: ['chosen'], forceExcludeSkillIds: ['also-by-rule'] });
+    expect(run.delivery?.items.map(item => item.skillId).sort()).toEqual(['by-rule', 'chosen']);
+    expect((await prepare({})).delivery?.items.map(item => item.skillId).sort()).toEqual(['also-by-rule', 'by-rule']);
+  });
+
   it('requires Account credentials but delivers known demand independently of partial inventory', async () => {
     const { input, artifacts, store } = await fixture();
     const scoped = await resolveRunnerSkills({ ...input, credentials: null }, { artifacts: { ...artifacts, list: async () => { throw new Error('must_not_read'); } } });

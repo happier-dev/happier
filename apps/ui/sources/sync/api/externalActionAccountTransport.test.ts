@@ -1,4 +1,6 @@
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { PROFILE_RECORD_READ_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -2431,9 +2433,17 @@ describe('captured Account Action response decoding', () => {
         const selectedReference = 'happier:shared-secret:v1:selected-for-session';
         const skillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
             contentBase64: encodeBase64(new TextEncoder().encode('---\nname: release-notes\ndescription: Writes them\n---\nSteps of the own Skill')) }];
-        if (recipient === 'shared') {
+        const skillRules = { v: 1, rules: [
+              // A rule that names a Project needs the folder's Project, which is none here.
+              ...[{ skillId: 'rule-skill', target: { t: 'allMachines' as const } }, { skillId: 'project-skill', target: { t: 'project' as const, projectKey: 'other-project' } }]
+                .map(rule => ({ ...rule, id: `on:${rule.skillId}`, enabled: true, createdAt: 1, updatedAt: 1 }))] };
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 0, content: { t: 'plain', v: {} } } });
+        homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{ key: 'skill-rules', revision: 1,
+            content: { t: 'plain', v: { key: 'skill-rules', value: skillRules } } }] } });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
+        if (recipient === 'shared') for (const id of ['own-skill', 'rule-skill']) {
             const { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
-            const seeded = await homes.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: 'own-skill',
+            const seeded = await homes.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
                 header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Release notes', bundleSchemaId: 'skills.skill_md_v1' }),
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: skillFiles }) }),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }) });
@@ -2458,7 +2468,8 @@ describe('captured Account Action response decoding', () => {
                 grant, machineId: row.id, installationId: row.installationId, sessionId: 'created-session', installationXWingSeed: guestSeed,
             })))).resolves.toEqual([{ kind: 'savedSecret', value: 'launch-only-value' },
                 { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } },
-                { kind: 'startSkills', skills: [{ skillId: 'own-skill', files: skillFiles }] }]);
+                // The Skill this person turned on everywhere comes like the one chosen for this start.
+                { kind: 'startSkills', skills: ['rule-skill', 'own-skill'].map(skillId => ({ skillId, files: skillFiles })) }]);
             return { body: { ok: true, grants: [] } };
         } });
         const run = () => executeOriginalAccountMachineAction({ account: account!, actionId, requestId: binding.requestId,

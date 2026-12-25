@@ -329,8 +329,12 @@ deleting such a secret doesn't withdraw it from a Session that has started:
 stopping that Session ends its use until a Resume, and archiving it deletes the
 grant. A Pool in the start is replaced by the account it uses now.
 
-`startValues.skills` names the skills chosen for the Session. The files of those from
-the requester's own library travel from their device in the Session's `startSkills` grant.
+`startValues.skills` names the skills chosen for the Session and, marked `rule`, those the
+requester's own rules add. Their device applies the rules, as their own Machine would. The files of
+skills from the requester's own library travel from there in the Session's `startSkills` grant.
+`startValues.skillsIncomplete` says that the rules may add more: the device couldn't read them, or
+only the Machine can tell whether a folder is the one a rule names. The Session then also says that
+skills may be missing.
 The daemon keeps them in memory for that Session, where the Session, its Runs and its
 Agent use them. A plugin's skill, and one that can't be read, is named without files, and
 the Session says which skill is missing. After a daemon restart, the grant is read again
@@ -345,8 +349,8 @@ as a secret by its name unless the profile marks it otherwise, as in the editor.
 
 With Full access on both sides, the packet also carries a sign-in the Home made for
 that Machine, never the person's own sign-in or Account key. The one-time notice says so. The daemon keeps it for that Session only and uses it for
-the Agent's Actions and Runs. The person's settings, tool servers and the skills their
-rules would add stay closed there, so the Session and its Runs start without them.
+the Agent's Actions and Runs. The person's settings and tool servers stay closed there, so the Session and
+its Runs start without them.
 
 Without that sign-in, the Agent of such a Session can't act. The daemon refuses its
 Account and Machine Actions with `requester_account_material_unavailable` and the

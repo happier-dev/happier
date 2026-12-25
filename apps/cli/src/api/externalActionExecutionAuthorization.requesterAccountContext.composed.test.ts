@@ -1,6 +1,8 @@
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 import '../../../ui/sources/dev/vitestSetup';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ApprovalExecutionOriginV1Schema, ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
@@ -1718,7 +1720,7 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       }
       return respond(answerOtherComputerSignIn(`http://fixture${request.url}`, await text(request), request)?.data);
     }
-    if (options.restrictedProfile && request.method === 'GET' && request.url) {
+    if (options.restrictedProfile && request.url && (request.method === 'GET' || request.url === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)) {
       const fixture = options.restrictedProfile.read(new URL(request.url, 'http://fixture'), events.includes('dispatch'));
       if (fixture !== undefined) {
         expect(request.headers.authorization).toBe(`Bearer ${token()}`);
@@ -2961,6 +2963,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
       header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'Release notes', bundleSchemaId: 'skills.skill_md_v1' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, entries: skillFiles }) }) };
+    const skillRules = { v: 1, rules: [
+        // A rule that names a Project needs the folder's Project, which is none here.
+        ...[{ skillId: 'rule-skill', target: { t: 'allMachines' as const } }, { skillId: 'project-skill', target: { t: 'project' as const, projectKey: 'other-project' } }]
+          .map(rule => ({ ...rule, id: `on:${rule.skillId}`, enabled: true, createdAt: 1, updatedAt: 1 }))] };
     const postBirthReads: string[][] = [];
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
@@ -2975,6 +2981,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           if (url.pathname === PROFILE_ROWS_ROUTE_V1) return rows;
           if (url.pathname === '/v1/artifacts') return artifactListResponse(url.toString(), []);
           if (url.pathname === `/v1/artifacts/${skillRow.id}`) return skillRow;
+          if (url.pathname === '/v1/artifacts/rule-skill') return { ...skillRow, id: 'rule-skill' };
+          if (url.pathname === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 'listed', rows: [{ key: 'skill-rules', revision: 1,
+            content: { t: 'plain', v: { key: 'skill-rules', value: skillRules } } }] };
+          if (url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 'listed', rows: [], coverage: 'complete' };
           if (url.pathname !== '/v1/account/saved-secrets/resources/materials') return undefined;
           const ids = url.searchParams.getAll('resourceIds').sort();
           if (accepted) postBirthReads.push(ids);
@@ -2994,7 +3004,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           })));
           expect(opened).toEqual([...secrets.map(({ resourceId }) => ({ kind: 'savedSecret', value: `fixture-value:${resourceId}` })),
             { kind: 'startEnvironment', values: { TYPED_TOKEN: 'typed-into-the-preset' } },
-            { kind: 'startSkills', skills: [{ skillId: skillRow.id, files: skillFiles }] }]);
+            // The Skill this person turned on everywhere comes like the one chosen for this start.
+            { kind: 'startSkills', skills: ['rule-skill', skillRow.id].map(skillId => ({ skillId, files: skillFiles })) }]);
         },
       },
     });

@@ -15,6 +15,20 @@ describe('runner skill failure notice', () => {
       { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'skill_rules_unavailable' },
     ]);
   });
+  it('names the Skills that did not come and still says that others may be missing', async () => {
+    const events: unknown[] = [];
+    const session = { enqueueSessionEventCommitted: async (event: unknown) => {
+      events.push(event); return { persisted: true as const, delivered: false as const };
+    } };
+    const missing = { kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'requester_admitted_facts_unavailable' };
+    const plan = { plan: 'session_dir' as const, nativeDisables: [], diagnostics: [], items: [] };
+    await publishRunnerSkillNotice(session, { plan, indexItems: [], incomplete: true });
+    expect(readSessionCapabilityNoticeV1(events[0])?.items).toEqual([missing]);
+    await publishRunnerSkillNotice(session, { indexItems: [], incomplete: true, plan: { ...plan, items: [
+      { skillId: 'lint', name: 'lint', digest: '', state: 'unavailable', reason: 'content_unreadable' }] } });
+    expect(readSessionCapabilityNoticeV1(events[1])?.items).toEqual([
+      { kind: 'skill', name: 'lint', itemId: 'lint', code: 'skills_unavailable', detail: 'content_unreadable' }, missing]);
+  });
   it('explains a failed native scan even when there are no selected library items', async () => {
     const events: unknown[] = [];
     const session = { enqueueSessionEventCommitted: async (event: unknown) => {

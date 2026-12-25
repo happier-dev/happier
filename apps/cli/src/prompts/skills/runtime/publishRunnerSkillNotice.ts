@@ -18,11 +18,13 @@ export async function publishRunnerSkillNotice(
   const nativeDisablesRefused = skillsDelivered === false && result.delivery?.items.length === 0
     && (result.delivery?.nativeDisables.length ?? 0) > 0;
   if (failed.length === 0 && !nativeDisablesRefused
-    && (skillsDelivered === false || !result.unavailable && result.plan.diagnostics.length === 0)) return;
+    && (skillsDelivered === false || !result.unavailable && !result.incomplete && result.plan.diagnostics.length === 0)) return;
   const items: SessionCapabilityNoticeV1['items'] = failed.map(item => ({ kind: 'skill', name: item.name, itemId: item.skillId,
       code: 'skills_unavailable', detail: skillsDelivered === false && item.state === 'delivered' ? 'launch_path_unsupported'
         : result.failureDetails?.find(failure => failure.skillId === item.skillId)?.detail ?? item.reason }));
   if (nativeDisablesRefused) items.push({ kind: 'skill', name: 'Skills', code: 'skills_unavailable', detail: 'launch_path_unsupported' });
+  if (result.incomplete && skillsDelivered !== false) items.push({ kind: 'skill', name: 'Skills', code: 'skills_unavailable',
+    detail: 'requester_admitted_facts_unavailable' });
   if (items.length === 0) items.push({ kind: 'skill', name: 'Skills', code: 'skills_unavailable',
     detail: result.unavailableReason ?? result.plan.diagnostics[0]?.kind ?? SKILL_NOTICE_UNKNOWN_DETAIL });
   await commitSkillNotice(session, { v: 1, items });

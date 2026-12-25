@@ -442,7 +442,7 @@ describe('commitDaemonLaunchSession', () => {
         // The Skills chosen for the Session: the start names all of them, a grant of its own carries the files that could be read.
         const chosenSkills = [{ skillId: 'library', name: 'release-notes', digest: 'version' }, { skillId: 'deleted', name: 'deleted' }];
         const startSkill = { skillId: 'library', files: [{ path: 'SKILL.md', contentKind: 'utf8' as const, contentBase64: 'cHJpdmF0ZS1za2lsbC10ZXh0' }] };
-        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills } : undefined;
+        const startValues = startSecret ? { secretEnvironmentNames: Object.keys(startSecret), skills: chosenSkills, skillsIncomplete: true as const } : undefined;
         const startSkillsGrant = startSecret && await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startSkills' } },
@@ -654,7 +654,7 @@ describe('commitDaemonLaunchSession', () => {
             } });
             if (!result.ok) throw new Error('Expected the committed Session');
             expect(result.session.options.secretReferenceOverlay).toBeUndefined();
-            const broughtSkills = startSecret && { chosen: chosenSkills, contents: new Map([['library', startSkill]]) };
+            const broughtSkills = startSecret && { chosen: chosenSkills, contents: new Map([['library', startSkill]]), incomplete: true };
             expect(result.session.restrictedStartSkills).toEqual(broughtSkills);
             const settings = await runnerSettings(result.session.attachPayload);
             expect(settings).toMatchObject(startLimits);
