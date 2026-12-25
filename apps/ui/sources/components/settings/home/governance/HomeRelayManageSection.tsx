@@ -150,7 +150,7 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
             subtitle={snapshot.status.state !== 'enabled' && (snapshot.configured || snapshot.status.state !== 'disabled')
                 ? t(`homeGovernance.reach.relayStatus.${snapshot.status.state}`) : undefined}
             detail={snapshot.status.shareUrl ?? undefined} mode="info" showChevron={false} /> : null}
-        {approvalUrl ? <SectionActionButton label={t('homeGovernance.reach.relayAuthorize')}
+        {approvalUrl ? <SectionActionButton title={t('homeGovernance.reach.relayAuthorize')}
             onPress={() => { void requestOpenExternalUrl(approvalUrl); }} /> : null}
         {approval ? <ActionApprovalPendingNotice message={t('machineDetailPage.network.approvalWaiting')} onOpenApproval={() => openApproval(approval)} /> : null}
         {snapshot ? <>
@@ -172,9 +172,9 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
                 {!current && choice.definition.https?.hostname !== 'providerAssigned' ? <FieldTextInput
                     accessibilityLabel={t('settings.relayAccess.fields.hostnameLabel')} placeholder={t('settings.relayAccess.fields.hostnameLabel')}
                     value={hostname} onChangeText={setHostname} autoCapitalize="none" editable={!busy} /> : null}
-                <SectionActionButton testID="home-relay-review" label={t('homeGovernance.overviewPage.review')} onPress={inspectConfiguration} disabled={busy} />
+                <SectionActionButton testID="home-relay-review" title={t('homeGovernance.overviewPage.review')} onPress={inspectConfiguration} disabled={busy} />
             </> : null}
-            {current ? <SectionActionButton testID="home-relay-disable" label={t('homeGovernance.reach.relayDisable')}
+            {current ? <SectionActionButton testID="home-relay-disable" title={t('homeGovernance.reach.relayDisable')}
                 onPress={() => inspectChange(null)} disabled={busy} /> : null}
         </> : null}
         {invalid ? <SurfaceStateCard kind="error" size="line" title={t('homeGovernance.reach.relayInvalidSelection')} /> : null}
@@ -186,8 +186,8 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
         {review.kind === 'review' && review.plan.basis.change.kind === 'homeRelay' ? <>
             <Item title={review.plan.basis.change.selection ? t('homeGovernance.reach.relayConfigure') : t('homeGovernance.reach.relayDisable')}
                 detail={review.plan.basis.homeRelay?.route.hostname} mode="info" showChevron={false} />
-            <SectionActionButton testID="home-relay-apply" label={t('common.apply')} onPress={apply} disabled={busy} />
-            <SectionActionButton label={t('common.cancel')} onPress={cancel} />
+            <SectionActionButton testID="home-relay-apply" title={t('common.apply')} onPress={apply} disabled={busy} />
+            <SectionActionButton title={t('common.cancel')} onPress={cancel} />
         </> : null}
     </ItemGroup>;
 }
