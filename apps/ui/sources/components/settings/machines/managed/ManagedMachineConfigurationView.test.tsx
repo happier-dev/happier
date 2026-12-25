@@ -2012,6 +2012,34 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('offers Create of a shared preset only while its managing computer is not known to be off', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://delegated-offline.example.test',
+      serverIdentityId: 'srv_delegated_offline', accountId: 'owner', currentAccount: true, teamsEnabled: true });
+    const { teamSummaryFixture, teamCapabilitiesFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ id: 'team-1', viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }) });
+    const launch = { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } };
+    const saved = createPlainManagedMachinePresetFixture({ id: 'delegated-offline', homeId: 'srv_delegated_offline', revision: 0,
+      name: 'Shared machine', owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController, launch, teamAcquireDelegated: true });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createDelegatedManagedPresetFixture({
+      preset: { ...saved.opened, launch }, descriptor: provisioner.descriptor, custodianAccountId: 'custodian',
+      installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey, 'base64url') }) } });
+    const publish = (active: boolean) => publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({
+      id: defaultController.machineId, installationId: defaultController.installationId, active, activeAt: active ? Date.now() : 1 })]);
+    await publish(false);
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />);
+    const create = () => screen.findByTestId('managed-config.create')?.props.disabled;
+    try {
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.controller.requiredUnnamed')));
+      expect(create()).toBe(true);
+      await act(async () => { await publish(true); });
+      await waitForHomeGovernance(() => expect(create()).toBe(false));
+      expect(screen.getTextContent()).not.toContain(t('managedMachines.controller.requiredUnnamed'));
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['cold', 'ready-to-unavailable'] as const)('settles an unavailable delegated review without showing choices loading (%s)', async entry => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://delegated-refusal.example.test',
       serverIdentityId: 'srv_delegated_refusal', accountId: 'owner', currentAccount: true, teamsEnabled: true });
@@ -9183,6 +9211,19 @@ describe('mounted managed configurator', () => {
           node.props.selected === true,
       ).length,
     ).toBeGreaterThan(0);
+    // The managing Machine is off: the Home admits nothing, and the page says which Machine has to be on.
+    harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', {
+      select: (value) => ({ status: 409, body: { error: 'invalid_request', code: 'target_unavailable',
+        requestId: ExternalActionExecutionAuthorizationRequestV1Schema.parse(value).envelope.requestId } }),
+    });
+    await waitForHomeGovernance(() =>
+      expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false),
+    );
+    await act(async () => screen.pressByTestId('managed-config.create'));
+    await waitForHomeGovernance(() =>
+      expect(screen.getTextContent()).toContain('The machine that manages this one needs to be online.'),
+    );
+    expect(route.replace).not.toHaveBeenCalled();
     harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', {
       select: (value) => {
         const { envelope: request } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
@@ -9206,7 +9247,7 @@ describe('mounted managed configurator', () => {
         `/settings/machines/managed/waiting-managed?serverId=${encodeURIComponent(resolveServerProfileScopeIdForIdentifier(serverId))}&arrival=1`,
       ),
     );
-    expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(2);
+    expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(3);
     await screen.unmount();
   });
   it('publishes the main preset editor approval opener through the same Save continuation', async () => {

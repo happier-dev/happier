@@ -31,6 +31,8 @@ import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inp
 import { isMachineRetainedWakeEligibleV1, resolveHomeMadeMachineRetentionV1, resolveMachineRetentionPolicyV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { useIsMachineListSettled, useMachineListForServerSelection } from '@/sync/store/hooks';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -279,6 +281,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // The shared Pool projection already owns the current availability answer. A known zero-connected
     // pool cannot satisfy Use or Create; show its typed refusal at review before either is attempted.
     const poolUnavailableAtReview = isManagedPoolUnavailableAtReview(poolView, !props.presetOnly && poolId !== undefined);
+    // Nor can a managing computer known to be off. Somebody who can't see that computer reads it from the Home's refusal.
+    const presetController = props.presetOnly ? undefined : creationPreset?.controller;
+    const presetControllerRow = useMachineListForServerSelection(presetController ? props.serverId : null,
+        React.useCallback((machines: readonly Machine[]) => machines.find(row => row.id === presetController?.machineId
+            && row.installationId === presetController?.installationId), [presetController?.machineId, presetController?.installationId]));
+    const presetControllerNowMs = useMachinePresenceNowMs(React.useMemo(() => presetControllerRow ? [presetControllerRow] : [], [presetControllerRow]));
+    const placementUnavailable = poolUnavailableAtReview ? t('machinePresets.poolNoMachine')
+        : presetControllerRow && isMachineOnline(presetControllerRow, presetControllerNowMs) === false ? t('managedMachines.controller.requiredUnnamed') : null;
     const [delegatedName, setDelegatedName] = React.useState<string | null>(null);
     const loadedPreset = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
     const [busy, setBusy] = React.useState(false);
@@ -1016,7 +1026,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         credentials?: readonly ManagedCredentialSelectionV1[], repairTarget?: ProvisionerRepairTarget) => { if (activeBinding?.isCurrent()) {
         if (props.presetId && isMachinePresetAccessLost(code)) presetQuery.withdraw(code);
         else { setBusy(false); setError(code, during, failure
-            ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: code }, '') || undefined
+            ? resolveActionExecutionFailureMessage({ ...failure, ok: false, errorCode: code }, '',
+                during === 'create' && (draft?.controller ?? creationPreset?.controller)
+                    ? { targetUnavailableMessage: t('managedMachines.controller.requiredUnnamed') } : undefined) || undefined
             : undefined, diagnosticDetail, failure, credentials, repairTarget); }
     } };
     const repair = async (action: NonNullable<ManagedPrerequisiteV1['repairAction']>, target: ProvisionerRepairTarget) => {
@@ -1432,7 +1444,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     </ItemGroup> : null;
     if (reviewsSavedPreset && creationPreset && presetQuery.sameScope) {
         const name = delegatedName ?? creationPreset.name;
-        const maySubmit = !busy && !!activeBinding?.isCurrent() && creationPreset.archivedAt === undefined && !presetQuery.state.error && !poolUnavailableAtReview;
+        const maySubmit = !busy && !!activeBinding?.isCurrent() && creationPreset.archivedAt === undefined && !presetQuery.state.error && !placementUnavailable;
         const submit = async (cloudRunsPin?: HostedWorkerSecretPinV1) => {
             if (!maySubmit || !activeBinding || !presetClient || !catalog.homeId) return;
             setBusy(true); setError(null);
@@ -1489,7 +1501,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         </MachinePresetCloudRunsStart>;
         return savedReview({ label: props.flowHeading ? flowPrimaryLabel : props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'), onPress: () => { void submit(); },
             // A preset Create always signs the new machine into the person's account (readManagedAcquireAccountSignInReviewV1).
-            footnote: poolUnavailableAtReview ? t('machinePresets.poolNoMachine') : t('machineSignIn.consequence') });
+            footnote: placementUnavailable ?? t('machineSignIn.consequence') });
     }
     if (setupOnlyEdit) {
         // What it sets up and its name; it never reads a provider catalog, and Save keeps it setup-only.
