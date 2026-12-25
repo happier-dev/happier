@@ -100,6 +100,7 @@ export type SessionFollowActionResultById = {
             manageFollow: boolean;
         };
         voiceInitialSnapshotPending: boolean;
+        defaultRulePolicy?: FollowPolicyV1 | undefined;
     } | {
         follow: null | ActionDtoShape_11ad0cf634f18c5a;
     } | {
