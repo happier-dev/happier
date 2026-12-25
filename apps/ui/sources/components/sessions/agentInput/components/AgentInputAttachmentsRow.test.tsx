@@ -431,7 +431,7 @@ describe('AgentInputAttachmentsRow', () => {
     const screen = await renderScreen(
       <AgentInputAttachmentsRow items={items} />,
     );
-    const removeLabels = ['Remove Issue: Issue #42', 'Remove Issue: Issue #43'];
+    const removeLabels = ['Remove: Issue: Issue #42', 'Remove: Issue: Issue #43'];
     const removals = screen.tree.root.findAll(
       (node: any) =>
         typeof node.type === 'string' &&
