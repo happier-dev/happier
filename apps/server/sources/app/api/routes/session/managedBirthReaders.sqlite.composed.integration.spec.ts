@@ -28,7 +28,7 @@ import { registerAccountProfileRoute } from '../account/registerAccountProfileRo
 import { featuresRoutes } from '../features/featuresRoutes';
 import { sessionRoutes } from './sessionRoutes';
 
-type ManagedBirth = Readonly<{ origin: string; sessionId: string; sessionKey: Uint8Array; credentials: StoredCredentials; directory: string }>;
+type ManagedBirth = Readonly<{ machineId: string; origin: string; sessionId: string; sessionKey: Uint8Array; credentials: StoredCredentials; directory: string }>;
 
 describe('CLI readers of a managed Session birth (SQLite + HTTP)', () => {
     let harness: LightSqliteHarness;
@@ -95,7 +95,7 @@ describe('CLI readers of a managed Session birth (SQLite + HTTP)', () => {
                 const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
                     sessionId_recipientAccountId: { sessionId: born.id, recipientAccountId: owner.accountId } } });
                 expect(readEncryptedDataKeyEnvelopeV1Tag(stored.encryptedDataKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
-                await run({ origin, sessionId: born.id, sessionKey: born.encryptionKey, credentials, directory: homeDir });
+                await run({ origin, machineId: guest.id, sessionId: born.id, sessionKey: born.encryptionKey, credentials, directory: homeDir });
             } finally {
                 await app.close();
             }
@@ -103,7 +103,7 @@ describe('CLI readers of a managed Session birth (SQLite + HTTP)', () => {
     }
 
     it('resumes the ended Session with its committed key', async () => {
-        await withManagedBirth(async ({ origin, sessionId, sessionKey, credentials, directory }) => {
+        await withManagedBirth(async ({ origin, machineId, sessionId, sessionKey, credentials, directory }) => {
             await db.session.update({ where: { id: sessionId }, data: { active: false } });
             let attached: SessionAttachSecret | null = null;
             let openedDirectory: string | null = null;
@@ -111,6 +111,8 @@ describe('CLI readers of a managed Session birth (SQLite + HTTP)', () => {
                 readCredentialsFn: async () => credentials,
                 readAccountSettingsFn: async () => accountSettingsParse({}),
                 resolveContributionRegistryFn: async () => null,
+                // The command runs on the Session's own computer; anywhere else that computer would reopen it.
+                attachDeps: { readActiveMachineIdFn: async () => machineId },
                 chdirFn: next => { openedDirectory = next; },
                 // The vendor process starts here; everything before it is the real resume path.
                 resolveAgentHandlerFn: async () => async context => {
