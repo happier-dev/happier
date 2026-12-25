@@ -1,4 +1,12 @@
+import axios from 'axios';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -329,4 +337,171 @@ describe('Workspace Sync relationship control CLI/MCP parity under default unwai
     },
     60_000,
   );
+});
+
+/** An encrypted person whose Sync link runs on another person's computer. */
+async function createEncryptedGuestSync(options: Partial<Parameters<typeof createRequesterWorkspaceSyncFixture>[0]> = {}) {
+  const setup = await createRequesterWorkspaceSyncFixture({ role: 'use', isolationOff: true, gitReplica: 'existing',
+    remoteTarget: true, remoteSeed: true, originalActionHomeHttp: true, allowRelationshipAction: true,
+    isolateInstalledProjectRows: true, accountMode: 'e2ee', ...options, socketIo });
+  await signInCustodianWithDefaultSettings(setup);
+  if (options.gitReplica !== undefined || !('gitReplica' in options)) {
+    runScmExecutable(setup.sourcePath, 'git', ['clone', '-q', '.', setup.targetPath]);
+  }
+  const target = { kind: 'machine' as const, machineId: setup.installed.machineId };
+  const opening = () => ({ authorization: setup.homeActionRequests.at(-1)!.executionAuthorization!,
+    machineId: setup.installed.machineId, installationId: setup.installed.installation.installationId,
+    serverIdentityId: setup.installed.homeServerIdentityId,
+    installationPrivateKey: decodeBase64(setup.installed.installation.privateKey, 'base64url') });
+  let presses = 0;
+  return { setup, opening,
+    create: (operationId = setup.request.operationId) => dispatch('workspace.sync.relationship.create', setup.request.actionInput, operationId),
+    control: (verb: 'disable' | 'enable' | 'flush' | 'terminate', relationshipId: string) =>
+      dispatch(`workspace.sync.relationship.${verb}`, { relationshipId, controllerMachineId: setup.installed.machineId }, `press-${++presses}`),
+    /** What the person's own device reads: their Account, with their key. */
+    readAccount: () => readProjectAccountRows({ credentials: setup.credentials, serverId: setup.installed.homeServerIdentityId,
+      selection: { kinds: ['workspace-ref', 'relationship-graph'] } }),
+    /** What the other computer runs for this person. */
+    readRunning: async () => (await setup.fixture.parentManagedWorkspaceSync!.listRelationships({})).relationships
+      .map(value => ({ relationshipId: value.definition.relationshipId, enabled: value.definition.enabled, state: value.status.state })),
+    /** The daemon's admission of one request, as its receiver hands it over. */
+    admit: (actionId: ActionId) => setup.fixture.parent.workspaceSync.forRequester!({ signal: new AbortController().signal,
+      callerAuthority: 'present_user', callerInputAuthorization: { ...setup.wire, binding: { ...setup.wire.binding, actionId } },
+      machineAdmission: { actorAccountId: 'member-a', custodianAccountId: 'requester', machineId: setup.installed.machineId,
+        installationId: setup.installed.installation.installationId, role: options.role ?? 'use', encryptionMode: 'plain' } }),
+  };
+
+  async function dispatch(actionId: ActionId, input: Record<string, unknown>, requestId: string) {
+    await setup.prepareActionIngress();
+    // An exact copy asks first: the App sends the press, shows the review, then sends the person's Yes to it.
+    const asksFirst = input.mode === 'mirror_exactly';
+    const send = (reviewDigest?: string) => dispatchOriginalAccountAction({ actionId, input, requestId, target,
+      credentials: setup.credentials, serverHttpBaseUrl: setup.installed.serverHttpBaseUrl,
+      serverIdentityId: setup.installed.homeServerIdentityId, authority: 'present_user',
+      invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+        ...(asksFirst && !reviewDigest ? {} : { presentUserConfirmation: {
+          actionId, requestId, accountId: 'member-a', serverId: setup.installed.homeServerIdentityId, target,
+          inputDigest: computeActionInputApprovalDigestV1(actionId, input), ...(reviewDigest ? { reviewDigest } : {}) } }) } });
+    const answer = await send();
+    const details = !answer.ok && answer.errorCode === 'action_interactive_review_required' ? answer.details : undefined;
+    return details && typeof details === 'object' && 'reviewDigest' in details && typeof details.reviewDigest === 'string'
+      ? send(details.reviewDigest) : answer;
+  }
+}
+
+/** The Action runs, but its answer never reaches the person's device. */
+function loseNextAnswer(actionId: ActionId) {
+  const post = vi.mocked(axios.post).getMockImplementation();
+  if (!post) throw new Error('HTTP boundary is unavailable');
+  vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+    const answer = await post(url, body, config);
+    if (new URL(String(url)).pathname !== EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 + actionId) return answer;
+    vi.mocked(axios.post).mockImplementation(post);
+    throw new axios.AxiosError('The connection closed', 'ECONNRESET');
+  });
+}
+
+async function readPrivateLinkRecords(machineId: string, relationshipId: string): Promise<string[]> {
+  const roots = (await readdir(tmpdir())).filter(name => name.startsWith('happier-bind-child-source-phase-'))
+    .map(name => join(tmpdir(), name, machineId, 'requester-session-credentials'));
+  return (await Promise.all(roots.map(root => readdir(root, { recursive: true })
+    .then(names => names.map(name => join(root, String(name))), () => []))))
+    .flat().filter(path => path.endsWith(`relationship-${encodeURIComponent(relationshipId)}.json`));
+}
+
+/** Shows the whole answer when it isn't the expected one. */
+const expectAnswer = (result: unknown) => expect(result, JSON.stringify(result));
+
+function expectLink(result: unknown): string {
+  expectAnswer(result).toMatchObject({ ok: true });
+  return WorkspaceSyncRelationshipCreateResultV1Schema.parse((result as { result: unknown }).result).relationshipId;
+}
+
+describe.skipIf(process.platform !== 'linux')("an encrypted person's Sync on another person's computer", () => {
+  it.each([
+    { label: 'the target is their own computer', options: {} },
+    { label: 'the target belongs to a third person', options: { role: 'manage' as const, targetCustodianAccountId: 'target-owner',
+      gitReplica: undefined, remoteSeed: undefined, isolationOff: undefined, workerCleanCopy: true } },
+  ])('creates, pauses, resumes, flushes and stops the link with only its own rows ($label)', async ({ options }) => {
+    const guest = await createEncryptedGuestSync(options);
+    const { setup } = guest;
+    const relationshipId = expectLink(await guest.create());
+
+    // The request holds a sign-in without any key, and exactly the two folders of this link.
+    const box = openExternalActionRequesterAccountContextV1({ ...guest.opening(), purpose: { kind: 'external_action' }, includeInvocation: true });
+    expect(box?.credentials).not.toHaveProperty('encryption');
+    expect(box?.workspaceSyncRows?.workspaceRefs.map(ref => ref.id).sort()).toEqual([setup.sourceRef.id, setup.targetRef.id].sort());
+    expect(box?.workspaceSyncRows).not.toHaveProperty('relationship');
+    expect((await guest.readAccount()).relationships).toEqual([expect.objectContaining({ relationshipId, enabled: true })]);
+    const [record] = await readPrivateLinkRecords(setup.installed.machineId, relationshipId);
+    expect(JSON.parse(await readFile(record!, 'utf8'))).toMatchObject({ workspaceSyncRows: { relationship: { relationshipId, enabled: true } } });
+
+    for (const [verb, enabled] of [['disable', false], ['enable', true]] as const) {
+      expectAnswer(await guest.control(verb, relationshipId)).toMatchObject({ ok: true, result: { relationshipId, enabled } });
+      expect(openManagedControllerActionCodecV1({ ...guest.opening(), includeInvocation: true })?.workspaceSyncRows)
+        .toMatchObject({ relationship: { relationshipId, enabled: !enabled } });
+      expect((await guest.readAccount()).relationships).toEqual([expect.objectContaining({ relationshipId, enabled })]);
+      expect(await guest.readRunning()).toEqual([expect.objectContaining({ relationshipId, enabled })]);
+      expect(JSON.parse(await readFile(record!, 'utf8'))).toMatchObject({ workspaceSyncRows: { relationship: { enabled } } });
+    }
+    expectAnswer(await guest.control('flush', relationshipId)).toMatchObject({ ok: true, result: { relationshipId, status: { relationshipId } } });
+    const status = await (await guest.admit('workspace.sync.relationships.list'))?.controller.list();
+    expect(status?.map(value => value.relationshipId)).toEqual([relationshipId]);
+
+    expectAnswer(await guest.control('terminate', relationshipId)).toMatchObject({ ok: true, result: { relationshipId, terminated: true } });
+    expect((await guest.readAccount()).relationships).toEqual([]);
+    expect(await guest.readRunning()).toEqual([]);
+    expect(await readPrivateLinkRecords(setup.installed.machineId, relationshipId)).toEqual([]);
+    // Neither the computer's owner nor the target's owner got any of these rows into their Account.
+    expect(setup.custodianRows).toEqual(setup.custodianBefore);
+    expect(setup.targetAccountRowRequests.filter(path => path.endsWith('/mutate'))).toEqual([]);
+  }, 120_000);
+
+  it.each(['the same request', 'a new request'] as const)(
+    'settles a create whose answer was lost when the person repeats it with %s', async repeat => {
+      const guest = await createEncryptedGuestSync();
+      loseNextAnswer('workspace.sync.relationship.create');
+      expect(await guest.create()).toMatchObject({ ok: false });
+      const relationshipId = expectLink(await guest.create(repeat === 'the same request' ? undefined : 'pressed-again'));
+
+      expect((await guest.readAccount()).relationships).toEqual([expect.objectContaining({ relationshipId, enabled: true })]);
+      expect(await guest.readRunning()).toEqual([expect.objectContaining({ relationshipId, enabled: true })]);
+    }, 120_000);
+
+  it('settles a Stop whose answer was lost when the person repeats it', async () => {
+    const guest = await createEncryptedGuestSync();
+    const relationshipId = expectLink(await guest.create());
+    loseNextAnswer('workspace.sync.relationship.terminate');
+    expect(await guest.control('terminate', relationshipId)).toMatchObject({ ok: false });
+
+    expectAnswer(await guest.control('terminate', relationshipId)).toMatchObject({ ok: true, result: { terminated: true } });
+    expect((await guest.readAccount()).relationships).toEqual([]);
+    expect(await guest.readRunning()).toEqual([]);
+  }, 120_000);
+
+  it('refuses a change without the rows before anything happens', async () => {
+    const guest = await createEncryptedGuestSync();
+    for (const actionId of ['workspace.sync.relationship.create', 'workspace.sync.relationship.terminate'] as const) {
+      await expect(guest.admit(actionId)).rejects.toMatchObject({ code: 'workspace_sync_client_required', effectAttempted: false });
+    }
+    expect((await guest.readAccount()).relationships).toEqual([]);
+    expect(await guest.readRunning()).toEqual([]);
+  }, 120_000);
+
+  it.each(['with its stored rows', 'without stored rows, once the person resumes it'] as const)(
+    'runs the link again after a restart %s', async records => {
+      const guest = await createEncryptedGuestSync();
+      const relationshipId = expectLink(await guest.create());
+      const [record] = await readPrivateLinkRecords(guest.setup.installed.machineId, relationshipId);
+      if (records !== 'with its stored rows') {
+        const { workspaceSyncRows: _rows, ...older } = JSON.parse(await readFile(record!, 'utf8'));
+        await writeFile(record!, JSON.stringify(older));
+      }
+      await guest.setup.restartSourceParent();
+      if (records !== 'with its stored rows') {
+        expectAnswer(await guest.control('enable', relationshipId)).toMatchObject({ ok: true, result: { enabled: true } });
+      }
+      await vi.waitFor(async () => expect(await guest.readRunning())
+        .toEqual([{ relationshipId, enabled: true, state: 'watching' }]), { timeout: 60_000, interval: 100 });
+    }, 120_000);
 });

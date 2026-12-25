@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import axios from 'axios';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol';
+import { WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
@@ -65,14 +66,20 @@ async function fixture() {
   const boundary: RequesterSessionMachineAdmissionBoundary = { machineId: 'machine', daemonToken: 'custodian-token',
     isHomeCurrent: () => true, readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }),
     readAgentIsolation: () => agentIsolation };
-  const add = async (accountId: string, relationshipId: string, sourceAdmission?: WorkspaceSyncSourceStandingAdmission) => {
+  const add = async (accountId: string, relationshipId: string, sourceAdmission?: WorkspaceSyncSourceStandingAdmission,
+    storesRows = false) => {
     const credentials = { token: `requester-${accountId}`, encryption: null };
     const bearer = `Bearer ${credentials.token}`;
     accountsByBearer.set(bearer, accountId);
     const attribution = { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' };
-    const custody = await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir, relationshipId, attribution, credentials, sourceAdmission });
     const refs = ['source', 'target'].map(role => ({ id: `${relationshipId}-${role}`, serverId: 'home',
       machineId: role === 'source' ? 'machine' : 'target-machine', rootPath: `/${accountId}/${role}`, createdAtMs: 1 }));
+    const relationship = WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId, controllerMachineId: 'machine',
+      alphaWorkspaceRefId: refs[0]!.id, betaWorkspaceRefId: refs[1]!.id, mode: 'keep_synced',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+      enabled: true, createdAtMs: 1, updatedAtMs: 1 });
+    const custody = await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir, relationshipId, attribution, credentials, sourceAdmission,
+      ...(storesRows ? { workspaceSyncRows: { workspaceRefs: refs, relationship } } : {}) });
     const rows = rowsByBearer.get(bearer) ?? [];
     const existingGraph = rows.find(row => ProjectAccountRowV1Schema.parse(row).key.kind === 'relationship-graph');
     const graph = existingGraph ? ProjectAccountRowV1Schema.parse(existingGraph) : null;
@@ -81,17 +88,15 @@ async function fixture() {
     if (existingGraph) rows.splice(rows.indexOf(existingGraph), 1);
     rows.push(...refs.map(ref => createPlainProjectAccountRefRow(ref)), ProjectAccountRowV1Schema.parse({
       key: { kind: 'relationship-graph' }, revision: 1, content: { t: 'plain', v: { key: { kind: 'relationship-graph' }, value: {
-        relationships: [...relationships, { v: 1, relationshipId, controllerMachineId: 'machine',
-          alphaWorkspaceRefId: refs[0]!.id, betaWorkspaceRefId: refs[1]!.id, mode: 'keep_synced',
-          contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
-          enabled: true, createdAtMs: 1, updatedAtMs: 1 }],
+        relationships: [...relationships, relationship],
       } } },
     }));
     rowsByBearer.set(bearer, rows);
     return { custody, attribution };
   };
-  const recover = (relationshipId?: string) => recoverPrivateWorkspaceSyncExecutions({ happyHomeDir,
-    localProfileId: 'home', serverId: 'home', serverHttpBaseUrl: 'https://sync-home.test', boundary, adapter,
+  const recover = (relationshipId?: string, signal?: AbortSignal) => recoverPrivateWorkspaceSyncExecutions({ happyHomeDir,
+    localProfileId: 'home', serverId: 'home', serverHttpBaseUrl: 'https://sync-home.test',
+    boundary: { ...boundary, ...(signal ? { signal } : {}) }, adapter,
     readProjectRows: readProjectAccountRows, ...(relationshipId ? { relationshipId } : {}) });
   return { happyHomeDir, add, recover, adapter, httpReads, useAccounts, setAgentIsolation: (next: typeof agentIsolation) => { agentIsolation = next; } };
 }
@@ -180,19 +185,56 @@ it('reads Project rows once per requester Account in one startup recovery and re
   expect(f.httpReads.mock.calls.filter(([url]) => url.endsWith('/list'))).toHaveLength(4);
 });
 
-it('retains the first recovered relationship if the next Account Project read fails', async () => {
+it('recovers every other person when one Account cannot be read, and keeps that record for a later start', async () => {
   const f = await fixture();
   for (const accountId of ['bob', 'carol', 'dave']) await f.add(accountId, accountId);
-  f.httpReads
-    .mockImplementationOnce(f.httpReads.getMockImplementation()!)
-    .mockRejectedValueOnce(new Error('Project rows unavailable'));
+  f.httpReads.mockRejectedValueOnce(new Error('Project rows unavailable'));
 
-  await expect(f.recover()).rejects.toThrow();
+  expect(await f.recover()).toBe(true);
 
-  const firstBearer = String(f.httpReads.mock.calls[0]?.[2]?.headers?.Authorization);
-  const firstAccount = firstBearer.replace('Bearer requester-', '');
-  expect(['bob', 'carol', 'dave']).toContain(firstAccount);
-  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: firstAccount })?.execution.credentials.token)
-    .toBe(`requester-${firstAccount}`);
-  expect(f.httpReads).toHaveBeenCalledTimes(2);
+  const unread = String(f.httpReads.mock.calls[0]?.[2]?.headers?.Authorization).replace('Bearer requester-', '');
+  for (const accountId of ['bob', 'carol', 'dave']) {
+    expect(f.adapter.resolvePrivateExecution?.({ relationshipId: accountId })?.execution.credentials.token)
+      .toBe(accountId === unread ? undefined : `requester-${accountId}`);
+  }
+  expect(f.httpReads).toHaveBeenCalledTimes(3);
+  await expect(f.recover(unread)).resolves.toBe(true);
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: unread })?.execution.credentials.token).toBe(`requester-${unread}`);
+});
+
+it('recovers every other link when one person\'s access cannot be checked, and tries that one again at the next start', async () => {
+  const f = await fixture();
+  const people = ['bob', 'carol', 'dave'];
+  for (const accountId of people) await f.add(accountId, accountId);
+  const stopped = () => people.filter(relationshipId => !f.adapter.resolvePrivateExecution?.({ relationshipId }));
+  vi.mocked(axios.get).mockRejectedValueOnce(new Error('Home unavailable'));
+
+  expect(await f.recover()).toBe(true);
+  expect(stopped()).toHaveLength(1);
+
+  expect(await f.recover()).toBe(true);
+  expect(stopped()).toEqual([]);
+});
+
+it('stops at a cancelled start instead of treating it as an unreadable Account', async () => {
+  const f = await fixture();
+  for (const accountId of ['bob', 'carol', 'dave']) await f.add(accountId, accountId);
+  const start = new AbortController();
+  f.httpReads.mockImplementationOnce(async () => { start.abort(new Error('start cancelled')); throw new Error('Project rows unavailable'); });
+
+  await expect(f.recover(undefined, start.signal)).rejects.toThrow();
+  expect(f.httpReads).toHaveBeenCalledTimes(1);
+});
+
+it('restarts a link from the rows its record holds without reading the Account', async () => {
+  const f = await fixture();
+  await f.add('bob', 'held', undefined, true);
+  await f.add('carol', 'read');
+
+  expect(await f.recover()).toBe(true);
+
+  const held = f.adapter.resolvePrivateExecution?.({ relationshipId: 'held' });
+  expect(held?.execution.getSnapshot?.()?.workspaceRefs.map(ref => ref.rootPath)).toEqual(['/bob/source', '/bob/target']);
+  expect(f.adapter.resolvePrivateExecution?.({ relationshipId: 'read' })).not.toBeNull();
+  expect(f.httpReads.mock.calls.map(call => call[2]?.headers?.Authorization)).toEqual(['Bearer requester-carol']);
 });

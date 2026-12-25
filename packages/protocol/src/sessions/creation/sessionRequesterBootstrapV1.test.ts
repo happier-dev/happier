@@ -1169,6 +1169,33 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
 
+  it.each([
+    { label: 'on another person\'s computer', changed: {}, admitted: true },
+    { label: 'for a plain Account', changed: { accountEncryptionMode: 'plain' }, admitted: false },
+    { label: 'on the person\'s own computer', changed: { custodianAccountId: 'requester' }, admitted: false },
+    { label: 'for an Action that is not about a Sync link', changed: { actionId: 'machines.managed.acquire' }, admitted: false },
+  ])('carries the rows of one Sync link $label: $admitted', ({ changed, admitted }) => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const refs = ['source', 'target'].map(id => ({ id, serverId: 'home', machineId: id, rootPath: `/${id}`, createdAtMs: 1 }));
+    const rows = { workspaceSyncRows: { workspaceRefs: refs } };
+    const request = (actionId: string) => ({ authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root', binding: {
+      accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId, requestId: 'press', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' }, ...changed,
+    } }), installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+    const open = { machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
+      installationPrivateKey: installation.secretKey, includeInvocation: true as const };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(8) };
+    const sealCreate = () => bootstrap.sealExternalActionRequesterAccountContextV1({ ...request('workspace.sync.relationship.create'),
+      credentials: { token: 'bearer' }, purpose: { kind: 'external_action' }, transportMaterial: material, ...rows });
+    const sealStop = () => bootstrap.sealManagedControllerActionCodecV1({ ...request('workspace.sync.relationship.terminate'),
+      material, ...rows });
+    if (!admitted) { expect(sealCreate).toThrow(); expect(sealStop).toThrow(); return; }
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...open, authorization: sealCreate(),
+      purpose: { kind: 'external_action' } })).toMatchObject(rows);
+    expect(bootstrap.openManagedControllerActionCodecV1({ ...open, authorization: sealStop() })).toMatchObject(rows);
+  });
+
   it('seals a Session birth to the installation X-Wing key and opens it only for its exact signed start', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));

@@ -162,6 +162,7 @@ import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projec
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectCarriedAskV1, type CarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
+import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
@@ -2050,6 +2051,16 @@ async function prepareOriginalAccountAction(
     return input.executeOnRequester.run();
   }
   let body: unknown = envelope;
+  let preparedSync: PreparedWorkspaceSyncRequestV1 | undefined;
+  /** An encrypted person's Sync on another person's computer: this device opens the link's rows and writes the Account. */
+  const prepareSyncRows = async (signal = input.signal): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
+    if (mode.mode !== 'e2ee' || !readsWorkspaceSyncRequestRowsV1(actionId)) return {};
+    const { prepareWorkspaceSyncRequestOnDevice } = await import('@/workspaces/sync/workspaceSyncRequestDevice');
+    preparedSync = await phase('workspace_sync_rows', () => prepareWorkspaceSyncRequestOnDevice({ credentials: input.credentials,
+      serverId: input.serverIdentityId!, serverHttpBaseUrl: homeUrl, actionId, actionInput: input.input, requestId, ...(signal ? { signal } : {}) }));
+    return { workspaceSyncRows: preparedSync.rows };
+  };
+  const settleSync = async (result: ActionExecuteResult) => preparedSync ? await preparedSync.settle(result) : result;
   if (input.sessionMachineId && !cloudLinkedReceiver && !ownWorkSessionHost) {
     body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: input.sessionMachineId, envelope });
   }
@@ -2135,14 +2146,16 @@ async function prepareOriginalAccountAction(
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
                 accountProofKeys: resolveAccountProofKeys(input.credentials),
+                ...(foreignLeaf ? await prepareSyncRows() : {}),
                 purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}), installationPublicKey, randomBytes })
             : sealManagedControllerActionCodecV1({ authorization: minted.authorization, material: controllerMaterial!, executorKeyPin,
+                ...(foreignLeaf ? await prepareSyncRows() : {}),
                 ...(input.invocation ? { invocation: input.invocation } : {}), installationPublicKey, randomBytes });
         }
-        if (!await isCurrent()) return fail('target_unavailable', 'dispatch.workflow_authorization.currentness');
+        if (!await isCurrent()) return await settleSync(fail('target_unavailable', 'dispatch.workflow_authorization.currentness'));
         body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
           machineId: root.machineId, envelope, executionAuthorization: authorization });
-      } catch (error) { return projectRequesterSealFailure(error, input.signal); }
+      } catch (error) { return await settleSync(projectRequesterSealFailure(error, input.signal)); }
     }
   } else if (telemetryRead && input.target.kind === 'machine' || linkCarrierDispatch && input.target.kind === 'machine' || scopedController || machine && access && (foreign || requiresMachineProof)) {
     const serverIdentityId = input.serverIdentityId;
@@ -2337,6 +2350,7 @@ async function prepareOriginalAccountAction(
               ...(collectorKeyPins ? { collectorKeyPins } : {}),
               ...(savedHealthWatcherPin ? { savedHealthWatcherPin } : {}),
               ...(invocation ? { invocation } : {}),
+              ...(foreign ? await prepareSyncRows(signal) : {}),
               ...(restrictedSessionBirth ? { restrictedSessionBirth } : {}),
               ...(restrictedReviewBirth ? { restrictedReviewBirth } : {}),
               ...(encryptedRestrictedSpawn && restrictedStart?.startValues ? { startValues: restrictedStart.startValues } : {}),
@@ -2344,7 +2358,7 @@ async function prepareOriginalAccountAction(
               installationPublicKey, randomBytes });
           } catch (error) {
             const refused = parseActionExecuteFailure(error);
-            if (refused) return refused;
+            if (refused) return await settleSync(refused);
             throw error;
           }
         } else if (!restrictedSpawn && (foreign || input.invocation)) {
@@ -2390,7 +2404,7 @@ async function prepareOriginalAccountAction(
             const executorKeyPin = foreign || !installedPublication ? undefined
               : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
-              ...(foreign ? {} : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
+              ...(foreign ? await prepareSyncRows(signal) : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
               ...(runSignIns ? { runSignIns } : {}), ...(encryptedForeignRun && installationXWing ? { installationXWing } : {}),
               ...(invocation ? { invocation } : {}),
@@ -2418,7 +2432,7 @@ async function prepareOriginalAccountAction(
         }
         admittedBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: destinationId, envelope,
           executionAuthorization: authorization });
-      } catch (error) { return projectRequesterSealFailure(error, signal); }
+      } catch (error) { return await settleSync(projectRequesterSealFailure(error, signal)); }
       const deliveryHeaders = signUsageRequest
         ? await signUsageRequest(`${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}`, admittedBody) : headers;
       if (!deliveryHeaders) return fail('admission_unavailable', 'dispatch.usage_collector_signature');
@@ -2451,7 +2465,7 @@ async function prepareOriginalAccountAction(
         const deliverToMachine = () => input.observeManagedWake && wakeTarget?.controller
           ? input.observeManagedWake({ ...wakeTarget, controller: wakeTarget.controller }, deliver) : deliver();
         const delivered = input.withMachineDelivery ? input.withMachineDelivery(authorization, deliverToMachine) : deliverToMachine();
-        if (!restrictedSpawn || !sessionSpawnInstallation) return delivered;
+        if (!restrictedSpawn || !sessionSpawnInstallation) return delivered.then(settleSync);
         return delivered.then(async result => {
           if (!result.ok) return result;
           const receipt = SessionSpawnNewResultV1Schema.safeParse(result.result);
@@ -2547,7 +2561,7 @@ async function prepareOriginalAccountAction(
   }
   return { deliver: () => deliverExternalActionRequest({ actionId, serverHttpBaseUrl: homeUrl, body, envelope, headers,
     ...(material ? { material } : {}), ...(binding ? { binding } : {}),
-    ...(input.signal ? { signal: input.signal } : {}), isCurrent }) };
+    ...(input.signal ? { signal: input.signal } : {}), isCurrent }).then(settleSync) };
 }
 
 /** A Session Agent's Action for another person's computer: the calling Session's own computer reads what it allows. */

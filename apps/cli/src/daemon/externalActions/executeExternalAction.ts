@@ -5,7 +5,7 @@ import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protoc
 import { isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
-import { retainRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
@@ -448,6 +448,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   let restrictedReviewBirth: import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').RestrictedReviewBirthV1 | undefined;
   let restrictedSessionStart: Parameters<typeof retainRestrictedSessionBirthCarrier>[1] | undefined;
   let machineSetupAppBlockIds: ActionExecutorContext['machineSetupAppBlockIds'];
+  let workspaceSyncRows: Parameters<typeof retainRequesterWorkspaceSyncRows>[1] | undefined;
   let telemetryEnvironmentContentKey: Uint8Array | undefined;
   let managedReviewedParent: HostReviewedParentV1 | undefined;
   let managedSessionCreationTag: ActionExecutorContext['managedContinuationSessionCreationTag'];
@@ -474,6 +475,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     restrictedSessionStart = opened?.restrictedSessionBirth && { birth: opened.restrictedSessionBirth,
       startValues: opened.startValues, invocation: opened.invocation };
     machineSetupAppBlockIds = opened?.machineSetupAppBlockIds;
+    workspaceSyncRows = opened?.workspaceSyncRows;
     telemetryEnvironmentContentKey = opened?.telemetryEnvironmentContentKey;
     if (!envelopeCodecMaterial) return !current.ok && current.executionFailure
       ? { kind: 'invalid_request', errorCode: current.executionFailure.errorCode,
@@ -1398,6 +1400,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   });
   // The executor reads the opened start from the authorization object it is handed, so store it on the final one.
   if (admittedAuthorization && restrictedSessionStart) retainRestrictedSessionBirthCarrier(admittedAuthorization, restrictedSessionStart);
+  if (admittedAuthorization && workspaceSyncRows) retainRequesterWorkspaceSyncRows(admittedAuthorization, workspaceSyncRows);
   if (admittedAuthorization && restrictedReviewBirth) retainRequesterReviewKey(admittedAuthorization, {
     dataKey: decodeBase64(restrictedReviewBirth.reviewDataKey), dataEncryptionKey: restrictedReviewBirth.dataEncryptionKey,
   });

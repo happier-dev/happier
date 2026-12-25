@@ -1,4 +1,4 @@
-import { readRequesterReviewKey, retainRequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterReviewKey, readRequesterWorkspaceSyncRows, retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
@@ -752,6 +752,8 @@ export function createCliActionHost(params: CliActionExecutorParams):
       }
       const openedStart = readRestrictedSessionBirthCarrier(originalAuthorization);
       if (openedStart) retainRestrictedSessionBirthCarrier(authorization, openedStart);
+      const workspaceSyncRows = readRequesterWorkspaceSyncRows(originalAuthorization);
+      if (workspaceSyncRows) retainRequesterWorkspaceSyncRows(authorization, workspaceSyncRows);
       if (ordinaryAccountHostBinding || managedControllerUiBinding) authority = 'present_user';
       // Contributed plugin Actions never declare the transport-only 'rpc' surface;
       // a verified same-account signed RPC options lookup resolves CLI-visible options.

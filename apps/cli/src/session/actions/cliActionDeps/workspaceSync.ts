@@ -9,6 +9,7 @@ import { resolveWorkspaceSyncExecutionMachineIdV1, resolveWorkspaceSyncReadContr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { forwardHandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import type { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
+import { readRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 export function createCliWorkspaceSyncActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'serverIdentityId' | 'machineActionDirectTargetTransport'>,
   { actionHomeId, callMachineAction, dispatchOriginalAccountMachineAction, normalizeStringValue, notSupported, projectHomeAdmission, projectHomeId, readProjectRows, readRecord, resolveProjectHomeIdentity }: Readonly<{
@@ -113,7 +114,9 @@ export function createCliWorkspaceSyncActionDeps(
       // WorkspaceRefs are keyed by the stable Home identity when available.
       // Admission accepts either identifier; domain lookup must use the Home.
       const currentServerId = normalizeStringValue(serverIdentityId) ?? await resolveProjectHomeIdentity();
-      const rows = await readProjectRows({ kinds: ['workspace-ref'], serverId: currentServerId }, signal);
+      // An encrypted guest's device sent this link's folders; this computer can't read them from that Account.
+      const rows = readRequesterWorkspaceSyncRows(context?.externalActionExecutionAuthorization)
+        ?? await readProjectRows({ kinds: ['workspace-ref'], serverId: currentServerId }, signal);
       const { resolveWorkspaceRefById } = await import('@/workspaces/workspaceRefsV1');
       const source = resolveWorkspaceRefById(rows.workspaceRefs, input.sourceWorkspaceRefId, currentServerId)
         ?? (serverId === undefined && params.serverIdentityId === undefined

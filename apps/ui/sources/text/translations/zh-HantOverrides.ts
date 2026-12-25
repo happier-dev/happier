@@ -7607,6 +7607,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         stoppedSessionOnOthersMachine: "此工作階段在他人的電腦上執行，沒有使用你的登入資訊。如果它已停止，傳送一則訊息即可繼續。",
         apiTokenPresentUserRefusal: "此 API 權杖無法完成此請求，請使用已登入的 Happier 應用程式。",
         secretSaveClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試儲存機密資料。',
+        workspaceSyncClientRequired: '請從 Happier App 或你自己的電腦啟動此同步。',
         secretUseClientRequired: '請在已登入且持有此帳戶加密金鑰的裝置上開啟此操作，然後重試使用機密資料。',
         rolePolicyUnenforceable: "無法將此 Agent 限制為只讀取檔案。請選擇其他 Agent。",
         machineAdminAccessRequired: '請為這台機器設定管理員存取權限，然後重新嘗試新增網域。',

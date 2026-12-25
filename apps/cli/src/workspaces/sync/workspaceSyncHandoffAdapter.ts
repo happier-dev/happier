@@ -31,6 +31,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, PrivateProjectSyncNetwork } from '@/workspaces/activation/privateProjectSyncEffect';
+import type { WorkspaceSyncDeviceRowsCustody } from './workspaceSyncDeviceRows';
 import type { WorkspaceSyncTargetPhaseDescriptor } from './workspaceSyncTargetAuthority';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -61,6 +62,8 @@ export type WorkspaceSyncPrivateExecution = Readonly<{
   }>;
   getSnapshot?: () => ActiveProjectAccountRowsSnapshot | null;
   replaceSnapshot?: (snapshot: ActiveProjectAccountRowsSnapshot) => Promise<void>;
+  /** Present when an encrypted guest's device supplies this link's rows: the snapshot above is then their only copy here. */
+  deviceRows?: WorkspaceSyncDeviceRowsCustody;
   callTargetPhase?: (descriptor: WorkspaceSyncTargetPhaseDescriptor) => Promise<unknown>;
   bindTargetPhaseContext?: (context: RpcHandlerContext) => void;
   recoverConflictResolutionHere?: (request: Parameters<PrivateProjectNativeSync['recoverConflictResolutionHere']>[0],

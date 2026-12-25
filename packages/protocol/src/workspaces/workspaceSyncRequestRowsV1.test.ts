@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+
+import type { ActionExecuteResult } from '../actions/executor/types.js';
+import type { ProjectAccountSnapshotV1 } from '../projects/projectAccountSnapshotV1.js';
+import { computeWorkspaceSyncPolicyDigest } from '../sessions/control/handoff/workspaceSyncSchemas.js';
+import { prepareWorkspaceSyncRequestV1, WorkspaceSyncRequestRowsV1Schema } from './workspaceSyncRequestRowsV1.js';
+import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity.js';
+
+const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+const source = { id: 'source', serverId: 'home', machineId: 'machine', rootPath: '/source', projectKey: 'source', createdAtMs: 1 };
+const target = { id: 'target', serverId: 'home', machineId: 'other', rootPath: '/target', projectKey: 'target', createdAtMs: 1 };
+const elsewhere = { id: 'elsewhere', serverId: 'home', machineId: 'third', rootPath: '/elsewhere', projectKey: 'elsewhere', createdAtMs: 1 };
+const link = (relationshipId: string, beta = target.id, facts: Partial<{ enabled: boolean; updatedAtMs: number }> = {}) => ({
+  v: 1 as const, relationshipId, controllerMachineId: 'machine', alphaWorkspaceRefId: source.id, betaWorkspaceRefId: beta,
+  mode: 'keep_both_in_sync' as const, contentPolicy, enabled: true, createdAtMs: 1, updatedAtMs: 1, ...facts });
+const createInput = { v: 1 as const, sourceWorkspaceRefId: source.id, targetMachineId: target.machineId, targetPath: target.rootPath,
+  mode: 'keep_both_in_sync' as const, contentPolicy, destinationIntent: 'materialize_from_source_workspace' as const };
+const refused: ActionExecuteResult = { ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false };
+const unknown: ActionExecuteResult = { ok: false, errorCode: 'indeterminate', error: 'indeterminate' };
+const created = (requestId: string): ActionExecuteResult => ({ ok: true,
+  result: { v: 1, relationshipId: deriveWorkspaceSyncRelationshipId(requestId), created: true } });
+
+function account(initial: ProjectAccountSnapshotV1) {
+  let snapshot = initial;
+  let now = 10;
+  let connected = true;
+  const prepare = (actionId: string, actionInput: unknown, requestId: string) => prepareWorkspaceSyncRequestV1({ actionId, actionInput, requestId,
+    device: { read: async () => snapshot, write: async change => {
+      if (!connected) throw new Error('offline');
+      snapshot = change(snapshot);
+    },
+      createId: () => 'new-folder', nowMs: () => ++now } });
+  return { prepare, read: () => snapshot, loseConnection: () => { connected = false; }, reconnect: () => { connected = true; },
+    create: (requestId: string) => prepare('workspace.sync.relationship.create', createInput, requestId) };
+}
+
+describe("an encrypted person's device in a Sync Action on another person's computer", () => {
+  it('writes the link down first, sends its two folders only, and turns it on once it was created', async () => {
+    const device = account({ workspaceRefs: [source, elsewhere], relationships: [link('private', elsewhere.id)] });
+    const request = await device.create('press');
+    const relationshipId = deriveWorkspaceSyncRelationshipId('press');
+    expect(request.rows.relationship).toBeUndefined();
+    expect(request.rows.workspaceRefs.map(ref => ref.id)).toEqual([source.id, 'new-folder']);
+    expect(device.read().relationships).toContainEqual(expect.objectContaining({ relationshipId, enabled: false }));
+
+    await request.settle(created('press'));
+    expect(device.read().relationships).toEqual([link('private', elsewhere.id), expect.objectContaining({ relationshipId, enabled: true })]);
+  });
+
+  it.each([
+    { label: 'a refusal', answer: refused },
+    { label: 'a review still to answer', answer: { ok: true, result: { kind: 'approval_request_created', artifactId: 'ask' } } as ActionExecuteResult },
+  ])('leaves neither a link nor a new folder after $label', async ({ answer }) => {
+    const before = { workspaceRefs: [source], relationships: [] };
+    const device = account(before);
+    expect(await (await device.create('press')).settle(answer)).toEqual(answer);
+    expect(device.read()).toEqual(before);
+  });
+
+  it('settles an unknown outcome with the next press, never with a second link', async () => {
+    const same = account({ workspaceRefs: [source, target], relationships: [] });
+    await (await same.create('press')).settle(unknown);
+    expect(same.read().relationships).toHaveLength(1);
+    const repeated = await same.create('press');
+    expect(repeated.rows.relationship).toBeUndefined();
+    await repeated.settle(created('press'));
+    expect(same.read().relationships).toEqual([expect.objectContaining({ relationshipId: deriveWorkspaceSyncRelationshipId('press'), enabled: true })]);
+
+    const again = account({ workspaceRefs: [source, target], relationships: [] });
+    await (await again.create('press')).settle(unknown);
+    await (await again.create('later')).settle(created('later'));
+    expect(again.read().relationships).toEqual([expect.objectContaining({ relationshipId: deriveWorkspaceSyncRelationshipId('later'), enabled: true })]);
+  });
+
+  it('keeps a link of unknown outcome in the list when the next press is refused, so the person can stop it', async () => {
+    const device = account({ workspaceRefs: [source, target], relationships: [] });
+    await (await device.create('press')).settle(unknown);
+    const listed = device.read();
+    await (await device.create('later')).settle(refused);
+    expect(device.read()).toEqual(listed);
+  });
+
+  it('keeps the link in the list when a proxy answered after the request was sent', async () => {
+    const device = account({ workspaceRefs: [source, target], relationships: [link('previous')] });
+    const request = await device.prepare('workspace.sync.relationship.replace', { ...createInput, destinationIntent: 'use_existing', replaceRelationshipId: 'previous' }, 'press');
+    await request.settle({ ok: false, errorCode: 'project_transport_unavailable', error: 'project_transport_unavailable' });
+    expect(device.read().relationships).toEqual([
+      expect.objectContaining({ relationshipId: deriveWorkspaceSyncRelationshipId('press'), enabled: false })]);
+  });
+
+  it('never takes the place of a link the person paused', async () => {
+    const paused = { workspaceRefs: [source, target], relationships: [link('paused', target.id, { enabled: false, updatedAtMs: 2 })] };
+    const device = account(paused);
+    await expect(device.create('press')).rejects.toMatchObject({ code: 'relationship_replacement_required' });
+    expect(device.read()).toEqual(paused);
+  });
+
+  it('puts the replaced link back when the replacement was refused', async () => {
+    const before = { workspaceRefs: [source, target], relationships: [link('previous')] };
+    const device = account(before);
+    const request = await device.prepare('workspace.sync.relationship.replace', { ...createInput, destinationIntent: 'use_existing', replaceRelationshipId: 'previous' }, 'press');
+    expect(request.rows.relationship?.relationshipId).toBe('previous');
+    await request.settle(refused);
+    expect(device.read()).toEqual(before);
+  });
+
+  it('sends one link and changes only that one, after the computer confirmed it', async () => {
+    const other = link('other', elsewhere.id);
+    const device = account({ workspaceRefs: [source, target, elsewhere], relationships: [link('named'), other] });
+    const stop = await device.prepare('workspace.sync.relationship.terminate', { relationshipId: 'named', controllerMachineId: 'machine' }, 'stop');
+    expect(stop.rows).toEqual({ workspaceRefs: [source, target], relationship: link('named') });
+    await stop.settle(unknown);
+    expect(device.read().relationships).toEqual([link('named'), other]);
+    await stop.settle({ ok: true, result: { v: 1, relationshipId: 'named', terminated: true } });
+    expect(device.read().relationships).toEqual([other]);
+  });
+
+  it('says what is missing when the computer stopped the link but the Account could not be saved, and the next Stop finishes it', async () => {
+    const device = account({ workspaceRefs: [source, target], relationships: [link('named')] });
+    const stopped: ActionExecuteResult = { ok: true, result: { v: 1, relationshipId: 'named', terminated: true } };
+    const stop = () => device.prepare('workspace.sync.relationship.terminate', { relationshipId: 'named', controllerMachineId: 'machine' }, 'stop');
+    const first = await stop();
+    device.loseConnection();
+    expect(await first.settle(stopped)).toMatchObject({ ok: false, errorCode: 'workspace_sync_settings_unavailable', effectAttempted: true });
+    device.reconnect();
+    expect(await (await stop()).settle(stopped)).toEqual(stopped);
+    expect(device.read().relationships).toEqual([]);
+  });
+
+  it('admits two folders and at most the link between them', () => {
+    const accepts = (rows: unknown) => WorkspaceSyncRequestRowsV1Schema.safeParse(rows).success;
+    expect(accepts({ workspaceRefs: [source, target], relationship: link('named') })).toBe(true);
+    expect(accepts({ workspaceRefs: [source, target, elsewhere] })).toBe(false);
+    expect(accepts({ workspaceRefs: [source, target], relationship: link('other', elsewhere.id) })).toBe(false);
+  });
+});

@@ -9112,6 +9112,7 @@ localTailscale: {
     stoppedSessionOnOthersMachine: "このセッションは、あなたのサインイン情報なしでほかの人のコンピューター上で動作しています。停止している場合は、メッセージを送信すると続けられます。",
     apiTokenPresentUserRefusal: "このAPIトークンではリクエストを完了できないため、サインイン済みのHappierアプリをお使いください。",
     secretSaveClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの保存をもう一度お試しください。',
+    workspaceSyncClientRequired: 'この同期は Happier アプリまたはご自身のコンピューターから開始してください。',
     secretUseClientRequired: 'このアカウントの暗号化キーを持つサインイン済みのデバイスでこのアクションを開いてから、シークレットの使用をもう一度お試しください。',
     rolePolicyUnenforceable: "このエージェントは、ファイルの読み取りだけに制限できません。別のエージェントを選んでください。",
     machineAdminAccessRequired: 'このマシンの管理者アクセスを設定してから、ドメインの追加をもう一度お試しください。',

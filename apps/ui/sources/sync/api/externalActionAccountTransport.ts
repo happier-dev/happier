@@ -84,6 +84,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
 import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { readProjectRequestRowsOnDevice, saveProjectRequestRowsOnDevice } from '@/sync/api/projects/projectRequestDevice';
+import { readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
@@ -822,6 +823,16 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ...(params.authority === 'account_automation' ? { [AUTHORITY_CEILING_HEADER_V1]: params.authority } : {}) };
     account.assertCurrent();
     let candidateAuthorization: string | undefined;
+    let preparedSync: PreparedWorkspaceSyncRequestV1 | undefined;
+    const settleSync = async (result: ActionExecuteResult) => preparedSync ? await preparedSync.settle(result) : result;
+    /** The other computer opens none of this person's rows, so this device brings the ones of this link. */
+    const prepareSyncRows = async (): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
+        if (!foreignGuest || custody.accountMode !== 'e2ee' || !readsWorkspaceSyncRequestRowsV1(binding.actionId)) return {};
+        const { prepareWorkspaceSyncRequestOnDevice } = await import('@/sync/api/projects/workspaceSyncRequestDevice');
+        preparedSync = await prepareWorkspaceSyncRequestOnDevice({ account, actionId: binding.actionId,
+            actionInput: params.input, requestId: binding.requestId, signal: params.signal });
+        return { workspaceSyncRows: preparedSync.rows };
+    };
     let spawnAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
@@ -1281,6 +1292,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 account.assertCurrent();
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, installationPublicKey, randomBytes: getRandomBytes,
+                    ...await prepareSyncRows(),
                     executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId)
                         ?? (encryptedForeignReview ? null : undefined),
                     ...(collectorKeyPins ? { collectorKeyPins } : {}),
@@ -1291,6 +1303,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     ...(installationXWing ? { installationXWing } : {}),
                     ...(params.invocation ? { invocation: params.invocation } : {}) });
             } catch (error) {
+                await settleSync({ ...failure('cancelled'), effectAttempted: false });
                 const refused = parseActionExecuteFailure(error);
                 if (refused) return refused;
                 throw error;
@@ -1368,6 +1381,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
                         ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}), ...(installationXWing ? { installationXWing } : {}),
+                        ...await prepareSyncRows(),
                         installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
                         executorKeyPin: readOpenedExecutorKeyPin(account, executionAuthorization.binding.machineId),
                         ...(foreignGuest ? {} : { accountProofKeys: resolveAccountProofKeys(account.credentials,
@@ -1388,6 +1402,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         ...(params.invocation ? { invocation: params.invocation } : {}) });
                 }
             } catch (error) {
+                // Nothing left this device, so a link it already wrote down is taken back.
+                await settleSync({ ...failure('cancelled'), effectAttempted: false });
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                 const refused = parseActionExecuteFailure(error);
                 if (refused) return refused;
@@ -1438,7 +1454,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainsEffectReceipt = isActionEffectResult(getActionSpec(binding.actionId).sideEffectClass);
     const path = `/v1/actions/${binding.actionId}`;
     const body = JSON.stringify(request);
-    const initial = await issue(account, params.signal, params.onTransportIssued);
+    const initial = await settleSync(await issue(account, params.signal, params.onTransportIssued));
     const recovery = params.responseRecovery;
     if (recovery && !initial.ok && isActionOutcomeUnknownErrorCodeV1(initial.errorCode)) {
         const artifactId = deriveAccountScopedArtifactIdV1(binding.accountId, deriveApprovalRequestSourceIdFromIdentityV1({
@@ -1454,15 +1470,15 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             // A lost response is no evidence that Home missed the press. Recover
             // the exact admitted Ask or native result before rejoining its request.
             const admitted = await ports.readApproval(artifactId, binding.requestId);
-            if (admitted) return publishAcceptedSpawn(admitted, current, ports.signal);
+            if (admitted) return settleSync(await publishAcceptedSpawn(admitted, current, ports.signal));
             if (binding.target.kind === 'machine' && ports.readOperation) {
                 const recorded = await ports.readOperation(binding.target.machineId, binding.requestId, initial);
-                if (recorded !== initial) return publishAcceptedSpawn(recorded, current, ports.signal);
+                if (recorded !== initial) return settleSync(await publishAcceptedSpawn(recorded, current, ports.signal));
             }
             current.assertCurrent();
             ports.signal?.throwIfAborted();
             if (candidateAuthorization) ports.onDeploymentCandidateAuthorized?.(candidateAuthorization);
-            return issue(current, ports.signal);
+            return settleSync(await issue(current, ports.signal));
         };
     }
     return initial;

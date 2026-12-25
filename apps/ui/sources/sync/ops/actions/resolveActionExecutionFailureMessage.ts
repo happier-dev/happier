@@ -465,6 +465,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'permission_exceeds_ceiling') return t('organizationPolicy.permissionModeChangeRefused');
     if (code === 'client_required') return t('errors.clientRequired');
     if (code === 'secret_save_client_required') return t('errors.secretSaveClientRequired');
+    if (code === 'workspace_sync_client_required') return t('errors.workspaceSyncClientRequired');
     if (code === 'secret_use_client_required') return t('errors.secretUseClientRequired');
     if (code === 'resource_in_use') return t('secrets.catalog.inUseTitle');
     // The Home names neither person, so the sentence holds for whichever of the two has no username.

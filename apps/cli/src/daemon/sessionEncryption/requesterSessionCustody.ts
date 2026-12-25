@@ -8,6 +8,7 @@ import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } fro
 import { RequesterActionChoicesV1Schema, WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedWorkspaceRefV2WriteSchema, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { WorkspaceSyncRequestRowsV1Schema } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { WorkspaceSyncSourceRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -77,6 +78,8 @@ export const CustodySchema = z.strictObject({
     encryptionMode: z.optional(z.enum(['plain', 'e2ee'])),
   })),
   sourceAdmission: z.optional(WorkspaceSyncSourceStandingAdmissionSchema),
+  /** This Sync link's own rows as an encrypted guest's device sent them; this installation can't read that Account. */
+  workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
   /** An encrypted guest's saved Off and Ask choices as their App sent them; this installation can't read their Settings. */
   actionChoices: z.optional(RequesterActionChoicesV1Schema),
   /** One Run's key as an encrypted guest's device sealed it for this installation. */
@@ -85,6 +88,8 @@ export const CustodySchema = z.strictObject({
 }).check(
   z.refine(value => !value.workflowRunBirth || value.scope === 'workflow_trigger' && !value.automationId
     && value.credentials.accountXWingPublicKey !== undefined && !value.credentials.encryption),
+  z.refine(value => !value.workspaceSyncRows || value.scope === 'workspace_sync_relationship'
+    && value.workspaceSyncRows.relationship?.relationshipId === value.sessionId),
   z.refine(value => !value.credentials.rotatedContent || value.machineAdmission?.custodianAccountId === value.attribution.accountId),
   z.refine(value => (value.sourceAdmission === undefined || value.endpointRole === 'source') && (value.scope === 'workspace_sync_relationship'
     ? value.endpointRole === 'source' ? value.executionIdentity === undefined

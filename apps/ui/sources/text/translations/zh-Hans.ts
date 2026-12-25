@@ -8522,6 +8522,7 @@ export const zhHans: TranslationStructure = {
     stoppedSessionOnOthersMachine: "此会话在他人的电脑上运行，没有使用你的登录信息。如果它已停止，发送一条消息即可继续。",
     apiTokenPresentUserRefusal: "此 API 令牌无法完成此请求，请使用已登录的 Happier 应用。",
     secretSaveClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试保存机密信息。',
+    workspaceSyncClientRequired: '请从 Happier 应用或你自己的电脑启动此同步。',
     secretUseClientRequired: '请在已登录且持有此账户加密密钥的设备上打开此操作，然后重试使用机密信息。',
     rolePolicyUnenforceable: "无法将此 Agent 限制为只读取文件。请选择其他 Agent。",
     machineAdminAccessRequired: '请为这台机器配置管理员访问权限，然后重新尝试添加域名。',

@@ -86,6 +86,7 @@ import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedM
 import { WorkflowMaterializationLaunchFactsSchema } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
+import { readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
 export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
 /**
@@ -508,6 +509,13 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowRunBirthV1 = Readonly<z.infer<typeof WorkflowRunBirthV1Schema>>;
 
+/** One Sync link's rows travel only for an encrypted person whose link runs on another person's computer. */
+function admitsWorkspaceSyncRowsV1({ authorization: { binding }, workspaceSyncRows }: Readonly<{
+  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'binding'>; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 | undefined;
+}>): boolean {
+  return !workspaceSyncRows || readsWorkspaceSyncRequestRowsV1(binding.actionId)
+    && binding.accountEncryptionMode === 'e2ee' && binding.accountId !== binding.custodianAccountId;
+}
 const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObject({
   ...installationContextRootShape(),
   purpose: RequesterAccountContextPurposeV1Schema, credentials: SessionRequesterBootstrapCredentialsV1Schema,
@@ -518,6 +526,8 @@ const RequesterAccountContextPlaintextV1Schema = lazyZodSchema(() => z.strictObj
   workflowRunSources: z.optional(z.array(WorkflowRunSavedSourceV1Schema)),
   /** The accounts an encrypted guest's device lends one background Run, and their default for its Agent. */
   runSignIns: z.optional(WorkflowRunSignInsV1Schema),
+  /** The one Sync link this Action is about, opened by an encrypted guest's own device. */
+  workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
 }).check(z.refine(({ authorization }) => !readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'),
   { message: 'This Action binding cannot carry requester Account credentials' }),
 z.refine(({ authorization, purpose, workflowRunBirth }) =>
@@ -525,6 +535,7 @@ z.refine(({ authorization, purpose, workflowRunBirth }) =>
 z.refine(({ workflowRunSources, workflowRunBirth }) => !workflowRunSources || workflowRunBirth !== undefined),
 z.refine(({ authorization, purpose, runSignIns }) =>
   !runSignIns || purpose.kind === 'external_action' && startsEncryptedForeignRunV1(authorization.binding)),
+z.refine(admitsWorkspaceSyncRowsV1),
 z.refine(({ credentials, workflowRunBirth }) => !workflowRunBirth || credentials.accountXWingPublicKey !== undefined)));
 const invocationTransportBindingShape = () => ({
   serverIdentityId: z.string(), accountId: z.string(), machineId: z.string(), installationId: z.string(),
@@ -572,7 +583,8 @@ const ManagedControllerCodecPlaintextV1Schema = lazyZodSchema(() => z.strictObje
   restrictedSessionBirth: z.optional(RestrictedSessionBirthV1Schema),
   restrictedReviewBirth: z.optional(RestrictedReviewBirthV1Schema),
   startValues: z.optional(RestrictedSessionStartValuesV1Schema),
-}).check(z.refine(({ authorization, restrictedReviewBirth }) =>
+  workspaceSyncRows: z.optional(WorkspaceSyncRequestRowsV1Schema),
+}).check(z.refine(admitsWorkspaceSyncRowsV1), z.refine(({ authorization, restrictedReviewBirth }) =>
   (authorization.binding.restrictedReviewStartCodec === true) === (restrictedReviewBirth !== undefined)),
 z.refine(({ authorization, restrictedSessionBirth }) =>
   (authorization.binding.restrictedSessionSpawnCodec === true) === (restrictedSessionBirth !== undefined)),
@@ -995,6 +1007,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
   startValues?: RestrictedSessionStartValuesV1;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   installationPublicKey: Uint8Array;
   /** The verified installation recipient. Required for a Session birth, which has no classical form. */
   installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
@@ -1035,6 +1048,7 @@ export function sealManagedControllerActionCodecV1(input: Readonly<{
     ...(input.restrictedSessionBirth ? { restrictedSessionBirth: input.restrictedSessionBirth } : {}),
     ...(input.restrictedReviewBirth ? { restrictedReviewBirth: input.restrictedReviewBirth } : {}),
     ...(input.startValues ? { startValues: input.startValues } : {}),
+    ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}) });
   return { ...authorization, ...(providerDescribeCodec ? { providerDescribeCodec: true as const } : {}),
     requesterAccountContext: sealInstallationContext({ ...input, plaintext,
@@ -1128,6 +1142,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   /** Required exactly when `requiresWorkflowRunBirthV1` holds for the signed start. */
   workflowRunBirth?: WorkflowRunBirthV1;
   workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   runSignIns?: WorkflowRunSignInsV1;
   /** The verified installation recipient; a Run's key and its lent accounts have no classical form. */
   installationXWing?: Readonly<{ publicKey: Uint8Array; kem: XWingDraft11Kem }>;
@@ -1170,6 +1185,7 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     ...(input.workflowRunBirth ? { workflowRunBirth: input.workflowRunBirth } : {}),
     ...(input.workflowRunSources?.length ? { workflowRunSources: input.workflowRunSources } : {}),
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
+    ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(invocation ? { invocation } : {}) });
   const holdsKey = isRequesterKeyPacketV1(authorization.binding, input.purpose.kind);
   const installationXWing = holdsKey ? input.installationXWing : undefined;
@@ -1228,12 +1244,13 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
     provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowRunSources?: readonly WorkflowRunSavedSourceV1[];
     runSignIns?: WorkflowRunSignInsV1;
+    workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   }> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput): z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | null;
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation?: boolean }>):
   z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema> | Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
     invocation?: ExternalActionRequesterInvocationV1; provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1;
-    workflowRunSources?: readonly WorkflowRunSavedSourceV1[]; runSignIns?: WorkflowRunSignInsV1 }> | null {
+    workflowRunSources?: readonly WorkflowRunSavedSourceV1[]; runSignIns?: WorkflowRunSignInsV1; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }> | null {
   const plaintext = openInstallationContext(input);
   if (!plaintext || !('credentials' in plaintext)) return null;
   if (!input.includeInvocation) return plaintext.credentials;
@@ -1242,6 +1259,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
     ...(plaintext.workflowRunBirth ? { workflowRunBirth: plaintext.workflowRunBirth } : {}),
     ...(plaintext.workflowRunSources ? { workflowRunSources: plaintext.workflowRunSources } : {}),
     ...(plaintext.runSignIns ? { runSignIns: plaintext.runSignIns } : {}),
+    ...(plaintext.workspaceSyncRows ? { workspaceSyncRows: plaintext.workspaceSyncRows } : {}),
     ...(plaintext.invocation ? { invocation: plaintext.invocation } : {}) };
 }
 
@@ -1339,6 +1357,7 @@ export type ManagedControllerOpenedActionCodec = Readonly<{
   restrictedSessionBirth?: RestrictedSessionBirthV1;
   restrictedReviewBirth?: RestrictedReviewBirthV1;
   startValues?: RestrictedSessionStartValuesV1;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
 }>;
 export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput & Readonly<{ includeInvocation: true }>): ManagedControllerOpenedActionCodec | null;
 export function openManagedControllerActionCodecV1(input: OpenManagedControllerActionCodecInput): ManagedControllerCodecMaterial | null;
@@ -1356,6 +1375,7 @@ export function openManagedControllerActionCodecV1(input: OpenManagedControllerA
     ...(plaintext.restrictedSessionBirth ? { restrictedSessionBirth: plaintext.restrictedSessionBirth } : {}),
     ...(plaintext.restrictedReviewBirth ? { restrictedReviewBirth: plaintext.restrictedReviewBirth } : {}),
     ...(plaintext.startValues ? { startValues: plaintext.startValues } : {}),
+    ...(plaintext.workspaceSyncRows ? { workspaceSyncRows: plaintext.workspaceSyncRows } : {}),
     ...('invocation' in plaintext && plaintext.invocation ? { invocation: plaintext.invocation } : {}) } : material;
 }
 

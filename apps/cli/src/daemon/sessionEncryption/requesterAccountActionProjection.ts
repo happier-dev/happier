@@ -1,3 +1,4 @@
+import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
@@ -1014,6 +1015,7 @@ type RequesterAccountActionAdmissionInput = Readonly<{
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   purpose?: ExternalActionRequesterAccountContextPurposeV1;
   invocation?: ExternalActionRequesterInvocationV1;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   runSignIns?: WorkflowRunSignInsV1;
   /** The person's Allow settled this stored Ask; its replay consumes that decision and carries no device policy. */
   approvedAskReplay?: true;
@@ -1393,11 +1395,9 @@ async function admitRequesterAccountActionContextForAccount(
     if (accountSettingsContext) {
       settingsPublication = createRequesterAccountSettingsPublication({ observation, currentness, operationContext: savedSecretOperationContext });
     }
-    // The verified sealed invocation can retain its admitted authority even
-    // though its private Settings are deliberately unavailable to this host.
+    // Admitted work keeps its authority even when this host may not read the person's private Settings.
     const context = createAdmittedRequesterAccountActionContext({ input: { ...input, credentials,
-      ...(olderSourceCredentials ? { olderSourceCredentials } : {}),
-      isRetainedCustodyCurrent: accountSettingsContext || foreignInvocation ? input.isRetainedCustodyCurrent : undefined }, authorization, currentness,
+      ...(olderSourceCredentials ? { olderSourceCredentials } : {}) }, authorization, currentness,
       accountSettingsContext, savedSecretOperationContext, settingsPublication, observation,
       onRetire: async () => { live = false;
         try { settingsPublication?.dispose(); await savedSecrets?.isCurrent(); await observation?.dispose(); }
@@ -1849,6 +1849,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         ...(foreignWakeController ? { foreignWakeController } : {}),
         ...(deploymentChild ? { deploymentChild } : {}),
         ...(custody ? { onRetire: () => custody.release() } : {}),
+        ...(encoded?.workspaceSyncRows ? { workspaceSyncRows: encoded.workspaceSyncRows } : {}),
         ...(encoded?.runSignIns ? { runSignIns: encoded.runSignIns } : {}),
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) }, resolveAuthenticatedAccountId, ownCustody);
     if (!admitted) return refused('requester_account_admission');

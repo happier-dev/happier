@@ -55,6 +55,7 @@ const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
   'workspace_root_unsafe',
   'workspace_sync_controller_mismatch',
   'workspace_sync_child_unavailable',
+  'workspace_sync_client_required',
   'workspace_sync_settings_conflict',
   'workspace_sync_settings_invalid',
   'workspace_sync_settings_unavailable',

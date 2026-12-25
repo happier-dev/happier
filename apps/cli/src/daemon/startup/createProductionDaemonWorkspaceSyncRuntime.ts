@@ -3,7 +3,11 @@ import { readWorkspaceSyncRuntimeErrorCode } from '@/workspaces/sync/workspaceSy
 import { startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed, workspaceSyncSeedCopyProgress, type CallWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
-import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1, WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { readWorkspaceSyncRequestRowsV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { admitWorkspaceSyncDeviceSnapshot, assertWorkspaceSyncDeviceCreationRows, createWorkspaceSyncDeviceRowsCustody,
+  createWorkspaceSyncDeviceRowsMutation, hasEndedWorkspaceSyncDeviceLink, mergeWorkspaceSyncDeviceSnapshots,
+  selectWorkspaceSyncRequesterRows } from '@/workspaces/sync/workspaceSyncDeviceRows';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { finished } from 'node:stream/promises';
@@ -643,6 +647,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         isCurrent: requester.isCustodyCurrent ?? requester.isCurrent } };
   };
   const refreshPrivateRows = async (capture: WorkspaceSyncPrivateExecution, signal?: AbortSignal, context?: RpcHandlerContext) => {
+    // An encrypted guest's device brought these rows; the Account can't be read from here.
+    const deviceSnapshot = capture.deviceRows && capture.getSnapshot?.();
+    if (deviceSnapshot) return deviceSnapshot;
     const authority = readRequesterProjectRowsAuthority(context) ?? { credentials: capture.credentials,
       sessionCustody: capture.accountRowsCustody, serverId: semanticServerId };
     const snapshot = await refreshRows({ ...authority, ...(signal ? { signal } : {}) });
@@ -717,7 +724,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       } };
     },
   };
-  const recoverPrivateExecutions = async (relationshipId?: string) => {
+  const recoverPrivateExecutions = async (relationshipId?: string,
+    requesterRows?: Readonly<{ accountId: string; rows: WorkspaceSyncRequestRowsV1 }>) => {
     if (!runtime || !requesterMachineAdmissionBoundary) return false;
     return recoverPrivateWorkspaceSyncExecutions({ happyHomeDir: input.happyHomeDir, localProfileId,
       serverId: semanticServerId, serverHttpBaseUrl: readServerHttpBaseUrl(),
@@ -737,7 +745,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         const retained = retainManagedExecution({ operationId: recovered.relationship.relationshipId, ...recovered });
         return retained.execution;
       } } : {}),
-      ...(relationshipId ? { relationshipId } : {}) });
+      ...(relationshipId ? { relationshipId } : {}), ...(requesterRows ? { requesterRows } : {}) });
   };
   const carrierReadiness: WorkspaceSyncRuntimeReadinessV1['carrier'] = input.openMachineCarrierTunnel
     ? { state: 'ready' }
@@ -2145,6 +2153,22 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return { dependencies: [...new Map(dependencies.flat().map(dependency => [dependency.operationId, dependency])).values()],
         ...(uncheckedMachineIds.size ? { uncheckedMachineIds: machineIds.filter(id => uncheckedMachineIds.has(id)) } : {}) };
     };
+  /** The target computer lets a link's folder go, or keeps it for the committed link. */
+  const releaseRelationshipTarget = async (relationship: WorkspaceSyncRelationshipV1, reason: 'abort' | 'relationship_committed',
+    holder?: RetainedWorkspaceSyncPrivateExecution, requesterTarget?: WorkspaceSyncRequesterTarget) => {
+    const snapshot = holder ? holder.execution.getSnapshot?.() ?? null : factories.getProjectSnapshot();
+    const target = resolveRelationshipBootstrapTarget(snapshot, relationship, semanticServerId);
+    await selectWorkspaceSyncTargetDriver(targetDriverDeps(), holder, target.machineId).releaseBootstrap({
+      bootstrapOperationId: relationship.relationshipId, targetWorkspaceRefId: target.workspaceRefId,
+      targetMachineId: target.machineId, targetRootPath: target.rootPath,
+      ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}),
+      reason,
+      ...(!holder && requesterTarget ? {
+        ...(requesterTarget.physicalEndpoint ? { physicalEndpoint: requesterTarget.physicalEndpoint } : {}),
+        context: requesterTarget.cleanupContext,
+      } : {}),
+    });
+  };
   /** Canonical relationship owner for installed and requester-owned Sync links. */
   const createCanonicalRelationshipOwner = (options: Readonly<{
     retained?: RetainedWorkspaceSyncPrivateExecution;
@@ -2156,7 +2180,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const requester = capture ?? requesterRows;
     // The retained copy owns native custody and the private projection. A new
     // retirement uses its admitted requester for live Account row operations.
-    const retirementRows = capture ? readRequesterProjectRowsAuthority(retirementContext) : null;
+    const retirementRows = capture && !capture.deviceRows ? readRequesterProjectRowsAuthority(retirementContext) : null;
     const readSnapshot = capture
       ? async (signal?: AbortSignal) => {
           signal?.throwIfAborted();
@@ -2174,20 +2198,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const releaseTarget = async (
       relationship: WorkspaceSyncRelationshipV1, reason: 'abort' | 'relationship_committed',
       holder: RetainedWorkspaceSyncPrivateExecution | undefined = retained, requesterTarget?: WorkspaceSyncRequesterTarget,
-    ) => {
-      const snapshot = holder ? holder.execution.getSnapshot?.() ?? null : factories.getProjectSnapshot();
-      const target = resolveRelationshipBootstrapTarget(snapshot, relationship, semanticServerId);
-      await selectWorkspaceSyncTargetDriver(targetDriverDeps(), holder, target.machineId).releaseBootstrap({
-        bootstrapOperationId: relationship.relationshipId, targetWorkspaceRefId: target.workspaceRefId,
-        targetMachineId: target.machineId, targetRootPath: target.rootPath,
-        ...(target.targetManaged ? { targetManaged: target.targetManaged } : {}),
-        reason,
-        ...(!holder && requesterTarget ? {
-          ...(requesterTarget.physicalEndpoint ? { physicalEndpoint: requesterTarget.physicalEndpoint } : {}),
-          context: requesterTarget.cleanupContext,
-        } : {}),
-      });
-    };
+    ) => await releaseRelationshipTarget(relationship, reason, holder, requesterTarget);
     let siblingCaptureChanged = false;
     return factories.createRelationshipOwner({
       localMachineId: input.localMachineId,
@@ -2197,7 +2208,31 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             .observeCommittedTarget({ relationship, target }),
       } : {}),
       readProjectSnapshot: readSnapshot,
-      mutateProjectSnapshot: requester
+      mutateProjectSnapshot: capture?.deviceRows
+        ? async (request, signal) => {
+            const previous = await readSnapshot(signal);
+            const result = await createWorkspaceSyncDeviceRowsMutation(readSnapshot)(request, signal);
+            if (result.status !== 'applied') return result;
+            await capture.replaceSnapshot?.(result.snapshot);
+            const affected = new Set([...previous.relationships, ...result.snapshot.relationships].map(value => value.relationshipId));
+            for (const other of executionRegistry()?.list() ?? []) {
+              if (!other.relationshipId || !affected.has(other.relationshipId) || !other.execution.deviceRows
+                || other.execution.accountRowsCustody.accountId !== capture.accountRowsCustody.accountId
+                || other.execution.accountRowsCustody.serverId !== capture.accountRowsCustody.serverId) continue;
+              if (other.execution !== capture) {
+                // Each capture holds its own link only: a Replace removes or restores the predecessor there.
+                const current = other.execution.getSnapshot?.();
+                if (!current) continue;
+                await other.execution.replaceSnapshot?.({ ...current, graphRevision: result.version, relationships:
+                  result.snapshot.relationships.filter(value => value.relationshipId === other.relationshipId) });
+                siblingCaptureChanged = true;
+              }
+              const next = other.execution.getSnapshot?.();
+              if (next) await other.execution.deviceRows.save(next);
+            }
+            return result;
+          }
+        : requester
         ? async (request, signal) => {
             const result = await baseMutate(request, signal);
             if (result.status === 'applied' || result.status === 'unchanged') {
@@ -3022,7 +3057,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     if (!requester?.retainCustody || !admission) {
       throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
     }
-    const existingCapture = executionRegistry()?.getByOperationId(request.operationId);
+    const deviceRows = selectWorkspaceSyncRequesterRows(context.callerInputAuthorization).kind === 'device';
+    // After a restart the link is known by its own id only; the same request must find it again.
+    const existingCapture = executionRegistry()?.getByOperationId(request.operationId) ?? (deviceRows
+      ? readRequesterPrivateExecution(deriveWorkspaceSyncRelationshipId(request.operationId), context) : null);
     if (existingCapture) {
       if (existingCapture.execution.accountRowsCustody.accountId !== admission.actorAccountId
         || existingCapture.execution.accountRowsCustody.serverId !== semanticServerId) {
@@ -3151,10 +3189,17 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const bindRetainedRelationship = (id: string) => {
         retainedRelationshipId = id;
       };
+      const readDeviceRows = (id: string) => {
+        const current = deviceRows ? executionRegistry()?.getByOperationId(request.operationId)?.execution.getSnapshot?.() : null;
+        return current ? readWorkspaceSyncRequestRowsV1(current, id) : null;
+      };
       const execution: WorkspaceSyncPrivateExecution = {
         credentials: requester.credentials, accountRowsCustody,
         getSnapshot: () => snapshot,
         replaceSnapshot: async next => { snapshot = next; },
+        ...(deviceRows ? { deviceRows: createWorkspaceSyncDeviceRowsCustody({ happyHomeDir: input.happyHomeDir,
+          sessionId: relationshipId, scope: 'workspace_sync_relationship', ...(member ? { attribution: executionIdentity.requester }
+            : { endpointRole: 'source' as const, attribution: { ...executionIdentity.requester, serverId: localProfileId } }) }) } : {}),
         ...(input.callWorkspaceTargetPhase ? { callTargetPhase: createRequesterTargetPhaseCaller(
           () => targetPhaseContext,
           { machineId: input.localMachineId, installationId: admission.installationId },
@@ -3200,20 +3245,23 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         },
         retainRelationship: async id => {
           // A member capture retains through the shared capture owner below.
+          const workspaceSyncRows = readDeviceRows(id);
           await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir: input.happyHomeDir, relationshipId: id,
             attribution: { ...executionIdentity.requester, serverId: localProfileId }, credentials: requester.credentials,
             homeServerIdentityId: semanticServerId,
             machineAdmission: { custodianAccountId: admission.custodianAccountId, role: admission.role },
-            sourceAdmission: projectRequesterStandingAdmission(targetPhaseContext) });
+            sourceAdmission: projectRequesterStandingAdmission(targetPhaseContext),
+            ...(workspaceSyncRows ? { workspaceSyncRows } : {}) });
           bindRetainedRelationship(id);
         },
         release: async () => { try { await native?.release(); } finally { await custody.release(); } },
       };
       if (native) await retainPrivateSyncCapture({ adapter: runtime!.handoffAdapter, checkout: native, syncInput: captureInput,
         context, snapshot, credentials: requester.credentials, executionIdentity, accountRowsCustody,
-        relationshipCustody: { happyHomeDir: input.happyHomeDir, homeServerIdentityId: semanticServerId,
+        relationshipCustody: { happyHomeDir: input.happyHomeDir, homeServerIdentityId: semanticServerId, readDeviceRows,
           machineAdmission: { custodianAccountId: admission.custodianAccountId, role: admission.role } },
         execution: { getSnapshot: execution.getSnapshot, replaceSnapshot: execution.replaceSnapshot,
+          ...(execution.deviceRows ? { deviceRows: execution.deviceRows } : {}),
           ...(execution.callTargetPhase ? { callTargetPhase: execution.callTargetPhase } : {}),
           recoverConflictResolutionAtTarget: execution.recoverConflictResolutionAtTarget },
         assertTransferCurrent: execution.assertTransferCurrent,
@@ -3261,7 +3309,60 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     return current && resolveWorkspaceRefById(current.workspaceRefs, sourceWorkspaceRefId, semanticServerId)
       ? current : await refreshInstalledProjectRows(context.signal);
   };
+  /** Creation arrives with the person's sign-in; pause, resume, flush and Stop run in this process without one. */
+  const readRequesterAuthorization = (context?: RpcHandlerContext) =>
+    context?.callerInputAuthorization ?? context?.localActionContext?.externalActionExecutionAuthorization;
+  const readRequesterDeviceSnapshot = async (context?: RpcHandlerContext) => {
+    const authorization = readRequesterAuthorization(context);
+    const selected = selectWorkspaceSyncRequesterRows(authorization);
+    if (selected.kind !== 'device') return null;
+    const requester = readRequesterAccountActionContext(authorization);
+    if (requester && !await (requester.isCustodyCurrent ?? requester.isCurrent)()) {
+      throw compositionError('project_requester_authority_unavailable', 'The admitted requester is no longer current');
+    }
+    const accountId = context?.machineAdmission?.actorAccountId;
+    if (!accountId || accountId !== authorization?.binding.accountId) {
+      throw compositionError('project_requester_authority_unavailable', 'Requester Account admission changed');
+    }
+    return admitWorkspaceSyncDeviceSnapshot(selected.rows, { accountId, serverId: semanticServerId, localMachineId: input.localMachineId });
+  };
+  /** A link that ended leaves nothing of its person here: neither its capture nor its private record. */
+  const releaseEndedDeviceLinks = async (accountId: string) => {
+    for (const value of executionRegistry()?.list() ?? []) {
+      if (value.execution.accountRowsCustody.accountId !== accountId || value.execution.accountRowsCustody.serverId !== semanticServerId
+        || !hasEndedWorkspaceSyncDeviceLink(value.execution, value.relationshipId)) continue;
+      try {
+        if (!await value.execution.deviceRows?.retire()) throw compositionError('workspace_sync_unavailable', 'The private Sync record could not be erased');
+        await executionRegistry()?.release(value.input.operationId);
+      } catch (error) { factories.warn('Failed to release an ended Sync link', error); }
+    }
+  };
+  /** The device gave up every other link of these two folders, for example one whose creation it never heard back from.
+   * It still holds both folders, here and on the target computer, so it ends before a new creation reviews or uses them. */
+  const stopAbandonedDeviceLinks = async (snapshot: ActiveProjectAccountRowsSnapshot, { actionInput, operationId }: Readonly<{ operationId: string;
+    actionInput: Pick<WorkspaceSyncRelationshipCreateRpcRequestV1['actionInput'], 'sourceWorkspaceRefId' | 'targetMachineId' | 'targetPath'> }>,
+  context?: RpcHandlerContext, signal = context?.signal) => {
+    await privateRecovery;
+    const kept = [deriveWorkspaceSyncRelationshipId(operationId), ...snapshot.relationships.map(value => value.relationshipId)];
+    const source = snapshot.workspaceRefs.find(ref => ref.id === actionInput.sourceWorkspaceRefId);
+    for (const value of executionRegistry()?.list() ?? []) {
+      if (value.relationshipId && !kept.includes(value.relationshipId)
+        && value.execution.deviceRows && requesterOwnsPrivateExecution(value.execution, context)
+        && value.input.sourceMachineId === input.localMachineId && value.input.sourceRootPath === source?.rootPath
+        && value.input.targetMachineId === actionInput.targetMachineId && value.input.targetRootPath === actionInput.targetPath) {
+        const current = value.execution.getSnapshot?.();
+        const relationship = current?.relationships.find(link => link.relationshipId === value.relationshipId);
+        if (!current || !relationship) continue;
+        await runtime?.managedWorkspaceSync.terminate(value.relationshipId, signal);
+        await releaseRelationshipTarget(relationship, 'abort', value);
+        await value.execution.replaceSnapshot?.({ ...current, relationships: [] });
+        await releaseEndedDeviceLinks(value.execution.accountRowsCustody.accountId);
+      }
+    }
+  };
   const readRequesterProjectSnapshot = async (context?: RpcHandlerContext, signal = context?.signal) => {
+    const deviceSnapshot = await readRequesterDeviceSnapshot(context);
+    if (deviceSnapshot) return deviceSnapshot;
     const authority = readRequesterProjectRowsAuthority(context);
     return authority ? await refreshRows({ ...authority, signal }) : null;
   };
@@ -3642,8 +3743,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const owned = retained.filter(value => requesterOwnsPrivateExecution(value.execution, context));
       // Read the requester projection once at ingress. No controller method may
       // fall back to the installed Account when this requester has no capture.
-      const snapshot = owned[0] ? await refreshPrivateRows(owned[0].execution, context?.signal, context)
-        : await readRequesterProjectSnapshot(context);
+      const deviceSnapshot = await readRequesterDeviceSnapshot(context);
+      const requesterRows = selectWorkspaceSyncRequesterRows(readRequesterAuthorization(context));
+      const snapshot = requesterRows.kind !== 'account' || owned.some(value => value.execution.deviceRows)
+        ? mergeWorkspaceSyncDeviceSnapshots([...owned.map(value => value.execution.getSnapshot?.()), deviceSnapshot])
+        : owned[0] ? await refreshPrivateRows(owned[0].execution, context?.signal, context)
+          : await readRequesterProjectSnapshot(context);
       const installedIds = new Set(accountId === readAccountIdFromToken(input.credentials.token) ? []
         : factories.getProjectSnapshot()?.relationships.map(value => value.relationshipId) ?? []);
       const definitions = snapshot?.relationships.filter(relationship => !installedIds.has(relationship.relationshipId)
@@ -3656,13 +3761,61 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         return capture;
       };
       const controller = runtime.managedWorkspaceSync;
+      /** The capture a change acts on. An encrypted guest's device brings the link's current rows; without a capture
+       * they reopen the private record. Null means this computer holds nothing of that link. */
+      const openForChange = async (relationshipId: string): Promise<RetainedWorkspaceSyncPrivateExecution | null> => {
+        if (requesterRows.kind !== 'device' || !deviceSnapshot) return requireOwned(relationshipId);
+        const relationship = deviceSnapshot.relationships.find(value => value.relationshipId === relationshipId);
+        if (!relationship || !ids.has(relationshipId)) {
+          throw new RpcError('The requester does not own this Sync relationship', 'relationship_not_owned');
+        }
+        await privateRecovery;
+        const held = readRequesterPrivateExecution(relationshipId, context);
+        const recorded = !held && await recoverPrivateExecutions(relationshipId, { accountId, rows: requesterRows.rows });
+        const capture = held ?? readRequesterPrivateExecution(relationshipId, context);
+        if (!capture && !recorded) return null;
+        const current = capture?.execution.getSnapshot?.();
+        if (!capture?.execution.deviceRows || !current) {
+          throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
+        }
+        const next = { ...current, workspaceRefs: deviceSnapshot.workspaceRefs, relationships: [relationship] };
+        await capture.execution.replaceSnapshot?.(next);
+        await capture.execution.deviceRows.save(next);
+        if (!held) await runtime.reconcilePrivateRelationships();
+        return capture;
+      };
+      const requireForChange = async (relationshipId: string) => {
+        const capture = await openForChange(relationshipId);
+        if (!capture) throw compositionError('relationship_not_ready', 'This Sync link is not set up on this computer');
+        return capture;
+      };
+      const stopLink: WorkspaceSyncRelationshipOwner['stop'] = async (id, signal, retirement) => {
+        const capture = retirement?.removeTargetCopy ? await requireForChange(id) : await openForChange(id);
+        // The device's row is all that is left of a creation that never reached this computer.
+        if (!capture) return undefined;
+        const result = await createCanonicalRelationshipOwner({ retained: capture, retirementContext: context }).stop(id, signal, retirement);
+        if (capture.execution.deviceRows) await releaseEndedDeviceLinks(accountId);
+        return result;
+      };
+      const createLink = async (request: WorkspaceSyncRelationshipCreateRpcRequestV1, signal?: AbortSignal) => {
+        if (!deviceSnapshot) return await createRequesterRelationship(request, context!, signal, snapshot);
+        const { actionInput, operationId } = request;
+        assertWorkspaceSyncDeviceCreationRows(deviceSnapshot, { actionInput, operationId, serverId: semanticServerId, localMachineId: input.localMachineId });
+        await privateRecovery;
+        const relationshipId = deriveWorkspaceSyncRelationshipId(operationId);
+        const replaced = deviceSnapshot.relationships.find(value => value.relationshipId !== relationshipId);
+        if (replaced) await openForChange(replaced.relationshipId);
+        await stopAbandonedDeviceLinks(deviceSnapshot, request, context, signal);
+        try { return await createRequesterRelationship(request, context!, signal, deviceSnapshot); }
+        finally { await releaseEndedDeviceLinks(accountId); }
+      };
       return {
         ...availability,
         controller: {
           get: async (id, signal) => { requireOwned(id); return controller.get(id, signal); },
           list: signal => controller.list(signal, ids),
           watchStatuses: (request, signal) => controller.watchStatuses(request, signal, ids),
-          flush: async (id, signal) => { requireOwned(id); return controller.flush(id, signal); },
+          flush: async (id, signal) => { await requireForChange(id); return controller.flush(id, signal); },
           pause: async (id, signal) => { requireOwned(id); return controller.pause(id, signal); },
           resume: async (id, signal) => { requireOwned(id); return controller.resume(id, signal); },
           terminate: async (id, signal) => { requireOwned(id); return controller.terminate(id, signal); },
@@ -3676,14 +3829,14 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           readFile: async (request, signal) => { requireOwned(request.relationshipId); return controller.readFile(request, signal); },
         },
         relationshipOwner: {
-          setEnabled: async (id, enabled, signal) => createCanonicalRelationshipOwner({ retained: requireOwned(id) }).setEnabled(id, enabled, signal),
-          stop: async (id, signal, retirement) => createCanonicalRelationshipOwner({ retained: requireOwned(id), retirementContext: context }).stop(id, signal, retirement),
+          setEnabled: async (id, enabled, signal) => createCanonicalRelationshipOwner({ retained: await requireForChange(id) }).setEnabled(id, enabled, signal),
+          stop: stopLink,
           observeCreation: async request => {
             const capture = owned.find(value => value.input.operationId === request.operationId);
             if (!capture) throw new RpcError('Requester Sync custody is unavailable', 'project_requester_authority_unavailable');
             return createCanonicalRelationshipOwner({ retained: capture }).observeCreation({ ...request, serverId: semanticServerId });
           },
-          create: (request, signal) => createRequesterRelationship(request, context!, signal, snapshot),
+          create: createLink,
         },
       };
     },
@@ -3791,7 +3944,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         || action.targetPath !== request.targetPath) {
         throw compositionError('project_requester_authority_unavailable', 'The original Sync target placement changed');
       }
-      const snapshot = await readSessionAskerSourceSnapshot(action.sourceWorkspaceRefId, context)
+      const deviceSnapshot = await readRequesterDeviceSnapshot(context);
+      if (deviceSnapshot) {
+        const creation = { operationId: request.operationId, actionInput: WorkspaceSyncRelationshipWriteActionInputV1Schema.parse(action) };
+        assertWorkspaceSyncDeviceCreationRows(deviceSnapshot, { ...creation, serverId: semanticServerId, localMachineId: input.localMachineId });
+        await stopAbandonedDeviceLinks(deviceSnapshot, creation, context);
+      }
+      const snapshot = deviceSnapshot ?? await readSessionAskerSourceSnapshot(action.sourceWorkspaceRefId, context)
         ?? await readRequesterProjectSnapshot(context);
       if (!snapshot) throw compositionError('project_requester_authority_unavailable', 'Requester Sync projection is unavailable');
       const source = resolveWorkspaceRefById(snapshot.workspaceRefs, action.sourceWorkspaceRefId, semanticServerId);

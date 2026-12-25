@@ -11,6 +11,7 @@ import type { WorkspaceSyncCommittedCopyTargetV1 } from '@happier-dev/protocol/s
 
 import { resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { buildWorkspaceSyncRelationshipV1, commitWorkspaceSyncRelationshipV1, resolveWorkspaceSyncEndpointPairV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { materializeWorkspaceSyncEndpointsV1, type WorkspaceSyncEndpointSelectionV1 } from '@happier-dev/protocol/workspaces/workspaceRefMaterializationV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ProjectAccountSnapshotMutation, ProjectAccountSnapshotMutationResult } from '@/workspaces/projectAccountRows';
@@ -172,49 +173,6 @@ function parseRelationships(settings: unknown): readonly WorkspaceSyncRelationsh
   } catch (cause) {
     throw ownerError('workspace_sync_settings_invalid', cause instanceof Error ? cause.message : 'Workspace relationships are invalid');
   }
-}
-
-function unorderedPairMatches(
-  relationship: WorkspaceSyncRelationshipV1,
-  alphaRefId: string,
-  betaRefId: string,
-): boolean {
-  return (relationship.alphaWorkspaceRefId === alphaRefId && relationship.betaWorkspaceRefId === betaRefId)
-    || (relationship.alphaWorkspaceRefId === betaRefId && relationship.betaWorkspaceRefId === alphaRefId);
-}
-
-function resolveEndpointPair(
-  relationships: readonly WorkspaceSyncRelationshipV1[],
-  requested: WorkspaceSyncRelationshipV1,
-): WorkspaceSyncRelationshipV1 | null {
-  if (relationships.some(relationship => unorderedPairMatches(relationship,
-    requested.alphaWorkspaceRefId, requested.betaWorkspaceRefId)
-    && !areWorkspaceSyncWorkerCopyProvenancesEqual(relationship, requested))) {
-    throw ownerError('relationship_provenance_conflict', 'Workspace copy purpose differs from its creation provenance');
-  }
-  const identityMatches = relationships.filter((relationship) => (
-    relationship.relationshipId === requested.relationshipId
-  ));
-  if (identityMatches.length > 1) {
-    throw ownerError('relationship_definition_conflict', 'Workspace relationship identity is duplicated');
-  }
-  const identityMatch = identityMatches[0];
-  if (identityMatch) {
-    if (!areWorkspaceSyncRelationshipDefinitionsEqual(identityMatch, requested)) {
-      throw ownerError('relationship_definition_conflict', 'Workspace relationship identity has a different immutable definition');
-    }
-    return identityMatch;
-  }
-
-  const matches = relationships.filter((relationship) => unorderedPairMatches(
-    relationship,
-    requested.alphaWorkspaceRefId,
-    requested.betaWorkspaceRefId,
-  ));
-  if (matches.length > 1) throw ownerError('relationship_definition_conflict', 'Multiple relationships own this workspace pair');
-  const existing = matches[0];
-  if (!existing) return null;
-  throw ownerError('relationship_replacement_required', 'This workspace pair is owned by a different relationship');
 }
 
 function matchesReviewedRelationship(current: WorkspaceSyncRelationshipV1, expected: WorkspaceSyncRelationshipV1): boolean {
@@ -499,22 +457,9 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
           .catch((failure: unknown) => { throw preparationRefusal(failure, input.signal); });
       const { candidate, existing, replacedRelationship } = await (async () => {
         const current = await options.readProjectSnapshot();
-        const timestamp = nowMs();
-        const candidate = validateWorkspaceSyncRelationship({
-          v: 1,
-          relationshipId: deriveRelationshipId(input.operationId),
-          controllerMachineId: options.localMachineId,
-          alphaWorkspaceRefId: endpoints.source.id,
-          betaWorkspaceRefId: endpoints.target.id,
-          ...(input.purpose === 'worker_clean_copy' ? { committedAtMs: null, provenance: {
-            kind: 'worker_clean_copy', sourceWorkspaceRefId: endpoints.source.id, targetWorkspaceRefId: endpoints.target.id,
-          } } : {}),
-          mode: input.mode,
-          contentPolicy: input.contentPolicy,
-          enabled: true,
-          createdAtMs: timestamp,
-          updatedAtMs: timestamp,
-        });
+        const candidate = buildWorkspaceSyncRelationshipV1({ relationshipId: deriveRelationshipId(input.operationId),
+          controllerMachineId: options.localMachineId, source: endpoints.source, target: endpoints.target,
+          purpose: input.purpose, mode: input.mode, contentPolicy: input.contentPolicy, enabled: true, nowMs: nowMs() });
         let relationships = parseRelationships(current);
         let replacedRelationship: WorkspaceSyncRelationshipV1 | undefined;
         if (input.replaceRelationshipId) {
@@ -535,7 +480,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
             relationships = relationships.filter(value => value.relationshipId !== previous.relationshipId);
           }
         }
-        const existing = resolveEndpointPair(relationships, candidate);
+        const existing = resolveWorkspaceSyncEndpointPairV1(relationships, candidate);
         if (input.purpose === 'worker_clean_copy'
           && (endpoints.target.projectKey ?? endpoints.target.id) !== (endpoints.source.projectKey ?? endpoints.source.id)) {
           throw ownerError('project_workspace_changed', 'The chosen worker folder belongs to a different Project');
@@ -587,7 +532,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
               await assertNoDependencies(predecessor, settings);
               relationships = relationships.filter(value => value.relationshipId !== predecessor.relationshipId);
             }
-            const winner = resolveEndpointPair(relationships, relationship);
+            const winner = resolveWorkspaceSyncEndpointPairV1(relationships, relationship);
             const staged = validateWorkspaceSyncRelationship(winner
               ? { ...winner, enabled: false, updatedAtMs: nowMs() }
               : { ...relationship, enabled: false });
@@ -601,7 +546,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
           }, input.signal);
           if (!isSettledMutation(result)) {
             const observed = await options.readProjectSnapshot()
-              .then(current => resolveEndpointPair(parseRelationships(current), relationship))
+              .then(current => resolveWorkspaceSyncEndpointPairV1(parseRelationships(current), relationship))
               .catch(() => { throw mutationFailure(result); });
             if (!observed || observed.enabled) throw mutationFailure(result);
             durableIntentStaged = true;
@@ -736,15 +681,12 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
             if (!published) {
               const result = await mutateProjectSnapshot((settings) => {
                 const relationships = settings.relationships;
-                const winner = resolveEndpointPair(relationships, relationship);
+                const winner = resolveWorkspaceSyncEndpointPairV1(relationships, relationship);
                 if (winner?.enabled && (!getWorkspaceSyncWorkerCopyV1(winner) || winner.committedAtMs !== null)) return settings;
                 if (!winner) {
                   throw ownerError('relationship_not_ready', 'Workspace relationship staging intent is unavailable');
                 }
-                const timestamp = nowMs();
-                const committed = { ...winner, enabled: true, updatedAtMs: timestamp,
-                  ...(getWorkspaceSyncWorkerCopyV1(winner) ? { committedAtMs: winner.committedAtMs ?? timestamp } : {}),
-                };
+                const committed = commitWorkspaceSyncRelationshipV1(winner, nowMs());
                 return {
                   ...settings,
                   relationships: relationships.map((value) => (
@@ -754,7 +696,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
               }, input.signal);
               if (!isSettledMutation(result)) {
                 outcomeUnknownThisAttempt = result.status === 'outcomeUnknown';
-                const observed = resolveEndpointPair(parseRelationships(await options.readProjectSnapshot()), relationship);
+                const observed = resolveWorkspaceSyncEndpointPairV1(parseRelationships(await options.readProjectSnapshot()), relationship);
                 if (!observed?.enabled) throw mutationFailure(result);
                 published = true;
                 publishedRelationship = observed;
@@ -769,7 +711,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
               reconciliationComplete = true;
             }
             const committedSettings = await options.readProjectSnapshot();
-            publishedRelationship = resolveEndpointPair(parseRelationships(committedSettings), relationship) ?? publishedRelationship;
+            publishedRelationship = resolveWorkspaceSyncEndpointPairV1(parseRelationships(committedSettings), relationship) ?? publishedRelationship;
             return publishedRelationship;
           } catch (error) {
             const failure = !published && outcomeUnknownThisAttempt && !isIndeterminate(error)
@@ -834,7 +776,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
         mode: input.actionInput.mode, contentPolicy: input.actionInput.contentPolicy,
         provenance: { kind: 'worker_clean_copy', sourceWorkspaceRefId: source.id, targetWorkspaceRefId: target.id },
       });
-      resolveEndpointPair(snapshot.relationships, candidate);
+      resolveWorkspaceSyncEndpointPairV1(snapshot.relationships, candidate);
       if (!options.observeRelationshipTarget) return { outcome: 'unknown' };
       try {
         if (await options.observeRelationshipTarget(relationship, target) === 'absent') {

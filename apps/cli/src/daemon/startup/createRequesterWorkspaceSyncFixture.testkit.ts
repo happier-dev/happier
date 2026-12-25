@@ -77,6 +77,7 @@ import { createPlainProjectAccountRefRow, createProjectAccountRowsHttpBoundary }
 import type { ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { configuration } from '@/configuration';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { prepareWorkspaceSyncRequestOnDevice } from '@/workspaces/sync/workspaceSyncRequestDevice';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -84,9 +85,11 @@ import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '@
 import { MachineInstallationProofPayloadV1Schema, MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { RpcRequest, RpcHandlerRegistrar, RpcHandlerContext } from '@/api/rpc/types';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { prepareRecipientSealedExternalActionTransportV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import type { StoredCredentials } from '@/persistence';
 import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -158,8 +161,10 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   const targetResourceMode = options.targetResourceMode ?? 'plain';
   const targetSecret = tweetnacl.randomBytes(32);
   const installedOwnerE2ee = targetCustodianAccountId === sourceCustodianAccountId && targetResourceMode === 'e2ee';
+  const sharesEncryptedMachine = installedOwnerE2ee && sourceCustodianAccountId !== 'member-a';
   const installedCredentials = options.installedCredentials ?? createRequesterHopAccount({
     accountId: sourceCustodianAccountId,
+    ...(sharesEncryptedMachine ? { tokenEpoch: 0, kind: 'account' as const } : {}),
     encryption: installedOwnerE2ee ? { type: 'legacy' as const, secret: targetSecret } : null,
   }).credentials;
   const sourceResourceMode = installedOwnerE2ee ? 'e2ee' as const : 'plain' as const;
@@ -207,6 +212,19 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials: installedCredentials, raw: {}, envelopeKind: 'encrypted' }) } };
       return undefined;
     } });
+  if (sharesEncryptedMachine) {
+    // The owner shared this encrypted computer: their own signed record says so, not only the Home's answer.
+    await writeStoredCredentialsForServerId(installed.serverId, installedCredentials);
+    const row: { metadata: Record<string, unknown> | null } = Reflect.get(installed.machine, 'machine');
+    await updateMachineOwnerShareStatementV1({
+      port: { read: async () => ({ status: 'ready', metadata: row.metadata ?? {}, metadataVersion: 0 }),
+        compareAndSwap: async ({ metadata }) => { row.metadata = metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
+      identity: { homeId: installed.homeServerIdentityId, accountId: sourceCustodianAccountId, machineId: installed.machineId,
+        installationId: installed.installation.installationId },
+      contentRoot: deriveAccountContentRootV2(targetSecret), randomBytes: tweetnacl.randomBytes,
+      change: { principal: { kind: 'account', accountId: 'member-a' }, role },
+    });
+  }
   const identity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: installed.homeServerIdentityId,
     requester: { serverId: installed.homeServerIdentityId, accountId: 'member-a', machineId: installed.machineId,
       installationId: installed.installation.installationId } };
@@ -385,7 +403,9 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
       machineId: installed.machineId, installationId: installed.installation.installationId,
       actionId, accountEncryptionMode: accountMode, admittedMachineRole: role,
       authentication: { kind: session ? 'terminal' : 'account', tokenEpoch: 0 }, requestId: envelope.requestId,
-      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target, ...session } });
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), target: envelope.target,
+      // Home signs what an encrypted request says it needs from the computer.
+      ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}), ...session } });
   };
   // Authenticated Home forwards the verified source root beside its physical
   // receiving admission. Keep that network projection, including its signature.
@@ -658,7 +678,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
           undefined, 'authenticated_home_socket');
         const result = parseExternalActionDaemonDispatchResult(received);
         if (result?.kind !== 'response') {
-          homeActionRefusals.push(readRpcErrorCode(received) ?? (result?.kind === 'invalid_request' ? result.errorCode : result?.kind) ?? 'invalid_response');
+          homeActionRefusals.push(readRpcErrorCode(received) ?? result?.errorCode ?? `invalid_response ${JSON.stringify(received)}`);
           throw new Error('Original Home Action receiver refused');
         }
         return { status: 200, data: result.prepared.response };
@@ -822,24 +842,39 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const encryptionBinding = { accountId: 'member-a', serverIdentityId: installed.homeServerIdentityId,
       actionId, authentication: { kind: 'account' as const, tokenEpoch: 0 },
       requestId: invocation.operationId, target: { kind: 'machine' as const, machineId: installed.machineId } };
-    const envelope = original?.envelope ?? (accountMode === 'e2ee' ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), binding: encryptionBinding,
-      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, material, input: invocation.actionInput, randomBytes: tweetnacl.randomBytes })
+    // Another person's computer opens an encrypted request with its one-request key only, never the Account key.
+    const transport = prepareRecipientSealedExternalActionTransportV2({ foreignCustodian: sourceCustodianAccountId !== 'member-a',
+      accountEncryptionMode: accountMode }, tweetnacl.randomBytes);
+    const envelope = original?.envelope ?? (accountMode === 'e2ee' ? sealExternalActionRequestV2({ binding: encryptionBinding,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      ...(transport ?? { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }), input: invocation.actionInput, randomBytes: tweetnacl.randomBytes })
       : { v: 1 as const, requestId: invocation.operationId, target: encryptionBinding.target, input: invocation.actionInput });
     const wire = original?.authorization ?? (actionId === 'workspace.sync.relationship.create' ? createHomeAuthorization(envelope)
       : createHomeAuthorization(envelope, `member-sync-root-${invocation.operationId}`, undefined, actionId));
     requesterRoots.set(wire.token, wire);
+    // An encrypted person's own device opens this link's rows and sends only those (production preparation).
+    const preparedSync = accountMode === 'e2ee' && sourceCustodianAccountId !== 'member-a'
+      ? await prepareWorkspaceSyncRequestOnDevice({ credentials, serverId: installed.homeServerIdentityId,
+        serverHttpBaseUrl: installed.serverHttpBaseUrl, actionId, actionInput: invocation.actionInput,
+        requestId: invocation.operationId }) : undefined;
+    const workspaceSyncRows = preparedSync?.rows;
+    // This only builds a request; `executeNativeRelationshipAction` sends one of its own.
+    await preparedSync?.settle({ ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false });
     const hostInvocation = { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } as const;
-    const account = await admitRequesterAccountActionContext({ authorization: wire, credentials,
-      invocation: hostInvocation,
+    const recipient = { credentials: await encodeRequesterCredentials(credentials), randomBytes: tweetnacl.randomBytes,
+      installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url') };
+    const { requesterAccountContext: _actionBox, ...root } = transport && !original ? sealExternalActionRequesterAccountContextV1({ ...recipient,
+      authorization: wire, purpose: { kind: 'external_action' }, transportMaterial: transport.material }) : wire;
+    const account = await admitRequesterAccountActionContext({ authorization: root, credentials,
+      invocation: hostInvocation, ...(workspaceSyncRows ? { workspaceSyncRows } : {}),
       serverId: installed.serverId, serverIdentityId: installed.homeServerIdentityId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
       isCurrent: async () => installed.isHomeCurrent(), isRetainedCustodyCurrent: async () => installed.isHomeCurrent() });
     if (!account) throw new Error('Requester Account admission refused');
     onTestFinished(() => account.dispose());
-    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: wire,
-      invocation: hostInvocation,
+    const sealed = sealExternalActionRequesterAccountContextV1({ ...recipient, authorization: root,
+      invocation: hostInvocation, ...(workspaceSyncRows ? { workspaceSyncRows } : {}),
       purpose: { kind: 'machine_rpc', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE, params: invocation },
-      credentials: await encodeRequesterCredentials(credentials), accountProofKeys: resolveAccountProofKeys(credentials), installationPublicKey: Buffer.from(installed.installation.publicKey, 'base64url'),
-      randomBytes: tweetnacl.randomBytes });
+      accountProofKeys: resolveAccountProofKeys(credentials) });
     const authorization = await projectExternalActionRequesterHttpAuthorization({ authorization: sealed,
       serverId: installed.serverId, serverIdentityId: installed.homeServerIdentityId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
       target: wire.binding.target, installationId: installed.installation.installationId, privateKey: installed.installation.privateKey,
@@ -1118,7 +1153,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const review = await dispatch();
     if (invocation.request.actionInput.mode !== 'mirror_exactly'
       && (review.ok || review.errorCode !== 'action_interactive_review_required')) return review;
-    expect(review, JSON.stringify({ review, diagnostics: rpcDiagnostics, target: targetRpcDiagnostics }))
+    expect(review, JSON.stringify({ review, refusals: homeActionRefusals, diagnostics: rpcDiagnostics, target: targetRpcDiagnostics }))
       .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
     if (review.ok || !review.details || typeof review.details !== 'object'
       || !('reviewDigest' in review.details) || typeof review.details.reviewDigest !== 'string') {

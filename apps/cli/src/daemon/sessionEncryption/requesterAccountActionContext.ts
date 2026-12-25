@@ -1,3 +1,4 @@
+import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRetainedVerifiedExternalActionRequester, retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
@@ -33,6 +34,8 @@ export type RetainedRequesterAccountCustody = Readonly<{
 /** Finite Account custody at an admitted ingress, never a Session or a credential store. */
 export type RequesterAccountActionContext = Readonly<{
   invocation?: ExternalActionRequesterInvocationV1;
+  /** The one Sync link this request is about, as an encrypted guest's own device opened it. */
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   /** The accounts an encrypted person's own device lent the background Run this request starts. */
   runSignIns?: WorkflowRunSignInsV1;
   /** Host-local retained controller packet; never serialized as Action input or a new credential. */
@@ -79,6 +82,15 @@ export function retainRequesterReviewKey(authorization: ExternalActionExecutionA
 }
 export function readRequesterReviewKey(authorization?: ExternalActionExecutionAuthorizationV1): RequesterReviewKey | undefined {
   return authorization ? requesterReviewKeys.get(authorization) : undefined;
+}
+
+const codecWorkspaceSyncRows = new WeakMap<ExternalActionExecutionAuthorizationV1, WorkspaceSyncRequestRowsV1>();
+/** Pause, resume, flush and Stop send no sign-in, so their rows stay beside the admitted authorization. */
+export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionExecutionAuthorizationV1, rows: WorkspaceSyncRequestRowsV1): void {
+  codecWorkspaceSyncRows.set(authorization, rows);
+}
+export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExecutionAuthorizationV1): WorkspaceSyncRequestRowsV1 | undefined {
+  return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization));
 }
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');
@@ -278,6 +290,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     isRetainedCustodyCurrent?: () => Promise<boolean>;
     purpose?: ExternalActionRequesterAccountContextPurposeV1;
     invocation?: ExternalActionRequesterInvocationV1;
+    workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
     runSignIns?: WorkflowRunSignInsV1;
     deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
     deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
@@ -359,6 +372,7 @@ export function createAdmittedRequesterAccountActionContext(params: Readonly<{
     ...(input.deploymentChildExecution ? { deploymentChildExecution: input.deploymentChildExecution } : {}),
     ...(input.deploymentChild ? { deploymentChild: input.deploymentChild } : {}),
     ...(input.invocation ? { invocation: input.invocation } : {}),
+    ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.runSignIns ? { runSignIns: input.runSignIns } : {}),
     authorization: carrier, resolveEncryption,
     refreshAccountSettings,

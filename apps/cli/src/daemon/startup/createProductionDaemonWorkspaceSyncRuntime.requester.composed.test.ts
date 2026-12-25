@@ -1900,7 +1900,7 @@ it.skipIf(process.platform !== 'linux')('reads requester rows at the SOURCE pref
   expect(await preflight(withRequesterContext({ ...full, isCurrent: async () => false, isCustodyCurrent: async () => false })))
     .toBe('project_requester_authority_unavailable');
   expect(await preflight(withRequesterContext({ credentials: full.credentials, serverHttpBaseUrl: full.serverHttpBaseUrl,
-    isCurrent: full.isCurrent, resolveEncryption: full.resolveEncryption }))).toBe('project_requester_authority_unavailable');
+    isCurrent: full.isCurrent, resolveEncryption: full.resolveEncryption }))).toBe('workspace_sync_client_required');
 });
 
 // An Agent asks for a Worker clean copy from a Session on the person's own

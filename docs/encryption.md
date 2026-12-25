@@ -395,6 +395,23 @@ still gets `approvals_not_supported`. Both refusals occur before any Artifact is
 arrives in the same sealed request as the requester's sign-in, so the Home cannot
 exchange it.
 
+That Machine can't open the requester's Account rows either. For a Sync link it runs
+for an encrypted person, their own device opens and writes those rows
+(`prepareWorkspaceSyncRequestV1` in Protocol). The device writes the new link down
+as off, seals the two folders and the link into the request as `workspaceSyncRows`,
+and turns the link on, pauses it or removes it once the Machine confirmed. The field
+exists only for create, replace, pause, resume, flush, Stop and retiring a Worker
+copy, and only for an encrypted requester on another person's Machine. It proves no
+permission. The Machine still admits the requester first, takes the rows only for the
+link the request names and only with a folder of its own in them, and keeps them in
+that link's private record. That lets the link run again after a daemon restart. A
+record without rows leaves the link stopped until the person's device sends them.
+Stop erases the record with its rows. A request without the rows, for example from an
+Agent or a Workflow on that Machine, gets `workspace_sync_client_required` before
+anything changes. When an answer is lost, the Account keeps the link as off, and
+repeating the Action settles it. An earlier daemon refuses a private record that
+holds rows, so after a downgrade that link stays stopped.
+
 The sign-in in those credentials depends on whose Machine receives them. The
 person's own Machine gets the sign-in that started the work. For another person's
 Machine, the App and the CLI first ask the Home for one, at

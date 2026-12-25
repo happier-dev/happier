@@ -1,3 +1,4 @@
+import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isDeepStrictEqual } from 'node:util';
 import { basename } from 'node:path';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -279,10 +280,11 @@ export async function retainPrivateSyncCapture(input: Readonly<{
   executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   accountRowsCustody: ProjectAccountSessionCustody;
   relationshipCustody: Readonly<{ happyHomeDir: string; homeServerIdentityId: string;
-    machineAdmission: Parameters<typeof createWorkspaceSyncRelationshipCredentialCustody>[0]['machineAdmission'] }>;
+    machineAdmission: Parameters<typeof createWorkspaceSyncRelationshipCredentialCustody>[0]['machineAdmission'];
+    readDeviceRows?(relationshipId: string): WorkspaceSyncRequestRowsV1 | null }>;
   /** Caller-owned continuations of the same execution (targets, snapshots, recovery). */
   execution?: Partial<Pick<WorkspaceSyncPrivateExecution, 'getSnapshot' | 'replaceSnapshot' | 'callTargetPhase'
-    | 'recoverConflictResolutionAtTarget'>>;
+    | 'recoverConflictResolutionAtTarget' | 'deviceRows'>>;
   assertTransferCurrent(): Promise<void>;
   onRelationshipRetained?(relationshipId: string, cleanupCredentialCustody: () => Promise<void>): void;
   release(): Promise<void>;
@@ -294,9 +296,11 @@ export async function retainPrivateSyncCapture(input: Readonly<{
     accountRowsCustody: input.accountRowsCustody, assertTransferCurrent: input.assertTransferCurrent,
     createNativeSync: ({ configuration, network }) => checkout.startSync(configuration, network),
     retainRelationship: async relationshipId => {
+      const workspaceSyncRows = relationshipCustody.readDeviceRows?.(relationshipId);
       const credentialCustody = await createWorkspaceSyncRelationshipCredentialCustody({ happyHomeDir: relationshipCustody.happyHomeDir,
         relationshipId, attribution: executionIdentity.requester, credentials, executionIdentity,
-        homeServerIdentityId: relationshipCustody.homeServerIdentityId, machineAdmission: relationshipCustody.machineAdmission });
+        homeServerIdentityId: relationshipCustody.homeServerIdentityId, machineAdmission: relationshipCustody.machineAdmission,
+        ...(workspaceSyncRows ? { workspaceSyncRows } : {}) });
       // The bound capture owns its member even when graph publication
       // succeeds but its acknowledgement is lost.
       checkout.retainForRelationship();

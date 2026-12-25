@@ -73,6 +73,10 @@ import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protoc
 import { storage } from '@/sync/domains/state/storageStore';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 
 const disclosureConsent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
@@ -3412,4 +3416,99 @@ it.each([true, false])('keeps closed cause but binds encrypted diagnostic adopti
     expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     if (correlated) expect(result).toMatchObject({ details: diagnostic });
     else expect(result).not.toHaveProperty('details');
+});
+
+describe("a Sync link of an encrypted person on another person's computer", () => {
+    const secret = new Uint8Array(32).fill(71);
+    const contentPolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const policy = { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) };
+    const ref = (id: string) => ({ id, serverId: binding.serverIdentityId, machineId: 'machine-1', rootPath: `/${id}`, createdAtMs: 1 });
+
+    async function mount(actionId: 'workspace.sync.relationship.create' | 'workspace.sync.relationship.terminate', links: readonly string[]) {
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        const captured = await captureEncryptedActionHome(secret);
+        const cipher = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            material: { type: 'legacy', secret }, randomBytes: getRandomBytes });
+        const relationships = links.map(relationshipId => WorkspaceSyncRelationshipV1Schema.parse({ v: 1, relationshipId, controllerMachineId: 'machine-1',
+            alphaWorkspaceRefId: 'source', betaWorkspaceRefId: relationshipId === 'private-link' ? 'private' : 'target',
+            mode: 'keep_both_in_sync', contentPolicy: policy, enabled: true, createdAtMs: 1, updatedAtMs: 1 }));
+        const rows = new Map<string, ProjectAccountRowV1>();
+        const put = (row: ProjectAccountRowV1) => rows.set(buildProjectAccountRowPhysicalKeyV1(row.key), row);
+        for (const id of ['source', 'target', 'private']) {
+            const key = { kind: 'workspace-ref' as const, serverId: binding.serverIdentityId, id };
+            put({ key, revision: 0, content: cipher.seal({ key, value: ref(id) }) });
+        }
+        const graphKey = { kind: 'relationship-graph' as const };
+        put({ key: graphKey, revision: 0, content: cipher.seal({ key: graphKey, value: { relationships } }) });
+        homes.answer(serverId, '/v1/account/project-rows/list', { select: () => ({ body: { status: 'listed', coverage: 'complete', rows: [...rows.values()] } }) });
+        homes.answer(serverId, '/v1/account/project-rows/mutate', { select: body => {
+            const updated = ProjectAccountRowMutationRequestV1Schema.parse(body).mutations.map(item => ({ key: item.key,
+                revision: (rows.get(buildProjectAccountRowPhysicalKeyV1(item.key))?.revision ?? -1) + 1, content: item.content }));
+            updated.forEach(put);
+            return { body: { status: 'updated', rows: updated, cursor: 1 } };
+        } });
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
+                payload: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [] } } } },
+            }) } } });
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const root = { ...binding, actionId, requestId: 'sync-press' };
+        const installationId = 'custodian-installation';
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-sync-proof', binding: { ...root, machineId: 'machine-1', installationId, admittedMachineRole: 'use',
+                accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) } } };
+        } });
+        const opening = { machineId: 'machine-1', installationId, serverIdentityId: root.serverIdentityId,
+            installationPrivateKey: installation.secretKey, includeInvocation: true as const };
+        const readLinks = () => {
+            const graph = rows.get(buildProjectAccountRowPhysicalKeyV1(graphKey))!;
+            const opened = cipher.open(graphKey, graph.content!);
+            return 'relationships' in opened.value ? opened.value.relationships.map(value => value.relationshipId) : [];
+        };
+        return { opening, readLinks, root, answer: (select: Parameters<typeof homes.answer>[2]) => homes.answer(serverId, `/v1/actions/${actionId}`, select),
+            execute: (input: unknown) => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root, input,
+                authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+                machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } }) };
+    }
+
+    it('sends the two folders of a new link without a key and takes the link back when the computer refuses it', async () => {
+        const app = await mount('workspace.sync.relationship.create', ['private-link']);
+        const seen: unknown[] = [];
+        app.answer({ select: body => {
+            const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const box = openExternalActionRequesterAccountContextV1({ ...app.opening, authorization: executionAuthorization!, purpose: { kind: 'external_action' } });
+            seen.push({ folders: box?.workspaceSyncRows?.workspaceRefs.map(value => value.id), link: box?.workspaceSyncRows?.relationship,
+                key: box?.credentials.encryption, accountLinks: app.readLinks().length });
+            const refusal = projectExternalActionHttpError('credential_scope_denied');
+            return { status: refusal.statusCode, body: refusal.payload };
+        } });
+        expect(await app.execute({ v: 1, sourceWorkspaceRefId: 'source', targetMachineId: 'machine-1', targetPath: '/target',
+            mode: 'keep_both_in_sync', contentPolicy: policy, destinationIntent: 'use_existing' })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+        expect(seen).toEqual([{ folders: ['source', 'target'], link: undefined, key: undefined, accountLinks: 2 }]);
+        expect(app.readLinks()).toEqual(['private-link']);
+    });
+
+    it('sends the named link with Stop and removes only that link once the computer stopped it', async () => {
+        const app = await mount('workspace.sync.relationship.terminate', ['named-link', 'private-link']);
+        const seen: unknown[] = [];
+        app.answer({ select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the encrypted Stop');
+            const box = openManagedControllerActionCodecV1({ ...app.opening, authorization: executionAuthorization });
+            if (!box) throw new Error('Expected the installation packet');
+            seen.push(box.workspaceSyncRows);
+            return { body: prepareExternalActionResponseV2({ request: envelope, binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
+                executedMachineId: 'machine-1', material: box.material, randomBytes: getRandomBytes,
+                execution: { ok: true, result: { v: 1, relationshipId: 'named-link', terminated: true } } }).response };
+        } });
+        expect(await app.execute({ relationshipId: 'named-link', controllerMachineId: 'machine-1' })).toMatchObject({ ok: true });
+        expect(seen).toEqual([expect.objectContaining({ workspaceRefs: [ref('source'), ref('target')],
+            relationship: expect.objectContaining({ relationshipId: 'named-link' }) })]);
+        expect(app.readLinks()).toEqual(['private-link']);
+    });
 });

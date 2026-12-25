@@ -135,6 +135,7 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
   };
   const network: PrivateProjectSyncNetwork = {
     refreshProjectSnapshot: async signal => {
+      if (request.deviceRows) return snapshot;
       snapshot = projectSnapshot(await dependencies.refreshProjectRows({ credentials: request.credentials,
         sessionCustody: request.accountRowsCustody, serverId: request.accountRowsCustody.serverId,
         selection: { kinds: ['workspace-ref', 'relationship-graph'] }, ...(signal ? { signal } : {}) }));
@@ -165,6 +166,7 @@ export async function preparePrivateWorkspaceSyncExecution(request: PrepareWorks
     ...(request.recoverConflictResolutionAtTarget ? { recoverConflictResolutionAtTarget: request.recoverConflictResolutionAtTarget } : {}),
     ...(request.executionIdentity ? { executionIdentity: request.executionIdentity } : {}), nativeSync,
     getSnapshot: () => snapshot,
+    ...(request.deviceRows ? { deviceRows: request.deviceRows } : {}),
     bindTargetPhaseContext: context => { targetPhaseContext = context; },
     replaceSnapshot: async next => { snapshot = projectSnapshot(next); await nativeSync.replaceSnapshot(snapshot); },
     assertTransferCurrent: request.assertTransferCurrent,

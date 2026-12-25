@@ -19,6 +19,7 @@ import { readProvenSessionRequesterRequestV1, type ProvenRequesterRequestV1, ope
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import type { ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { configuration } from '@/configuration';
@@ -1207,6 +1208,7 @@ async function readBoundCustody(path: string, expected: Pick<RequesterCredential
   return credentials ? { credentials, homeServerIdentityId: value.homeServerIdentityId,
     executionIdentity: value.v === 1 ? value.executionIdentity : undefined,
     materializationKey: value.v === 1 ? value.materializationKey : undefined,
+    workspaceSyncRows: value.v === 1 ? value.workspaceSyncRows : undefined,
     actionChoices: value.v === 1 ? value.actionChoices : undefined,
     workspace: value.v === 2 ? value.workspace : undefined,
     sourceExecutionIdentity: value.v === 2 ? value.sourceExecutionIdentity : undefined,
@@ -1507,11 +1509,13 @@ export async function createRequesterSessionCredentialCustody(input: RequesterSe
   executionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>;
   sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
   materializationKey?: string;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
   actionChoices?: RequesterActionChoicesV1;
 }>): Promise<Readonly<{ path: string; created: boolean; cleanup(): Promise<void> }>> {
   const heldRun = input.scope === 'workflow_trigger' && !input.automationId ? input.credentials.heldWorkflowRun : undefined;
   const contents = JSON.stringify(CustodySchema.parse({ v: 1, sessionId: input.sessionId,
     ...(input.materializationKey ? { materializationKey: input.materializationKey } : {}),
+    ...(input.workspaceSyncRows ? { workspaceSyncRows: input.workspaceSyncRows } : {}),
     ...(input.actionChoices ? { actionChoices: input.actionChoices } : {}),
     ...(input.scope ? { scope: input.scope } : {}),
     ...(heldRun?.runId === input.sessionId ? { workflowRunBirth: heldRun.birth } : {}),
@@ -1549,15 +1553,25 @@ async function writeRequesterCredentialCustody(input: RequesterCredentialCustody
       || !isDeepStrictEqual(existing.executionIdentity, input.executionIdentity)
       || !isDeepStrictEqual(existing.sourceExecutionIdentity, input.sourceExecutionIdentity)) throw new Error('requester_session_custody_mismatch');
     created = false;
-    // A rejoin without them (recovery, adoption) keeps the Session's recorded Agent home and Action choices.
+    // A rejoin without them (recovery, adoption) keeps the Session's recorded Agent home, Action choices and the link's rows.
     const merged = JSON.stringify({
       ...(existing.materializationKey ? { materializationKey: existing.materializationKey } : {}),
+      ...(existing.workspaceSyncRows ? { workspaceSyncRows: existing.workspaceSyncRows } : {}),
       ...(existing.actionChoices ? { actionChoices: existing.actionChoices } : {}),
       ...JSON.parse(contents) });
     await replacePrivateBearerFile({ path, contents: existing.credentials.heldWorkflowRun
       ? keepWorkflowRunBirth(existing, merged) : merged });
   }
   return { path, created, cleanup: async () => { if (created) await removePrivateBearerFile(path); } };
+}
+
+/** Keeps the rows of an encrypted guest's Sync link beside the sign-in that already runs it. */
+export async function replaceWorkspaceSyncCustodyRows(input: RequesterSessionCredentialBinding
+  & Readonly<{ rows: WorkspaceSyncRequestRowsV1 }>): Promise<void> {
+  const path = requesterSessionCredentialPath(input);
+  if (!await readBoundCustody(path, input)) throw new Error('requester_session_custody_mismatch');
+  const record: unknown = JSON.parse(await readPrivateOwnerFile(path));
+  await replacePrivateBearerFile({ path, contents: JSON.stringify(CustodySchema.parse({ ...Object(record), workspaceSyncRows: input.rows })) });
 }
 
 /**
@@ -1803,10 +1817,11 @@ export async function resolveWorkspaceSyncRelationshipCredentialCustody(input: W
   & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'onSessionReadRefused' | 'verifyMachineAdmissionCurrent'>
   & Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary }>
 ): Promise<Readonly<{ credentials: StoredCredentials;
-  executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> }> | null> {
+  executionIdentity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }> | null> {
   const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
     scope: 'workspace_sync_relationship' });
-  return stored?.executionIdentity ? { credentials: stored.credentials, executionIdentity: stored.executionIdentity } : null;
+  return stored?.executionIdentity ? { credentials: stored.credentials, executionIdentity: stored.executionIdentity,
+    ...(stored.workspaceSyncRows ? { workspaceSyncRows: stored.workspaceSyncRows } : {}) } : null;
 }
 
 /** SOURCE retains its actual requester Account admission; it has no target native identity. */
@@ -1820,10 +1835,12 @@ export async function createWorkspaceSyncSourceCredentialCustody(input: Workspac
 export async function resolveWorkspaceSyncSourceCredentialCustody(input: WorkspaceSyncRelationshipCredentialBinding
   & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'onSessionReadRefused' | 'verifyMachineAdmissionCurrent'>
   & Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary }>
-): Promise<Readonly<{ credentials: StoredCredentials; sourceAdmission?: WorkspaceSyncSourceStandingAdmission }> | null> {
+): Promise<Readonly<{ credentials: StoredCredentials; sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }> | null> {
   const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
     scope: 'workspace_sync_relationship', endpointRole: 'source' });
-  return stored ? { credentials: stored.credentials, ...(stored.sourceAdmission ? { sourceAdmission: stored.sourceAdmission } : {}) } : null;
+  return stored ? { credentials: stored.credentials, ...(stored.sourceAdmission ? { sourceAdmission: stored.sourceAdmission } : {}),
+    ...(stored.workspaceSyncRows ? { workspaceSyncRows: stored.workspaceSyncRows } : {}) } : null;
 }
 
 export async function bindRequesterSessionMachineControl(input: Readonly<{
