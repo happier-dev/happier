@@ -39,7 +39,7 @@ const keyOfSize = (size: ManagedSizeOption) => size.id;
 const NOOP_OPEN = () => undefined;
 const NUMBER_COLUMN_MIN_WIDTH_PX = 64;
 /** Size names are short codes ("cpx31", "Medium"): the rate columns keep the room a sentence title would take (lab m-config/A). */
-const SIZE_TITLE_MIN_WIDTH_PX = 120;
+const SIZE_TITLE_MIN_WIDTH_PX = 96;
 /**
  * The rates outrank the single choice's reason column (Collection's `reason` slot, priority 5): where both don't
  * fit beside the receipt, the comparison keeps its prices; an unavailable size stays unselectable and names its

@@ -128,6 +128,25 @@ describe('managed size comparison', () => {
     expect(text).toContain('320 GiB');
     await screen.unmount();
   });
+  it.each([{ width: 439, rates: ['perHour'] }, { width: 575, rates: ['perHour', 'perMonth'] }] as const)('keeps the rates while some sizes are unavailable in a $width px form column', async ({ width, rates }) => {
+    const { t } = await import('@/text');
+    // A preset's form column at 1440 is about 439px beside the settings lists and its receipt.
+    const priced = [
+      { id: 'cx23', name: 'cx23', cpu: '2', memory: '4 GiB', disk: '37.3 GiB', spec: 'cx23', hourly: '$0.0112', monthly: '$7.02' },
+      { id: 'cx53', name: 'cx53', cpu: '16', memory: '32 GiB', disk: '298 GiB', spec: 'cx53', hourly: '$0.0577', monthly: '$36.39',
+        unavailableReason: 'Not available in this place' },
+    ];
+    const screen = await renderScreen(<ManagedSizeTable sizes={priced} value="cx23" onChange={vi.fn()} testID="sizes" />);
+    await act(async () => {
+      invokeTestInstanceHandler(screen.findByTestId('sizes:stage'), 'onLayout', {
+        nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } },
+      });
+    });
+    const text = screen.getTextContent();
+    for (const rate of rates) expect(text).toContain(t(`managedMachines.config.columns.${rate}`));
+    expect(text).toContain('$0.0112');
+    await screen.unmount();
+  });
   it('keeps what the chosen local size leaves this computer beneath the table instead of dropping it', async () => {
     const { ManagedSizeTable } = await import('./ManagedChoiceSections');
     const phone = await renderScreen(

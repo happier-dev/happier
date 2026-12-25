@@ -101,7 +101,7 @@ import { ManagedFieldRow, managedPresetLimitRow } from './MachinePresetDetail';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead,
-    managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
+    managedConfiguratorFacts, managedConfiguratorPresetLaunch, managedConfiguratorProjection, managedConfiguratorStoredChoices, managedConfiguratorFieldDimension, managedConfiguratorMissingDimension, managedConfiguratorOneOffSelection, managedConfiguratorAcquireInput, resolveManagedConfiguratorAcquireDraft, managedConfiguratorOptionsSelectors, setManagedConfiguratorOptionsSelectors, setManagedConfiguratorCredentials, managedConfiguratorCredentialSelections, managedConfiguratorCapabilities,
     managedConfiguratorRefusedSelectorPath, isBlankInput, type ManagedConfiguratorDimension, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
 import { describeKeepCosts, describeRetentionConsequence } from './managedRetentionPresentation';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
@@ -916,6 +916,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         || requiredLaunchPaths.has(field.path) && draft?.optionStatus !== 'loading')
         && isBlankInput(readInputPath(fieldInput, field.path)));
     const missingDimension = draft ? managedConfiguratorMissingDimension(draft, projection) : undefined;
+    const requiredChoice = (dimension: ManagedConfiguratorDimension) => t('session.actionsDraft.validation.requiredField', {
+        field: dimension === 'duration' ? t('managedRetention.ends') : t(`managedMachines.config.${dimension}`) });
+    // A field drawn as a choice is missing by the choice's name, never the provider's own ("Server type id").
+    const missingFieldDimension = draft && missingLaunchField ? managedConfiguratorFieldDimension(draft, missingLaunchField.path) : undefined;
+    const missingLaunchFieldReason = !missingLaunchField ? null : missingFieldDimension ? requiredChoice(missingFieldDimension)
+        : t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title });
     const refusedLaunchField = refusedSelectorPath === undefined ? undefined : launchFields.find(field => field.path === refusedSelectorPath);
     // Account roles can require a managing Machine for delivery. Their Account input comes first.
     const accountCredentialFirst = requiresControllerSelection && declaredAcquireTarget === 'account'
@@ -944,10 +950,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : launchRefusal ? blockedCreation('launchRefused', localized(catalogProvisioner.contribution.pluginId, launchRefusal.status))
         : refusedLaunchField ? blockedCreation('launchFieldRefused', t('managedMachines.options.fieldNotOffered', { field: refusedLaunchField.title, provider: title }))
         : error?.during === 'read' && error.reason ? blockedCreation('readFailed', error.reason)
-        : missingLaunchField ? blockedCreation('launchFieldRequired', t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title }))
-        : !facts ? missingDimension ? blockedCreation('dimensionRequired', t('session.actionsDraft.validation.requiredField', {
-                field: missingDimension === 'duration' ? t('managedRetention.ends') : t(`managedMachines.config.${missingDimension}`),
-            }))
+        : missingLaunchFieldReason ? blockedCreation('launchFieldRequired', missingLaunchFieldReason)
+        : !facts ? missingDimension ? blockedCreation('dimensionRequired', requiredChoice(missingDimension))
             : draft?.optionStatus === 'loading' || launchPresentationPending
                 ? blockedCreation('optionsPending', t('managedMachines.options.loading', { provider: title }))
                 : blockedCreation('optionsUnavailable', t('managedMachines.options.unavailable'))
@@ -971,8 +975,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const authoringUnavailableReason = !props.presetOnly ? null : busy ? t('common.loading')
         : !activeBinding?.isCurrent() || !catalogCurrent ? t('common.unavailable')
         : !saveTargetAvailable ? t('managedMachines.controller.requiredUnnamed')
-        : missingLaunchField ? t('session.actionsDraft.validation.requiredField', { field: missingLaunchField.title })
-        : !presetLaunch ? t('managedMachines.options.unavailable') : null;
+        : missingLaunchFieldReason ?? (!presetLaunch ? t('managedMachines.options.unavailable') : null);
     const saveUnavailableReason = maySave ? null : (props.presetOnly ? authoringUnavailableReason : creationUnavailableReason) ?? (teamWritable ? t('managedMachines.options.unavailable')
         : team.kind === 'bound' && team.state.kind === 'ready' ? t('machinePresets.memberCreateManagersOnly', { team: team.state.team.name })
         : t(team.kind === 'bound' && team.state.kind === 'unavailable' ? 'common.unavailable' : 'common.loading'));
@@ -1336,8 +1339,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const summaryPrice = receipt.cost?.kind === 'price' ? receipt.cost.prices[0] : undefined;
     const selectedTitle = draft?.selected ? localized(provisioner?.contribution.pluginId ?? '', draft.selected.title) : title;
     const summaryLabel = summaryPrice?.label ? localized(provisioner?.contribution.pluginId ?? '', summaryPrice.label) : null;
-    // The bar names the rate it shows, then the same size, place and Keep facts as the receipt.
-    const summaryFacts = receiptFacts ? describeManagedConfigurationSummary(receiptFacts,
+    // The bar names the rate it shows, then the same size, place and Keep rule as the receipt.
+    const summaryFacts = receiptFacts ? describeManagedConfigurationSummary(keepAs(receiptFacts, keepInherited),
         value => localized(receiptFacts.launch.provider.pluginId, value)) : null;
     // A preset's selected title is its own name, which the receipt already shows as the machine's: never the spec.
     const summarySpec = [summaryLabel, summaryFacts ?? (draft?.preset ? null : selectedTitle)].filter(Boolean).join(' · ');

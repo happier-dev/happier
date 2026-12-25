@@ -1041,6 +1041,10 @@ describe('mounted managed configurator', () => {
         expect(screen.findByTestId(`managed-config.field:${path}`)).toBeNull();
       }
       expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(true);
+      // Save says what is missing by the choice's name, not the provider's field ("Server type id").
+      const { t } = await import('@/text');
+      await waitForHomeGovernance(() => expect(screen.getTextContent())
+        .toContain(t('session.actionsDraft.validation.requiredField', { field: t('managedMachines.config.size') })));
       await screen.pressByTestIdAsync('managed-config.sizes:115');
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
       // Save writes the chosen size with the image and place offered for it.
@@ -1469,6 +1473,10 @@ describe('mounted managed configurator', () => {
         await screen.pressByTestIdAsync('managed-config.flow.more');
         await waitForHomeGovernance(() => expect(screen.tree.findAllByType(HappierChoiceField)
           .find(node => node.props.testID === 'managed-config.flow.keep:retention')?.props.value === 'until-delete').toBe(Boolean(identity)));
+        // The one-line summary names that same rule, not the device's own default beside it.
+        const { ManagedMachineConfigurator } = await import('./ManagedMachineConfigurator');
+        const summary = screen.tree.findByType(ManagedMachineConfigurator).props.summary?.spec;
+        expect(summary?.endsWith(t('managedRetention.untilDelete')), summary).toBe(Boolean(identity));
         await ready();
       }
       await footer(rendered => rendered.pressByTestIdAsync(primary));

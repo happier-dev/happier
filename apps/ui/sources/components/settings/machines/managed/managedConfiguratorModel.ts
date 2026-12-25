@@ -127,6 +127,11 @@ export function managedConfiguratorMissingDimension(draft: ManagedConfiguratorDr
     const selection = managedConfiguratorDimensionSelection(draft);
     return dimensions.find(dimension => draft.options!.dimensions[dimension].length > 0 && selection[dimension] === undefined);
 }
+/** The dimension whose choices fill this launch field; none when the person types it. */
+export function managedConfiguratorFieldDimension(draft: ManagedConfiguratorDraft, fieldPath: string): ManagedConfiguratorDimension | undefined {
+    return dimensions.find(dimension => draft.options?.dimensions[dimension].some(option =>
+        option.assignments.some(assignment => managedConfiguratorChoiceOwnsField(assignment.path, fieldPath))));
+}
 export function managedConfiguratorDimensionChoices(draft: ManagedConfiguratorDraft, dimension: ManagedConfiguratorDimension) {
     const selection = managedConfiguratorDimensionSelection(draft);
     const rows = (draft.options?.dimensions[dimension] ?? []).map(option => {
