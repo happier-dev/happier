@@ -48,14 +48,16 @@ const TESTS_PER_ROUND = 300; // the others are only counted
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 
-/** Runs a shell command and returns its output, also when it fails. */
+/** Runs a shell command and returns its output, also when it fails. The two streams come mixed, but only in whole lines. */
 function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
   return new Promise(done => {
     const child = spawn('timeout', ['-k', '10', `${minutes}m`, 'sh', '-c', command], { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '';
-    if (onLine) createInterface({ input: child.stdout }).on('line', onLine);
-    for (const stream of [child.stdout, child.stderr]) if (!onLine || stream === child.stderr) stream.setEncoding('utf8').on('data', text => { output += text; });
-    child.on('exit', code => setTimeout(() => done({ code, output, reason: code === 124 ? `stopped after ${minutes} minutes` : tail(output) || `exit ${code}` }), 200));
+    const said = [];
+    for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', onLine ?? (line => said.push(line)));
+    child.on('exit', code => setTimeout(() => {
+      const output = said.join('\n');
+      done({ code, output, reason: code === 124 ? `stopped after ${minutes} minutes` : tail(output) || `exit ${code}` });
+    }, 200));
     child.on('error', error => done({ code: null, output: '', reason: String(error) }));
   });
 }
@@ -243,8 +245,8 @@ export async function types({ entry, sha, tell, large }) {
     const before = perLane(entry, folder);
     const events = compare(entry, { failures: found, keep: failure => !complete || failure.folder !== folder }, sha, 'types', text);
     const change = complete && from ? { before, fresh: perLane(entry, folder, failure => failure.known && failure.since === sha) } : entry.packages[folder].change;
-    entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000),
-      projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
+    entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000), waited: run.waited, prepared: run.prepared,
+      projects: [...run.output.matchAll(new RegExp(COMPILED, 'gmu'))]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     const own = Object.values(entry.failures).filter(failure => packageOf(failure.file) === folder && !borrowed(entry, failure));
     const tests = own.filter(inTests).length;
@@ -307,9 +309,20 @@ const RUN_TESTS = 'rm -f "$TMPDIR/report"; VITE_CONFIG_NATIVE_IGNORE_WARNING=tru
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
 async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
-  const run = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- timeout -k 10 ${minutes}m ${command}`, { minutes: 1440 });
-  return result(run, minutes, runningOn(run.output));
+  const [asked, said] = [Date.now(), []];
+  let [placed, checking] = [];
+  const { code } = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- timeout -k 10 ${minutes}m ${command}`, { minutes: 1440, onLine: line => {
+    said.push(line);
+    if (runningOn(line)) placed = Date.now();
+    const first = COMPILED.exec(line);
+    if (first) checking ??= Date.now() - first[3];
+  } });
+  const output = said.join('\n');
+  const seconds = (from, to) => from && to && Math.max(0, Math.round((to - from) / 1000));
+  return { ...result({ code, output }, minutes, runningOn(output)), waited: seconds(asked, placed), prepared: seconds(placed, checking) };
 }
+/** What the compiler runner says after each project: its name, its memory, its time. */
+const COMPILED = /^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/mu;
 const runningOn = output => /^\[hstack-exec\] running on (\S+)/mu.exec(output)?.[1];
 function result({ code, output }, minutes, worker) {
   const [reports, said] = [[], []];
@@ -584,10 +597,12 @@ const clock = time => `${new Date(time).toISOString().slice(0, 16).replace('T', 
 const standsStill = ({ since, reason }) => `standing still since ${clock(since)}, ${reason.replace(/\s*\n\s*/gu, ' | ')}`;
 const OWN_LINE = 'LANDED (writes this line itself): generated files:';
 
-/** What the time went into: each compiler run, what was left for preparing and waiting for a worker. */
-function took({ seconds, projects = [], worker }) {
-  const rest = seconds - projects.reduce((sum, one) => sum + Number(/ (\d+) s$/u.exec(one)?.[1] ?? 0), 0);
-  return [...projects, ...projects.length && rest > 60 ? [`preparing and waiting ${rest} s`] : [], ...worker ? [`on ${worker}`] : []].join(', ');
+/** What the time went into, in its order: the way to the first compiler run, each of them, and what is left. */
+function took({ seconds, waited, prepared, projects = [], worker }) {
+  const split = prepared !== undefined;
+  const way = split ? [`waiting for a place ${waited} s`, `copying and preparing ${prepared} s`] : [];
+  const rest = seconds - [...way, ...projects].reduce((sum, one) => sum + Number(/ (\d+) s$/u.exec(one)?.[1] ?? 0), 0);
+  return [...way, ...projects, ...projects.length && rest > 60 ? [`${split ? 'other work' : 'not split'} ${rest} s`] : [], ...worker ? [`on ${worker}`] : []].join(', ');
 }
 
 /** Results are of different ages: what was read at the newest commit, at which older ones, and never. Each with its own errors. */

@@ -210,6 +210,18 @@ test('reads first what was never read and changed lately', async t => {
   commit('feat: add one, change one', 'ONE');
   assert.deepEqual((await types()).checked, ['packages/z', 'packages/a']);
 });
+test('the times of a reading survive an error line that comes in pieces', async t => {
+  const { write, start, types } = repository(t);
+  const measured = JSON.stringify({ project: 'source-tsconfig.core.json', maxRssKiB: 1048576, elapsedMs: 100 });
+  write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'sh check.sh' } }));
+  write('apps/cli/check.sh', `sleep 1; printf 'src/own.ts(1,1): error '; sleep 0.3; echo '[typescript] ${measured}' >&2; sleep 0.3; echo 'TS1: One'; exit 1\n`);
+  write('apps/cli/src/own.ts', "import 'node:fs';\n");
+  start();
+  const { failures, packages: { 'apps/cli': one } } = await types();
+  assert.deepEqual(Object.values(failures).map(({ text }) => text), ['apps/cli/src/own.ts(1): TS1: One']);
+  assert.deepEqual([one.projects, one.waited, one.prepared >= 1], [['core 1.0 GB 0 s'], 0, true]);
+});
+
 test('without the database clients a reading is no result, whatever its compiler says', async t => {
   const { repo, write, commit, start, types } = repository(t);
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'cat messages; exit 1' } }));
@@ -526,9 +538,10 @@ test('a change voids only the packages it can reach', () => {
 
 test('counts an error at the package its file lives in, and sorts what is open by Lane with product code first', () => {
   const at = (file, lane, times) => ({ file, text: `${file}(1): TS1`, times, folder: 'apps/cli', since: 'old', by: { sha: 'abc', lane, why: 'changed this file' } });
-  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], worker: 'right' }, 'apps/server': { sha: 'new', seconds: 900 } },
+  const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], waited: 120, prepared: 100, worker: 'right' }, 'apps/server': { sha: 'new', seconds: 900, projects: ['one project 1.5 GB 12 s'] } },
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
-  assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, on right \|/u);
+  assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| waiting for a place 120 s, copying and preparing 100 s, core 3\.7 GB 600 s, other work 80 s, on right \|/u);
+  assert.match(page, /\| one project 1\.5 GB 12 s, not split 888 s \|/u, 'a reading from before the parts were kept');
   assert.match(page, /types\*\*: [^\n]*at new, which is a commit of v0\.3 with its generated files/u);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
