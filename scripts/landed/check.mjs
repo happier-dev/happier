@@ -518,7 +518,7 @@ function took({ seconds, projects = [], worker }) {
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
 export function render(state, { running = {}, landing, note, restart }) {
-  const out = ['# What has landed on v0.3: generated files, types, tests', '', ...note ? [note, ''] : []];
+  const out = ['# What has landed on v0.3: generated files, types, tests', '', ...state.still ? [`**Generated files: standing still since ${clock(state.still.since)}**, ${state.still.reason}`, ''] : [], ...note ? [note, ''] : []];
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
@@ -656,14 +656,18 @@ async function follow(folder) {
       } });
       delete running[name];
       if (run.code !== 0) state[name] = { failures: {}, ...state[name], stopped: tail(readFileSync(errors, 'utf8')) || run.reason };
-      publish();
+      let still = run.code !== 0 && state[name].stopped;
       if (run.code === 0 && patches) {
         landing = await land(patches, state[name].sha, folder, lands, !Object.keys(state[name].failures).length).catch(error => `generated files NOT landed, the next round tries again: ${error.message}`);
         if (/not landed/iu.test(landing)) state[name].notLanded = `${landing} (${Object.keys(patches).join(', ')})`.replace(/\s*\n\s*/gu, ' | ');
         else state[name].landed = state[name].sha;
         appendFileSync(join(folder, 'LANDED.log'), `${clock(Date.now())} ${landing}\n`);
-        publish();
+        if (/NOT landed|stays: /u.test(landing)) still = landing.replace(/\s*\n\s*/gu, ' | ');
       }
+      // Everybody builds from these files, so the page begins with it, counted from the end of the last good round.
+      if (still) state.still = { since: state.still?.since ?? state.lastGood ?? started, reason: still };
+      else { delete state.still; state.lastGood = Date.now(); }
+      publish();
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
