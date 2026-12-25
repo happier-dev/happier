@@ -5,7 +5,7 @@ import { actionOperationPresentationCoordinator } from '@/components/inbox/actio
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
-import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
+import { hasSessionMessageAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     buildOutgoingUserTextRecord,
@@ -110,11 +110,28 @@ async function ensureCreatedSessionVisible(params: Readonly<{ sessionId: string;
     });
 }
 
+/** A waiting message moves from the Session's queue to the conversation, so the queue is read first. */
+async function readWaitingFirstTurn(params: Readonly<{ sessionId: string; authorScope: ServerAccountScope; localId: string }>) {
+    // Reading the stored text needs the Session's own key, which arrives with the Session.
+    await ensureCreatedSessionVisible({ sessionId: params.sessionId, serverId: params.authorScope.serverId });
+    await sync.fetchPendingMessages(params.sessionId, params.authorScope);
+    return storage.getState().sessionPending[params.sessionId]?.messages.find(message =>
+        message.source === 'server_pending' && message.localId === params.localId);
+}
+
+/** Whether a created Session holds the message its start carried. The id belongs to that start alone, so any text under it counts. */
+export async function hasNewSessionFirstTurnArrived(params: Parameters<typeof readWaitingFirstTurn>[0]): Promise<boolean> {
+    try {
+        return Boolean(await readWaitingFirstTurn(params)) || await hasSessionMessageAtHome({
+            scope: params.authorScope, sessionId: params.sessionId, localId: params.localId, isCurrent: () => true });
+    } catch {
+        return false;
+    }
+}
+
 /**
  * An unconfirmed first message may have arrived. One look at the text Home stores under its id, before a draft
  * or a notice offers it again: equal text is delivered; no text, another text or a failed read stays unconfirmed.
- * It waits in the Session's queue while its computer launches, so the queue is read first: it moves from there
- * to the conversation.
  */
 export async function confirmNewSessionFirstTurn(params: Readonly<{
     sessionId: string;
@@ -123,12 +140,8 @@ export async function confirmNewSessionFirstTurn(params: Readonly<{
 }>, result: SessionSpawnNewInitialInputDispositionV1): Promise<SessionSpawnNewInitialInputDispositionV1> {
     if (result.status !== 'outcomeUnknown' || !params.text) return result;
     try {
-        // Reading the stored text needs the Session's own key, which arrives with the Session.
-        await ensureCreatedSessionVisible({ sessionId: params.sessionId, serverId: params.authorScope.serverId });
-        await sync.fetchPendingMessages(params.sessionId, params.authorScope);
-        const waits = storage.getState().sessionPending[params.sessionId]?.messages.some(message =>
-            message.source === 'server_pending' && message.localId === result.localId && message.text === params.text);
-        if (waits) return { status: 'alreadyAccepted', localId: result.localId };
+        const waiting = await readWaitingFirstTurn({ ...params, localId: result.localId });
+        if (waiting?.text === params.text) return { status: 'alreadyAccepted', localId: result.localId };
         const arrival = await readConflictingSessionMessageArrival({ scope: params.authorScope, sessionId: params.sessionId,
             localId: result.localId, message: params.text, isCurrent: () => true });
         return arrival === 'arrived' ? { status: 'alreadyAccepted', localId: result.localId } : result;

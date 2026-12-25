@@ -381,6 +381,35 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
+    it('puts the message into the start itself when its computer does not exist yet', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        const { composerDocument } = createComposerDocument({
+            attachments: [],
+            snapshot: createComposerSnapshot({ text: 'First words', attachments: [] }),
+        });
+        // A machine Preset is chosen: the computer is made by this start, so none can be named here.
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            isCreating: false,
+            promptStore: createNewSessionPromptStore('First words'),
+            handleCreateSession,
+            selectedProfileId: null,
+            selectedMachineId: null,
+            composerDocument,
+        }));
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(handleCreateSession).toHaveBeenCalledTimes(1);
+        const options = handleCreateSession.mock.calls[0]?.[0] as HandleCreateSessionOptions;
+        expect(options.inputTextOverride).toBe('First words');
+        // Nothing is left for this page to send later, so closing it loses nothing.
+        expect(options.initialMessage).toBeUndefined();
+        expect(options.afterCreated).toBeUndefined();
+        await hook.unmount();
+    });
+
     it('routes a text-only mounted Composer through one coordinator admission and preserves text edited before acceptance', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const promptStore = createNewSessionPromptStore('Original text-only first turn');
@@ -615,6 +644,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
             .mockResolvedValueOnce(undefined);
         const hook = await renderHook(() => useNewSessionAttachmentsController({
             flowId: 'flow-composer-attachment-retry',
+            isTemporaryComputer: true,
             isCreating: false,
             promptStore: createNewSessionPromptStore(''),
             handleCreateSession,
@@ -704,7 +734,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
 
         const rejectedOptions = handleCreateSession.mock.calls[0]?.[0] as HandleCreateSessionOptions | undefined;
         expect(rejectedOptions).toEqual(expect.objectContaining({
-            initialMessage: 'skip',
+            inputTextOverride: 'Check @issue',
             onAfterCreatedSettled: expect.any(Function),
         }));
         rejectedOptions?.onAfterCreatedSettled?.({ status: 'rejected' });
@@ -721,18 +751,9 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         });
 
         const ordinarySessionOptions = handleCreateSession.mock.calls[0]?.[0] as HandleCreateSessionOptions | undefined;
-        const afterCreated = ordinarySessionOptions?.afterCreated;
         const onAfterCreatedSettled = ordinarySessionOptions?.onAfterCreatedSettled;
-        if (!afterCreated || !onAfterCreatedSettled) {
-            throw new Error('expected ordinary New Session admission callbacks');
-        }
+        if (!onAfterCreatedSettled) throw new Error('expected ordinary New Session admission callbacks');
         await act(async () => {
-            await afterCreated({
-                sessionId: 'session-ordinary',
-                effectiveSpawnServerId: 'server-a',
-                sessionTarget: { serverId: 'server-a', accountId: 'account-a', sessionId: 'session-ordinary' },
-                launchAttempt: createLaunchAttempt(),
-            });
             onAfterCreatedSettled({ status: 'accepted', sessionId: 'session-ordinary' });
             await Promise.resolve();
             await flushHookEffects({ cycles: 1, turns: 1 });
@@ -772,6 +793,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         followUpSpawnedSessionWithServerScopeSpy.mockRejectedValueOnce(new Error('follow-up failed'));
         const hook = await renderHook(() => useNewSessionAttachmentsController({
             flowId: 'flow-composer-attachment-failure',
+            isTemporaryComputer: true,
             isCreating: false,
             promptStore: createNewSessionPromptStore(''),
             handleCreateSession,

@@ -317,7 +317,8 @@ describe('useNewSessionActionOperationReconciliation', () => {
     });
 
     it('clears the successful launch draft even when the Session is not yet available to open', async () => {
-        vi.useFakeTimers();
+        // The device's file storage keeps its real ticks.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
         try {
             storageState.sessions = {};
             ensureSessionVisibleForMessageRouteMock.mockResolvedValue({ kind: 'missing' });
@@ -335,8 +336,8 @@ describe('useNewSessionActionOperationReconciliation', () => {
                 router,
             }));
 
+            await vi.waitFor(() => expect(ensureSessionVisibleForMessageRouteMock).toHaveBeenCalled());
             await vi.advanceTimersByTimeAsync(10_000);
-            expect(ensureSessionVisibleForMessageRouteMock).toHaveBeenCalled();
             expect(disableDraftPersistence).toHaveBeenCalledOnce();
             expect(clearCapturedDraftMock).toHaveBeenCalledOnce();
             expect(router.replace).not.toHaveBeenCalled();

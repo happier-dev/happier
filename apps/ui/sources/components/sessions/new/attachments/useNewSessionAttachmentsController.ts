@@ -426,7 +426,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
                 },
                 maxFileBytes: attachmentsUploadConfig.maxFileBytes,
             } : undefined;
-            if (!hostCreatesSession && (params.hostedByHome || params.selectedMachineId) && !params.isTemporaryComputer && !hasAttachments) {
+            // Text travels with the start: a computer still to be made outlives this page. Files need the page to upload them.
+            if (!hostCreatesSession && !params.isTemporaryComputer && !hasAttachments) {
                 const rawStructuredInput = input.structuredInputMetaOverrides?.happierStructuredInputV1;
                 const structuredInput = rawStructuredInput === undefined
                     ? undefined

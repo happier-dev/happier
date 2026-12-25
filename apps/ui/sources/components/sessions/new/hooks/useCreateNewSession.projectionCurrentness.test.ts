@@ -106,6 +106,8 @@ const removedMachine = (machine: ManagedMachineV1): ManagedMachineV1 => ({ ...ma
 let managedFirstOperation: Record<string, unknown> | null = null;
 /** The Session Home holds under the first request's creation key. */
 let managedSessionLeft: string | null = null;
+/** The first message the Home holds for that Session, by its id. */
+let managedFirstMessage: string | null = null;
 const managedSessionLookups: unknown[] = [];
 let managedSessionLookupGate: Promise<void> | null = null;
 let managedConsentHttp: ((path: string, init?: RequestInit) => Promise<Response | null>) | null = null;
@@ -142,6 +144,7 @@ beforeEach(async () => {
     managedFirstOperation = null;
     managedDeleteFailure = null;
     managedSessionLeft = null;
+    managedFirstMessage = null;
     managedSessionLookups.length = 0;
     managedSessionLookupGate = null;
     managedConsentRpc = null;
@@ -240,6 +243,17 @@ const runtime = installSessionPaneRuntimeTestHarness({
             const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
             const row = createSessionMetadataHttpBoundary(() => ({ [id]: createSessionFixture({ id }) })).handle(`https://session-pane.test/v2/sessions/${id}`);
             return Response.json({ sessions: [(await row!.json() as { session: unknown }).session] });
+        }
+        if (managedSessionLeft && requestUrl.pathname.startsWith(`/v2/sessions/${managedSessionLeft}`)) {
+            const id = managedSessionLeft;
+            if (requestUrl.pathname.endsWith('/pending')) return Response.json({ pending: [] });
+            const localId = /\/messages\/by-local-id\/([^/]+)$/.exec(requestUrl.pathname)?.[1];
+            if (localId) return managedFirstMessage === null ? Response.json({ error: 'Message not found' }, { status: 404 })
+                : Response.json({ message: { id: 'first', seq: 1, localId: decodeURIComponent(localId), messageRole: 'user', createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: managedFirstMessage } } } } });
+            const { createSessionMetadataHttpBoundary } = await import('@/dev/testkit/harness/sessionMetadataHttpBoundary');
+            const row = createSessionMetadataHttpBoundary(() => ({ [id]: createSessionFixture({ id }) })).handle(String(url));
+            if (row) return await row;
         }
         if (new URL(String(url)).pathname === managedMachineActionEndpointPathV1('machines.managed.get')) {
             if (!managedMachine) return Response.json({ code: 'managed_not_found' }, { status: 404 });
@@ -1163,10 +1177,16 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { made: 'its controller', reload: 'before its request was answered', later: null, deleted: 'before the answer' },
         { made: 'the Home', reload: 'while the Home still worked', later: null, deleted: 'before the answer' },
         { made: 'the Home', reload: 'after the Session started', later: null, deleted: 'while its Session is looked up' },
-    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted)', async ({ made, reload, later, deleted }) => {
+        { made: 'its controller', reload: 'before its request was answered', later: null, arrived: false },
+        { made: 'the Home', reload: 'after the Session started', later: null, arrived: false },
+    ])('settles the draft of a start on a computer made by $made after a reload $reload (newer text: $later, deleted: $deleted, first message arrived: $arrived)', async ({ made, reload, later, deleted, arrived = true }) => {
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-        const { flushSessionDraft, resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { flushSessionDraft, getSessionComposerDraftSnapshot, resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
         const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+        const { writeNewSessionAttachmentDrafts } = await import('../attachments/newSessionAttachmentDraftStore');
+        const { resolveNewSessionDraftAttachmentFlowId } = await import('../attachments/newSessionDraftAttachmentFlowId');
+        const { clearAttachmentDraftsForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
+        const { sessionAttachmentDraftKey, resolveSessionAttachmentDraftScope } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
         const { useNewSessionActionOperationReconciliation } = await import('./screenModel/useNewSessionActionOperationReconciliation');
         const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
@@ -1219,6 +1239,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             managedMachine = row(done);
             if (!home) report(done);
             managedSessionLeft = done ? 'created-session' : null;
+            // Its words may differ from the draft's: a title line or review comments change them.
+            managedFirstMessage = done && arrived ? 'Work' : null;
             publishHomeAccountChange(runtime.serverId, undefined, { source: 'socket', managedMachineChangedIds: ['made'] });
         };
         if (home) writeNewSessionDraftToRepository({ scope, draftId, draft: { ...draft()!, updatedAt: 3,
@@ -1228,6 +1250,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         let given = false;
         const lookup = createDeferred<void>();
         if (deleted === 'while its Session is looked up') managedSessionLookupGate = lookup.promise;
+        const file = { id: 'file', status: 'pending', source: { kind: 'memory', name: 'a.txt', bytes: new Uint8Array([1]) } } as const;
+        if (!arrived) writeNewSessionAttachmentDrafts(resolveNewSessionDraftAttachmentFlowId(draftId), [file], scope);
         const reopened = await renderHook(() => useNewSessionActionOperationReconciliation({ draftId, draftScope: scope,
             requestId: draft()?.launchUserAttemptId ?? null, managedMachineAcquisition: given ? null : draft()?.managedMachineAcquisition ?? null,
             localCreationInFlight: deleting, disableDraftPersistence: vi.fn(), resetLaunchRequestId: vi.fn(), router: { replace } }),
@@ -1263,6 +1287,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(replace.mock.calls[0]![0]).toContain('/session/created-session');
             // The sent message is gone from the draft, newer text is not, and its next Send is a new start.
             expect(draft()?.input ?? '').toBe(later ?? '');
+            // A message its Session never got stands in that Session's own box; one that arrived is not offered again.
+            expect(getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 'created-session' })?.composer.text.value ?? '')
+                .toBe(arrived ? '' : 'Submitted work');
+            const files = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId: 'created-session' }));
+            await loadAttachmentDraftsForKey(files);
+            expect(getAttachmentDraftsSnapshotForKey(files).map(draft => draft.id))
+                .toEqual(arrived ? [] : ['file']);
+            clearAttachmentDraftsForKey(files);
+            await flushAttachmentDraftsForKey(files);
             expect(draft()?.managedMachineAcquisition ?? null).toBeNull();
             expect(draft()?.launchUserAttemptId).toBeUndefined();
             expect(spawnRequests).toEqual([]);
