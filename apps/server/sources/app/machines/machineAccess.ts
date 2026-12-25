@@ -38,6 +38,7 @@ import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { projectResourceGrantRows, resolveValidatedResourceGrantPrincipalInTx, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
@@ -404,8 +405,13 @@ export async function listMachineCandidatesInTx(
 /** Preserve the qualifying grant arms, including inherited controller access, for scoped rows. */
 export async function listScopedTeamMachineCandidatesInTx(tx: Tx, actorAccountId: string, teamId: string): Promise<Map<string, ResourceTeamShareScopeV1>> {
     const grants = resourceGrantArmWheres(actorAccountId, teamId);
-    const teams = await tx.machineGrant.findMany({ where: { principalKind: 'team', ...grants.team }, select: { machineId: true } });
-    const groups = await tx.machineGrant.findMany({ where: { principalKind: 'group', ...grants.group }, select: { machineId: true } });
+    // The Team's grants admit nobody below a member. A Machine's own owner sees what they shared here in any role, a Guest too.
+    const ownShare = { machine: { accountId: actorAccountId } };
+    const ownTeam = { id: teamId, memberships: { some: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, accountId: actorAccountId } } };
+    const teams = await tx.machineGrant.findMany({ where: { principalKind: 'team',
+        OR: [grants.team, { ...ownShare, team: ownTeam }] }, select: { machineId: true } });
+    const groups = await tx.machineGrant.findMany({ where: { principalKind: 'group',
+        OR: [grants.group, { ...ownShare, teamGroup: { team: ownTeam } }] }, select: { machineId: true } });
     // One edge read covers both arms; each arm keeps its own closure.
     const teamRoots = teams.map(row => row.machineId);
     const groupRoots = groups.map(row => row.machineId);

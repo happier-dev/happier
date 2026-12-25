@@ -2178,6 +2178,20 @@ describe('Machine current access (real SQLite)', () => {
             expect(reads.count).toBe(2);
         });
 
+        it('lists a Guest\'s own computer they shared with the Team, and no other to that Guest', async () => {
+            const t = await teamFixture();
+            await t.share(t.f.machine.id, 'team');
+            await db.teamMembership.updateMany({ where: { teamId: t.team.id }, data: { role: 'guest' } });
+            const scopedFor = (id: string) => inTx(tx => access.listScopedTeamMachineCandidatesInTx(tx, id, t.team.id));
+            expect(await scopedFor(t.f.owner.id)).toEqual(new Map([[t.f.machine.id, scope(true, false)]]));
+            expect(await inTx(tx => access.countScopedTeamMachinesInTx(tx, { actorAccountId: t.f.owner.id, sharedWithTeamId: t.team.id })))
+                .toEqual({ ok: true, count: 1 });
+            // Another Guest gets nothing from the Team's grants, and leaving the Team ends the owner's listing too.
+            expect(await scopedFor(t.member.id)).toEqual(new Map());
+            await db.teamMembership.deleteMany({ where: { teamId: t.team.id, accountId: t.f.owner.id } });
+            expect(await scopedFor(t.f.owner.id)).toEqual(new Map());
+        });
+
         it('keeps each arm\'s controllers and guests when the other arm is revoked, and handles single and empty arms', async () => {
             const t = await teamFixture();
             const guest = await t.guestOf(t.f.machine);
