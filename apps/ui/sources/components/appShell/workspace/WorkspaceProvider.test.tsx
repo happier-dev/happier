@@ -3395,6 +3395,52 @@ describe('consumed workspace navigation owner', () => {
         expect(navigation().state.tabs[editorTabId!]).toBeUndefined();
         expect(navigation().state.recentlyClosed).toHaveLength(mode === 'bulk' ? 2 : 1);
     });
+    it('asks about a draft only when its page would go away, never for a tab opened or selected beside it', async () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: true, workflows: false, friends: false } });
+        let editorTabId: string | null = null;
+        const guard: ActiveUnsavedChangesGuard = { isDirtyRef: { current: true }, requestDecision: vi.fn(async () => 'keepEditing' as const), tag: 'open-beside-draft' };
+        const asked = () => { const count = vi.mocked(guard.requestDecision).mock.calls.length; vi.mocked(guard.requestDecision).mockClear(); return count; };
+        const screen = await renderScreen(<WorkspaceProvider enabled catalog={catalog}>{navigation => {
+            const group = navigation.state.groups[navigation.state.focusedGroupId];
+            editorTabId ??= group.activeTabId;
+            return <>{React.createElement('WorkspaceOwner', { navigation })}{navigation.state.tabs[editorTabId]
+                ? <RetainedDirtyEditor tabId={editorTabId} guard={guard} focused={group.activeTabId === editorTabId} /> : null}</>;
+        }}</WorkspaceProvider>);
+        const navigation = () => screen.root.findByType('WorkspaceOwner').props.navigation as WorkspaceNavigationContextValue;
+        const group = () => navigation().state.groups[navigation().state.focusedGroupId];
+        const target = navigation().state.tabs[editorTabId!].target;
+        await act(async () => { openInWorkspace(navigation(), '/session/A2?serverId=home-a', 'newTab'); });
+        const besideId = group().activeTabId;
+        expect(besideId).not.toBe(editorTabId);
+        // The draft's tab is kept, so no later preview takes its place.
+        expect(navigation().state.tabs[editorTabId!]).toMatchObject({ target, preview: false });
+        await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+        await act(async () => { navigation().activateTab(group().id, besideId); });
+        expect(group().activeTabId).toBe(besideId);
+        await act(async () => { navigation().activateTab(group().id, editorTabId!); });
+        await act(async () => {
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: { href: '/session/A3?serverId=home-a', mode: 'newTab' } })).toMatchObject({ ok: true });
+        });
+        await act(async () => {
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.activate', input: { tabId: editorTabId! } })).toMatchObject({ ok: true });
+        });
+        expect(group().activeTabId).toBe(editorTabId);
+        expect(asked()).toBe(0);
+        const before = navigation().state;
+        // Elsewhere in the same tab, Back and closing the tab all take the draft's page away.
+        await act(async () => { navigation().navigationForTab(editorTabId!).push('/session/A4?serverId=home-a'); });
+        expect(asked()).toBe(1);
+        await act(async () => { navigation().back(); });
+        expect(asked()).toBe(1);
+        await act(async () => { navigation().closeTab(group().id, editorTabId!); });
+        expect(asked()).toBe(1);
+        expect(navigation().state).toBe(before);
+        await act(async () => { navigation().activateTab(group().id, besideId); });
+        await act(async () => { navigation().closeTab(group().id, editorTabId!); });
+        expect(asked()).toBe(1);
+        expect(navigation().state.tabs[editorTabId!]).toBeDefined();
+        await screen.unmount();
+    });
     it.each(['direct', 'action'] as const)('does not prompt a dirty active editor when %s close selects only pinned or other tabs', async mode => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
         let retainedPinnedTabId: string | null = null;

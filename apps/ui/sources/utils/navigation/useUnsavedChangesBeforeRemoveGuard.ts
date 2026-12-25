@@ -70,6 +70,7 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
         continueOnSave,
         onHistoryLeave,
         canLeaveHistoryWithoutDiscard,
+        tabId,
         tag,
     }), [
         continueOnSave,
@@ -81,6 +82,7 @@ export function useUnsavedChangesBeforeRemoveGuard(params: Readonly<{
         onSave,
         prepareGuard,
         requestDecision,
+        tabId,
         tag,
     ]);
 

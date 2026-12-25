@@ -11,6 +11,7 @@ import { t } from '@/text';
 import type { ActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
 import type { WorkspaceFileEditorState } from './useWorkspaceFileEditorState';
 import type { WorkspaceFileEditorHeaderModel } from './workspaceFileEditorHeaderModel';
+import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useDetailsTabNavigationKey } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 
 /** Mounted-owner, keyboard and departure adapters all call the same file hook. */
@@ -75,8 +76,9 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
     }, [input.editor.isEditingFile, input.tabKey, input.serverId, input.accountId,
         input.file?.scope.serverId, input.file?.scope.machineId, input.file?.scope.rootPath, input.file?.path, latest]);
     React.useEffect(notifyFileEditorActionOwnersChanged, [input.editor.editorDirty, input.editor.editorOriginalHash]);
+    const tabId = useDestinationInstanceKey();
     const guard = React.useMemo<ActiveUnsavedChangesGuard>(() => ({
-        tag: 'workspace-file-editor', isDirtyRef: dirty,
+        tag: 'workspace-file-editor', tabId, isDirtyRef: dirty,
         preparePresentationTransfer: () => latest.current.editor.prepareEditorTransition(),
         prepareGuard: async () => {
             const editor = latest.current.editor;
@@ -92,7 +94,7 @@ export function useWorkspaceFileEditorCommands(input: Readonly<{
         onSave: () => latest.current.editor.saveFileEdits(),
         onDiscard: () => latest.current.editor.cancelEditingFile(),
         continueOnSave: false,
-    }), [dirty, latest]);
+    }), [dirty, latest, tabId]);
     useActiveUnsavedChangesGuard({ navigation: null, guard, tabId: navigationKey, focused: input.focused, enabled: input.editor.isEditingFile });
     return React.useMemo(() => ({ status: input.editor.editorStatus, saved: input.editor.savedAtMs !== null, savedAtMs: input.editor.savedAtMs,
         refusal: input.editor.refusal, conflict: input.editor.conflict, canSave: input.editor.editorDirty && !input.editor.isSavingEdits && !input.editor.conflict,

@@ -2,7 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { hrefForDestinationRef, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationHistory, recordWorkspaceNavigation, stepWorkspaceNavigation, workspaceNavigationRestorationActions, type WorkspaceNavigationEntry } from './workspaceNavigationHistory';
-import { createWorkspaceEmptyTab, sameDestinationRef, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
+import { createWorkspaceEmptyTab, reduceWorkspaceState, sameDestinationRef, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
 export { sameDestinationRef } from './workspaceState';
 import { isWorkflowDraftDestination, isWorkspaceSingletonDestination, resolveWorkspaceDestinationScope, workspaceDestinationNavigationIdentity } from './workspaceDestinationPolicy';
 import { createWorkspaceDestinationSplit, createWorkspaceSplit } from './workspaceSplit';
@@ -130,7 +130,7 @@ export function findWorkspaceRestoredTab<T extends Pick<WorkspaceTab, 'target'>>
     return key === null ? undefined : candidates.find(tab => workspaceRestoredTabKey(tab.target, catalog, scope) === key);
 }
 
-export function createWorkspaceNavigationAdapter(input: Readonly<{
+type WorkspaceNavigationAdapterInput = Readonly<{
     getState: () => WorkspaceState;
     getCatalog: () => readonly CompactAppDestination[];
     getScope?: () => ServerAccountScope | null;
@@ -143,7 +143,25 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
     /** Capture source intent before a new destination replaces it; commit only after successful navigation. */
     prepareOpen?: (source: WorkspaceNavigationEntry, destination: WorkspaceNavigationEntry,
         options: WorkspaceOpenOptions) => ((opened: WorkspaceNavigationEntry) => void) | undefined;
-}>) {
+}>;
+
+/** One navigation, run on the workspace or on a copy of it. `false`: it did not happen. */
+export type WorkspaceMove = (navigation: ReturnType<typeof createWorkspaceNavigationAdapter>, getState: () => WorkspaceState) => boolean | void;
+
+/** Whether `move` leaves `tabId` open on its page. It runs on a copy with that tab kept, so the real rules answer. */
+export function workspaceMoveKeepsTab(input: WorkspaceNavigationAdapterInput, tabId: string, move: WorkspaceMove): boolean {
+    const before = input.getState();
+    if (!before.tabs[tabId]) return false;
+    let state = reduceWorkspaceState(before, { type: 'promoteTab', tabId });
+    const copy = createWorkspaceNavigationAdapter({ ...input, getState: () => state,
+        dispatch: action => { state = reduceWorkspaceState(state, action); },
+        transport: { commit: () => {} }, onChange: () => {}, prepareOpen: undefined });
+    const moved = move({ ...copy, openHref: (href, options, ...rest) => copy.openHref(href, { ...options, onOpened: undefined }, ...rest) }, () => state);
+    const kept = state.tabs[tabId];
+    return moved !== false && kept !== undefined && sameDestinationRef(kept.target, before.tabs[tabId].target);
+}
+
+export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapterInput) {
     let history = createWorkspaceNavigationHistory();
     let sectionPathname: string | null = null;
     const resolveOpenTarget = (href: string): DestinationRef | null => {

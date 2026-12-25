@@ -34,6 +34,7 @@ import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './t
 // The body selector shares Expo's already-loaded context, not a second lazy graph.
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
 import { getDeviceType } from '@/utils/platform/responsive';
+import { mountedTabHoldsUnsavedWork } from '@/utils/navigation/runGuardedNavigation';
 import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/sync/engine/sessions/sessionTranscriptRetention';
 import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
@@ -219,7 +220,8 @@ function WorkspaceCanvas(props: Readonly<{
         const unmounted = selectUnmountedHiddenSessionLayers(
             members.filter(member => !member.isActive && member.target.kind === 'session').map(member => member.id),
             presentedOrder.current, sessionLayerKeepCount.current ?? 0);
-        return unmounted.size === 0 ? members : members.filter(member => !unmounted.has(member.id));
+        return unmounted.size === 0 ? members
+            : members.filter(member => !unmounted.has(member.id) || mountedTabHoldsUnsavedWork(member.id));
     }, [presentation, presentedActiveTabs, props.catalog, props.presentation, workspace]);
     const dropLatestRef = React.useRef({ workspace, visibleGroups, catalog: props.catalog, workspaceRefs, scope });
     dropLatestRef.current = { workspace, visibleGroups, catalog: props.catalog, workspaceRefs, scope };

@@ -17,6 +17,8 @@ export type ActiveUnsavedChangesGuard = Readonly<{
     onHistoryLeave?: () => void | Promise<void>;
     /** A host-owned internal Back step retains the same edited content. */
     canLeaveHistoryWithoutDiscard?: () => boolean;
+    /** The workspace tab whose page holds the draft, also when a pane inside that page registered it. */
+    tabId?: string | null;
     tag: string;
 }>;
 
@@ -54,7 +56,12 @@ export function registerMountedTabUnsavedChangesGuard(tabId: string | null, guar
 }
 
 function mountedGuardsForTab(tabId: string): ActiveUnsavedChangesGuard[] {
-    return [...(mountedGuards.get(tabId) ?? [])];
+    return [...mountedGuards].flatMap(([key, guards]) => [...guards].filter(guard => key === tabId || guard.tabId === tabId));
+}
+
+/** A hidden tab with unsaved work keeps its page mounted. */
+export function mountedTabHoldsUnsavedWork(tabId: string): boolean {
+    return mountedGuardsForTab(tabId).some(guard => guard.isDirtyRef.current && !guard.ignoreRef?.current);
 }
 
 export async function prepareMountedTabPresentationTransfer(tabId: string): Promise<boolean> {
@@ -255,9 +262,19 @@ export function runUnsavedChangesGuard(
     });
 }
 
-export function runGuardedNavigation(navigate: () => void | Promise<void>, intent?: 'history'): true | Promise<boolean> {
+/**
+ * Asks about the active draft only when its page would go away. `keepsTab` answers for a move that can leave the
+ * draft's tab open (a new tab, another tab): it then keeps that tab and nobody is asked.
+ */
+export function runGuardedNavigation(
+    navigate: () => void | Promise<void>,
+    intent?: 'history',
+    keepsTab?: (tabId: string) => boolean,
+): true | Promise<boolean> {
     const guard = activeUnsavedChangesGuard;
-    if (!guard) {
+    const staysOpen = guard?.tabId && !guard.ignoreRef?.current && (guard.isDirtyRef.current || guard.prepareGuard)
+        && keepsTab?.(guard.tabId);
+    if (!guard || staysOpen) {
         const navigation = navigate();
         return navigation ? navigation.then(() => true) : true;
     }
