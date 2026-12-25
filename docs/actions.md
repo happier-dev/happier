@@ -11160,23 +11160,32 @@ affected.
 A message from an Embed's visitor (`sentByEmbedVisitor`, see [Embed](embed.md))
 isn't accepted work.
 
-A terminal, a Run or resuming a stopped Session (`isManagedWakeOwnPressActionId`)
-starts the person's own computer the same way when that person presses it
-themselves, or a script does with their own full API token: creating that token
-was their yes. A limited token, an Agent or another person that asks for one
+A terminal, a Run, resuming a stopped Session or answering a request that waits on
+the computer (`isManagedWakeOwnPressActionId`) starts the person's own computer
+the same way when that person presses it themselves, or a script does with their
+own full API token: creating that token was their yes (an answer also needs the
+token's `approve`). A limited token, an Agent or another person that asks for one
 doesn't. Programs a person runs on their computer with their own sign-in count as
 that person. Only opening or viewing a Session starts nothing: `session.open`
 needs the computer only with `intent: 'resume'`.
+
+`approval.request.decide` needs the computer whenever the decision is sent there,
+a no included: the App only sends the answers that computer has to act on, and
+saves the other refusals itself. Home starts it only while the request is still
+open, or approved and not carried out yet (`isRequestStillToDecideInTx`). The call
+waits for the computer; a start that fails leaves the request open.
 
 On a computer that a Team Preset made for a member:
 
 - A message in the member's own Session starts it without a question, whoever may
   write there.
 - The member's own new Session starts it, also one that their Agent or a limited
-  token may start: it counts like a message. So does a terminal, a Run or a
-  resumed Session that this member presses or starts with their full token.
-- A colleague's new Session, terminal, Run or resumed Session asks the person who
-  manages the computer; only that person answers. A terminal, a Run or a resumed
+  token may start: it counts like a message. So does a terminal, a Run, a
+  resumed Session or an answered request that this member presses or starts with
+  their full token.
+- A colleague's new Session, terminal, Run, resumed Session or answer asks the
+  person who manages the computer; only that person answers. A terminal, a Run or
+  a resumed
   Session of the member's limited token or Agent asks them too.
 
 So the sign-in of somebody who doesn't manage the computer never goes to the

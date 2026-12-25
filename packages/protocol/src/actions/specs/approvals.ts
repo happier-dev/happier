@@ -178,7 +178,11 @@ function createApprovalRequestActionSpecs(): readonly [
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'approval.request.decide', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'none'},
+    id: 'approval.request.decide',
+    // Sent to a computer, the decision is carried out or recorded there.
+    machineRuntimeDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine'
+      ? { target: context.externalActionTarget, ...(context.serverId ? { serverId: context.serverId } : {}) } : null,
+    toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'none'},
     prompting: { voiceHotPath: true },
     projectObservationOutput: (value) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;

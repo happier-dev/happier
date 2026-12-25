@@ -84,11 +84,12 @@ import { PendingActivationHoldReasonV1Schema, ManagedPendingActivationFailureReq
     PendingActivationAuthorizationV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { markPendingActivationAuthorizationFailedInTx, mapPendingActivationAuthorization } from '@/app/session/pending/pendingActivationAuthorization';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { measure } from './managedProjectionVolume.composed.testkit';
 import { eventRouter } from '@/app/events/eventRouter';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { prepareManagedPolicy, reportManagedIntent } from './managedMutations';
@@ -1876,6 +1877,16 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a Session they only open', actionId: SESSION_OPEN_ACTION_ID_V1, intent: undefined, outcome: 'stays off' },
         { command: 'a Session they resume with waking off', actionId: SESSION_OPEN_ACTION_ID_V1, intent: 'resume', wakeOnAcceptedMessage: false, outcome: 'stays off' },
         { command: 'a Session a colleague resumes', actionId: SESSION_OPEN_ACTION_ID_V1, intent: 'resume', by: 'colleague', outcome: 'asks' },
+        { command: 'their yes to an open request', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', outcome: 'starts' },
+        { command: 'their yes with waking off', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', wakeOnAcceptedMessage: false, outcome: 'stays off' },
+        { command: 'a request that was answered already', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'executed', outcome: 'stays off' },
+        { command: 'a request of somebody else', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'foreign', outcome: 'stays off' },
+        { command: 'a colleague\'s yes', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', by: 'colleague', outcome: 'asks' },
+        { command: 'the yes of a colleague without access', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', by: 'stranger', outcome: 'stays off' },
+        { command: 'the yes of somebody who left the Team', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', left: true, outcome: 'stays off' },
+        { command: 'the yes of their full token that may approve', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', token: 'full', approves: true, outcome: 'starts' },
+        { command: 'the yes of their limited token that may approve', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', token: 'limited', approves: true, outcome: 'asks' },
+        { command: 'the yes of their full token that may not approve', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, request: 'open', token: 'full', outcome: 'refused' },
         { command: 'a terminal their limited token opens', actionId: 'machines.terminal.open', token: 'limited', outcome: 'asks' },
         { command: 'a Run their limited token starts', actionId: 'execution.run.start', token: 'limited', outcome: 'asks' },
         { command: 'a new Session their limited token starts', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, token: 'limited', outcome: 'starts' },
@@ -1888,20 +1899,29 @@ describe('finite managed wake original Action authority (real storage)', () => {
         if ('wakeOnAcceptedMessage' in given) await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage: false } });
         if ('left' in given) await db.teamMembership.deleteMany({ where: { teamId: test.team.id, accountId: test.member.id } });
         const presser = 'by' in given ? test.colleague : test.member;
-        if ('by' in given) await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id,
+        if ('by' in given && given.by === 'colleague') await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: test.member.id, machineId: test.guest.id,
             principal: { kind: 'account', accountId: presser.id }, level: 'admin' }));
-        const grant = 'token' in given && given.token === 'limited'
+        const decided = 'request' in given ? { artifactId: randomUUID(), decision: 'approve' as const } : undefined;
+        if (decided && 'request' in given) await db.artifact.create({ data: { id: decided.artifactId, kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn,
+            accountId: given.request === 'foreign' ? test.account.id : presser.id, approvalState: given.request === 'foreign' ? 'open' : given.request,
+            header: Buffer.from('{}'), body: Buffer.from('{}'), dataEncryptionKey: Buffer.alloc(0) } });
+        const tokenGrant = 'token' in given && given.token === 'limited'
             ? { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [test.guest.id] } } : API_TOKEN_FULL_GRANT_V1;
+        const grant = 'approves' in given ? { ...tokenGrant, approve: true } : tokenGrant;
         const credential = 'token' in given ? { principalId: presser.id, grant, credentialId: (await auth.createApiToken({ accountId: presser.id,
             tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(presser.id, 'Nightly script'), grant })).tokenId }
             : { authentication: { kind: 'account' as const, tokenEpoch: presser.tokenEpoch } };
         const target = { kind: 'machine' as const, machineId: test.guest.id };
         const machineRuntimeDemand = 'intent' in given
             ? projectExternalActionMachineRuntimeDemandV1(actionId, { sessionId: 'their-session', ...(given.intent ? { intent: given.intent } : {}) }, target)
+            : decided ? projectExternalActionMachineRuntimeDemandV1(actionId, decided, target)
             : actionId === 'projects.script.run' ? undefined : 'required';
-        const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: presser.id, ...credential, serverIdentityId: homeId,
+        const signed = auth.mintExternalActionExecutionAuthorization({ accountId: presser.id, ...credential, serverIdentityId: homeId,
             machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
-            ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}), target });
+            ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}), ...(decided ? { approvalDecisionAdmission: decided } : {}), target });
+        // The Home doesn't sign it at all, so no computer hears of it.
+        if (outcome === 'refused') return void await expect(signed).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        const actionOrigin = await signed;
         let asked: 'starts' | 'asks' | undefined;
         const prepared = await prepareManagedFiniteActionWake({ io: new Server(), signal: new AbortController().signal, actionOrigin,
             forwardRpc: async (request: { callParams: unknown }) => {
@@ -1914,7 +1934,8 @@ describe('finite managed wake original Action authority (real storage)', () => {
                     operation: { operationId: 'native-policy' } } } };
             } });
         expect(asked ?? 'stays off').toBe(outcome);
-        expect(prepared.kind).toBe(outcome === 'stays off' ? 'unavailable' : 'ready');
+        // A request that nobody waits for goes the way of any call to a computer that is off.
+        expect(prepared.kind).toBe('request' in given && given.request !== 'open' ? 'not-needed' : outcome === 'stays off' ? 'unavailable' : 'ready');
     });
 
     it.each([

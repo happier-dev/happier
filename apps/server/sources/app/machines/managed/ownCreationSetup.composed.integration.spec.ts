@@ -138,6 +138,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         requestId: string;
         /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
         startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        /** It reported while it ran; then nothing ran on it for a while, so the Home turned it off. */
+        sleep(): Promise<void>;
+        /** What the Home wants of it. */
+        desired(): Promise<unknown>;
         /** It was deleted. */
         remove(): Promise<void>;
         /** The person answers what is in their Inbox, in the App. */
@@ -424,6 +428,13 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                     credentials: { token: appToken, encryption: null, credentialProvenance: 'stored_session' } });
                             },
                             requestStatus: async artifactId => (await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, select: { approvalState: true } })).approvalState,
+                            sleep: async () => {
+                                asleep = admitted.machine.id;
+                                await db.machine.update({ where: { id: machineId }, data: { active: false, daemonStateVersion: 1, lastActiveAt: new Date(Date.now() - 3_600_000) } });
+                                await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { desired: 'stop', desiredWhen: 'now',
+                                    observation: { observedAt: Date.now(), availability: 'present', power: 'stopped', storage: 'retained' } } });
+                            },
+                            desired: async () => (await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id }, select: { desired: true } })).desired,
                             remove: async () => {
                                 asleep = admitted.machine.id;
                                 await db.managedMachine.update({ where: { id: admitted.machine.id }, data: { desired: 'delete', desiredWhen: 'now', allocation: 'confirmed-absent', archivedAt: new Date() } });
@@ -832,6 +843,25 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             expect(await guest.requestStatus(request!.id)).toBe(answer === 'yes' ? 'executed' : 'rejected');
             expect(await runsOf(guest.accountId)).toEqual(answer === 'yes' ? [{ id: run.workflowRun.runId, originKind: 'direct' }] : []);
             if (answer === 'yes') expect(await guest.homeCreation()).toEqual({});
+        }, { press: run });
+    }, 120_000);
+
+    it.each(['the Run itself', 'one of its steps'])('starts the sleeping computer and the Run once after a late yes, also when pressed twice: asked about %s', async way => {
+        const run = way === 'the Run itself' ? pressedRun() : commandRun();
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await askFor(guest.accountId, way === 'the Run itself' ? 'workflow.run.start' : 'machines.command.run');
+            await guest.finishPress();
+            const [request] = await guest.requests();
+            await guest.sleep();
+            const answers = await Promise.all([guest.answer(request!.id, 'approve'), guest.answer(request!.id, 'approve')]);
+            expect(answers).toContainEqual(expect.objectContaining({ ok: true, result: expect.objectContaining({ status: 'executed' }) }));
+            expect(await runsOf(guest.accountId)).toEqual([{ id: run.workflowRun.runId, originKind: 'direct' }]);
+            expect(await guest.homeCreation()).toEqual({});
+            // Answered once more from a page that is out of date, it starts nothing.
+            await guest.sleep();
+            expect(await guest.answer(request!.id, 'approve')).toMatchObject({ ok: false });
+            expect(await guest.desired()).toBe('stop');
         }, { press: run });
     }, 120_000);
 

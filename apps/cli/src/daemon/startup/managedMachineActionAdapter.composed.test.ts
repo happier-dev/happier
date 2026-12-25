@@ -1778,6 +1778,7 @@ describe('daemon managed Machine Action factory', () => {
         { command: 'a terminal the Home accepts', actionId: 'machines.terminal.open', home: 'accepts', outcome: 'started' },
         { command: 'a Run the Home accepts', actionId: 'execution.run.start', home: 'accepts', outcome: 'started' },
         { command: 'a Session they resume, which the Home accepts', actionId: 'session.open', home: 'accepts', outcome: 'started' },
+        { command: 'a request they answer, which the Home accepts', actionId: 'approval.request.decide', home: 'accepts', outcome: 'started' },
         { command: 'a new Session the Home accepts', actionId: 'session.spawn_new', home: 'accepts', outcome: 'started' },
         { command: 'a new Session the Home leaves to the owner', actionId: 'session.spawn_new', home: 'asks', outcome: 'asked' },
         { command: 'a terminal the Home leaves to the owner', actionId: 'machines.terminal.open', home: 'asks', outcome: 'asked' },

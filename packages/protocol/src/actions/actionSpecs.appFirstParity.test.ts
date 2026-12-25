@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { getActionSpecForCatalogSurface } from './actionCatalog.js';
 import {
   AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS,
+  isApprovalRequiredByActionsSettings,
   resolveActionApprovalRouting,
 } from './actionApprovalPolicy.js';
 import { listActionSpecs, type ActionSpec, type ActionSurfaces } from './actionSpecs.js';
@@ -57,10 +58,11 @@ it('keeps app-first reads safe, agent danger/paid work Ask-first, and declared s
       failures.push(`${spec.id}: read must stay safe`);
     }
 
-    const agentRouting = (defaultSafety?: ActionSpec['safety']) => resolveActionApprovalRouting({
-      actionId: spec.id, spec, defaultSafety,
-      context: { surface: 'agent', authority: 'account_automation' },
-    }).required;
+    const agent = { surface: 'agent', authority: 'account_automation' } as const;
+    // Answering a request can't ask for a yes of its own: where another Action would ask, the executor refuses the Agent.
+    const agentRouting = (defaultSafety?: ActionSpec['safety']) => spec.approvalPolicy?.control
+      ? isApprovalRequiredByActionsSettings(spec.id, { v: 1, actions: {} }, agent)
+      : resolveActionApprovalRouting({ actionId: spec.id, spec, defaultSafety, context: agent }).required;
     // Paid effects stay Ask even if a mistaken spec edit downgrades both classifications.
     const paid = /^machines\.managed\.(acquire|power\.set|retention\.update)$/.test(spec.id);
     if (spec.surfaces.agent && (paid || spec.safety === 'danger' || spec.sideEffectClass === 'danger')) {

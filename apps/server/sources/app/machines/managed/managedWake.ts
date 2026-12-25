@@ -13,7 +13,7 @@ import { verifyHostedRestrictedWorkflowRunGrantInTx } from '@/app/automations/au
 import { HostedRestrictedRunDeliveryV2Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isExternalActionManagedWakeRootV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ManagedFiniteWakeRequestV1Schema, MANAGED_FINITE_WAKE_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 import { MachineInstallationPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -125,6 +125,13 @@ async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promi
     return guest !== null && isMachineReachableV1({ machine: serializeMachinePresence(guest) });
 }
 
+/** An answer starts a computer only while its request can still be answered or, once approved, still has to start. */
+async function isRequestStillToDecideInTx(tx: Tx, binding: VerifiedExternalActionBinding): Promise<boolean> {
+    const artifactId = binding.approvalDecisionAdmission?.artifactId;
+    return artifactId !== undefined && await tx.artifact.count({ where: { id: artifactId, accountId: binding.accountId,
+        approvalState: { in: ['open', 'approved'] }, deletedAt: null } }) === 1;
+}
+
 /**
  * Whether a message from somebody the owner lets steer may ask this computer for a start: it is the owner's own and answers
  * now. A cloud computer does so only while its owner lets messages start it.
@@ -206,7 +213,8 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
         if (admission?.kind !== 'admitted' || admission.installationId !== binding.installationId
             || admission.custodianAccountId !== binding.custodianAccountId
             || binding.accountEncryptionMode === undefined) return null;
-        if (await isManagedWakeGuestReachableInTx(tx, binding.machineId)) return { nothingToStart: true as const };
+        if (await isManagedWakeGuestReachableInTx(tx, binding.machineId)
+            || binding.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && !await isRequestStillToDecideInTx(tx, binding)) return { nothingToStart: true as const };
         const wakeInput = { actorAccountId: binding.accountId, machineId: binding.machineId,
             origin: { kind: 'finite-command' as const, actionRequestId: binding.requestId }, finiteActionId: binding.actionId, requireInspection: true };
         const placement = await readManagedWakeTargetBindingInTx(tx, wakeInput);

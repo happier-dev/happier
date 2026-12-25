@@ -11,7 +11,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { createEphemeralServerSocketClient } from '@/sync/runtime/orchestration/serverScopedRpc/createEphemeralServerSocketClient';
 import { createScopedSocketConnectParams } from '@/sync/runtime/orchestration/serverScopedRpc/createScopedSocketConnectParams';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { CONNECTED_SERVICES_QUOTA_RESET_ACTION_ID_V1 } from '@happier-dev/protocol/connect/configurationActionIdsV1';
 import { isActionAccountScopeChangedError, isActionEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
@@ -2037,9 +2037,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const ownTargetIncumbent = params.foreignTargetOnly === true
         && isMachineTerminalStreamActionIdV1(params.actionId);
     const reviewedInvocation = params.invocation !== undefined && !ownTargetIncumbent;
-    const settledOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite && !runtimeDemand
+    const settledOwnRow = !telemetryRead && !buildLogInstallationId && !scopedController && !finite
+        && (!runtimeDemand || params.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1)
         ? readCurrentOwnActionMachine(account, params.machineId) : null;
-    const currentOwnRow = settledOwnRow && (!(reviewedInvocation || retainedResource) || (
+    // An answer may have to start the computer, but one of the person's own that nobody manages has nothing to start.
+    const currentOwnRow = settledOwnRow && !(runtimeDemand && settledOwnRow.managedMachineRef) && (!(reviewedInvocation || retainedResource) || (
         settledOwnRow.kind === 'persistent'
         && settledOwnRow.revokedAt === null
         && settledOwnRow.replacedByMachineId === null
