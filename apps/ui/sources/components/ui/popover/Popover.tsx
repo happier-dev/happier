@@ -452,6 +452,20 @@ function getWebPopoverTargetScope(
     }) ? 'nested' : 'outside';
 }
 
+/** The control outside every open web popover that a target in one hangs from; any other target is its own. */
+export function resolveOpenWebPopoverOpener(target: FocusReturnTarget): FocusReturnTarget {
+    let current = target;
+    for (const seen = new Set<OpenWebPopoverEntry>(); typeof Node !== 'undefined' && current instanceof Node;) {
+        const node: Node = current;
+        const owner = OPEN_WEB_POPOVERS.find(entry => entry.getContentElement()?.contains(node));
+        const opener = owner && !seen.has(owner) ? owner.getFocusTriggerElement() : null;
+        if (!owner || !opener) break;
+        seen.add(owner);
+        current = opener;
+    }
+    return current;
+}
+
 /** Where a native popover waits, laid out but out of sight, until its placement is measured. */
 const NATIVE_UNPLACED_STYLE = { transform: [{ translateX: -100000 }] } as const;
 
