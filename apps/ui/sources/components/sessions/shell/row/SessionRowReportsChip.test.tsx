@@ -1,4 +1,5 @@
 import React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionManagedSessionsV1Schema, type SessionManagedSessionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -75,6 +76,19 @@ describe('SessionRowProgressChip', () => {
     expect(labelled.getTextContent()).toBe('QA 9/24');
     expect(labelled.findByTestId('session-row-progress-chip:qa')?.props.accessibilityLabel)
       .toBe(t('sessionWork.list.progressA11y', { label: 'QA', done: 9, total: 24 }));
+  });
+
+  // A 300 px sidebar leaves the end of the row about 110 px, and "Stopped" takes half of them (SHIP-CREWS 511).
+  it('gives a long label less room in a narrow row instead of running over the title', async () => {
+    const screen = await renderScreen(<SessionRowProgressChip sessionId="settings"
+      progress={{ done: 2, total: 2, label: 'Done - settings layout verified (Critic PASS)', dim: true, complete: true }} />);
+    const chip = screen.findByTestId('session-row-progress-chip:settings')!;
+    const styleOf = (text: string) => StyleSheet.flatten(screen.findAll(node => node.type === 'Text'
+      && node.props.children === text)[0]?.props.style);
+    // Nothing between the row's end and the label may keep its full width; the count is never the one cut.
+    expect(StyleSheet.flatten(chip.props.style)).toMatchObject({ flexShrink: 1, minWidth: 0 });
+    expect(styleOf('Done - settings layout verified (Critic PASS)')).toMatchObject({ flexShrink: 1, minWidth: 0 });
+    expect(styleOf('2/2')).toMatchObject({ flexShrink: 0 });
   });
 
   it.each([

@@ -46,6 +46,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         gap: theme.space.s4,
         marginRight: theme.space.s2,
+        // The row's end holds this chip and the status word; in a narrow row the label gives way, not the title.
+        flexShrink: 1,
+        minWidth: 0,
     },
     needsYou: {
         ...Typography.tabular(),
@@ -57,10 +60,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.tabular(),
         ...Typography.variant('micro'),
         color: theme.colors.text.tertiary,
+        flexShrink: 0,
     },
     // Room for a short label ("QA"). An Agent that writes a sentence there gets it cut here, never over the title.
     label: {
         maxWidth: 72,
+        flexShrink: 1,
+        minWidth: 0,
     },
     // The caret hangs in the row's leading padding, tight against the identity (lab `.cm-car`): the box ends
     // where the identity begins, so a lead with reports keeps its face on the same edge as every other row,
