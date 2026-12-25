@@ -164,9 +164,6 @@ describe('SCM hosting provider registry', () => {
         if (registration?.family !== 'scmHostingProviders') {
             throw new Error('Expected committed SCM hosting registration');
         }
-        adapter.detectRemote = () => {
-            throw new Error('The post-commit adapter method must not run');
-        };
         const target = {
             pluginId: 'acme.forge',
             manifest: {

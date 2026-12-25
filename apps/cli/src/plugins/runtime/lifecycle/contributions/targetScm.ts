@@ -19,8 +19,8 @@ type TargetRegistration = Readonly<{
 /**
  * Registration already owns method identity and static-data capture. This
  * target adapter only fences the committed generation's values at invocation;
- * it deliberately does not clone descriptors, walk prototypes, bind
- * receivers, or recapture author-owned structure. The guarded view mirrors the
+ * it deliberately does not clone descriptors, walk prototypes, or
+ * recapture author-owned structure. The guarded view mirrors the
  * captured object's structure instead, so enumeration and property access
  * report the same members.
  */
@@ -31,6 +31,8 @@ function guardCapturedRuntimeValue<T>(params: Readonly<{
     isOccurrenceCurrent(): boolean;
 }>): T {
     const guardedByValue = new WeakMap<object, object>();
+    /** A method runs on its own object: the view is read-only, and an adapter may hold state or private fields. */
+    const methodsByOwner = new WeakMap<object, WeakMap<object, object>>();
     const assertActive = (): void => {
         if (!params.isOccurrenceCurrent()) {
             throw new Error(`Plugin '${params.pluginId}' ${params.family} runtime is no longer active`);
@@ -49,31 +51,30 @@ function guardCapturedRuntimeValue<T>(params: Readonly<{
         }
     };
 
-    const guard = (value: unknown): unknown => {
-        if ((typeof value !== 'object' || value === null) && typeof value !== 'function') return value;
-
-        if (typeof value === 'function') {
-            const cached = guardedByValue.get(value);
-            if (cached) return cached;
-            const runtimeFunction = value as (...args: readonly unknown[]) => unknown;
-            const guardedFunction = function (this: unknown, ...args: readonly unknown[]): unknown {
-                assertActive();
-                assertOperationNotAborted(args);
-                return Reflect.apply(runtimeFunction, this, args);
-            };
-            const frozenGuardedFunction = Object.freeze(guardedFunction);
-            guardedByValue.set(value, frozenGuardedFunction);
-            return frozenGuardedFunction;
-        }
-
-        const cached = guardedByValue.get(value as object);
+    const guardFunction = (owner: object, value: Function): unknown => {
+        const methods = methodsByOwner.get(owner) ?? new WeakMap<object, object>();
+        methodsByOwner.set(owner, methods);
+        const cached = methods.get(value);
         if (cached) return cached;
-        const guardedObject = createGuardedRuntimeView({ owner: value as object, guard });
-        guardedByValue.set(value as object, guardedObject);
+        const guardedFunction = Object.freeze((...args: readonly unknown[]): unknown => {
+            assertActive();
+            assertOperationNotAborted(args);
+            return Reflect.apply(value, owner, args);
+        });
+        methods.set(value, guardedFunction);
+        return guardedFunction;
+    };
+
+    const guardObject = (value: object): object => {
+        const cached = guardedByValue.get(value);
+        if (cached) return cached;
+        const guardedObject = createGuardedRuntimeView({ owner: value, guard: member => typeof member === 'function'
+            ? guardFunction(value, member) : typeof member === 'object' && member !== null ? guardObject(member) : member });
+        guardedByValue.set(value, guardedObject);
         return guardedObject;
     };
 
-    return guard(params.value) as T;
+    return (typeof params.value === 'object' && params.value !== null ? guardObject(params.value) : params.value) as T;
 }
 
 export type TargetScmRuntimeEntries = Readonly<{

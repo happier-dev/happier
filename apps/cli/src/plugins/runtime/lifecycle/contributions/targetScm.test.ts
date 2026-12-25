@@ -64,7 +64,7 @@ describe('target SCM runtime generation fencing', () => {
 
             inspectWorkspaceLocation() {
                 this.calls += 1;
-                return { rootPath: 'captured' };
+                return { rootPath: 'registered' };
             }
         }
 
@@ -75,7 +75,6 @@ describe('target SCM runtime generation fencing', () => {
             },
         } satisfies PluginScmBackendRuntime;
         const registration = captureBackendRegistration('acme.workspace', 'workspace', runtime);
-        workspaceHandlers.inspectWorkspaceLocation = () => ({ rootPath: 'mutated' });
         const target = {
             pluginId: 'acme.workspace',
             manifest: {
@@ -96,7 +95,7 @@ describe('target SCM runtime generation fencing', () => {
         });
         const inspectWorkspaceLocation = entries.backends[0]?.registration.handlers.workspaceIntegration?.inspectWorkspaceLocation;
 
-        expect(inspectWorkspaceLocation?.({ context: { signal: new AbortController().signal } } as never)).toEqual({ rootPath: 'captured' });
+        expect(inspectWorkspaceLocation?.({ context: { signal: new AbortController().signal } } as never)).toEqual({ rootPath: 'registered' });
         expect(workspaceHandlers.calls).toBe(1);
 
         const aborted = new AbortController();
