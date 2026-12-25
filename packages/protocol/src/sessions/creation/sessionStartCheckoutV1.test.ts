@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest';
+import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profiles/v2/schema.js';
+import { projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
+import { readSessionStartCheckoutChoiceV1 } from './resolveSessionStartV1.js';
+import { admitSessionSpawnNewActionInputV2 } from './sessionSpawnNewInputV2.js';
+
+const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+const key = buildBackendTargetKeyV2(target);
+const folder = { agentTarget: target, directory: { kind: 'path', path: '/repo' }, executionTarget: { serverId: 'home', machineId: 'machine' } } as const;
+const presetWith = (checkout?: 'create_worktree' | 'reuse_workspace' | 'ask') => LaunchProfileV2Schema.parse({
+  v: SESSION_PRESET_BODY_VERSION, id: 'preset', name: 'Preset', createdAt: 1, updatedAt: 1, ...(checkout ? { checkout } : {}),
+});
+function start(input: Parameters<typeof projectSessionSpawnStartV1>[0], documents?: Parameters<typeof projectSessionSpawnStartV1>[1]['documents']) {
+  const decision = projectSessionSpawnStartV1(input, { documents, managed: {}, routingFor: candidate => candidate === key ? { target, key } : undefined });
+  if (!decision.ok) throw new Error('start refused');
+  return decision.input;
+}
+
+describe('the worktree of a new Session', () => {
+  it('follows the start, then its Preset, then the Project, then the Account', () => {
+    const own = 'create_worktree', same = 'reuse_workspace';
+    expect(readSessionStartCheckoutChoiceV1({ composer: same, preset: own, project: own, account: own })).toEqual({ value: same, source: 'composer' });
+    expect(readSessionStartCheckoutChoiceV1({ preset: own, project: same, account: same })).toEqual({ value: own, source: 'preset' });
+    expect(readSessionStartCheckoutChoiceV1({ row: own, project: same })).toEqual({ value: own, source: 'row' });
+    expect(readSessionStartCheckoutChoiceV1({ project: same, account: own })).toEqual({ value: same, source: 'project' });
+    expect(readSessionStartCheckoutChoiceV1({ account: own })).toEqual({ value: own, source: 'account' });
+    expect(readSessionStartCheckoutChoiceV1({})).toBeUndefined();
+  });
+
+  it('is made for a start that names a Preset or a Crew row saying New worktree', () => {
+    for (const documents of [{ preset: presetWith('create_worktree') }, { row: { checkout: 'create_worktree' as const } }]) {
+      const input = start(folder, documents);
+      expect(input.checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new', automatic: true });
+      // The same start prepared twice asks for the same thing, so a retry is no second creation.
+      expect(start(folder, documents).checkoutCreationDraft).toEqual(input.checkoutCreationDraft);
+      expect(() => admitSessionSpawnNewActionInputV2(input)).not.toThrow();
+    }
+  });
+
+  it('stays the named folder without such a choice, or when the start says so itself', () => {
+    expect(start(folder).checkoutCreationDraft).toBeUndefined();
+    for (const checkout of ['reuse_workspace', 'ask', undefined] as const) {
+      expect(start(folder, { preset: presetWith(checkout) }).checkoutCreationDraft).toBeUndefined();
+    }
+    expect(start({ ...folder, checkoutCreationDraft: null }, { preset: presetWith('create_worktree') }).checkoutCreationDraft).toBeNull();
+    const chosen = { kind: 'git_worktree', displayName: 'mine', baseRef: 'main', branchMode: 'new' } as const;
+    expect(start({ ...folder, checkoutCreationDraft: chosen }, { preset: presetWith('create_worktree') }).checkoutCreationDraft).toEqual(chosen);
+  });
+
+  it('is left out where a Session has no folder of its own to branch from', () => {
+    const documents = { preset: presetWith('create_worktree') };
+    expect(start({ ...folder, directory: { kind: 'managed' } }, documents).checkoutCreationDraft).toBeUndefined();
+    expect(start({ ...folder, sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'other', forkPoint: { type: 'latest' } } }, documents)
+      .checkoutCreationDraft).toBeUndefined();
+  });
+});

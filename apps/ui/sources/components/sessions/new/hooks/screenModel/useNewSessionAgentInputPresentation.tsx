@@ -65,7 +65,6 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
-    shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
     router: ImperativeRouter;
     promptStore: NewSessionPromptStore;
     setSessionPrompt: React.Dispatch<React.SetStateAction<string>>;
@@ -249,7 +248,6 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         sameFolderSelectedRef: params.sameFolderSelectedRef,
         pendingGitWorktreeBaseRefRef: params.pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef: params.pendingGitWorktreeSourceKindRef,
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef: params.shouldReconcileInitialHydratedCheckoutCreationDraftRef,
         router: params.router,
     });
 

@@ -1980,6 +1980,7 @@ const ACCOUNT_SESSION_AUTHORING_CATALOG_DEFINITIONS = {
     newSessionDraftEntryMode: accountPreference(z.enum(NEW_SESSION_DRAFT_ENTRY_MODES), 'resumePrevious', 'session authoring'),
     // null until the person chooses: the Docked composer then stays, every other presentation opens.
     newSessionAfterSendV1: accountPreference(z.nullable(z.enum(NEW_SESSION_AFTER_SEND_MODES)), null, 'session authoring'),
+    newSessionDefaultCheckoutModeV1: withAccountSettingAnalytics(accountPreference(z.enum(['current_path', 'git_worktree']), 'current_path', 'session authoring'), trackAccountEnum),
     rememberLastProjectSessionSelections: accountPreference(z.boolean(), true, 'session authoring'),
     rememberLastEngineSelectionsV1: accountPreference(z.boolean(), true, 'session authoring'),
     newSessionPresentationModeV1: accountPreference(z.enum(NEW_SESSION_PRESENTATION_MODES), 'docked', 'session authoring'),

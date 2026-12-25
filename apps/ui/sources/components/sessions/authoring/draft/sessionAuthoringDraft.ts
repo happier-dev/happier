@@ -23,7 +23,8 @@ type SessionAuthoringDraftBase = Readonly<Omit<
     'targetType' | 'checkoutCreationDraft' | 'modelSelection' | 'capabilitySelection' | 'windowsRemoteSessionLaunchMode' | 'windowsTerminalWindowName' | 'runtimeDescriptorV1' | 'sessionConfigOptionOverrides' | 'automation' | 'promptStack'
 > & {
     targetType: SessionAuthoringValueV1['targetType'];
-    checkoutCreationDraft: SessionAuthoringCheckoutCreationDraftV1 | null;
+    /** Absent: nobody chose. `null`: the folder itself. */
+    checkoutCreationDraft?: SessionAuthoringCheckoutCreationDraftV1 | null;
     modelSelection?: SessionAuthoringValueV1['modelSelection'];
     capabilitySelection: SessionCapabilitySelectionV1 | null;
     windowsRemoteSessionLaunchMode: WindowsRemoteSessionLaunchMode | null;

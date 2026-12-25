@@ -23,9 +23,11 @@ export function NewSessionActionDefaults(props: Readonly<{
     draftId: string;
     execute: (actionId: 'action.invoke', input: unknown) => Promise<unknown>;
     getCurrentDraft: () => Readonly<NewSessionDraft>;
+    /** What this start does; the draft itself holds only what the person chose here. */
+    checkoutCreationDraft: NewSessionDraft['checkoutCreationDraft'];
     onProfileSaved: (profileId: string) => void;
 }>) {
-    const { scope, draftId, execute, getCurrentDraft, onProfileSaved } = props;
+    const { scope, draftId, execute, getCurrentDraft, checkoutCreationDraft, onProfileSaved } = props;
     const address = React.useMemo(() => ({ kind: 'newSession' as const, draftId }), [draftId]);
     const subscribe = React.useCallback((listener: () => void) => subscribeSessionDraft(scope, address, listener), [address, scope]);
     const getSnapshot = React.useCallback(() => getSessionDraftSnapshot(scope, address)?.localSupplement.newSessionLocalState?.actionDefault ?? null, [address, scope]);
@@ -52,7 +54,7 @@ export function NewSessionActionDefaults(props: Readonly<{
                 executionTarget: draft.executionTarget,
                 directoryIntent: draft.directoryKind === 'managed' ? { kind: 'managed' }
                     : draft.selectedPath ? { kind: 'path', path: draft.selectedPath } : undefined,
-                checkoutCreationDraft: draft.checkoutCreationDraft,
+                checkoutCreationDraft,
                 managedCreationSelection: draft.managedMachineSelection?.selection ?? draft.managedMachineAcquisition?.selection,
             });
             if (preferences.status === 'unsupported') {
@@ -78,7 +80,7 @@ export function NewSessionActionDefaults(props: Readonly<{
         } catch (error) {
             setFeedback(resolveActionExecutionErrorMessage(error, notAppliedMessage, { notAppliedMessage }));
         }
-    }, [execute, getCurrentDraft, getSnapshot, onProfileSaved]);
+    }, [checkoutCreationDraft, execute, getCurrentDraft, getSnapshot, onProfileSaved]);
     // The save capability belongs to the Triage protocol; other seed producers remain ordinary drafts.
     if (actionDefault?.pluginId !== TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1.pluginId) return null;
     return <ComposerAuxiliaryFrame>

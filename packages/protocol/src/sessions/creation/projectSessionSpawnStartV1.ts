@@ -12,6 +12,8 @@ import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import type { SessionSpawnNewActionAuthoringInputV2 } from './sessionSpawnNewInputV2.js';
+import { needsEnrolledSessionProjectFilesOpenV1 } from './sessionProjectFilesOpenV1.js';
+import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 
 export type SessionStartDocumentsV1 = Readonly<{
   preset?: AiLaunchProfile;
@@ -57,6 +59,16 @@ export function withSessionStartOwnAccountsV1(documents: SessionStartDocumentsV1
   return { ...documents, row: { ...documents?.row, connectedAccounts } };
 }
 
+/** A saved "New worktree" applies to a new Session in a folder on its own Machine, and to nothing that brings its own place along. */
+function startsInAutomaticWorktree(input: SessionSpawnNewActionAuthoringInputV2, directory: SessionDirectoryIntentV1 | undefined,
+  placement: SessionSpawnNewActionAuthoringInputV2['sessionPlacement']): boolean {
+  return directory?.kind === 'path' && (!placement || placement.kind === 'machine'
+      && !needsEnrolledSessionProjectFilesOpenV1({ placement, executionTarget: placement.target }))
+    && !input.managedCreation && !input.managedTargetPlacement && !input.sourceContext && !input.discussionParticipant
+    && readRetainedProviderSessionIdV1(input.configuration?.providerSessionResume) === undefined
+    && !readAgentSessionCloudLaunchV1(input.configuration);
+}
+
 export type ReadSessionStartRoutingV1 = (target: BackendTargetKeyV2 | string) => SessionStartRoutingV1 | undefined;
 
 /** Exact Session Action projection. The host supplies catalog and managed inventory facts. */
@@ -96,6 +108,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       placement: input.sessionPlacement?.kind === 'managed' ? undefined : input.sessionPlacement,
       executionTarget: input.executionTarget,
       directory: input.directory,
+      checkout: input.checkoutCreationDraft === undefined ? undefined : input.checkoutCreationDraft ? 'create_worktree' : 'reuse_workspace',
     },
     preset,
     row,
@@ -146,6 +159,9 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
       capabilitySelection: fields.capabilitySelection ?? undefined,
       transcriptStorage: fields.transcriptStorage,
       directory: fields.directory,
+      ...(input.checkoutCreationDraft === undefined && fields.checkout === 'create_worktree'
+        && startsInAutomaticWorktree(input, fields.directory, input.sessionPlacement ?? fields.sessionPlacement)
+        ? { checkoutCreationDraft: { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new', automatic: true } as const } : {}),
       sessionPlacement: fields.sessionPlacement ?? input.sessionPlacement,
       ...(crewId ? { crewId } : {}),
       ...(input.keepRunningAsBot && (input.crewId || crewId) ? {

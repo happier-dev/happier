@@ -3672,7 +3672,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (authoredDiscussionChoice && !input.agentTarget) {
             throw createActionExecuteFailureError(actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'selection_unavailable'));
           }
-          const admitted = admitSessionSpawnNewActionInputV2(input);
+          // A participant reads in the Discussion's folder, so its Preset's "New worktree" doesn't apply.
+          const admitted = admitSessionSpawnNewActionInputV2(input.checkoutCreationDraft?.automatic
+            ? { ...input, checkoutCreationDraft: undefined } : input);
           const selection = projectDiscussionProfileSelectionV1(admitted);
           if (profileId !== undefined) nestedStart = { kind: 'discussion', selection };
           // The slot stores the launch its Session is born with, a Preset's choices included: the Home compares the two.

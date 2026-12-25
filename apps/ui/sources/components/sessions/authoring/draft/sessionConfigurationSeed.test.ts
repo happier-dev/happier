@@ -227,6 +227,7 @@ describe('sessionConfigurationSeed', () => {
             replacePersistedDraftSelections: true,
         }));
         expect(tempData.resumeSessionId).toBeUndefined();
-        expect(tempData.checkoutCreationDraft).toBeNull();
+        // Nobody chose for the new Session yet, so its saved defaults still count.
+        expect(tempData.checkoutCreationDraft).toBeUndefined();
     });
 });

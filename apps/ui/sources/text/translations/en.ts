@@ -9733,6 +9733,7 @@ const enNewSession = {
     existingWorktreesSectionTitle: 'Existing worktrees',
     newWorktree: 'New worktree',
     useOwnWorktree: 'Use its own worktree',
+    ownWorktreeWhileShared: 'Own worktree while another session is working there',
     otherSessionWorkingHere: 'Another session is working here',
     newWorktreeSubtitle: 'Create and use a new Git worktree for this session.',
     pendingWorktreeSubtitle: ({
@@ -17318,6 +17319,9 @@ const enSettingsSession = {
       'The wizard walks through each choice; the composer starts from your last setup.',
     startWithComposer: 'Composer',
     startWithWizard: 'Wizard',
+    defaultWorktreeTitle: 'Create a worktree for new sessions',
+    defaultWorktreeEnabledSubtitle: 'Start each new Git session in a fresh worktree.',
+    defaultWorktreeDisabledSubtitle: 'Start new Git sessions in the selected folder.',
     rememberLastProjectSelectionsTitle:
       'Remember last project session selections',
     rememberLastProjectSelectionsEnabledSubtitle:

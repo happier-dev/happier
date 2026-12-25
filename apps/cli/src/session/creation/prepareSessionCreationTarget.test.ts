@@ -270,6 +270,41 @@ describe('prepareSessionCreationTarget', () => {
     expect(createCheckout).toHaveBeenCalledTimes(2);
   });
 
+  it('gives an automatic worktree a name of its own, the same again when the start is retried', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
+    const createCheckout = vi.fn(async ({ displayName }: { displayName: string }) => ({
+      success: true as const, reused: false, worktreePath: `/repo/.dev/worktree/${displayName}`, branchName: displayName,
+    }));
+    const prepare = async (tag: string) => {
+      const result = await prepareSessionCreationTarget({ createCheckout, platform: 'linux', request: {
+        directory: { kind: 'path', path: root }, sessionCreationTag: SessionCreationTagV1Schema.parse(`create:v1:${tag.repeat(43)}`),
+        checkoutCreationDraft: { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new', automatic: true },
+      } });
+      return result.ok ? result.checkout?.branchName : result;
+    };
+    try {
+      const first = await prepare('a');
+      expect(first).toMatch(/^session-[0-9a-f]{8}$/);
+      expect(await prepare('a')).toBe(first);
+      expect(await prepare('b')).not.toBe(first);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
+  it('starts a folder without Git, or one still to be made, as it is when nobody chose a worktree for this start', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-creation-target-'));
+    const createCheckout = vi.fn(async () => ({ success: false as const, errorCode: 'NOT_REPOSITORY' as const }));
+    const draft = { kind: 'git_worktree', displayName: 'session', baseRef: null, branchMode: 'new' } as const;
+    const prepare = (path: string, automatic: boolean) => prepareSessionCreationTarget({ createCheckout, request: {
+      directory: { kind: 'path', path }, checkoutCreationDraft: { ...draft, ...(automatic ? { automatic: true as const } : {}) } } });
+    try {
+      await expect(prepare(root, true)).resolves.toEqual({ ok: true, directory: root, directoryKind: 'path', directoryCreationRequired: false, checkout: null });
+      await expect(prepare(root, false)).rejects.toMatchObject({ rpcErrorCode: 'checkout_unavailable' });
+      createCheckout.mockClear();
+      await expect(prepare(join(root, 'later'), true)).resolves.toMatchObject({ ok: true, directoryCreationRequired: true, checkout: null });
+      expect(createCheckout).not.toHaveBeenCalled();
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('fails closed when the target path or SCM checkout cannot be prepared', async () => {
     await expect(prepareSessionCreationTarget({
       request: { directory: { kind: 'path', path: 'relative/repo' } },

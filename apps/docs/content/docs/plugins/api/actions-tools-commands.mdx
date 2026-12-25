@@ -1252,6 +1252,10 @@ checkoutCreationDraft: {
 }
 ```
 
+Add `automatic: true` when the worktree is only a saved default. The Machine
+then chooses a unique name, and starts in the folder itself when that folder has
+no Git repository.
+
 The host sends that projection through the same canonical Session target
 preparation used by the first-party new-Session flow. Plugin authors do not
 resolve checkout paths themselves and do not receive the host's internal spawn

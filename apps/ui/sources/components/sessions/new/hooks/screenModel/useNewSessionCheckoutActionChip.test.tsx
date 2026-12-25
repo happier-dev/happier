@@ -121,7 +121,6 @@ function makeDefaultParams(
         setCheckoutCreationDraft: createStateSetter(),
         pendingGitWorktreeBaseRefRef: { current: null },
         pendingGitWorktreeSourceKindRef: { current: 'current' },
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef: { current: true },
         router: { push: vi.fn() },
         ...overrides,
     };
@@ -233,13 +232,11 @@ describe('useNewSessionCheckoutActionChip', () => {
         const setSelectedPath = vi.fn();
         const setCheckoutCreationDraft = vi.fn();
         const setCheckoutPickerOpen = vi.fn();
-        const shouldReconcileInitialHydratedCheckoutCreationDraftRef = { current: true };
 
         const chip = await renderCheckoutChip({
             setSelectedPath,
             setCheckoutCreationDraft,
             setCheckoutPickerOpen,
-            shouldReconcileInitialHydratedCheckoutCreationDraftRef,
         });
 
         expect(chip).not.toBeNull();
@@ -264,7 +261,6 @@ describe('useNewSessionCheckoutActionChip', () => {
         expect(setCheckoutCreationDraft).toHaveBeenCalledWith(null);
         expect(setSelectedPath).toHaveBeenCalledWith('/repo/packages/app');
         expect(setCheckoutPickerOpen).toHaveBeenCalledWith(false);
-        expect(shouldReconcileInitialHydratedCheckoutCreationDraftRef.current).toBe(false);
     });
 
     it('keeps the worktree action for the canonical qualified first-party Git backend identity', async () => {
@@ -463,7 +459,6 @@ describe('useNewSessionCheckoutActionChip', () => {
             checkoutPickerOpen: false,
             selectedMachineId: null,
             selectedPath: '/repo',
-            shouldReconcileInitialHydratedCheckoutCreationDraftRef: { current: false },
         });
 
         expect(chip).toBeNull();

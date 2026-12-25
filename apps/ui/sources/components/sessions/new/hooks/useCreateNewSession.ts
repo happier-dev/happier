@@ -498,10 +498,7 @@ export function useCreateNewSession(params: Readonly<{
     setIsCreating: (v: boolean) => void;
     setIsResumeSupportChecking: (v: boolean) => void;
 
-    /**
-     * Legacy compatibility only.
-     * New-session checkout materialization is now driven exclusively by `checkoutCreationDraft`.
-     */
+    /** `null` starts in the folder itself; `undefined` leaves it to the Preset or Crew this start names. */
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
     selectedProfileId: string | null;
     profileMap: Map<string, AIBackendProfile>;
@@ -2289,7 +2286,7 @@ export function useCreateNewSession(params: Readonly<{
                 } : null,
                 directory: effectiveSelectedPath,
                 directoryKind: current.directoryKind,
-                checkoutCreationDraft: current.checkoutCreationDraft ?? null,
+                checkoutCreationDraft: current.checkoutCreationDraft,
                 organizationPlacement: preparedOrganizationPlacement,
                 access: current.authoringDraft?.access,
                 primaryTeamId: current.authoringDraft?.primaryTeamId,

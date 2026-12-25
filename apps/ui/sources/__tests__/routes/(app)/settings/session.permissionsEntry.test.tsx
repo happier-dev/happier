@@ -140,6 +140,7 @@ describe('Session settings (Permissions entry)', () => {
 
         const expectedPlacements = new Map<string, string>([
             ['settingsSession.sessionCreation.startWithTitle', 'settingsSession.rootGroups.launchDefaults.title'],
+            ['settingsSession.sessionCreation.defaultWorktreeTitle', 'settingsSession.rootGroups.launchDefaults.title'],
             ['settingsSession.sessionCreation.rememberLastProjectSelectionsTitle', 'settingsSession.rootGroups.launchDefaults.title'],
             ['settingsSession.sessionCreation.rememberLastEngineSelectionsTitle', 'settingsSession.rootGroups.launchDefaults.title'],
             ['sessionRowLayout.title', 'settingsSession.rootGroups.listOrganization.title'],
@@ -238,6 +239,15 @@ describe('Session settings (Permissions entry)', () => {
 
         screen.pressRowByTitle('settingsSession.sessionCreation.rememberLastProjectSelectionsTitle');
         await expectPersistedSettings({ rememberLastProjectSessionSelections: false });
+    });
+
+    it('turns the worktree for every new Session on in the new-session group', async () => {
+        const mod = await import('@/app/(app)/settings/session');
+        const SessionSettingsScreen = mod.default;
+        const screen = await renderSettingsView(React.createElement(SessionSettingsScreen));
+
+        screen.pressRowByTitle('settingsSession.sessionCreation.defaultWorktreeTitle');
+        await expectPersistedSettings({ newSessionDefaultCheckoutModeV1: 'git_worktree' });
     });
 
     it('renders remembered engine selections in the new-session modal group', async () => {

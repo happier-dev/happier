@@ -22,7 +22,7 @@ import type { ProjectSessionDefaultsContextSelectionV1 } from '../../projects/pr
 import type { SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
 import { isLaunchProfileV2, type AiLaunchProfile } from '../../profiles/read.js';
 import { getProfileDefaultBackendTarget, isProfileCompatibleWithBackendTarget, type ProfileCompatibilitySummary } from '../../profiles/profileCompatibility.js';
-import { resolveLaunchProfilePlacementDirectoryIntentV1 } from '../../profiles/launchPreferencesV1.js';
+import { resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfileCheckoutPreferenceV1 } from '../../profiles/launchPreferencesV1.js';
 import type { TranscriptToolCalls } from '../metadata/transcriptToolCalls.js';
 import { resolveSessionSetupConnectedServicesV1, type SessionStartConnectedServiceFactsV1, type SessionStartConnectedServiceOverridesV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSetupBodyV1, SessionPresetStartsAsV1Schema } from './sessionSetupBodyV1.js';
@@ -46,6 +46,7 @@ export type SessionStartRowV1 = Setup & Readonly<{
   automations?: readonly SessionInitialTriggerV1[];
   codingPromptBehaviorOverrides?: CodingPromptBehaviorOverridesV1;
   toolCalls?: TranscriptToolCalls;
+  checkout?: LaunchProfileCheckoutPreferenceV1;
 }>;
 
 type SessionStartPresetV1 = SessionStartRowV1 & ProfileCompatibilitySummary & Readonly<{
@@ -74,6 +75,7 @@ export function projectSessionStartPresetV1(profile: AiLaunchProfile): SessionSt
     legacyPermissionMode: profile.defaultPermissionMode === undefined ? undefined
       : parseAgentPermissionIntentV1Alias(profile.defaultPermissionMode) ?? undefined,
     placement: profile.placement,
+    checkout: profile.checkout,
     startsAs: profile.startsAs,
     capabilitySelection: profile.capabilitySelection,
     codingPromptBehaviorOverrides: profile.codingPromptBehaviorOverrides,
@@ -116,11 +118,12 @@ type StartChoicesV1 = Readonly<{
   transcriptStorage?: 'persisted' | 'direct';
   executionTarget?: SessionExecutionTargetV1;
   directory?: SessionDirectoryIntentV1;
+  checkout?: LaunchProfileCheckoutPreferenceV1;
   placement?: ManagedSessionPlacementV1 | SessionSpawnPresetPlacementV1 | Extract<SessionPlacementSelectionV1, { kind: 'in_place' }>;
   connectedServices?: readonly ManagedConnectedServiceDefaultV1[];
 }>;
 
-type StartSelectionSourceV1 = 'composer' | 'preset' | 'row' | 'role' | 'parent' | 'account';
+type StartSelectionSourceV1 = 'composer' | 'preset' | 'row' | 'role' | 'parent' | 'project' | 'account';
 export type StartSelectionV1<Value> = Readonly<{ value: Value; source: StartSelectionSourceV1 }>;
 function choice<Value>(...layers: readonly (readonly [StartSelectionSourceV1, Value | undefined])[]): StartSelectionV1<Value> | undefined {
   for (const [source, value] of layers) if (value !== undefined) return { value, source };
@@ -142,6 +145,14 @@ export function readSessionStartPermissionChoiceV1(layers: Readonly<{
   const intent = (value: string | undefined) => parseAgentPermissionIntentV1Alias(value ?? '') ?? undefined;
   return choice(['composer', intent(layers.composer)], ['preset', intent(layers.preset)],
     ['row', intent(layers.row)], ['parent', intent(layers.parent)]);
+}
+
+/** Whether a new Session works in the folder itself or in a new worktree of it. */
+export function readSessionStartCheckoutChoiceV1(layers: Readonly<Partial<Record<
+  'composer' | 'preset' | 'row' | 'project' | 'account', LaunchProfileCheckoutPreferenceV1>>>,
+): StartSelectionV1<LaunchProfileCheckoutPreferenceV1> | undefined {
+  return choice(['composer', layers.composer], ['preset', layers.preset], ['row', layers.row],
+    ['project', layers.project], ['account', layers.account]);
 }
 
 function fixedPlacement(setup: Setup | undefined): ManagedSessionPlacementV1 | undefined {
@@ -318,6 +329,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       configuration: configuration?.value, permissionMode: active.permissionMode.value ?? account.permissionMode,
       approvalProfileId: active.approvalProfileId.value === undefined ? account.approvalProfileId : active.approvalProfileId.value,
       directory, sessionPlacement: active.placement.value, transcriptStorage,
+      checkout: readSessionStartCheckoutChoiceV1({ composer: composer.checkout, preset: preset?.checkout, row: row?.checkout })?.value,
       capabilitySelection: resolveCapabilities(sameParentTarget), projectContext: input.projectContext,
       initialToolCalls: preset?.toolCalls ?? row?.toolCalls,
       codingPromptBehaviorOverrides: preset?.codingPromptBehaviorOverrides ?? row?.codingPromptBehaviorOverrides,

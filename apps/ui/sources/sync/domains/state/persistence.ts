@@ -21,7 +21,7 @@ import { DEFAULT_AGENT_ID, isBundledAgentId, type AgentId } from '@/agents/regis
 import { isLegacyCompatAgentType } from '@/agents/backendCatalog/legacyCompatAgents';
 import { SecretStringSchema, type SecretString } from '../../encryption/secretSettings';
 import {
-    readPersistedNewSessionCheckoutDraft,
+    readNewSessionCheckoutChoice,
     type NewSessionCheckoutCreationDraft,
 } from './newSessionCheckoutDraft';
 import {
@@ -684,7 +684,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             (parsed as any).windowsRemoteSessionLaunchModeOverride,
         );
         const entryIntent = parseDraftEntryIntent((parsed as any).entryIntent);
-        const checkoutDraft = readPersistedNewSessionCheckoutDraft(parsed);
+        const checkoutChoice = readNewSessionCheckoutChoice(parsed.checkoutCreationDraft);
         const selectedProfileId = typeof parsed.selectedProfileId === 'string' ? parsed.selectedProfileId : null;
         const authoredAgentChoice = AuthoredAgentChoiceV1Schema.safeParse(parsed.authoredAgentChoice);
         const approvalProfile = SessionAuthoringValueV1Schema.shape.approvalProfileId.safeParse(parsed.approvalProfileId);
@@ -861,7 +861,7 @@ export function loadNewSessionDraft(scope?: ServerAccountScope | null): NewSessi
             organizationPlacement,
             ...(windowsRemoteSessionLaunchModeOverride ? { windowsRemoteSessionLaunchModeOverride } : {}),
             ...(entryIntent ? { entryIntent } : {}),
-            ...(checkoutDraft.checkoutCreationDraft ? { checkoutCreationDraft: checkoutDraft.checkoutCreationDraft } : {}),
+            ...(checkoutChoice === undefined ? {} : { checkoutCreationDraft: checkoutChoice }),
             selectedProfileId,
             ...(authoredAgentChoice.success ? { authoredAgentChoice: authoredAgentChoice.data } : {}),
             ...(authoredAgentChoice.success && authoredAgentChoice.data.kind === 'crew' && parsed.keepRunningAsBot === true

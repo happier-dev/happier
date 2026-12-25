@@ -9652,6 +9652,7 @@ localTailscale: {
         existingWorktreesSectionTitle: "リンク済みチェックアウト",
         newWorktree: "新しいワークツリー",
         useOwnWorktree: "専用のワークツリーを使用",
+        ownWorktreeWhileShared: '別のセッションがそこで作業している間は専用のワークツリー',
         otherSessionWorkingHere: "別のセッションがここで作業中です",
         newWorktreeSubtitle: "このセッション用に新しい Git ワークツリーを作成して使用します。",
         pendingWorktreeSubtitle: ({ branch, path }: { branch: string; path: string }) => `${branch} から · ${path}`,
@@ -16044,6 +16045,9 @@ settingsSession: {
         startWithDescription: "ウィザードは各項目を順に選びます。入力欄は前回の設定から始まります。",
         startWithComposer: "入力欄",
         startWithWizard: "ウィザード",
+        defaultWorktreeTitle: "新しいセッション用にワークツリーを作成",
+        defaultWorktreeEnabledSubtitle: "新しい Git セッションを既定で新規ワークツリーから開始します。",
+        defaultWorktreeDisabledSubtitle: "新しい Git セッションを既定で選択したフォルダーから開始します。",
         rememberLastProjectSelectionsTitle: "プロジェクトの最後のセッション選択を記憶",
         rememberLastProjectSelectionsEnabledSubtitle:
           "プロジェクトのショートカットは、最新セッションのマシン、フォルダ、エンジン、モデル、セッションオプションを再利用します。",

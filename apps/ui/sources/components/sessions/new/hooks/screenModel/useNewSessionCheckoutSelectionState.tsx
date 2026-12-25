@@ -3,19 +3,17 @@ import {
     resolveNewSessionCheckoutChipModel,
     type NewSessionCheckoutChipModel,
 } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
-import {
-    readPersistedNewSessionCheckoutDraft,
-    type NewSessionCheckoutCreationDraft,
-} from '@/sync/domains/state/newSessionCheckoutDraft';
+import { readNewSessionCheckoutChoice, type NewSessionCheckoutCreationDraft } from '@/sync/domains/state/newSessionCheckoutDraft';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { isFirstPartyGitScmBackendId } from '@/scm/registry/firstPartyScmBackendIdentity';
+import { generateWorktreeName } from '@/utils/worktree/generateWorktreeName';
+import { readSessionStartCheckoutChoiceV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 
 type HydratedCheckoutAuthoringDraft = Readonly<{
     checkoutCreationDraft?: NewSessionCheckoutCreationDraft | null;
 }>;
 
 export function useNewSessionCheckoutSelectionState(params: Readonly<{
-    persistedDraft: unknown;
     hydratedTempAuthoringDraft: HydratedCheckoutAuthoringDraft | null;
     hydratedPersistedAuthoringDraft: HydratedCheckoutAuthoringDraft | null;
     selectedMachineId: string | null;
@@ -23,42 +21,32 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     machineHomeDir?: string | null;
     machinePlatform?: string | null;
     repoScmSnapshot: ScmWorkingSnapshot | null;
+    /** The saved choices below this draft's own; `null` where a new worktree can't apply to what starts here. */
+    savedChoices: Omit<Parameters<typeof readSessionStartCheckoutChoiceV1>[0], 'composer'> | null;
     autoOpenWorktreePickerKey?: string | null;
     setCheckoutPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
 }>): Readonly<{
+    /** What this start does: the person's own choice, else the saved one. */
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    /** What the person chose for this start: `null` is the folder itself, `undefined` nothing yet. The draft keeps only this. */
+    checkoutChoice: NewSessionCheckoutCreationDraft | null | undefined;
     setCheckoutCreationDraft: React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
-    shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
     checkoutChipModel: NewSessionCheckoutChipModel;
 }> {
-    const persistedDraftRecord = React.useMemo<Record<string, unknown>>(() => {
-        return params.persistedDraft && typeof params.persistedDraft === 'object' && !Array.isArray(params.persistedDraft)
-            ? params.persistedDraft as Record<string, unknown>
-            : {};
-    }, [params.persistedDraft]);
-
-    const initialCheckoutDraft = React.useMemo(() => {
-        const checkoutDraft = readPersistedNewSessionCheckoutDraft({
-            ...persistedDraftRecord,
-            checkoutCreationDraft: params.hydratedTempAuthoringDraft?.checkoutCreationDraft ?? params.hydratedPersistedAuthoringDraft?.checkoutCreationDraft,
-        });
-        return checkoutDraft;
-    }, [
-        params.hydratedPersistedAuthoringDraft?.checkoutCreationDraft,
-        params.hydratedTempAuthoringDraft?.checkoutCreationDraft,
-        persistedDraftRecord,
-    ]);
-
-    const [checkoutCreationDraft, setCheckoutCreationDraft] = React.useState<NewSessionCheckoutCreationDraft | null>(() => {
-        return initialCheckoutDraft.checkoutCreationDraft;
-    });
+    const hydrated = params.hydratedTempAuthoringDraft?.checkoutCreationDraft !== undefined
+        ? params.hydratedTempAuthoringDraft.checkoutCreationDraft : params.hydratedPersistedAuthoringDraft?.checkoutCreationDraft;
+    const initialChoice = React.useMemo(() => readNewSessionCheckoutChoice(hydrated), [hydrated]);
+    const [checkoutChoice, setCheckoutChoice] = React.useState(initialChoice);
+    const setCheckoutCreationDraft = React.useCallback<React.Dispatch<React.SetStateAction<NewSessionCheckoutCreationDraft | null>>>((next) => {
+        setCheckoutChoice(current => typeof next === 'function' ? next(current ?? null) : next);
+    }, []);
+    const [generatedName] = React.useState(generateWorktreeName);
     const hasAppliedCheckoutDraftEffectRef = React.useRef(false);
-    const shouldReconcileInitialHydratedCheckoutCreationDraftRef = React.useRef(initialCheckoutDraft.checkoutCreationDraft !== null);
     const pendingGitWorktreeBaseRefRef = React.useRef<string | null>(null);
     const pendingGitWorktreeSourceKindRef = React.useRef<'current' | 'local' | 'remote'>('current');
-    const previousSelectionKeyRef = React.useRef<string | null>(null);
+    const previousFolderRef = React.useRef({ machineId: params.selectedMachineId, path: params.selectedPath });
     const lastAutoOpenWorktreePickerKeyRef = React.useRef<string | null>(null);
 
     React.useEffect(() => {
@@ -66,11 +54,20 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
             hasAppliedCheckoutDraftEffectRef.current = true;
             return;
         }
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
-        setCheckoutCreationDraft(initialCheckoutDraft.checkoutCreationDraft);
-    }, [
-        initialCheckoutDraft.checkoutCreationDraft,
-    ]);
+        setCheckoutChoice(initialChoice);
+    }, [initialChoice]);
+
+    // Unknown until the Machine has read the folder.
+    const folderHasGit = params.repoScmSnapshot === null ? null : params.repoScmSnapshot.repo.isRepo === true
+        && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId);
+    const decided = readSessionStartCheckoutChoiceV1({ ...params.savedChoices,
+        composer: checkoutChoice === undefined ? undefined : checkoutChoice ? 'create_worktree' : 'reuse_workspace' });
+    const createsWorktree = decided?.value === 'create_worktree' && folderHasGit !== false;
+    const checkoutCreationDraft = React.useMemo<NewSessionCheckoutCreationDraft | null>(() => !createsWorktree ? null
+        : checkoutChoice ?? { kind: 'git_worktree', displayName: generatedName, baseRef: null, branchMode: 'new',
+            // The Machine then finds out: without Git the Session starts in the folder itself.
+            ...(folderHasGit === null ? { automatic: true as const } : {}) },
+    [checkoutChoice, createsWorktree, folderHasGit, generatedName]);
 
     const checkoutChipModel = React.useMemo(() => {
         return resolveNewSessionCheckoutChipModel({
@@ -89,48 +86,17 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
     ]);
 
     React.useEffect(() => {
-        const selectedExistingCheckout = checkoutChipModel.selectedOptionId.startsWith('checkout:');
-        const shouldPreserveCheckoutCreationDraft = checkoutCreationDraft !== null
-            && (
-                (
-                    !shouldReconcileInitialHydratedCheckoutCreationDraftRef.current
-                    || !selectedExistingCheckout
-                )
-                && (
-                    params.repoScmSnapshot === null
-                    || (
-                        params.repoScmSnapshot.repo.isRepo === true
-                        && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId)
-                    )
-                )
-            );
-
-        if (!shouldPreserveCheckoutCreationDraft && checkoutCreationDraft !== null) {
-            shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
-            setCheckoutCreationDraft(null);
-        }
-    }, [
-        checkoutCreationDraft,
-        params.repoScmSnapshot,
-        checkoutChipModel.selectedOptionId,
-    ]);
+        if (folderHasGit === false && checkoutChoice) setCheckoutChoice(undefined);
+    }, [checkoutChoice, folderHasGit]);
 
     React.useEffect(() => {
-        const selectionKey = `${params.selectedMachineId ?? ''}\n${params.selectedPath}`;
-        if (previousSelectionKeyRef.current === null) {
-            previousSelectionKeyRef.current = selectionKey;
-            return;
-        }
-        if (previousSelectionKeyRef.current === selectionKey) {
-            return;
-        }
-        previousSelectionKeyRef.current = selectionKey;
-        if (checkoutCreationDraft === null) {
-            return;
-        }
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
-        setCheckoutCreationDraft(null);
-    }, [checkoutCreationDraft, params.selectedMachineId, params.selectedPath]);
+        const previous = previousFolderRef.current;
+        previousFolderRef.current = { machineId: params.selectedMachineId, path: params.selectedPath };
+        if (!previous.machineId || !previous.path
+            || previous.machineId === params.selectedMachineId && previous.path === params.selectedPath) return;
+        // The choice was made for the folder before; in another one the saved choices count again.
+        setCheckoutChoice(undefined);
+    }, [params.selectedMachineId, params.selectedPath]);
 
     React.useEffect(() => {
         const autoOpenKey = params.autoOpenWorktreePickerKey ?? null;
@@ -152,10 +118,10 @@ export function useNewSessionCheckoutSelectionState(params: Readonly<{
 
     return {
         checkoutCreationDraft,
+        checkoutChoice,
         setCheckoutCreationDraft,
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef,
         checkoutChipModel,
     };
 }

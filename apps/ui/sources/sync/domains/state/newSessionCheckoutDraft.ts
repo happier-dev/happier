@@ -2,10 +2,6 @@ import type { SessionAuthoringCheckoutCreationDraftV1 } from '@happier-dev/proto
 
 export type NewSessionCheckoutCreationDraft = SessionAuthoringCheckoutCreationDraftV1;
 
-export interface NewSessionCheckoutDraft {
-    checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
-}
-
 function normalizeNullableString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
@@ -33,16 +29,7 @@ export function parseCheckoutCreationDraft(value: unknown): NewSessionCheckoutCr
     };
 }
 
-export function parseNewSessionCheckoutDraft(value: unknown): NewSessionCheckoutDraft {
-    const record = value && typeof value === 'object' && !Array.isArray(value)
-        ? (value as Record<string, unknown>)
-        : {};
-
-    return {
-        checkoutCreationDraft: parseCheckoutCreationDraft(record.checkoutCreationDraft),
-    };
-}
-
-export function readPersistedNewSessionCheckoutDraft(draft: unknown): NewSessionCheckoutDraft {
-    return parseNewSessionCheckoutDraft(draft);
+/** `null` is the folder itself, chosen by the person; `undefined` means nobody chose. */
+export function readNewSessionCheckoutChoice(value: unknown): NewSessionCheckoutCreationDraft | null | undefined {
+    return value === null ? null : parseCheckoutCreationDraft(value) ?? undefined;
 }

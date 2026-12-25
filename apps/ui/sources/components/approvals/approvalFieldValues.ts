@@ -62,9 +62,9 @@ function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescrip
         if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };
     }
     if (key === 'ttlMs' && typeof value === 'number') return { label: localServiceShareDurationLabel(value) };
-    // The worktree picker's own words for the checkout a new Session starts in.
+    // A Project's own worktree counts only while another Session works in the folder, so the answer says so.
     if (key === 'preferredLocalCheckout') {
-        if (value === 'own_worktree') return { label: t('newSession.checkout.useOwnWorktree') };
+        if (value === 'own_worktree') return { label: t('newSession.checkout.ownWorktreeWhileShared') };
         if (value === 'same_folder') return { label: t('newSession.checkout.noWorktree') };
     }
     return null;

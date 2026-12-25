@@ -27,6 +27,8 @@ export function SameFolderWorktreeHint(props: Readonly<{
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
     quickCreateWorktreeRef: React.MutableRefObject<(() => void) | null>;
     sameFolderSelectedRef: React.MutableRefObject<(() => void) | null>;
+    /** The Project's saved choice. It holds only while another Session works in this folder. */
+    onProjectCheckoutChange?: (checkout: 'create_worktree' | 'reuse_workspace' | undefined) => void;
 }>) {
     // Select only the primitive working boolean under the explicit ready+sessions scope so
     // getSessionStatus cannot transitively capture sessionMessages during live streaming, and
@@ -50,32 +52,29 @@ export function SameFolderWorktreeHint(props: Readonly<{
     const read = useProjectSessionDefaults({ ...(projectRef ? { projectRef } : {}), demanded: working && Boolean(projectRef),
         reusePersonalProjectRead: props.composerProjectDefaults });
     const editor = useProjectSessionDefaultsEditor({ read, scope: 'personal-project' });
-    const key = JSON.stringify([props.serverId, props.machineId, props.path, projectRef]);
-    const appliedRef = React.useRef<string | null>(null);
     const available = working && props.snapshot?.repo.isRepo === true
         && isFirstPartyGitScmBackendId(props.snapshot.repo.backendId)
         && Boolean(props.snapshot.branch.head);
     const chooseOwn = React.useCallback(() => {
         if (!available || !props.quickCreateWorktreeRef.current) return;
-        appliedRef.current = key;
         props.quickCreateWorktreeRef.current();
         if (editor.access.editable) void editor.save({ ...editor.defaults, preferredLocalCheckout: 'own_worktree' })
             .catch(error => Modal.alert(t('common.error'), getErrorMessage(error)));
-    }, [available, editor, key, props.quickCreateWorktreeRef]);
+    }, [available, editor, props.quickCreateWorktreeRef]);
     React.useEffect(() => {
         props.sameFolderSelectedRef.current = () => {
-            appliedRef.current = key;
-            if (editor.access.editable) void editor.save({ ...editor.defaults, preferredLocalCheckout: 'same_folder' })
+            // One start in the same folder says nothing about the Project, unless it takes its saved worktree back.
+            if (editor.access.editable && editor.defaults.preferredLocalCheckout === 'own_worktree') void editor.save({ ...editor.defaults, preferredLocalCheckout: 'same_folder' })
                 .catch(error => Modal.alert(t('common.error'), getErrorMessage(error)));
         };
         return () => { props.sameFolderSelectedRef.current = null; };
-    }, [editor, key, props.sameFolderSelectedRef]);
+    }, [editor, props.sameFolderSelectedRef]);
+    const saved = available ? editor.defaults.preferredLocalCheckout : undefined;
+    const onProjectCheckoutChange = props.onProjectCheckoutChange;
     React.useEffect(() => {
-        if (!available || props.checkoutCreationDraft || editor.defaults.preferredLocalCheckout !== 'own_worktree'
-            || appliedRef.current === key || !props.quickCreateWorktreeRef.current) return;
-        appliedRef.current = key;
-        props.quickCreateWorktreeRef.current();
-    }, [available, editor.defaults.preferredLocalCheckout, key, props.checkoutCreationDraft, props.quickCreateWorktreeRef]);
+        onProjectCheckoutChange?.(saved && (saved === 'own_worktree' ? 'create_worktree' : 'reuse_workspace'));
+        return () => onProjectCheckoutChange?.(undefined);
+    }, [onProjectCheckoutChange, saved]);
     if (!available || props.checkoutCreationDraft) return null;
     return <OutcomeRow testID="same-folder-own-worktree" glyph="git-branch"
         text={t('newSession.checkout.otherSessionWorkingHere')}

@@ -54,7 +54,7 @@ export async function executeNativeSessionDirectoryPreparation(
         onDirectoryPreflightRefused });
       if (!target.ok) return { ok: false, result: projectSpawnValidationFailure(target.code) };
       directory = target.directory;
-      checkoutCreated = true;
+      checkoutCreated = target.checkout !== null;
     } finally { await scm.dispose(); }
   } else {
     const canonical = resolveCanonicalAbsolutePath(command.request.directory.path);

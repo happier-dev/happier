@@ -9081,6 +9081,7 @@ export const ru: TranslationStructure = {
 	          existingWorktreesSectionTitle: "Связанные checkouts",
 		      newWorktree: "Новый worktree",
 		      useOwnWorktree: "Использовать отдельный worktree",
+		      ownWorktreeWhileShared: 'Отдельный worktree, пока там работает другая сессия',
 		      otherSessionWorkingHere: "Здесь уже работает другая сессия",
 		      newWorktreeSubtitle: "Создайте и используйте новый Git worktree для этой сессии.",
 		      pendingWorktreeSubtitle: ({ branch, path }: { branch: string; path: string }) => `Из ${branch} · ${path}`,
@@ -15599,6 +15600,9 @@ settingsSession: {
         startWithDescription: "Мастер проводит по каждому выбору; поле ввода начинает с последней настройки.",
         startWithComposer: "Поле ввода",
         startWithWizard: "Мастер",
+        defaultWorktreeTitle: "Создавать worktree для новых сессий",
+        defaultWorktreeEnabledSubtitle: "Запускайте каждую новую Git-сессию в новом worktree.",
+        defaultWorktreeDisabledSubtitle: "Запускайте новые Git-сессии в выбранной папке.",
         rememberLastProjectSelectionsTitle: "Запоминать последние выборы сессии проекта",
         rememberLastProjectSelectionsEnabledSubtitle:
           "Быстрые действия проекта повторно используют машину, папку, движок, модель и параметры самой новой сессии.",

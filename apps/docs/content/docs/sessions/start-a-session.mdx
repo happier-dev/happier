@@ -230,6 +230,8 @@ For a cloud Machine or managed pool preset, open **Code** to choose a saved Proj
 
 Happier prepares the selected repository on the cloud target when you send. Sessions on shared and cloud Machines use separate worktrees by default, so simultaneous agents have separate folders. When the retained Machine and repository are verified for reuse, Happier fetches the existing clone for the new worktree. On your own Machine, the current folder remains the default; when another session is working there, **Use its own worktree** offers a one-tap separate checkout. **Same folder** remains available.
 
+To start every new Session in its own worktree, turn on **Create a worktree for new sessions** in **Settings → Sessions**. New Session then shows the new worktree and you can change it for each start. What you choose in New Session comes first, then the preset's checkout, then the Project's own-worktree choice while another session is working in the folder, then this setting. A folder without Git starts in the folder itself. Sessions started from the CLI or by an agent keep the folder they name, unless they name a preset that uses a new worktree.
+
 ### Machine launch policy
 
 New Session shows the policy reported by the selected Machine. A managed Machine can limit the available agents and permission modes. Switching Machines updates the choices and keeps your draft. The target Machine decides whether it can start the session. If it refuses the launch, follow the reason shown in the composer. For deployment and troubleshooting, see [Organization policy](/self-hosting/organization-policy).

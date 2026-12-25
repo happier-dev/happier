@@ -1,3 +1,5 @@
+import { createHash, randomUUID } from 'node:crypto';
+
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import type { ScmBackendRegistry } from '@/scm/registry';
@@ -109,8 +111,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     return invalidDirectory('canonical_path');
   }
 
-  const draft = request.checkoutCreationDraft;
-  if (!draft) {
+  const prepareFolderItself = async () => {
     input.signal?.throwIfAborted();
     const directoryReadiness = await ensureSessionDirectory({
       directory: canonicalSource.path,
@@ -129,7 +130,11 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       directoryCreationRequired: !directoryReadiness.ok,
       checkout: null,
     });
-  }
+  };
+  const draft = request.checkoutCreationDraft;
+  if (!draft) return await prepareFolderItself();
+  const folderItself = draft.automatic ? await prepareFolderItself() : undefined;
+  if (folderItself && (!folderItself.ok || folderItself.directoryCreationRequired)) return folderItself;
 
   input.signal?.throwIfAborted();
   let checkoutResult: SessionCheckoutCreationResult;
@@ -137,7 +142,9 @@ export async function prepareSessionCreationTarget(input: Readonly<{
     const createCheckout = input.createCheckout ?? (request => createSessionCheckoutWithScm(request, input.scmRegistry));
     checkoutResult = await createCheckout({
       sourceDirectory: canonicalSource.path,
-      displayName: draft.displayName,
+      // An existing worktree of the same name would be joined. The tag keeps the name this start's own, also when it is retried.
+      displayName: draft.automatic ? `${draft.displayName}-${createHash('sha256')
+        .update(request.sessionCreationTag ?? randomUUID()).digest('hex').slice(0, 8)}` : draft.displayName,
       baseRef: draft.baseRef ?? null,
       branchMode: draft.branchMode ?? 'new',
       signal: input.signal,
@@ -148,6 +155,7 @@ export async function prepareSessionCreationTarget(input: Readonly<{
       failureCause: projectActionFailureCauseV1(error, 'session.target_preparation') });
   }
   if (!checkoutResult.success) {
+    if (folderItself && isCheckoutUnavailable(checkoutResult.errorCode)) return folderItself;
     const code = isCheckoutUnavailable(checkoutResult.errorCode) ? 'checkout_unavailable' : 'checkout_failed';
     throw createRpcCallError({ error: code, errorCode: code,
       failureCause: readActionFailureCauseV1({ phase: 'session.target_preparation', errorClass: 'UnknownThrownValue', errorCode: checkoutResult.errorCode, httpStatus: null }) });

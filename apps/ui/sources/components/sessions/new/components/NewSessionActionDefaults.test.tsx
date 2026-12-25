@@ -46,7 +46,7 @@ describe('NewSessionActionDefaults', () => {
         if (!draft) throw new Error('Expected the seeded draft');
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId}
             execute={vi.fn().mockResolvedValue({ v: 1, status: 'applied' })}
-            getCurrentDraft={() => draft} onProfileSaved={() => undefined} />);
+            checkoutCreationDraft={null} getCurrentDraft={() => draft} onProfileSaved={() => undefined} />);
         expect(screen.findByTestId('new-session-action-default-name')).toBeFalsy();
         await screen.pressByTestIdAsync('new-session-action-default-open');
         expect(screen.findByTestId('new-session-action-default-name')?.props.value).toBe('Fix check');
@@ -67,7 +67,7 @@ describe('NewSessionActionDefaults', () => {
         const draft = readNewSessionDraftFromRepository({ scope, draftId });
         if (!draft) throw new Error('Expected the seeded draft');
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId} execute={vi.fn()}
-            getCurrentDraft={() => draft} onProfileSaved={() => undefined} />);
+            checkoutCreationDraft={null} getCurrentDraft={() => draft} onProfileSaved={() => undefined} />);
         expect(Boolean(screen.findByTestId('new-session-action-default-open'))).toBe(shown);
         await screen.unmount();
     });
@@ -86,7 +86,7 @@ describe('NewSessionActionDefaults', () => {
         if (!draft) throw new Error('Expected the seeded draft');
         const execute = vi.fn().mockResolvedValue({ v: 1, status: 'applied' });
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId} execute={execute}
-            getCurrentDraft={() => ({ ...draft, ...patch })} onProfileSaved={() => undefined} />);
+            checkoutCreationDraft={null} getCurrentDraft={() => ({ ...draft, ...patch })} onProfileSaved={() => undefined} />);
         await pressSave(screen);
         expect(execute).toHaveBeenCalledWith('action.invoke', expect.objectContaining({ input: expect.objectContaining({ placement }) }));
         expect(screen.findByTestId('new-session-action-default-feedback')?.props.children).toBe('newSession.actionDefault.saved');
@@ -108,7 +108,7 @@ describe('NewSessionActionDefaults', () => {
         if (!draft) throw new Error('Expected the seeded draft');
         const execute = vi.fn();
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId} execute={execute}
-            getCurrentDraft={() => ({ ...draft, ...patch })} onProfileSaved={() => undefined} />);
+            checkoutCreationDraft={null} getCurrentDraft={() => ({ ...draft, ...patch })} onProfileSaved={() => undefined} />);
         await pressSave(screen);
         expect(execute).not.toHaveBeenCalled();
         expect(screen.findByTestId('new-session-action-default-feedback')?.props.children).toBe('newSession.actionDefault.stablePlacementRequired');
@@ -133,15 +133,14 @@ describe('NewSessionActionDefaults', () => {
         };
         let currentAuthoring = prior;
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId} execute={execute}
-            getCurrentDraft={() => currentAuthoring}
+            checkoutCreationDraft={{ kind: 'git_worktree', displayName: 'repair', baseRef: null, branchMode: 'new' }} getCurrentDraft={() => currentAuthoring}
             onProfileSaved={(profileId: string | null) => { currentAuthoring = { ...currentAuthoring, selectedProfileId: profileId }; }} />);
         await screen.pressByTestIdAsync('new-session-action-default-open');
         await act(async () => { screen.findByTestId('new-session-action-default-name')?.props.onChangeText('Repair checks'); });
         await screen.pressByTestIdAsync('new-session-action-default-launch:start');
         writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: { ...prior, selectedProfileId: 'profile-b',
             targetServerId: 'server-b', selectedMachineId: 'machine-b', selectedPath: '/other',
-            executionTarget: { kind: 'machine', target: { serverId: 'server-b', machineId: 'machine-b' } },
-            checkoutCreationDraft: { kind: 'git_worktree', displayName: 'repair', baseRef: null, branchMode: 'new' } } });
+            executionTarget: { kind: 'machine', target: { serverId: 'server-b', machineId: 'machine-b' } } } });
         writeNewSessionDraft({ scope, draftId, patch: { text: 'The task currently in the composer' }, materializationIntent: 'userEdit' });
         const persisted = readNewSessionDraftFromRepository({ scope, draftId });
         if (!persisted) throw new Error('Expected the retained draft');
@@ -178,7 +177,7 @@ describe('NewSessionActionDefaults', () => {
             return draft;
         };
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId} execute={execute}
-            getCurrentDraft={getCurrentDraft} onProfileSaved={() => undefined} />);
+            checkoutCreationDraft={null} getCurrentDraft={getCurrentDraft} onProfileSaved={() => undefined} />);
         await pressSave(screen);
         expect(screen.findByTestId('new-session-action-default-feedback')?.props.children).toBe(feedback);
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Keep this task');
@@ -210,7 +209,7 @@ describe('NewSessionActionDefaults', () => {
             return draft;
         };
         const screen = await renderScreen(<NewSessionActionDefaults scope={scope} draftId={draftId} execute={execute}
-            getCurrentDraft={getCurrentDraft} onProfileSaved={() => undefined} />);
+            checkoutCreationDraft={null} getCurrentDraft={getCurrentDraft} onProfileSaved={() => undefined} />);
         await pressSave(screen);
         expect(screen.findByTestId('new-session-action-default-feedback')?.props.children).toBe(feedback);
         expect(readNewSessionDraftFromRepository({ scope, draftId })?.input).toBe('Keep this task');

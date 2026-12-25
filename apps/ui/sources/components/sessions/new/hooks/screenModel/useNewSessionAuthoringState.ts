@@ -83,6 +83,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
         checkoutPath?: string;
     }>;
     checkoutCreationDraft: NewSessionCheckoutCreationDraft | null;
+    /** The person's own choice: the draft must not keep a saved default as one. */
+    checkoutForPersistence?: Readonly<{ value: NewSessionCheckoutCreationDraft | null | undefined }>;
     promptStore: NewSessionPromptStore;
     /** Compatibility-only bundled identity for persisted legacy draft fields. */
     staticAgentId: AgentId | null;
@@ -315,12 +317,13 @@ export function useNewSessionAuthoringState(params: Readonly<{
             draft = { ...draft, automation: params.automationDraft };
         }
         // A Preset's "no folder" is never saved as the person's own choice: another Preset may bring the folder back.
-        draft = { ...draft, directoryKind: params.directoryKind };
+        draft = { ...draft, directoryKind: params.directoryKind,
+            ...(params.checkoutForPersistence && !agentEnvironment ? { checkoutCreationDraft: params.checkoutForPersistence.value } : {}) };
         if (agentEnvironment) {
             draft = {
                 ...draft,
                 directory: params.selectedPath,
-                checkoutCreationDraft: params.checkoutCreationDraft,
+                checkoutCreationDraft: params.checkoutForPersistence ? params.checkoutForPersistence.value : params.checkoutCreationDraft,
                 sessionPlacement: params.sessionPlacement,
                 resumeSessionId: params.resumeSessionId,
                 providerEnvironment: undefined,
@@ -395,6 +398,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.initialTriggers,
         buildCurrentAuthoringDraft,
         effectiveAutomationDraft,
+        params.checkoutForPersistence?.value,
         params.checkoutCreationDraft,
         params.directoryKind,
         params.resumeSessionId,

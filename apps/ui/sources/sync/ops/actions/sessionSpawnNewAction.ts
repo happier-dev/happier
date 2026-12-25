@@ -105,7 +105,7 @@ export function createUiSessionSpawnNewDirectoryApprovalPreflight(
 ): (args: Readonly<{ input: Pick<SessionSpawnNewInputV2, 'executionTarget' | 'directory' | 'checkoutCreationDraft'>; signal?: AbortSignal }>) =>
     ReturnType<NonNullable<ActionExecutorDeps['sessionSpawnNewDirectoryApprovalPreflight']>> {
     return async ({ input, signal }) => {
-        if (!needsSessionCreationDirectoryApprovalPreflightV1(input)) return { type: 'not_required' };
+        if (!needsSessionCreationDirectoryApprovalPreflightV1(input) && !input.checkoutCreationDraft?.automatic) return { type: 'not_required' };
         if (!account) return { type: 'error', result: { type: 'error', code: 'permission_denied', retryable: false } };
         account.assertCurrent();
         let raw: unknown;

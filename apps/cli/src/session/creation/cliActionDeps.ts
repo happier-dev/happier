@@ -430,7 +430,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         placement,
         projectFiles: params.sessionSpawnBirthContext?.projectFiles, executionTarget: input.executionTarget,
       })
-        || !needsSessionCreationDirectoryApprovalPreflightV1(input)) {
+        || !needsSessionCreationDirectoryApprovalPreflightV1(input) && !input.checkoutCreationDraft?.automatic) {
         // The managed target or Project files owner supplies the execution directory.
         return { type: 'not_required' as const, presetPlacement };
       }
@@ -445,7 +445,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         return { type: 'error' as const, result: preparation.result };
       }
       const approval = projectSessionCreationDirectoryApprovalV1(input.executionTarget, preparation.preparedTarget);
-      const preparedTarget = preparation.preparedTarget;
+      // An automatic worktree is made at the start itself; only its missing folder is asked about here.
+      const preparedTarget = input.checkoutCreationDraft?.automatic ? undefined : preparation.preparedTarget;
       return approval ? { type: 'approval_required' as const, approval, preparedTarget, presetPlacement }
         : { type: 'not_required' as const, preparedTarget, presetPlacement };
     },

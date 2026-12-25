@@ -1229,7 +1229,7 @@ export async function executeSpawnSessionRequest(
                     }
                     directory = target.directory;
                     options = { ...options, directory, checkoutCreationDraft: undefined,
-                        attachMetadataIdentityPolicy: 'replace_with_runtime_identity' };
+                        ...(target.checkout ? { attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const } : {}) };
                 }
             }
             managedDirectoryOwner = prepared.directoryKind === 'managed'

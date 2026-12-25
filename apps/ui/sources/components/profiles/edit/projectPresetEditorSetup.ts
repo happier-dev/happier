@@ -68,6 +68,7 @@ export function projectPresetEditorSetup(draft: Readonly<Partial<Pick<NewSession
             : draft.selectedPath ? { kind: 'path', path: draft.selectedPath } : undefined,
         checkoutCreationDraft: draft.checkoutCreationDraft,
         managedCreationSelection: draft.managedMachineSelection?.selection ?? draft.managedMachineAcquisition?.selection,
-        editor: { baseline, authoredSetup, authoredPlacement: draft.placementExplicit, authoredCheckout: Boolean(draft.checkoutCreationDraft) },
+        editor: { baseline, authoredSetup, authoredPlacement: draft.placementExplicit, authoredCheckout: Boolean(draft.checkoutCreationDraft)
+            || draft.checkoutCreationDraft === null && baseline?.checkout === 'create_worktree' },
     });
 }

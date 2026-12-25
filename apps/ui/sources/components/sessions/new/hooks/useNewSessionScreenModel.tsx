@@ -2257,15 +2257,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
         enabled: backgroundDetailsDemanded && !isCreating && (!cloudSelected || cloudUsesCheckout || cloudEnvironmentOptions?.repositoryFilter === true),
         enrichWorktrees: checkoutPickerOpen && !reviewingPullRequest,
     });
+    // Until the chosen Preset or Crew is read, only the start itself can tell what it says about the worktree.
+    const checkoutUnread = Boolean(preset && !('checkout' in preset))
+        || previewCrewId !== null && (!previewCrew || rowPresetId !== null && !rowPreset);
+    const [projectCheckout, setProjectCheckout] = React.useState<'create_worktree' | 'reuse_workspace' | undefined>();
+    const accountCheckout = useSetting('newSessionDefaultCheckoutModeV1') === 'git_worktree' ? 'create_worktree' as const : undefined;
     const {
         checkoutCreationDraft,
+        checkoutChoice,
         setCheckoutCreationDraft,
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef,
         checkoutChipModel,
     } = useNewSessionCheckoutSelectionState({
-        persistedDraft,
         hydratedTempAuthoringDraft,
         hydratedPersistedAuthoringDraft,
         selectedMachineId,
@@ -2275,6 +2279,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
         repoScmSnapshot,
+        // A continued or resumed conversation keeps its folder, and a new computer or a cloud brings its own.
+        savedChoices: checkoutUnread || launchDirectoryKind === 'managed' || cloudSelected || managedMachineSelection || managedPlacementPreset || managedWake
+            || !selectedMachineId || !rememberedPath || resumeSessionId.trim() || sourceContextState.sourceContext ? null
+            : { preset: preset && 'checkout' in preset ? preset.checkout : undefined, row: crewLeadSetup && 'checkout' in crewLeadSetup ? crewLeadSetup.checkout : undefined,
+                project: projectCheckout, account: accountCheckout },
         setCheckoutPickerOpen,
         autoOpenWorktreePickerKey: effectiveWorktreeRouteMode === 'new'
             ? `route:new:${selectedMachineId ?? ''}:${selectedPath}`
@@ -3609,6 +3618,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         directoryKind: chosenDirectoryKind,
         launchDirectoryKind,
         checkoutCreationDraft,
+        checkoutForPersistence: { value: checkoutChoice },
         promptStore,
         staticAgentId,
         backendTarget: operationalBackendTarget,
@@ -5027,7 +5037,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachine,
         setIsCreating,
         setIsResumeSupportChecking,
-        checkoutCreationDraft: cloudSelected ? null : checkoutCreationDraft,
+        checkoutCreationDraft: cloudSelected ? null : checkoutUnread ? checkoutChoice : checkoutCreationDraft,
         transcriptStorage,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
@@ -5295,7 +5305,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sameFolderSelectedRef,
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef,
         router,
         promptStore,
         setSessionPrompt,
@@ -5541,7 +5550,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 && typeof preset.placement === 'object' && 'fixed' in preset.placement
                 && !(effectiveMachineIdParam && effectiveMachineIdParam === placementForPersistence.selectedMachineId
                     && (!effectivePathParam || effectivePathParam === placementForPersistence.selectedPath)),
-            checkoutCreationDraft,
+            checkoutCreationDraft: checkoutChoice,
             managedMachineSelection,
             ...authoredEngineOptions,
         };
@@ -5550,7 +5559,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const setup = projectPresetEditorSetup(authored, preset);
         return setup.status === 'supported' && setup.editor?.changed ? preset.name : null;
     }, [approvalProfileId, authoredDirectoryIntent, authoredEngineOptions, capabilitySelection,
-        checkoutCreationDraft, draftAgentTarget, draftPersistenceEnabled, effectiveMachineIdParam, effectivePathParam, managedMachineSelection,
+        checkoutChoice, draftAgentTarget, draftPersistenceEnabled, effectiveMachineIdParam, effectivePathParam, managedMachineSelection,
         modelSelectionForPersistence, permissionModeExplicit, permissionModeForPersistence, persistedDraft?.openedSetup, placementForPersistence, preset, previewStart]);
     const composerBottomContent = React.useMemo(() => <>
         {requestedTranscriptStorage !== transcriptStorage ? <OutcomeRow testID="new-session-direct-unavailable" glyph="info"
@@ -5563,9 +5572,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 machinePlatform={selectedMachine?.metadata?.platform ?? null} snapshot={repoScmSnapshot}
                 composerProjectDefaults={managedSessionDefaults.projectRead}
                 checkoutCreationDraft={checkoutCreationDraft} quickCreateWorktreeRef={quickCreateWorktreeRef}
-                sameFolderSelectedRef={sameFolderSelectedRef} /> : null}
+                sameFolderSelectedRef={sameFolderSelectedRef} onProjectCheckoutChange={setProjectCheckout} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={`action-defaults:${draftId}`} scope={draftScope} draftId={draftId}
-            getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
+            getCurrentDraft={buildCurrentPersistedDraft} checkoutCreationDraft={checkoutCreationDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
     </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedSessionDefaults.projectRead, managedWake,
         presetEdited, repoScmSnapshot, requestedTranscriptStorage, transcriptStorage, saveSetupAsPreset, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
@@ -6012,7 +6021,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }), [wizardFooterProps, simplePanelProps.machineName]);
 
     const worktree = React.useMemo(() => {
-        if (checkoutCreationDraft?.kind === 'git_worktree') return { kind: 'new' as const, name: checkoutCreationDraft.displayName };
+        if (checkoutCreationDraft && !checkoutCreationDraft.automatic) return { kind: 'new' as const, name: checkoutCreationDraft.displayName };
         const checkout = checkoutChipModel.options.find(option => option.id === checkoutChipModel.selectedOptionId);
         return checkout?.kind === 'linked_checkout' && checkout.checkoutKind === 'git_worktree'
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;

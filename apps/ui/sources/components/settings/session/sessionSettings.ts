@@ -17,6 +17,7 @@ const SESSION_PAGE = defineSettingsPage({
             settings: {
                 startWith: {},
                 wizardDisposition: {},
+                defaultWorktree: {},
                 rememberProjectSelections: {},
                 rememberEngineSelections: {},
             },

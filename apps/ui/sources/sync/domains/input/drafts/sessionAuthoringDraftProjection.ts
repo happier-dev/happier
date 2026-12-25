@@ -131,7 +131,7 @@ export function projectNewSessionDraftSyncedAuthoringFields(params: Readonly<{
             : {}),
         ...(draft.selectedPath ? { directory: draft.selectedPath } : {}),
         ...(draft.directoryKind === 'managed' ? { directoryKind: 'managed' as const } : {}),
-        ...(draft.checkoutCreationDraft ? { checkoutCreationDraft: draft.checkoutCreationDraft } : {}),
+        ...(draft.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: draft.checkoutCreationDraft } : {}),
         ...(draft.access !== undefined ? { access: draft.access } : {}),
         ...(draft.initialTriggers !== undefined ? { initialTriggers: draft.initialTriggers } : {}),
         ...(draft.primaryTeamId !== undefined ? { primaryTeamId: draft.primaryTeamId } : {}),

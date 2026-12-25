@@ -168,7 +168,6 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
     sameFolderSelectedRef?: React.MutableRefObject<(() => void) | null>;
     pendingGitWorktreeBaseRefRef: React.MutableRefObject<string | null>;
     pendingGitWorktreeSourceKindRef: React.MutableRefObject<'current' | 'local' | 'remote'>;
-    shouldReconcileInitialHydratedCheckoutCreationDraftRef: React.MutableRefObject<boolean>;
     router: Readonly<{ push: (href: any) => void }>;
     /**
      * Optional canonical home directory for the selected machine (e.g. `/Users/leeroy`,
@@ -190,7 +189,6 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         setCheckoutCreationDraft,
         setCheckoutPickerOpen,
         setSelectedPath,
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef,
     } = params;
 
     const clearPending = React.useCallback(() => {
@@ -208,16 +206,14 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         if (path === null || pathsAreSameWorktree(path, params.selectedPath, params.machineHomeDir, params.machinePlatform)) {
             params.sameFolderSelectedRef?.current?.();
         }
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
         setCheckoutCreationDraft(null);
         clearPending();
         if (path !== null) setSelectedPath(path);
         closePopover();
     }, [clearPending, closePopover, params.machineHomeDir, params.machinePlatform, params.sameFolderSelectedRef,
-        params.selectedPath, setCheckoutCreationDraft, setSelectedPath, shouldReconcileInitialHydratedCheckoutCreationDraftRef]);
+        params.selectedPath, setCheckoutCreationDraft, setSelectedPath]);
 
     const createWorktree = React.useCallback((selection: WorktreeCreateSelection) => {
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef.current = false;
         pendingGitWorktreeBaseRefRef.current = selection.baseRef;
         pendingGitWorktreeSourceKindRef.current = selection.sourceKind;
         setCheckoutCreationDraft((current) => buildGitWorktreeCheckoutCreationDraft({
@@ -238,7 +234,6 @@ export function useNewSessionCheckoutActionChip(params: Readonly<{
         pendingGitWorktreeBaseRefRef,
         pendingGitWorktreeSourceKindRef,
         setCheckoutCreationDraft,
-        shouldReconcileInitialHydratedCheckoutCreationDraftRef,
     ]);
     const quickBaseRef = params.repoScmSnapshot?.repo.isRepo === true
         && isFirstPartyGitScmBackendId(params.repoScmSnapshot.repo.backendId)

@@ -5073,6 +5073,106 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
+    describe('the worktree of a new Session', () => {
+        const directory = '/workspace/project';
+        async function openWorktreeComposer(options: Readonly<{ git: boolean | 'unknown'; presetCheckout?: 'create_worktree' | 'reuse_workspace';
+            accountDefault?: boolean; checkoutCreationDraft?: null; listUnread?: true }>) {
+            const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+            const { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } = await import('@happier-dev/protocol/profiles/v2/schema');
+            const { SessionSpawnNewInputV2Schema } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2');
+            const { scmRepositoryService } = await import('@/scm/scmRepositoryService');
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+            const { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowsListResponseV1Schema } = await import('@happier-dev/protocol/profiles/profileRecordV1');
+            const { createProfileCatalogHttpResponse } = await import('./newSessionScreenModelTestHelpers');
+            const { refreshProfileCatalog } = await import('@/sync/engine/settings/profileCatalogEngine');
+            const preset = options.presetCheckout && LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: options.listUnread ? 'unread-preset' : 'own-preset', name: 'Own Preset',
+                createdAt: 1, updatedAt: 1, checkout: options.presetCheckout });
+            const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+            sessionHttpBoundary = async (url, init) => {
+                const parsed = new URL(url);
+                if (!preset || parsed.origin !== 'https://home-a-worktree-choice.example.test') return coreHttp(parsed.pathname);
+                if (parsed.pathname.startsWith('/v1/artifacts')) return artifacts.handle(`${parsed.pathname}${parsed.search}`, init);
+                const rows = (path: string) => createProfileCatalogHttpResponse(path, { profiles: [preset], profileEnabledById: {} });
+                if (options.listUnread && parsed.pathname === PROFILE_ROWS_ROUTE_V1) return Response.json({ error: 'unavailable' }, { status: 503 });
+                if (parsed.pathname !== PROFILE_RECORD_READ_ROUTE_V1) return rows(parsed.pathname) ?? coreHttp(parsed.pathname);
+                const listed = ProfileRowsListResponseV1Schema.parse(await rows(PROFILE_ROWS_ROUTE_V1)!.json());
+                return Response.json({ row: { status: 'present', revision: 1, content: listed.rows[0]!.content }, transferControl: listed.transferControl });
+            };
+            ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('worktree-choice', { applyConnectionManager: true }));
+            // The Machine's own answer about the folder.
+            const snapshot = options.git === 'unknown' ? null : { projectKey: 'p', fetchedAt: 1,
+                repo: { isRepo: options.git, rootPath: options.git ? directory : null, backendId: options.git ? 'git' : null, mode: options.git ? '.git' : null, worktrees: [] },
+                branch: { head: options.git ? 'main' : null, upstream: null, ahead: 0, behind: 0, detached: false } } as never;
+            const read = vi.spyOn(scmRepositoryService, 'fetchSnapshotForMachinePath').mockResolvedValue(snapshot);
+            onTestFinished(() => read.mockRestore());
+            const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+            const draftId = crypto.randomUUID();
+            routeBoundary.params = { machineId: 'machine-b', directory, spawnServerId: scope.serverId, draftServerId: scope.serverId, draftAccountId: scope.accountId };
+            writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
+                input: 'Work on it.', selectedMachineId: 'machine-b', selectedPath: directory, targetServerId: scope.serverId,
+                selectedProfileId: preset ? preset.id : null, selectedSecretId: null, agentType: 'codex', permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                ...(options.checkoutCreationDraft === null ? { checkoutCreationDraft: null } : {}),
+                acpSessionModeId: null, updatedAt: 1, entryIntent: 'session',
+            } });
+            const open = () => renderProductionCreateCaller({ activeServerId: scope.serverId, targetServerId: scope.serverId, draftId });
+            const settings = { ...storage.getState().settings,
+                newSessionDefaultCheckoutModeV1: options.accountDefault ? 'git_worktree' : 'current_path' };
+            storage.getState().applySettings(settings as never, 1);
+            const hook = await open();
+            await act(async () => storage.getState().applySettings(settings as never, 2));
+            await flushHookEffects();
+            if (options.git !== 'unknown') await vi.waitFor(() => expect(read).toHaveBeenCalled());
+            if (preset && !options.listUnread) await act(async () => refreshProfileCatalog(scope));
+            await flushHookEffects();
+            const start = async (from: typeof hook) => {
+                socketBoundary.result = { type: 'success', disposition: 'created', sessionId: 'created-in-worktree',
+                    executionTarget: { serverId: scope.serverId, machineId: 'machine-b' }, organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'accepted', localId: 'original-composer-input' } };
+                await act(async () => { await readProductionCreateAction(from.getCurrent())(); });
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(1));
+                return SessionSpawnNewInputV2Schema.parse(sessionSpawnCalls()[0]?.input).checkoutCreationDraft ?? null;
+            };
+            return { hook, open, start, readDraft: () => readNewSessionDraftFromRepository({ scope, draftId }) };
+        }
+
+        it.each([
+            ['a Preset that says New worktree', { git: true, presetCheckout: 'create_worktree' }, 'new'],
+            ['a Preset sent before the App has read it', { git: true, presetCheckout: 'create_worktree', listUnread: true }, 'automatic'],
+            ['the Account default', { git: true, accountDefault: true }, 'new'],
+            ['a Preset that keeps the folder, over the Account default', { git: true, accountDefault: true, presetCheckout: 'reuse_workspace' }, 'folder'],
+            ['the same folder chosen for this start, over the Account default', { git: true, accountDefault: true, checkoutCreationDraft: null }, 'folder'],
+            ['nothing saved', { git: true }, 'folder'],
+            ['a folder without Git', { git: false, accountDefault: true, presetCheckout: 'create_worktree' }, 'folder'],
+            ['a folder nobody could read yet', { git: 'unknown', accountDefault: true }, 'automatic'],
+        ] as const)('follows %s', async (_label, options, expected) => {
+            const composer = await openWorktreeComposer(options);
+            try {
+                const draft = await composer.start(composer.hook);
+                if (expected === 'folder') expect(draft).toBeNull();
+                else expect(draft).toMatchObject({ kind: 'git_worktree', baseRef: null, branchMode: 'new' });
+                expect(draft?.automatic).toBe(expected === 'automatic' ? true : undefined);
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it('keeps the choice made for one start when its draft is opened again, and never saves the default as one', async () => {
+            const composer = await openWorktreeComposer({ git: true, accountDefault: true });
+            let reopened: typeof composer.hook | undefined;
+            try {
+                await vi.waitFor(() => expect(composer.hook.getCurrent()).toMatchObject({ simpleProps: { checkoutCreationDraft: { kind: 'git_worktree' } } }));
+                expect(composer.readDraft()?.checkoutCreationDraft).toBeUndefined();
+                await act(async () => { const model = composer.hook.getCurrent(); if (model.variant === 'simple') model.simpleProps.setCheckoutCreationDraft(null); });
+                await flushHookEffects();
+                await composer.hook.unmount();
+                expect(composer.readDraft()?.checkoutCreationDraft).toBeNull();
+                reopened = await composer.open();
+                await flushHookEffects();
+                expect(await composer.start(reopened)).toBeNull();
+            } finally { await reopened?.unmount(); }
+        });
+    });
+
     it.each(['allowed', 'not allowed'] as const)('schedules on a cloud preset for an account without a machine (cloud runs %s)', async cloudRuns => {
         const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
         const { writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');

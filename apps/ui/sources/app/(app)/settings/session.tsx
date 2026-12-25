@@ -68,6 +68,8 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
     const [openSessionHeaderIdentityDisplayMenu, setOpenSessionHeaderIdentityDisplayMenu] = React.useState(false);
     const [openSessionListActiveColorModeMenu, setOpenSessionListActiveColorModeMenu] = React.useState(false);
     const [openSessionListBackgroundWorkAttentionModeMenu, setOpenSessionListBackgroundWorkAttentionModeMenu] = React.useState(false);
+    const [defaultCheckoutMode, setDefaultCheckoutMode] = useSettingMutable('newSessionDefaultCheckoutModeV1');
+    const defaultWorktreeEnabled = defaultCheckoutMode === 'git_worktree';
     const rememberProjectSelectionsEnabled = rememberLastProjectSessionSelections !== false;
     const rememberEngineSelectionsEnabled = rememberLastEngineSelections !== false;
     const [codingPromptBehavior] = useSettingMutable('codingPromptBehaviorV1');
@@ -336,6 +338,24 @@ export const WorkspaceRouteBody = React.memo(function SessionSettingsScreen() {
                             />
                         </SettingAnchor>
                     ) : null}
+                    <SettingAnchor setting={SESSION_SETTINGS.settings.defaultWorktree}>
+                        <Item
+                            title={t(SESSION_SETTINGS.settings.defaultWorktree.titleKey)}
+                            subtitle={t(
+                                defaultWorktreeEnabled
+                                    ? 'settingsSession.sessionCreation.defaultWorktreeEnabledSubtitle'
+                                    : 'settingsSession.sessionCreation.defaultWorktreeDisabledSubtitle',
+                            )}
+                            rightElement={
+                                <Switch
+                                    value={defaultWorktreeEnabled}
+                                    onValueChange={(next) => setDefaultCheckoutMode(next ? 'git_worktree' : 'current_path')}
+                                />
+                            }
+                            showChevron={false}
+                            onPress={() => setDefaultCheckoutMode(defaultWorktreeEnabled ? 'current_path' : 'git_worktree')}
+                        />
+                    </SettingAnchor>
                     <SettingAnchor setting={SESSION_SETTINGS.settings.rememberProjectSelections}>
                         <Item
                             title={t(SESSION_SETTINGS.settings.rememberProjectSelections.titleKey)}

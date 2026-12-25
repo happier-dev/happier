@@ -87,7 +87,6 @@ export function buildNewSessionTempDataFromSessionConfiguration(params: Readonly
         executionTarget: null,
         directory: withoutFolder ? '' : directoryOverride ?? snapshot.directory,
         ...(withoutFolder ? { directoryKind: 'managed' as const } : {}),
-        checkoutCreationDraft: null,
         organizationPlacement: { folderId: null, tagIds: [] },
         prompt: '',
         displayText: '',

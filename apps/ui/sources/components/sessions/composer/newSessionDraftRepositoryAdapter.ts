@@ -211,7 +211,7 @@ export function readNewSessionDraftProjectionFromRepository(input: Readonly<{
         ...(localState?.teamCredentialBindings !== undefined
             ? { teamCredentialBindings: localState.teamCredentialBindings }
             : {}),
-        ...(authoring.checkoutCreationDraft ? { checkoutCreationDraft: authoring.checkoutCreationDraft } : {}),
+        ...(authoring.checkoutCreationDraft !== undefined ? { checkoutCreationDraft: authoring.checkoutCreationDraft } : {}),
         ...(localState?.windowsRemoteSessionLaunchModeOverride
             ? { windowsRemoteSessionLaunchModeOverride: localState.windowsRemoteSessionLaunchModeOverride }
             : {}),
@@ -283,7 +283,7 @@ export function takeNewSessionDraftPostCreateAction(input: Readonly<{
 
 /** An explicit inherit edit removes the authored reference through the repository's existing clear owner. */
 function clearExplicitlyUnsetPreferences(input: Readonly<{ scope: ServerAccountScope; draftId: string; draft: NewSessionDraft }>) {
-    const fieldIds = (['approvalProfileId', 'multiProviderPoolId'] as const)
+    const fieldIds = (['approvalProfileId', 'multiProviderPoolId', 'checkoutCreationDraft'] as const)
         .filter(field => Object.prototype.hasOwnProperty.call(input.draft, field) && input.draft[field] === undefined)
         .map(field => `target.authoring.${field}`);
     if (fieldIds.length === 0) return;

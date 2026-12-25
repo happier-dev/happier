@@ -776,7 +776,10 @@ type SessionDirectoryIntentV1 =
 `path` is a trimmed, nonempty path. `managed` requests a daemon-owned private
 working directory without choosing its path. Missing/empty directory and a bare
 string have no implicit managed meaning. `checkoutCreationDraft` is valid only
-with `kind: 'path'`. This replaces the unreleased string input in place; it is
+with `kind: 'path'`. One decider, `readSessionStartCheckoutChoiceV1`, orders the
+composer, Preset, Crew row, Project and Account choices; a draft marked
+`automatic` comes from a saved choice and falls back to the folder itself where
+there is no Git repository. This replaces the unreleased string input in place; it is
 not a second directory field. Machine selection remains required.
 
 Creation correspondence compares the intent. Allocation identity comes from the

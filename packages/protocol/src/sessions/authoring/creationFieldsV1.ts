@@ -17,6 +17,8 @@ export const SessionAuthoringCheckoutCreationDraftV1Schema = lazyZodSchema(() =>
   displayName: z.string().check(z.trim(), z.minLength(1)),
   baseRef: z.nullable(z.string().check(z.trim(), z.minLength(1))),
   branchMode: z.optional(z.enum(['new', 'existing'])),
+  /** Comes from a saved choice, not from this start: the Machine gives it a name of its own, and a folder without Git starts as it is. */
+  automatic: z.optional(z.literal(true)),
 }));
 
 export type SessionAuthoringCheckoutCreationDraftV1 = z.infer<

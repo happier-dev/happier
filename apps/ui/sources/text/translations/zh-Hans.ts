@@ -9054,6 +9054,7 @@ export const zhHans: TranslationStructure = {
       existingWorktreesSectionTitle: "已链接 checkouts",
       newWorktree: "新建 worktree",
       useOwnWorktree: "使用独立 worktree",
+      ownWorktreeWhileShared: '另一个会话在此工作时使用独立 worktree',
       otherSessionWorkingHere: "另一个会话正在此处工作",
       newWorktreeSubtitle: "为此会话创建并使用一个新的 Git worktree。",
       pendingWorktreeSubtitle: ({ branch, path }: { branch: string; path: string }) => `来自 ${branch} · ${path}`,
@@ -15348,6 +15349,9 @@ settingsSession: {
       startWithDescription: "向导会逐项引导选择；输入框会沿用你上次的设置。",
       startWithComposer: "输入框",
       startWithWizard: "向导",
+      defaultWorktreeTitle: "为新会话创建 worktree",
+      defaultWorktreeEnabledSubtitle: "在新的 worktree 中启动每个新的 Git 会话。",
+      defaultWorktreeDisabledSubtitle: "在所选文件夹中启动新的 Git 会话。",
       rememberLastProjectSelectionsTitle: "记住项目上次会话选择",
       rememberLastProjectSelectionsEnabledSubtitle:
         "项目快捷方式会复用最新会话的机器、文件夹、引擎、模型和会话选项。",
