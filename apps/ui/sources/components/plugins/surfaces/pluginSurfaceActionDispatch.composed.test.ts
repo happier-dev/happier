@@ -3808,7 +3808,7 @@ describe('Board task controls through the contributed Action front door', () => 
     });
 });
 
-it('explains unavailable source transition names in the question and saved request', async () => {
+it('names the item and its new state of a connected source in the question and saved request', async () => {
     const { PLUGIN_MANIFEST: firstSource } = await import('../../../../../../packages/plugins/linear/src/manifest');
     const { PLUGIN_MANIFEST: secondSource } = await import('../../../../../../packages/plugins/jira/src/manifest');
     const { PLUGIN_MANIFEST: thirdSource, GITHUB_TRIAGE_ACTION_IDS_V1 } =
@@ -3821,13 +3821,14 @@ it('explains unavailable source transition names in the question and saved reque
     const { useTargetActionApprovalPresentation } = await import('@/components/approvals/useTargetActionApprovalPresentation');
     const { resolveApprovalRequestApproveAdmission } = await import('@/components/approvals/approvalFieldValues');
     const { t } = await import('@/text');
-    const unavailable = t('approvals.referenceNameUnavailable');
     const fixture = createTriageSourceV1Fixture();
 
-    for (const [manifest, localId, transitionId, stateName] of [
-        [firstSource, LINEAR_ACTIONS.transition, 'opaque-workflow-state', unavailable],
-        [secondSource, JIRA_ACTIONS.transition, '47', unavailable],
-        [thirdSource, GITHUB_TRIAGE_ACTION_IDS_V1.transition, 'not_planned', 'Not planned'],
+    for (const [manifest, localId, transitionId, stateName, entryId, designation] of [
+        [firstSource, LINEAR_ACTIONS.transition, 'opaque-workflow-state', `${t('common.unknown')} (opaque-workflow-state)`, 'opaque-source-entry', 'ENG-12'],
+        [secondSource, JIRA_ACTIONS.transition, '47', `${t('common.unknown')} (47)`, '10045', 'SHOP-12'],
+        [thirdSource, GITHUB_TRIAGE_ACTION_IDS_V1.transition, 'not_planned', 'Not planned', '312', 'acme/widgets#312'],
+        // Without the item's designation its own number is still the best name the request carries.
+        [thirdSource, GITHUB_TRIAGE_ACTION_IDS_V1.transition, 'not_planned', 'Not planned', '312', null],
     ] as const) {
         const declaration = manifest.contributes.actions?.find(action => action.id === localId);
         if (!declaration?.confirmation?.inputFields) throw new Error('Expected declared transition operands');
@@ -3840,15 +3841,13 @@ it('explains unavailable source transition names in the question and saved reque
             v: 1,
             instance: { ...fixture.configuredInstance, instance: { ...fixture.configuredInstance.instance,
                 source: { ...fixture.configuredInstance.instance.source, pluginId: manifest.id } } },
-            localRef: { ...fixture.getInput.localRef, kindId: 'issue', entryId: 'opaque-source-entry' },
+            localRef: { ...fixture.getInput.localRef, kindId: 'issue', entryId },
+            ...(designation ? { lastKnownLocator: { v: 1, displayPath: designation } } : {}),
             transitionId,
         };
         const question = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input });
-        expect(question?.message).toContain(unavailable);
-        if (stateName !== unavailable) expect(question?.message).toContain(stateName);
-        else expect(question?.message.split(unavailable).slice(1)).toHaveLength(2);
-        expect(question?.message).not.toContain(input.localRef.entryId);
-        expect(question?.message).not.toContain(transitionId);
+        const itemName = designation ?? entryId;
+        expect(question?.message).toContain(`Item: ${itemName}\nNew status: ${stateName}`);
 
         const request = TargetActionApprovalRequestV1Schema.parse({ v: 1, kind: 'plugin_target_action', status: 'open',
             createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
@@ -3858,9 +3857,7 @@ it('explains unavailable source transition names in the question and saved reque
         const review = await renderHook(() => useTargetActionApprovalPresentation(request, null));
         const values = resolveApprovalRequestApproveAdmission(request, review.getCurrent().fieldPresentation).presentation.rows
             .flatMap(row => row.kind === 'value' && !row.technical ? [row.value] : []);
-        expect(values.filter(value => value === unavailable || value === stateName)).toEqual([unavailable, stateName]);
-        expect(values).not.toContain(input.localRef.entryId);
-        expect(values).not.toContain(transitionId);
+        expect(values.slice(-2)).toEqual([itemName, stateName]);
         await review.unmount();
     }
 });

@@ -85,7 +85,7 @@ export function useTargetActionApprovalPresentation(
     const taskRefs = React.useMemo(() => taskMove ? [taskMove.ref] : NO_TASKS, [taskMove]);
     const tasks = useBoardTaskItems(taskMove?.ref.qualifiedId.serverId ?? null, taskRefs, undefined, taskMove !== null);
     const fieldPresentation = React.useMemo<ApprovalPresentationContext['targetActionFieldPresentation']>(() => {
-        const readTaskMove = (path: string, value: unknown) => !taskMove ? readSourceTaskMove?.(path) ?? null
+        const readTaskMove = (path: string, value: unknown) => !taskMove ? readSourceTaskMove?.(path, value) ?? null
             : tasks.settled ? formatWorkItemTransitionOperand(tasks.items.get(taskMove.key), path, value)
             : path === 'itemId' || path === 'transitionId' ? t('common.loading') : null;
         if (!review?.fields) return taskMove || readSourceTaskMove ? { fields: [], formatValue: readTaskMove } : undefined;
