@@ -10,21 +10,24 @@ import {
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { DEPLOYMENT_BACKUP_INVENTORY_ACTION_ID_V1 as ACTION_ID } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { standardCleanup } from '@/dev/testkit';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { createUiDeploymentActionDeps } = await import('./deployments/deploymentActions');
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+const execute = createFrontDoorActionExecute();
 const { storage } = await import('@/sync/domains/state/storageStore');
 
 beforeEach(() => homes.reset());
 afterEach(async () => {
   await standardCleanup();
 });
-
-const ACTION_ID = 'deployments.backups.inventory' as const;
 
 async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
   publishOwnMachine?: boolean;
@@ -66,7 +69,7 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
   const ownRow = {
     ...createPlainMachineRowFixture({
       id: machineId,
-      custodianAccountId: scope.accountId,
+      accountId: scope.accountId,
       machine: createMachineFixture({
         id: machineId,
         active: true,
@@ -128,7 +131,6 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
       }),
     ]);
   }
-  const account = await captureLazyActionAccountContext(serverId);
   const input = {
     serverId,
     environmentId: environment.id,
@@ -143,63 +145,49 @@ async function setupDeploymentInventoryHome(name: string, options?: Readonly<{
     surface: 'ui' as const,
     authority: 'present_user' as const,
     actionCaller: { kind: 'host' as const },
+    serverId,
+    expectedAccountId: scope.accountId,
     actionRequestId: `req-${name}`,
   };
-  return { serverId, account, input, context };
+  return { input, context };
 }
 
 it('reuses settled own-Machine custody for UI deployment actions with params.invocation with 0 /v1/machines/read-batch calls while keeping /execution-authorization live', async () => {
-  const { account, input, context } = await setupDeploymentInventoryHome('settled', { publishOwnMachine: true });
-  try {
-    const result = await createUiDeploymentActionDeps(account).deploymentAction!(ACTION_ID, input, context);
-    expect(result).toMatchObject({ kind: 'inventory', environmentId: input.environmentId });
-    expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
-    expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(1);
-    expect(homes.requestsFor(`/v1/actions/${ACTION_ID}`)).toHaveLength(1);
-  } finally {
-    account.dispose();
-  }
+  const { input, context } = await setupDeploymentInventoryHome('settled', { publishOwnMachine: true });
+  const result = await execute(ACTION_ID, input, context);
+  expect(result).toMatchObject({ ok: true, result: { kind: 'inventory', environmentId: input.environmentId } });
+  expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
+  expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(1);
+  expect(homes.requestsFor(`/v1/actions/${ACTION_ID}`)).toHaveLength(1);
 });
 
 it('fetches /v1/machines/read-batch when the target Machine is not settled in local own-Machine inventory', async () => {
-  const { account, input, context } = await setupDeploymentInventoryHome('unknown', { publishOwnMachine: false });
-  try {
-    const result = await createUiDeploymentActionDeps(account).deploymentAction!(ACTION_ID, input, context);
-    expect(result).toMatchObject({ kind: 'inventory', environmentId: input.environmentId });
-    expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
-    expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(1);
-  } finally {
-    account.dispose();
-  }
+  const { input, context } = await setupDeploymentInventoryHome('unknown', { publishOwnMachine: false });
+  const result = await execute(ACTION_ID, input, context);
+  expect(result).toMatchObject({ ok: true, result: { kind: 'inventory', environmentId: input.environmentId } });
+  expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
+  expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(1);
 });
 
 it('never bypasses /v1/machines/read-batch for a non-own (cross-account) Machine and fails closed when withdrawn', async () => {
-  const { account, input, context } = await setupDeploymentInventoryHome('foreign', {
+  const { input, context } = await setupDeploymentInventoryHome('foreign', {
     publishForeignMachine: true,
     readBatchReturnsNull: true,
   });
-  try {
-    const result = await createUiDeploymentActionDeps(account).deploymentAction!(ACTION_ID, input, context);
-    expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
-    expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
-    expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(0);
-  } finally {
-    account.dispose();
-  }
+  const result = await execute(ACTION_ID, input, context);
+  expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+  expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(1);
+  expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(0);
 });
 
 it('fails closed at live /execution-authorization when local own-Machine installationId is stale/rotated', async () => {
-  const { account, input, context } = await setupDeploymentInventoryHome('rotated', {
+  const { input, context } = await setupDeploymentInventoryHome('rotated', {
     publishOwnMachine: true,
     staleInstallationId: 'inst-stale-rotated',
   });
-  try {
-    const result = await createUiDeploymentActionDeps(account).deploymentAction!(ACTION_ID, input, context);
-    expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
-    expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
-    expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(1);
-    expect(homes.requestsFor(`/v1/actions/${ACTION_ID}`)).toHaveLength(0);
-  } finally {
-    account.dispose();
-  }
+  const result = await execute(ACTION_ID, input, context);
+  expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+  expect(homes.requestsFor('/v1/machines/read-batch')).toHaveLength(0);
+  expect(homes.requestsFor(`/v1/actions/${ACTION_ID}/execution-authorization`)).toHaveLength(1);
+  expect(homes.requestsFor(`/v1/actions/${ACTION_ID}`)).toHaveLength(0);
 });

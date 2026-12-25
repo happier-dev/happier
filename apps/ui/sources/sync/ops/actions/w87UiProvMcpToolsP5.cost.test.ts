@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installApprovalCommonModuleMocks } from "@/components/approvals/approvalsTestHelpers";
 import { createMachineFixture } from "@/dev/testkit/fixtures/machineFixtures";
 import { publishMachineInventoryForTest } from "@/dev/testkit/harness/machinePresence";
-import { adoptHomeProfile, setActiveServerId } from "@/sync/domains/server/serverProfiles";
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from "@/dev/testkit/harness/homeGovernanceHarness";
 import type { PluginProjectionV2 } from "@happier-dev/protocol/daemon/contributionRegistryProjection";
 
 const mocks = vi.hoisted(() => ({
@@ -16,9 +16,10 @@ vi.mock("@/agents/backendCatalog/loadDaemonMergedProjectionInputs", () => ({
 }));
 
 installApprovalCommonModuleMocks({ storage: (original) => original() });
-const { storage } = await import("@/sync/domains/state/storage");
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
 const { resolveUiAccountActionReceiverMachineId } = await import("./accountActionDeps");
-const initialState = storage.getState();
+const { captureLazyActionAccountContext } = await import("./actionAccountContext");
 
 function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,18 +59,16 @@ describe("W87 UI Account Action Placement P5 cost contracts", () => {
     beforeEach(async () => {
         mocks.loadProjection.mockReset();
         mocks.readObserved.mockReset().mockReturnValue(null);
-        const home = await adoptHomeProfile({
-            source: "manual",
-            descriptor: {
-                v: 1,
-                homeServerIdentityId: "srv_w87_placement",
-                canonicalServerUrl: "https://w87-placement.test",
-                revision: 1,
-                endpoints: [{ kind: "https", url: "https://w87-placement.test" }],
-            },
+        const accountId = "owner-w87";
+        const serverId = await homes.addHome({
+            name: "W87",
+            serverIdentityId: "srv_w87_placement",
+            serverUrl: "https://w87-placement.test",
+            accountId,
+            currentAccount: true,
+            accountEncryptionMode: "plain",
         });
-        await setActiveServerId(home.id);
-        scope = { serverId: home.id, accountId: "owner-w87" };
+        scope = { serverId, accountId };
         const access = {
             custodian: { accountId: scope.accountId, displayName: "Owner" },
             role: "manage" as const,
@@ -88,9 +87,7 @@ describe("W87 UI Account Action Placement P5 cost contracts", () => {
         await publishMachineInventoryForTest(scope, machines);
     });
 
-    afterEach(() => {
-        storage.setState(initialState, true);
-    });
+    afterEach(async () => { await homes.reset(); });
 
     it("W7: resolves uncached reachable receiver projections concurrently while preserving deterministic machine order", async () => {
         let inFlight = 0;
@@ -110,26 +107,24 @@ describe("W87 UI Account Action Placement P5 cost contracts", () => {
             };
         });
 
-        const account = {
-            ...scope,
-            accountLifetime: { isCurrent: () => true } as never,
-            assertCurrent() {},
-            assertResultCurrent() {},
-        };
+        const account = await captureLazyActionAccountContext(scope.serverId);
+        try {
+            const winner = await resolveUiAccountActionReceiverMachineId(account, {
+                actionId: "action.invoke",
+                input: { action: { pluginId: "acme.account", localId: "read" }, input: {} },
+                context: {
+                    ...scope,
+                    runtimeAccountId: scope.accountId,
+                    surface: "ui",
+                    authority: "present_user",
+                    actionCaller: { kind: "host" },
+                },
+            });
 
-        const winner = await resolveUiAccountActionReceiverMachineId(account, {
-            actionId: "action.invoke",
-            input: { action: { pluginId: "acme.account", localId: "read" }, input: {} },
-            context: {
-                ...scope,
-                runtimeAccountId: scope.accountId,
-                surface: "ui",
-                authority: "present_user",
-                actionCaller: { kind: "host" },
-            },
-        });
-
-        expect(winner).toBe("m-2");
-        expect(maxInFlight).toBeGreaterThanOrEqual(5);
+            expect(winner).toBe("m-2");
+            expect(maxInFlight).toBeGreaterThanOrEqual(5);
+        } finally {
+            account.dispose();
+        }
     });
 });
