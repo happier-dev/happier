@@ -1,6 +1,6 @@
 import { machineOwnerShareRoleV1, openMachineOwnerShareStatementV1, type MachineOwnerShareMaterialV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { admitOwnMachineAccount } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
-import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedActionScope } from '@/auth/restrictedMachineCredentialScope';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import {
   MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
@@ -1576,8 +1576,8 @@ export async function authorizeMachineRpcRequest(
       if ('restrictedScope' in custody) {
         // Ordinary RPCs open the Machine content before reaching this point. The
         // signed Action carrier can arrive without it. Only the installed,
-        // Session-scoped birth contract permits that foreign request here.
-        return !executionAuthorization || matchesInstalledRestrictedSpawnScope(custody.restrictedScope, executionAuthorization)
+        // Session-scoped birth contract and the person's follow-up on it permit that foreign request here.
+        return !executionAuthorization || matchesInstalledRestrictedActionScope(custody.restrictedScope, executionAuthorization)
           ? { ok: true } : ownerShareRefusal('unlisted');
       }
       // A read or Stop of one's own operation is signed without a role: its operation owner decides, so it needs Use.

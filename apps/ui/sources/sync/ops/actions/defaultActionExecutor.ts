@@ -1220,7 +1220,7 @@ function deferActionPort<T>(create: () => T): () => T {
       if (disposition?.kind === 'refused' && 'failure' in disposition) return disposition.failure;
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
-      let startsScoped = disposition?.kind === 'requester' && disposition.sessionStart === 'scoped';
+      let startsScoped = disposition?.sessionStart === 'scoped';
       // The first use of another person's Machine is asked about in the app. A start the Home made scoped says what that
       // person can see; a Full use also offers Restrict where the Home has that choice, which narrows the person's own share first.
       const restrictableSources = startsScoped ? [] : disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full'

@@ -31,6 +31,7 @@ import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
 import { readTeamCredentialRefusalCodeV1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { startsWithoutRequesterAccountKeyV1 } from './enrolledWorkflowRunStepV1.js';
 
 /** Logical GET purpose signed by the placed Session socket. */
 export function bindRestrictedSessionSocketSigningPathV1(sessionId: string): string {
@@ -135,7 +136,7 @@ type RestrictedSpawnRecipientInput = Readonly<{
  * The invocation, the Session or Workflow Run key and a background Run's accounts all use the same direct installation recipient.
  * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
  * have none; one the custodian's current key can check must still match.
- * On the requester's own computer only a step of its enrolled Run is sealed, and always with that signature.
+ * The requester's own computer gets one only when it is Restricted or starts a step of its enrolled Run, and always with that signature.
  */
 export async function verifyRestrictedSpawnSessionRecipientV1({ binding, installation, managedId }: RestrictedSpawnRecipientInput) {
   const sameAccount = binding.accountId === binding.custodianAccountId;
@@ -144,7 +145,7 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
     && binding.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
     || binding.accountEncryptionMode !== 'e2ee'
-    || sameAccount !== (step !== undefined) || step && binding.actionId !== 'session.spawn_new'
+    || step && (!sameAccount || binding.actionId !== 'session.spawn_new') || sameAccount && !step && installation.accessClass !== 'restricted'
     || installation.installationId !== binding.installationId
     || (sameAccount || installation.accessClass !== 'full') && (!custodianRecipient || !installationBinding)) return null;
   const expected: MachineInstallationBindingPayloadV1 = {
@@ -286,7 +287,7 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
 }>): Promise<Extract<SessionSecretGrantRequestV1, { operation: 'set' }> | null> {
   const { binding, installation, sessionId, sessionCipher } = input;
   if ((binding.accountEncryptionMode === 'e2ee') !== (sessionCipher !== null)) return null;
-  if (binding.actionId !== 'session.spawn_new' || binding.accountId === binding.custodianAccountId
+  if (binding.actionId !== 'session.spawn_new' || !startsWithoutRequesterAccountKeyV1(binding)
     || binding.installationId !== installation.installationId) return null;
   const installationXWingPublicKey = decodeCanonicalBase64UrlFixedLength(installation.installationXWingPublicKey,
     XWING_DRAFT11_PUBLIC_KEY_BYTES);

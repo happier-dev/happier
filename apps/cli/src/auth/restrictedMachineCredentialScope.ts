@@ -38,18 +38,33 @@ export function matchesInstalledRestrictedSpawnScope(
     && !authorization.managedFiniteWake;
 }
 
+/**
+ * What a Restricted computer takes from outside: a start that brings no sign-in, and its own person's follow-up on it.
+ * That read or stop carries a one-use codec, and the operation's owner answers only the Account that started it.
+ */
+export function matchesInstalledRestrictedActionScope(
+  scope: RestrictedMachineCredentialScopeV1 | null | undefined,
+  authorization: ExternalActionExecutionAuthorizationV1,
+): boolean {
+  return matchesInstalledRestrictedSpawnScope(scope, authorization)
+    || authorization.binding.requesterOperationRead === true && Boolean(scope && isInstalledRestrictedDestination(scope, authorization.binding));
+}
+
+function isInstalledRestrictedDestination(scope: RestrictedMachineCredentialScopeV1, binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  return scope.homeId === binding.serverIdentityId && scope.machineId === binding.machineId && scope.installationId === binding.installationId;
+}
+
 /** The signed start itself, without the one-time input its first launch opened. A reopening has only this. */
 export function matchesInstalledRestrictedSpawnBinding(
   scope: RestrictedMachineCredentialScopeV1 | null | undefined,
   binding: ExternalActionExecutionAuthorizationV1['binding'],
 ): boolean {
   const restrictedDestination = scope === undefined ? binding.restrictedTarget === true
-    : scope !== null && scope.homeId === binding.serverIdentityId
-      && scope.machineId === binding.machineId && scope.installationId === binding.installationId;
+    : scope !== null && isInstalledRestrictedDestination(scope, binding);
   return Boolean(restrictedDestination && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
     // From whichever of the person's sign-ins it was made: this start brings none of them here.
     && 'authentication' in binding
-    && startsWithoutRequesterAccountKeyV1(binding)
+    && (binding.actionId === REVIEW_START_ACTION_ID_V1 ? binding.accountId !== binding.custodianAccountId : startsWithoutRequesterAccountKeyV1(binding))
     && (!binding.enrolledWorkflowRunStep || scope?.managedEnrollment?.requestId === binding.enrolledWorkflowRunStep.runId)
     && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
     && (binding.accountEncryptionMode === 'plain'

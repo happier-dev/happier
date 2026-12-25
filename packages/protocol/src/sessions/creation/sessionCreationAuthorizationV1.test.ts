@@ -45,7 +45,7 @@ describe('Session start sealed to another person\'s installation', () => {
     await expect(seal({ ...registered, accessClass: 'restricted', installationBinding })).resolves.toBeNull();
   });
 
-  it('seals for the same Account only a step of its enrolled Run, and only to keys that Account signed', async () => {
+  it('seals for the same Account only a step of its enrolled Run or a start on its Restricted computer, and only to keys that Account signed', async () => {
     const recoverySecret = new Uint8Array(32).fill(1);
     const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
     const homeId = 'srv_sharedHome';
@@ -79,7 +79,11 @@ describe('Session start sealed to another person\'s installation', () => {
     for (const actionId of ['review.start', 'workflow.run.start']) await expect(verify(complete, { actionId })).resolves.toBeNull();
     // The field never stands in for another person's own start.
     await expect(verify(complete, { accountId: 'somebody-else' })).resolves.toBeNull();
+    // A Full computer holds this Account's key and takes the start as it is; a Restricted one doesn't.
     await expect(verifyRestrictedSpawnSessionRecipientV1({ installation: complete, binding: start })).resolves.toBeNull();
+    const restricted = { ...complete, accessClass: 'restricted' as const };
+    await expect(verifyRestrictedSpawnSessionRecipientV1({ installation: restricted, binding: start })).resolves.not.toBeNull();
+    await expect(verifyRestrictedSpawnSessionRecipientV1({ installation: { ...withoutBinding, accessClass: 'restricted' }, binding: start })).resolves.toBeNull();
   });
 });
 

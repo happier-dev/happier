@@ -2053,7 +2053,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         installationId: 'alice-installation', actionId, requestId: prepared.envelope.requestId,
         target: prepared.envelope.target!, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(prepared.envelope),
         ...(options.deliverInstallationAction ? { admittedMachineRole: machine.access.role } : options.requesterProviderCatalog ? { admittedMachineRole: 'use' } : {}),
-        ...(options.restrictedProviderTarget ? { restrictedTarget: true } : {}),
+        // The Home signs every start to a Restricted computer as one, and the person's own computer is here only as that.
+        ...(options.restrictedProviderTarget || options.restrictedSessionBirth && options.custodianAccountId === 'bob' ? { restrictedTarget: true } : {}),
         ...(contributed ? { contributedActionId: formatQualifiedPluginActionId(contributed) } : {}),
         ...(teamCredentialResourceId ? { teamCredentialResourceId } : {}),
         ...(prepared.envelope.v === 2 && prepared.envelope.machineRuntimeDemand
@@ -2886,11 +2887,13 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(events).toEqual([]);
   });
 
-  it.each(['classified', 'unclassified', 'observed', 'refused'] as const)('uses no requester credentials for a Restricted Session (%s)', async classification => {
+  it.each(['classified', 'own computer', 'unclassified', 'observed', 'refused'] as const)('uses no requester credentials for a Restricted Session (%s)', async classification => {
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
     const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true,
       omitMachineAccessClass: classification === 'unclassified', publishedMachineContent: true,
+      // The person chose Restricted for this computer of their own.
+      ...(classification === 'own computer' ? { custodianAccountId: 'bob', machineRole: 'manage' as const } : {}),
       operationRefused: classification === 'refused' });
     const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
     const result = await dispatchOriginalAccountAction({ actionId, requestId: 'request-1',

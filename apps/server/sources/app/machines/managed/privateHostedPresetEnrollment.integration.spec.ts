@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 
+import { readMachineIdsMadeForOneRunInTx } from '@/app/machines/machineAccess';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
@@ -225,6 +226,7 @@ describe('Private hosted preset enrollment', () => {
             expect(await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } }))
                 .toMatchObject({ status: 'running', expiresAt: new Date(expiresAt), providerResourceId: nativeResource.sandboxId });
             const registration = await enroll();
+            expect(await readMachineIdsMadeForOneRunInTx(db, [machineId])).toEqual(new Set([machineId]));
             expect(registration).toMatchObject({ managedId, enrolledMachineId: machineId, installationId,
                 nativeRegistration: { kind: 'hosted', installationBinding, privateProvisionTrust: { accountMlDsa65Pk: expectedAccountMlDsa65Pk }, token: expect.any(String) } });
             const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, scheduledFor: scheduledAt };

@@ -112,7 +112,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (issued.some(grant => !exactTarget(grant))) return failure('grant_invalid');
 
         let signedPublication = false;
-        if (publicationProof && admission.custodianAccountId !== actorAccountId && session.runtimeMachineTarget != null) {
+        if (publicationProof && (admission.custodianAccountId !== actorAccountId || machine?.accessClass === 'restricted')
+            && session.runtimeMachineTarget != null) {
             const placement = readStoredSessionMachineBinding(session);
             const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
             const binding = claims?.binding;

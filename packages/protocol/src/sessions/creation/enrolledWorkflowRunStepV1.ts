@@ -9,13 +9,14 @@ export const EnrolledWorkflowRunStepV1Schema = lazyZodSchema(() => z.strictObjec
 export type EnrolledWorkflowRunStepV1 = z.infer<typeof EnrolledWorkflowRunStepV1Schema>;
 
 /**
- * Whether a Session start is sealed to an installation that doesn't hold the requester's Account key: another
- * person's computer, or a cold computer of the same person starting a step of its enrolled Run.
+ * Whether a Session start goes to an installation that doesn't hold the requester's Account key: another person's
+ * computer, the person's own Restricted one, or one of theirs that starts a step of its enrolled Run.
  */
 export function startsWithoutRequesterAccountKeyV1(binding: Readonly<{
   accountId: string;
   custodianAccountId: string;
+  restrictedTarget?: true;
   enrolledWorkflowRunStep?: EnrolledWorkflowRunStepV1;
 }>): boolean {
-  return binding.accountId !== binding.custodianAccountId || binding.enrolledWorkflowRunStep !== undefined;
+  return binding.accountId !== binding.custodianAccountId || binding.restrictedTarget === true || binding.enrolledWorkflowRunStep !== undefined;
 }

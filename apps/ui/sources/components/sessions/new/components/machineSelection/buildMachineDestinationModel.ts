@@ -96,6 +96,10 @@ export function resolveMachineDestinationPurposeEligibility(
     const managedWake = purpose === 'session' && !presence?.selectable ? machine?.managedInputRuntime?.wakeState
         : purpose === 'finite' ? facts?.managedWake : undefined;
     if (managedWake && !machine?.revokedAt && !machine?.replacedByMachineId) {
+        // Waking with a first message would bring the person's sign-in, which their own Restricted computer never holds.
+        if (purpose === 'session' && !shared && machine?.access?.sessionStart === 'scoped') {
+            return { eligible: false, reason: 'new_session_wake_unavailable', newSessionWake: { kind: 'unavailable', reason: 'no_controller' } };
+        }
         if (purpose === 'session' && machine?.managedInputRuntime?.newSessionWake?.kind !== 'available') {
             return { eligible: false, reason: 'new_session_wake_unavailable', newSessionWake: machine?.managedInputRuntime?.newSessionWake };
         }

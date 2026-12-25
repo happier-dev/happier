@@ -16,7 +16,8 @@ import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/e
 import { issueHostedRestrictedEnrollmentInTx } from '@/app/machines/managed/restrictedControllerEnrollment';
 import { listMachineAccessGrantsInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { db } from '@/storage/db';
+import { takesMachinePoolWork } from '@/app/machines/pools/machinePoolPresetMembers';
+import { db, getActivePrismaRuntime } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -24,8 +25,8 @@ import { isScopedSessionLaunch } from '../../../../cli/src/daemon/spawn/scopedSe
 import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/commitDaemonLaunchSession';
 
 /**
- * A hosted Restricted guest (Broker-funded or Home-native) belongs to its requester's own Account and
- * serves only its admitted Run. Home decides that once; the picker and the start consume it.
+ * A Restricted computer that a Run made for itself (Broker-funded or Home-native) belongs to its requester's own Account
+ * and serves only that Run. One its person connected takes their Sessions. Home decides that once; the picker and the start consume it.
  */
 describe('a person’s own Session start on their hosted Restricted guest', () => {
     let harness: LightSqliteHarness;
@@ -47,13 +48,13 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
         // Real producer of the guest's credential, shared by the Home-native and Broker-funded completions.
         // Stand-in: the V2 binding is structural, not signed (signMachineInstallationBindingV2 in the Broker effect);
         // issuance reads only its identity fields.
-        const installationBinding = { v: 1, homeId, accountId: account.id, machineId, installationId,
+        const installationBinding = { v: 2, homeId, accountId: account.id, machineId, installationId,
             installationEd25519Pk: Buffer.from(installationEd25519).toString('base64url'), installationXWingPk,
             delegation: { armingGrantId: `arm-${randomUUID()}` } } as unknown as MachineInstallationBindingV2;
         const issued = await inTx(tx => issueHostedRestrictedEnrollmentInTx(tx, { installationBinding, managedId, requestId: `run-${randomUUID()}` }));
         // Stand-in for the Machine row hostedPresetController writes at enrollment completion.
         await db.machine.create({ data: { id: machineId, accountId: account.id, installationId, signInId: issued.signInId,
-            accessClass: 'restricted', installationPublicKey: Uint8Array.from(installationEd25519),
+            accessClass: 'restricted', installationBinding, installationPublicKey: Uint8Array.from(installationEd25519),
             installationXWingPublicKey: Uint8Array.from(Buffer.from(installationXWingPk, 'base64url')),
             metadata: 'sealed-metadata', dataEncryptionKey: null, active: true, lastActiveAt: new Date(),
             operationProtocolCapabilitiesRevision: 1,
@@ -72,6 +73,24 @@ describe('a person’s own Session start on their hosted Restricted guest', () =
 
         const access = await inReadSnapshot(tx => listMachineAccessGrantsInTx(tx, { actorAccountId: account.id, machineId, includeAccessClass: true }));
         expect(access).toMatchObject({ access: { sessionStart: 'run_only' } });
+        expect(takesMachinePoolWork(account.id, { accountId: account.id, accessClass: 'restricted' })).toBe(false);
+    });
+
+    it.each([{ made: 'connected by hand', binding: { v: 1 } }, { made: 'created with one of their computers', binding: { v: 3 } },
+        { made: 'created on a plain Account', binding: undefined }])('places the start on a Restricted computer $made like a guest\'s', async ({ binding }) => {
+        const { account, machineId } = await enrollHostedGuest();
+        await db.machine.update({ where: { id: machineId }, data: { installationBinding: binding ?? getActivePrismaRuntime().DbNull } });
+
+        const admit = (signIn: 'account' | 'terminal') => inReadSnapshot(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            actorAccountId: account.id, machineId, actionId: 'session.spawn_new', carrier: 'select', requesterStart: { kind: 'session', signIn },
+            authentication: { authenticationAuthority: signIn === 'account' ? 'present_user' : 'account_automation' } }));
+        expect(await admit('account')).toMatchObject({ kind: 'admitted', custodianAccountId: account.id, requesterStart: { placement: 'scoped' } });
+        // A paired terminal seals nothing for that computer, there as for a guest.
+        expect(await admit('terminal')).not.toHaveProperty('requesterStart');
+        const access = await inReadSnapshot(tx => listMachineAccessGrantsInTx(tx, { actorAccountId: account.id, machineId, includeAccessClass: true }));
+        expect(access).toMatchObject({ access: { sessionStart: 'scoped' } });
+        // A Pool still gives it no work of its own accord.
+        expect(takesMachinePoolWork(account.id, { accountId: account.id, accessClass: 'restricted' })).toBe(false);
     });
 
     it('still admits the Run and lets its requester-bootstrapped Session reach Session birth', async () => {

@@ -2004,6 +2004,28 @@ describe('finite managed wake original Action authority (real storage)', () => {
         } finally { await app.close(); }
     });
 
+    it("gives a person's own Session start on their Restricted computer nothing to seal for the computer it runs on", async () => {
+        const test = await setup();
+        await db.machine.update({ where: { id: test.guest.id }, data: { accessClass: 'restricted' } });
+        const token = await auth.createToken(test.account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as ServerFastify;
+        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        registerExternalActionRoutes(app, { dispatch: async () => { throw new Error('Issuance must not run a native effect'); } });
+        await app.ready();
+        try {
+            const issued = await app.inject({ method: 'POST', url: `/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}/execution-authorization`,
+                headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: test.guest.id, envelope: { v: 1, requestId: test.requestId,
+                    target: { kind: 'machine', machineId: test.guest.id }, input: { executionTarget: { serverId: homeId, machineId: test.guest.id },
+                        directory: { kind: 'path', path: '/workspace' },
+                        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } } });
+            expect(issued.statusCode, issued.body).toBe(200);
+            expect(issued.json()).toMatchObject({ binding: { accountId: test.account.id, custodianAccountId: test.account.id, restrictedTarget: true } });
+            expect(issued.json()).not.toHaveProperty('managedFiniteWake');
+        } finally { await app.close(); }
+    });
+
     it('verifies finite requester custody only at its current Home-proved controller without retargeting the guest root', async () => {
         const test = await setup();
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });

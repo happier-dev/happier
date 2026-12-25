@@ -1267,11 +1267,13 @@ export function registerExternalActionRoutes(
                 const scopedPersonStart = requesterStart?.kind === 'session' && requesterStart.signIn === 'account'
                     && !admission.sessionPresetAcquisition;
                 const fullRequesterStart = admission.requesterStart?.placement === 'full';
+                // Another person's computer never holds this Account's key, and neither does the person's own Restricted one.
+                const withoutAccountKey = principal.accountId !== admission.custodianAccountId || machine?.accessClass === 'restricted';
                 // Home decided a person's own start placement once at admission; other starts keep the custody class.
                 const restrictedReviewStartCodec = actionId.data === REVIEW_START_ACTION_ID_V1 && scopedPersonStart
                     && requesterMode?.mode === 'e2ee' && principal.accountId !== admission.custodianAccountId;
                 const scopedStartCodec = restrictedReviewStartCodec || enrolledWorkflowRunStep !== undefined || isScopedStartAction && requesterMode?.mode === 'e2ee'
-                    && principal.accountId !== admission.custodianAccountId
+                    && withoutAccountKey
                     && (scopedPersonStart ? admission.requesterStart?.placement === 'scoped'
                         : readRestrictedTargetForAccountCustody(effectiveAccessClass, machine?.accessClass) === true);
                 // An encrypted requester's Workflow brings its Run key and their background Run its lent accounts, sealed to this installation.

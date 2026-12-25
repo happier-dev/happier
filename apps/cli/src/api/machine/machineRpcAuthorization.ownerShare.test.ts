@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -124,6 +125,13 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     expect(await admitAction('use', stamp('guest', 'use', ['engineering']), undefined, {
         ...boundary, readOwnerShareCustody: () => ({ installed, restrictedScope: null }),
     })).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    // A Restricted computer can't open the share record. The guest still follows and stops what they started on this one.
+    const readOnRestricted = (scope: Partial<RestrictedMachineCredentialScopeV1> = {}) => admitAction(undefined, stamp('guest', 'use'), undefined, {
+        ...boundary, readOwnerShareCustody: () => ({ installed, restrictedScope: { v: 1, homeId: identity.homeId,
+            machineId: identity.machineId, installationId: identity.installationId, ...scope } }),
+    }, { admittedMachineTeamIds: [] });
+    expect(await readOnRestricted()).toMatchObject({ ok: true });
+    expect(await readOnRestricted({ installationId: 'another-installation' })).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
     expect(await admitAction('manage', stamp('guest', 'use', ['engineering']))).toMatchObject({
         ok: false, errorCode: 'machine_owner_share_required',
         error: 'The owner has to share this computer again.',

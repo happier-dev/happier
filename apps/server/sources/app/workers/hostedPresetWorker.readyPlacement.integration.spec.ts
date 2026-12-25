@@ -75,6 +75,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { resolveAutomationWorkflowAcceptedSnapshot, resumeWorkflowRunBoundary } from '@/app/workflows/workflowRunService';
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { readMachineIdsMadeForOneRunInTx } from '@/app/machines/machineAccess';
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { encryptString, initEncrypt, readSealedKeyId } from '@/modules/encrypt';
@@ -1620,6 +1621,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 accountId: account.accountId, accessClass: 'restricted', installationId,
                 installationBinding: { v: 2, installationId }, signInId: expect.any(String), active: false,
             });
+            expect(await readMachineIdsMadeForOneRunInTx(db, [machineId])).toEqual(new Set([machineId]));
             if (!enrolled.dataEncryptionKey || !enrolled.installationDataEncryptionKey) throw new Error('Expected both Machine DEK envelopes');
             const accountKey = await openEncryptedDataKeyEnvelopeV1({
                 envelope: enrolled.dataEncryptionKey, recipient: account.currentRecipient, purpose: 'machine', kem: await loadXWingDraft11(),

@@ -69,8 +69,8 @@ export const AccessibleMachineAccessV1Schema = lazyZodSchema(() => z.object({
   resourceMode: z.enum(['plain', 'e2ee']), accessState: MachineAccessReadinessV1Schema,
   effectiveAccessClass: z.optional(MachineAccessClassV1Schema),
   /**
-   * Home's decision on how the caller's own Session starts here: `scoped` without their Account credentials;
-   * `run_only` never directly, because this Restricted installation serves only its admitted Run.
+   * Home's decision on how the caller's own Session starts here: `scoped` without their Account credentials,
+   * on their own Restricted computer too; `run_only` never directly, because a Run made this one for itself.
    */
   sessionStart: z.optional(z.enum(['scoped', 'run_only'])),
   /** Safe presentation cause; accessState remains the readiness authority. */

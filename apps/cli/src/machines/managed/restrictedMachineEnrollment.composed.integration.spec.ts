@@ -17,6 +17,8 @@ import { readOwnMachineRecipientV1, signMachineInstallationBindingV1 } from '@ha
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
+import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 
 import axios from '@/api/client/credentialAxios';
 import { readRestrictedMachineStartup } from '@/api/machine/readRestrictedMachineStartup';
@@ -29,11 +31,15 @@ import * as installationStore from '@/daemon/identity/store';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { removeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
+import { readNamedAccountPluginIntentReads } from '@/plugins/availability/accountReads';
+import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { readMachineInstallationRecipientInTx } from '../../../../server/sources/app/encryption/accountContentKeyAdmission';
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { auth } from '../../../../server/sources/app/auth/auth';
+import { readMachineIdsMadeForOneRunInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { issueRestrictedControllerMachineEnrollmentInTx, issueRestrictedPlainMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
+import { registerPluginAvailabilityRoutes } from '../../../../server/sources/app/plugins/availability/routes';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
 import { createLightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
@@ -160,6 +166,7 @@ async function openHome() {
   app.setSerializerCompiler(serializerCompiler);
   enableAuthentication(app);
   machinesRoutes(app);
+  registerPluginAvailabilityRoutes(app);
   await app.ready();
   onTestFinished(() => app.close());
   vi.mocked(rawAxios.post).mockRestore();
@@ -175,6 +182,39 @@ async function openHome() {
     return result;
   };
   return app;
+}
+
+/** The computer asks as its daemon does, before it offers an Agent: which of the plugins it names did the person turn off? */
+async function expectPluginSwitches(app: Awaited<ReturnType<typeof openHome>>, accountId: string, token: string) {
+  // Its person made it, not a Run: it reads whenever it runs.
+  expect((await readMachineIdsMadeForOneRunInTx(db, [readRestrictedMachineCredentialScope(token)!.machineId])).size).toBe(0);
+  const other = await db.account.create({ data: { publicKey: 'other-person' } });
+  const plugin = { writableCollections: [], offlineUiHosting: 'enabled' };
+  await db.accountPluginIntent.createMany({ data: [
+    { ...plugin, accountId, pluginId: 'happier.agent.codex', enabled: false, projectScope: { kind: 'only', projectKeys: ['private-project'] } },
+    { ...plugin, accountId: other.id, pluginId: 'happier.agent.claude', enabled: false },
+  ] });
+  const pluginIds = ['happier.agent.claude', 'happier.agent.codex'];
+  const read = (bearer: string) => readNamedAccountPluginIntentReads({ credentials: { token: bearer, encryption: null }, serverUrl: 'http://localhost', pluginIds });
+  // A computer connected by hand carries no enrollment in its sign-in.
+  const { managedEnrollment: _made, ...byHand } = readRestrictedMachineCredentialScope(token)!;
+  const { signInId } = await db.machine.findUniqueOrThrow({ where: { id: byHand.machineId } });
+  const paired = await auth.createToken(accountId, { restrictedMachine: byHand },
+    { signIn: { existing: signInId! }, kind: 'restricted_machine', authority: 'account_automation' });
+  for (const bearer of [token, paired]) {
+    const reads = await read(bearer);
+    expect(reads.get('happier.agent.claude')).toMatchObject({ intent: null });
+    // Off stays off, and the project it was limited to isn't told.
+    expect(reads.get('happier.agent.codex')).toMatchObject({ intent: { enabled: false, projectScope: { kind: 'only', projectKeys: [] } } });
+  }
+  const url = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'];
+  const ask = async (body: Readonly<Record<string, unknown>>, signature: string | null) => (await app.inject({ method: 'POST', url, payload: body,
+    headers: { authorization: `Bearer ${token}`, ...(signature ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signature } : {}) } })).statusCode;
+  const sign = (body: Readonly<Record<string, unknown>>) => createDefaultPluginInstallationPublisherHeader({ method: 'POST', path: url, body });
+  expect(await ask({ pluginIds }, await sign({ pluginIds }))).toBe(200);
+  // Not the whole list, and not with a copied sign-in.
+  expect(await ask({}, await sign({}))).toBe(403);
+  expect(await ask({ pluginIds }, null)).toBe(403);
 }
 
 const readRefusalCause = (failure: unknown) => {
@@ -214,6 +254,7 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     const scope = readRestrictedMachineCredentialScope(registration.token);
     if (!scope) throw new Error('Expected a computer sign-in');
     expect(await readConfirmedRestrictedMachineInstallation({ scope, token: registration.token })).toMatchObject({ accountId, installation: guest.identity });
+    await expectPluginSwitches(app, accountId, registration.token);
 
     const personToken = await auth.createToken(accountId, undefined,
       { kind: 'account', authority: 'present_user', signIn: { origin: 'password', deviceLabel: 'Person' } });
@@ -276,7 +317,7 @@ describe('creating a Restricted computer on a plain Account', () => {
   }
 
   it('needs no signature, starts again after a restart, and gets no keys once the Account is encrypted', async () => {
-    const { registration, register, start, encryptAccount } = await createPlain();
+    const { accountId, registration, register, start, encryptAccount } = await createPlain();
     const { machineId } = registration;
     for (const wrong of [
       { registration: { ...registration, machineId: 'another-computer' }, enrollment },
@@ -284,7 +325,7 @@ describe('creating a Restricted computer on a plain Account', () => {
     ]) {
       await expect(verifyHostedPlainBootstrapEnrollment(wrong)).rejects.toMatchObject({ code: 'AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH' });
     }
-    await openHome();
+    const app = await openHome();
     await expect(register()).resolves.toEqual({ machineId, encryptionType: 'tokenOnly' });
     // An interrupted start repeats itself.
     await expect(register()).resolves.toEqual({ machineId, encryptionType: 'tokenOnly' });
@@ -295,6 +336,7 @@ describe('creating a Restricted computer on a plain Account', () => {
     expect(decodePlainMachineStoredContent(row.metadata!)).toMatchObject({ displayName: 'My cloud computer' });
 
     expect(await inTx(tx => readMachineInstallationRecipientInTx(tx, { machineId }))).toMatchObject({ status: 'available' });
+    await expectPluginSwitches(app, accountId, registration.token);
 
     await encryptAccount();
     await expect(start()).rejects.toMatchObject({ code: 'machine_registration_sign_in_required' });

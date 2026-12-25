@@ -2110,7 +2110,7 @@ export class ApiMachineClient {
                 }, input);
             },
             resolveHomeServerIdentityId: async signal => (await resolveCurrentMachineExecutionOriginContext(signal))?.serverIdentityId ?? null,
-            resolveCustodianAccountId: async (signal) => (await runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => this.getAccountId(signal))) ?? (readRestrictedMachineCredentialScope(this.token) !== undefined ? readAccountIdFromToken(this.token) : null),
+            resolveCustodianAccountId: async (signal) => await runWithServerHttpBaseUrl(readMachineRuntimeServerHttpBaseUrl(), () => this.readCustodianAccountId(signal)),
             resolveInstallationId: () => readInstallationIdentityIfExistsSync()?.installationId ?? null,
             verifyMachineAdmission: async ({ context, method, signal, custodySubjectAccountId, workspaceSyncSourceRouting, workspaceSyncSourceExecution, workspaceSyncTargetRouting, workspaceSyncSourceWriterTargetRouting, workspaceSyncSeedRouting, callerInputAuthorization, onFailure }) => {
                 const installation = readInstallationIdentityIfExistsSync();
@@ -3109,7 +3109,7 @@ export class ApiMachineClient {
                             resolveEncryption: (signal, authorization) => this.resolveExternalActionEncryption(signal, authorization),
                             machineId: this.machine.id,
                             resolveRestrictedMachineScope: () => readRestrictedMachineCredentialScope(this.token),
-                            resolveAccountId: async (signal) => await this.getAccountId(signal),
+                            resolveAccountId: async (signal) => await this.readCustodianAccountId(signal),
                             resolveInstallationId: () => readInstallationIdentityIfExistsSync()?.installationId ?? null,
                             verifyExecutionAuthorization: async (input) => {
                                 const installation = readInstallationIdentityIfExistsSync();
@@ -7756,6 +7756,11 @@ export class ApiMachineClient {
             subscribe: observation.subscribeWitness,
             subscribeDeliveryPresence: this.subscribeSessionHostDeliveryPresence,
         };
+    }
+
+    /** The Account this computer belongs to. A Restricted sign-in names it without being that person's sign-in. */
+    private async readCustodianAccountId(signal?: AbortSignal): Promise<string | null> {
+        return readRestrictedMachineCredentialScope(this.token) === undefined ? await this.getAccountId(signal) : readAccountIdFromToken(this.token);
     }
 
     private async getAccountId(signal?: AbortSignal): Promise<string | null> {

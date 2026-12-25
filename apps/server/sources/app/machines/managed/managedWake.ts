@@ -141,6 +141,9 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
     if (!binding || !sameManagedInput(binding, input.actionOrigin.binding)
         || !isExternalActionManagedWakeRootV1(binding)
         || await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
+    // A person's own start on their Restricted computer is sealed for that computer alone, so a sleeping one is started first.
+    if (binding.restrictedTarget && binding.accountId === binding.custodianAccountId && !binding.enrolledWorkflowRunStep
+        && isSessionSpawnNewActionIdV1(binding.actionId)) return null;
     const target = input.target ?? await resolveManagedWakeTargetInTx(tx, {
         actorAccountId: binding.accountId, machineId: binding.machineId,
         origin: { kind: 'finite-command', actionRequestId: binding.requestId },

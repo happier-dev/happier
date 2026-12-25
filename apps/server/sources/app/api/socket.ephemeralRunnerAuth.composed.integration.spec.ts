@@ -878,6 +878,21 @@ describe("ephemeral Runner socket admission", () => {
             }
             await ownUpdate;
             expect(observed).toEqual([machineId]);
+
+            // A start waits here for what the person's device sealed to this installation; the Home says when it is there.
+            const published: string[] = [];
+            const ownBirth = new Promise<void>(resolve => daemon.on("ephemeral", payload => {
+                if (payload?.type !== "machine-session-birth-published") return;
+                published.push(payload.sessionId);
+                if (payload.sessionId === hosted.id) resolve();
+            }));
+            const birth = { custodianAccountId: account.id, machineId, installationId, sessionId: sibling.id };
+            eventRouter.emitRestrictedSessionBirthPublished({ ...birth, machineId: other.id });
+            eventRouter.emitRestrictedSessionBirthPublished({ ...birth, installationId: randomUUID() });
+            eventRouter.emitRestrictedSessionBirthPublished({ ...birth, sessionId: hosted.id });
+            await expect(Promise.race([ownBirth.then(() => "published"), new Promise(resolve => setTimeout(resolve, 5_000, "silent"))]))
+                .resolves.toBe("published");
+            expect(published).toEqual([hosted.id]);
         } finally {
             for (const socket of sockets) socket.close();
             await app.close();

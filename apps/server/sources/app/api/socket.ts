@@ -973,8 +973,7 @@ export function startSocket(app: Fastify, options: Readonly<{
                 !handshakeEphemeralRunnerAdmission
                 && readAccountStoredContentCompatibilityForSocket(socket).supportsPluginDataProtocol,
         });
-        if (clientType === 'machine-scoped' && machineId && typeof socket.data.verifiedMachineInstallationId === 'string'
-            && handshakeEphemeralRunnerAdmission?.kind !== "restricted-machine") {
+        if (clientType === 'machine-scoped' && machineId && typeof socket.data.verifiedMachineInstallationId === 'string') {
             protectedRooms.push(getMachineInstallationSocketRoom(userId, machineId, socket.data.verifiedMachineInstallationId));
         }
         // Pushed change rows are authorized for this socket's credential through the feed owner. Only an

@@ -860,7 +860,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainedResource = params.resourceContinuation !== undefined || params.machineServiceLogsGeneration !== undefined
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
-    const foreignSessionSpawn = foreignGuest && custody.sessionStart === 'scoped' && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+    // Another person's computer holds none of this person's sign-ins, and neither does their own Restricted one.
+    const foreignSessionSpawn = custody?.sessionStart === 'scoped' && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
     if (params.movesSession && !encryptedRestrictedSpawn) return failure('target_unavailable');
     const encryptedForeignReview = foreignGuest && custody.accountMode === 'e2ee' && binding.actionId === 'review.start';
@@ -1906,8 +1907,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         } };
     }
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
-    if (actsOnSession && foreignCustody && custody.sessionStart === 'scoped') return refuseActionOnSessionWithoutRequesterSignInV1();
-    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || finite
+    if (actsOnSession && custody?.sessionStart === 'scoped') return refuseActionOnSessionWithoutRequesterSignInV1();
+    const restrictedSpawn = custody?.sessionStart === 'scoped' && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
+    const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || restrictedSpawn || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
         || reviewedInvocation || retainedResource || params.sessionTarget !== undefined;
     // Ordinary own targets retain their incumbent transport. Managed runtime
@@ -1928,7 +1930,6 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const accountMode = workflowMode ?? await account.resolveAccountMode(params.signal);
     if (custody && !scopedController && !foreignCustody && custody.resourceMode !== accountMode) return failure('admission_unavailable');
     if (!telemetryRead && !deploymentCarrierDispatch && needsCustody && !custody?.installationId) return failure('content_unavailable');
-    const restrictedSpawn = foreignCustody && custody.sessionStart === 'scoped' && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     if (!restrictedSpawn && !telemetryRead && !deploymentCarrierDispatch
         && (foreignCustody || params.invocation) && !custody?.installationPublicKey) return failure('content_unavailable');
     const foreignInput = foreignCustody && params.foreignCustodyInput ? await params.foreignCustodyInput(params.signal) : null;

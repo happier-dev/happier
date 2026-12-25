@@ -46,9 +46,9 @@ beforeAll(async () => {
 afterAll(async () => { await harness?.close(); });
 
 /** A person's own API key and somebody else's computer that is shared with them. The socket to that computer is the boundary. */
-async function createGuestJourney(accessClass: 'full' | 'restricted', options: Readonly<{ shared?: false }> = {}) {
+async function createGuestJourney(accessClass: 'full' | 'restricted', options: Readonly<{ shared?: false; starter?: 'guest' | 'owner' }> = {}) {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-    const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const guest = options.starter === 'owner' ? owner : await db.account.create({ data: { encryptionMode: 'plain' } });
     const keys = nacl.sign.keyPair();
     const installationId = randomUUID();
     const machineId = randomUUID();
@@ -60,7 +60,7 @@ async function createGuestJourney(accessClass: 'full' | 'restricted', options: R
         operationProtocolCapabilitiesRevision: 1,
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
             requesterExecutionIsolation: { protocolVersions: [1] } } } });
-    if (options.shared !== false) {
+    if (options.shared !== false && guest !== owner) {
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId,
             principal: { kind: 'account', accountId: guest.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
     }
@@ -340,6 +340,22 @@ it("refuses a start the person's own check must allow first", async () => {
     } finally { await j.app.close(); }
 });
 
+it("starts a person's Session on their own Restricted computer by their own API key", async () => {
+    const j = await createGuestJourney('restricted', { starter: 'owner' });
+    try {
+        const key = await j.createKey();
+        expect((await j.start(key.token)).json()).toMatchObject({ execution: { ok: true } });
+        const signed = j.signedStart();
+        expect(signed.binding).toMatchObject({ accountId: j.owner.id, custodianAccountId: j.owner.id, restrictedTarget: true,
+            authentication: { kind: 'terminal' } });
+        expect(JSON.stringify(j.received[0])).not.toContain(key.token);
+        expect(matchesInstalledRestrictedSpawnScope({ v: 1, homeId: signed.binding.serverIdentityId, machineId: j.machineId,
+            installationId: signed.binding.installationId }, signed)).toBe(true);
+        const born = await j.bear(signed);
+        expect(born.statusCode, born.body).toBe(200);
+    } finally { await j.app.close(); }
+});
+
 it("leaves a start on the person's own computer with their key", async () => {
     const j = await createGuestJourney('full');
     try {
@@ -353,8 +369,8 @@ it("leaves a start on the person's own computer with their key", async () => {
 });
 
 /** A guest who signs in as a person, and a Restricted computer that registered its keys while its plain owner signed nothing. */
-async function createUnsignedRestrictedJourney() {
-    const j = await createGuestJourney('restricted');
+async function createUnsignedRestrictedJourney(starter: 'guest' | 'owner' = 'guest') {
+    const j = await createGuestJourney('restricted', { starter });
     const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');
     const seed = new Uint8Array(randomBytes(32));
     await db.machine.update({ where: { id: j.machineId }, data: {
@@ -386,8 +402,11 @@ async function createUnsignedRestrictedJourney() {
     return { ...j, seed, bearer, signIn, ask, askEncrypted, publish };
 }
 
-it.each(['a picked secret', 'nothing picked'] as const)("runs a person's Session with %s on a Restricted computer whose plain owner signed nothing", async picked => {
-    const j = await createUnsignedRestrictedJourney();
+it.each([
+    { starter: 'guest', picked: 'a picked secret' }, { starter: 'guest', picked: 'nothing picked' },
+    { starter: 'owner', picked: 'a picked secret' }, { starter: 'owner', picked: 'nothing picked' },
+] as const)("runs the $starter's Session with $picked on a Restricted computer whose plain owner signed nothing", async ({ starter, picked }) => {
+    const j = await createUnsignedRestrictedJourney(starter);
     try {
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: j.machineId } });
         const homeId = await getOrCreateServerIdentityId();
@@ -397,6 +416,10 @@ it.each(['a picked secret', 'nothing picked'] as const)("runs a person's Session
         const answer = await j.ask();
         expect(answer.statusCode, answer.body).toBe(200);
         const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, ...answer.json() });
+        // The computer takes it as a start that brings no sign-in, whoever it belongs to.
+        expect(signed.binding).toMatchObject({ accountId: j.guest.id, custodianAccountId: j.owner.id, restrictedTarget: true });
+        const scope = { v: 1 as const, homeId, machineId: j.machineId, installationId: installationId! };
+        expect(matchesInstalledRestrictedSpawnScope(scope, signed)).toBe(true);
         const born = await j.bear(signed);
         expect(born.statusCode, born.body).toBe(200);
         const sessionId: string = born.json().session.id;
@@ -421,8 +444,8 @@ it.each(['a picked secret', 'nothing picked'] as const)("runs a person's Session
         const owner = await j.signIn(j.owner.id);
         await db.account.update({ where: { id: j.owner.id }, data: { encryptionMode: 'e2ee' } });
         await db.machine.update({ where: { id: j.machineId }, data: { metadata: 'encrypted', dataEncryptionKey: null } });
-        expect((await j.ask()).json()).toMatchObject({ failureCause: { errorCode: 'recipient_encryption_incompatible' } });
-        expect((await j.askEncrypted(j.owner.id, owner)).json()).toMatchObject({ diagnostic: { reason: 'machine_serves_run_only' } });
+        if (starter === 'guest') expect((await j.ask()).json()).toMatchObject({ failureCause: { errorCode: 'recipient_encryption_incompatible' } });
+        expect((await j.askEncrypted(j.owner.id, owner)).json()).toMatchObject({ code: 'requester_account_material_unavailable' });
     } finally { await j.app.close(); }
 });
 

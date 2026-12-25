@@ -1223,13 +1223,13 @@ describe('captured Account Action response decoding', () => {
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);
 
-    it('lends a plain Account\'s picked sign-in, and no other, to its Session on a Restricted Machine', async () => {
+    it.each(['another person\'s', 'their own'] as const)('lends a plain Account\'s picked sign-in, and no other, to its Session on %s Restricted Machine', async whose => {
         if (!account) throw new Error('Expected captured Account');
         const guest = account;
         await installOwnCodexAccount(guest, 'plain');
         const target = { machineId: 'machine-1', installationId: 'installation-1' };
         const sessionId = 'plain-restricted-session';
-        const custodian = { accountId: 'custodian', displayName: 'Custodian' };
+        const custodian = { accountId: whose === 'their own' ? guest.accountId : 'custodian', displayName: 'Custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         const xWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
         const sessionSpawnInstallation = { installationId: target.installationId, accessClass: 'restricted' as const,

@@ -1802,7 +1802,11 @@ async function prepareOriginalAccountAction(
       || installed.access.resourceMode !== observed.access?.resourceMode || !await isCurrent()) return null;
     return installed;
   };
-  const foreignDirectSpawn = foreign && !scopedController && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && machine;
+  // The person's own Restricted computer holds none of their sign-ins either: their start there is a guest's.
+  const ownRestricted = !foreign && !scopedController && machine !== undefined && installedRead.status === 'fulfilled'
+    && installedRead.value?.access?.sessionStart === 'scoped';
+  const startsWithoutKey = foreign || ownRestricted;
+  const foreignDirectSpawn = startsWithoutKey && !scopedController && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && machine;
   const spawnInstallation = foreignDirectSpawn ? await readInstalledMachine(foreignDirectSpawn) : null;
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
   const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped' || spawnInstallation !== null && input.startsWithoutSignIn === true;
@@ -2164,7 +2168,7 @@ async function prepareOriginalAccountAction(
     const installed = scopedController ?? installedPublication;
     if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
-    if (foreign && !controllerMaterial && installedPublication?.access?.sessionStart === 'scoped'
+    if (startsWithoutKey && !controllerMaterial && installedPublication?.access?.sessionStart === 'scoped'
       && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target,
         caller: workflow?.context.actionCaller ?? input.invocation?.caller,
         surface: workflow?.context.surface ?? input.invocation?.surface ?? 'cli' })) {
@@ -2450,7 +2454,7 @@ async function prepareOriginalAccountAction(
                 owner: access?.custodian?.displayName || null });
             } else if (restrictedSpawn && surface === 'cli') {
               // The line says whether the person's own scoped start brought a sign-in; an Agent's start leaves the notice for the app, as before.
-              reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
+              if (foreign) reportRequesterMachineUse({ ...notice, machineId: destinationId, ...(machine ? { machineLabel: machine.label } : {}),
                 owner: access?.custodian?.displayName || null, startsScoped: true, sendsSignIn: root.sealsRequesterSignIn === true });
               if (restrictedStart?.connectedServices && sessionInput?.success && sessionInput.data.connectedServices === undefined) {
                 reportDefaultAccountUse(restrictedStart.connectedServices);

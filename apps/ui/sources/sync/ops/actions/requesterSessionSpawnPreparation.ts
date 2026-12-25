@@ -13,14 +13,14 @@ import { encodeBase64 } from '@/encryption/base64';
 import { requestOtherComputerSignIn } from '@/sync/api/account/accountSignIns';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
-type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
+/** `sessionStart` is Home's decision that a start carries no sign-in: whatever the access class, and on the person's own Restricted computer too. */
+type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own'; sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
     | Readonly<{ kind: 'requester'; machineAccess: AccessibleMachineAccessV1; disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure> & Readonly<{ custodian: Readonly<{ accountId: string; displayName?: string | null }> }>;
         /**
          * Full lets whoever controls the Machine read the requester's Account; present only when the Home projects it.
          * `restrictableSources` are the grants whose "Restricted for me" the requester can still turn on.
          */
         accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableSources: readonly PrincipalRefV1[] }>;
-        /** Home's decision that this start carries no sign-in, whatever the access class. */
         sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
     | RequesterSessionSpawnRefusal;
 
@@ -41,7 +41,7 @@ export async function readRequesterSessionSpawnDisposition(params: Readonly<{
     readAccess(): Promise<unknown>;
 }>): Promise<RequesterSessionSpawnDisposition> {
     if (params.publishedAccess?.accessState === 'ready'
-        && params.publishedAccess.custodian.accountId === params.accountId) return { kind: 'own' };
+        && params.publishedAccess.custodian.accountId === params.accountId) return { kind: 'own', sessionStart: params.publishedAccess.sessionStart };
     let access: unknown;
     try {
         access = await params.readAccess();
@@ -73,7 +73,7 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
         type: 'error', code: access.access.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied', retryable: false,
     } };
     const effective = access.access.effectiveAccessClass;
-    return access.custodian.accountId === params.accountId ? { kind: 'own' } : { kind: 'requester', machineAccess: access.access, disclosure: {
+    return access.custodian.accountId === params.accountId ? { kind: 'own', sessionStart: access.access.sessionStart } : { kind: 'requester', machineAccess: access.access, disclosure: {
         ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: params.accountId, machineId: params.machineId,
             effectiveAccessClass: effective }),
         // The Home can also start Full access without the sign-in.

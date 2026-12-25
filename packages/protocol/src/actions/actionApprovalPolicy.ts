@@ -1,3 +1,4 @@
+import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
 import { isOwnWorkflowStartV1, isOwnWorkflowStepV1 } from './invocationAuthority.js';
@@ -165,7 +166,7 @@ export function readExternalActionRequesterPolicy(actionId: string | undefined, 
   }
   const root = context?.externalActionExecutionAuthorization?.binding;
   return root && policy && policy.actionId === actionId && root.actionId === actionId && policy.requestId === root.requestId
-    && root.accountId !== root.custodianAccountId ? policy : undefined;
+    && startsWithoutRequesterAccountKeyV1(root) ? policy : undefined;
 }
 
 export type ResolveActionApprovalRoutingArgs = Readonly<{

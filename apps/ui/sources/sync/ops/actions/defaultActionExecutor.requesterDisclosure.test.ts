@@ -989,7 +989,7 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home
     // signs the result. `[]` means no rule holds this start; rules nobody could read hold it no more than on the person's own computer.
-    it.each(['restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted start that carries no sign-in (%s)', async scenario => {
+    it.each(['restricted', 'own-restricted', 'answers-restrict', 'rules-unreadable', 'full-post-quantum'] as const)('sends the checked Before rules with an encrypted start that carries no sign-in (%s)', async scenario => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
         // One Home per case: an Action index already read for this Account would answer the unreadable case.
@@ -1012,20 +1012,23 @@ describe('requester credential disclosure at the human Action front door', () =>
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
         harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, scenario === 'rules-unreadable'
             ? { status: 500, body: { error: 'internal_error' } } : { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
-        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        // The owner chose Restricted for their own computer: it holds none of their sign-ins either, so their start is the guest's.
+        const own = scenario === 'own-restricted';
+        const custodian = { accountId: own ? 'bob' : 'alice', displayName: 'Alice' };
+        const custody = { custodian, role: own ? 'manage' : 'use', resourceMode: own ? 'e2ee' : 'plain', accessState: 'ready' } as const;
         const principal = { kind: 'team' as const, teamId: 'team' };
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
             installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
+            access: custody } as const;
         const asks = scenario === 'answers-restrict' || scenario === 'full-post-quantum';
         let accessClass: 'full' | 'restricted' = asks ? 'full' : 'restricted';
         const startsScoped = () => accessClass === 'restricted' || scenario === 'full-post-quantum';
         answerMachineAccessClass(serverId, machine, () => accessClass, startsScoped);
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
             machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass,
+            access: { ...custody, effectiveAccessClass: accessClass,
                 ...(startsScoped() ? { sessionStart: 'scoped' } : {}) },
             ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
         } }) });
@@ -1053,10 +1056,10 @@ describe('requester credential disclosure at the human Action front door', () =>
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         }), { surface: 'ui', serverId, actionRequestId: `encrypted-restricted-${scenario}` });
         const scopedTitle = t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' });
-        expect(choiceAnswer.titles).toEqual(scenario === 'answers-restrict'
+        expect(choiceAnswer.titles).toEqual(own ? [] : scenario === 'answers-restrict'
             ? [t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })] : [scopedTitle]);
         // Only a start on a Full Machine brings the sign-in made for that Machine, and the person is told before it goes.
-        if (scenario !== 'answers-restrict') {
+        if (!own && scenario !== 'answers-restrict') {
             const scopedBody = choiceAnswer.asked.find(({ title }) => title === scopedTitle)?.message?.replaceAll('\u2060', '');
             expect(scopedBody).toBe(t('machines.sharing.accessClass.scopedStartBody',
                 { owner: 'Alice', machine: 'alice-machine', sendsSignIn: scenario === 'full-post-quantum' }));

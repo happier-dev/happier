@@ -36,6 +36,7 @@ import { persistentMachineWhere } from './machineSelection';
 import type { MachineSerializationRow } from './machineSerialization';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { projectResourceGrantRows, resolveValidatedResourceGrantPrincipalInTx, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
@@ -202,8 +203,8 @@ function readRequesterEncryptionDenial(actorAccountId: string, custodianAccountI
 /**
  * Placement for the requester's direct Session Start, explicitly reviewed Workflow Start or encrypted background Run.
  * Direct Sessions retain the installed scoped codec. A reviewed Workflow and a background Run can use signed Full placement.
- * A Restricted installation in its custodian's own Account (a hosted guest, funded or Home-native) holds
- * no Account content keys and serves only its admitted Run: its custodian's direct start is `run_only`.
+ * A Restricted installation holds no Account keys, so its own custodian starts there like a guest: `scoped`.
+ * One that a Run made for itself serves only that Run: `run_only`.
  */
 export function readSessionStartOnMachine(input: Readonly<{
     requesterAccountId: string;
@@ -213,9 +214,10 @@ export function readSessionStartOnMachine(input: Readonly<{
     postQuantumRequester: boolean;
     bringsSignIn?: boolean;
     startsWithoutSignIn?: boolean;
+    madeForOneRun: boolean;
 }>): 'full' | 'scoped' | 'run_only' | undefined {
     if (input.requesterAccountId === input.custodianAccountId) {
-        return input.installationAccessClass === 'restricted' ? 'run_only' : undefined;
+        return input.installationAccessClass !== 'restricted' ? undefined : input.madeForOneRun ? 'run_only' : 'scoped';
     }
     // The person's own API key, their Agent or their program isn't the person, so its start brings no sign-in to somebody else's Machine.
     if (input.startsWithoutSignIn) return 'scoped';
@@ -224,6 +226,17 @@ export function readSessionStartOnMachine(input: Readonly<{
         && input.effectiveAccessClass === 'full' && input.installationAccessClass === 'full') return 'full';
     return input.effectiveAccessClass === 'restricted' || input.installationAccessClass === 'restricted'
         || input.postQuantumRequester ? 'scoped' : undefined;
+}
+
+/**
+ * The Restricted Machines among these that a Run made for itself. Their installation is signed for that Run's arm (binding V2);
+ * one its person connected or created is signed by a device of theirs, or not at all on a plain Account.
+ */
+export async function readMachineIdsMadeForOneRunInTx(tx: Tx, machineIds: readonly string[]): Promise<ReadonlySet<string>> {
+    if (machineIds.length === 0) return new Set();
+    const rows = await tx.machine.findMany({ where: { id: { in: [...machineIds] }, accessClass: 'restricted',
+        installationBinding: jsonPathEquals(['v'], 2) }, select: { id: true } });
+    return new Set(rows.map(row => row.id));
 }
 
 export async function resolveEffectiveMachineAccessClassesInTx(
@@ -1408,10 +1421,11 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
             && readsAccountContentOnMachineV1(actionId))
         || custodyMethod !== undefined && isRequesterCustodyMachineRpcMethodV1(custodyMethod);
     const start = input.requesterStart;
-    // A person's own direct start on their Restricted installation is refused here, before any credential or spawn work.
-    if (access.owned && start?.kind === 'session' && start.signIn !== 'api_token' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined
-        && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId,
-            effectiveAccessClass: null, installationAccessClass: row.accessClass, postQuantumRequester: false }) === 'run_only') {
+    const directSessionStart = start?.kind === 'session' && isScopedSessionStartActionIdV1(input.actionId) && custodyMethod === undefined;
+    const ownRestrictedStart = access.owned && row.accessClass === 'restricted' && directSessionStart;
+    const madeForOneRun = ownRestrictedStart && (await readMachineIdsMadeForOneRunInTx(tx, [row.id])).has(row.id);
+    // A person's own direct start on a Machine that serves one Run is refused here, before any credential or spawn work.
+    if (madeForOneRun && start.signIn !== 'api_token') {
         return { kind: 'denied', code: 'unsupported_operation',
             diagnostic: { reason: 'machine_serves_run_only', requiredFact: 'admitted_run', remedy: 'start_from_run' } };
     }
@@ -1421,13 +1435,13 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
     // An Account sign-in or the person's own API key can be placed on another person's installation; a paired terminal keeps custody checks.
     const startsWithoutSignIn = start?.kind === 'session' && (start.signIn === 'api_token' || start.startsWithoutSignIn === true);
     const accountSessionStart = start?.kind === 'session' && start.signIn === 'account' || startsWithoutSignIn;
-    if (!access.owned && !signedStart && (requesterCustody || accountSessionStart)) {
-        const directSessionStart = accountSessionStart && isScopedSessionStartActionIdV1(input.actionId)
-            && custodyMethod === undefined;
+    if ((!access.owned || ownRestrictedStart && !madeForOneRun && accountSessionStart)
+        && !signedStart && (requesterCustody || accountSessionStart)) {
+        const placedSessionStart = accountSessionStart && directSessionStart;
         const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
             && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
         const backgroundRun = start?.kind === 'background_run' && input.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && custodyMethod === undefined;
-        if (directSessionStart || reviewedWorkflow || backgroundRun) {
+        if (placedSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
                 machineId: row.id, actorAccountId: input.actorAccountId,
             });
@@ -1435,10 +1449,10 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
                 ?? await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect });
             requesterStart = { effectiveAccessClass, ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}), placement: readSessionStartOnMachine({
                 requesterAccountId: input.actorAccountId, custodianAccountId: row.accountId, effectiveAccessClass,
-                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), bringsSignIn: reviewedWorkflow || backgroundRun, startsWithoutSignIn,
+                installationAccessClass: row.accessClass, postQuantumRequester: isPostQuantumAccount(account), bringsSignIn: reviewedWorkflow || backgroundRun, startsWithoutSignIn, madeForOneRun,
             }) };
             const denied = readRequesterEncryptionDenial(input.actorAccountId, row.accountId, account,
-                directSessionStart || requesterStart.placement === 'full');
+                placedSessionStart || requesterStart.placement === 'full');
             if (denied) return denied;
         } else {
             const account = postQuantumAccountsById?.get(input.actorAccountId)
@@ -1604,6 +1618,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     const effectiveClass = classes?.get(input.actorAccountId) ?? null;
     const sessionStart = classes && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
         custodianAccountId: row.accountId, effectiveAccessClass: effectiveClass, installationAccessClass: row.accessClass,
+        madeForOneRun: owned && row.accessClass === 'restricted' && (await readMachineIdsMadeForOneRunInTx(tx, [row.id])).has(row.id),
         postQuantumRequester: !owned && effectiveClass !== 'restricted' && isPostQuantumAccount(
             await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect })) });
     const displayNames = new Map(currentRequesterDisplayIdentities?.map(account => [account.accountId, account.displayName]));

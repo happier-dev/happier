@@ -125,6 +125,7 @@ import * as installationStore from '@/daemon/identity/store';
 import * as installationXWing from '@/daemon/identity/readInstallationXWingPublicKey';
 import { vi } from 'vitest';
 import { sealManagedEnrollmentRestrictedGrant } from './enrollmentRestrictedGrant';
+import { readMachineIdsMadeForOneRunInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { issueRestrictedControllerEnrollmentInTx } from '../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
 import { readCurrentArmedWorkflowGrantForRunInTx, verifyRestrictedWorkflowClaimGrantInTx } from '../../../../server/sources/app/automations/automationArmingGrant';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -496,6 +497,8 @@ describe('own-controller cold Restricted enrollment', () => {
     await expect(registerAndPersistRestrictedBootstrapEnrollment({ verified: verifiedGuest,
       runtimeOrigin: 'http://localhost', serverId: configuration.activeServerId, timeoutMs: () => 10_000 }))
       .resolves.toEqual({ machineId: placement.machineId, encryptionType: 'tokenOnly' });
+    // A due Run had it made: it serves that Run, whoever owns it.
+    expect(await readMachineIdsMadeForOneRunInTx(db, [placement.machineId])).toEqual(new Set([placement.machineId]));
     const restrictedScope = readRestrictedMachineCredentialScope(issued.token);
     if (!restrictedScope) throw new Error('Expected restricted scope');
     expect(await readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token: issued.token }))

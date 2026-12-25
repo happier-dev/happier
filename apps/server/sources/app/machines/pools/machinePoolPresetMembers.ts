@@ -2,7 +2,6 @@ import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machin
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolPresetMemberInputV1 } from '@happier-dev/protocol/machines/pools/v1';
 
-import { readSessionStartOnMachine } from '@/app/machines/machineAccess';
 import { isManagedMachineObservedAsleep, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { readManagedPresetPoolCandidatesInTx } from '@/app/machines/managed/machinePresetPool';
@@ -43,10 +42,9 @@ export async function countMachinePoolPresetMachinesInTx(tx: Tx, poolId: string,
     return await tx.managedMachine.count({ where: { machinePoolId: poolId, presetId, archivedAt: null, allocation: { not: 'confirmed-absent' } } });
 }
 
-/** A restricted computer serves only the Run it was made for, so a Pool offers, counts as connected and keeps ready only the others. */
+/** A person's own restricted computer gets no work it wasn't given directly, so a Pool offers, counts as connected and keeps ready only the others. */
 export function takesMachinePoolWork(accountId: string, machine: Readonly<{ accountId: string; accessClass: MachineAccessClassV1 | null }>): boolean {
-    return readSessionStartOnMachine({ requesterAccountId: accountId, custodianAccountId: machine.accountId,
-        effectiveAccessClass: null, installationAccessClass: machine.accessClass, postQuantumRequester: false }) !== 'run_only';
+    return machine.accountId !== accountId || machine.accessClass !== 'restricted';
 }
 
 /** How many quiet computers of a Pool's setup may stop now: all of them, unless the Pool keeps some ready. */

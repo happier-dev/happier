@@ -141,7 +141,9 @@ export async function createUiPreparedSessionBirthV1(
     account.assertCurrent();
     const installationId = machine?.installationId;
     const installationPublicKey = readMachineInstallationPublicKey(machine?.installationPublicKey);
-    if (!machine || !installationId || !installationPublicKey) return { type: 'error', code: 'target_unavailable', retryable: true };
+    // Below, the person's own computer gets their sign-in. Their own Restricted one never does, so it must run first.
+    if (!machine || !installationId || !installationPublicKey
+        || machine.access?.sessionStart === 'scoped' && machine.access.custodian.accountId === account.accountId) return { type: 'error', code: 'target_unavailable', retryable: true };
     // The person's own Full Cloud Machine takes the current format once the recovery key was replaced: nothing else
     // opens a new Session key then. Before that its starts keep the format every supported Home accepts for it.
     const ownContentRootTarget = machine.access?.custodian.accountId === account.accountId

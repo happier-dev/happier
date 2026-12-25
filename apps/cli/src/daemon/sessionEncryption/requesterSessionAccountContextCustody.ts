@@ -1,3 +1,4 @@
+import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -97,12 +98,12 @@ export function isAnotherAccountsSession(session: Parameters<typeof readSessionA
 /**
  * This Session runs for another person whose encrypted Account can't be read here: its key stays on their devices,
  * also when their sign-in came along with the start. Settings, accounts and native login are only what the start lent.
- * A cold computer that only holds the person's Run can't read it either.
+ * The person's own Restricted computer, and a cold one that only holds their Run, can't read it either.
  */
 export function keepsAccountContentClosed(tracked: TrackedSession | null | undefined, custodianAccountId: string | null | undefined): boolean {
   const scoped = tracked?.scopedSessionRequester;
   return startsOnlyByItsPerson(tracked) && (scoped?.attribution.accountId !== custodianAccountId
-    || scoped?.start?.binding.enrolledWorkflowRunStep !== undefined);
+    || scoped?.start !== undefined && startsWithoutRequesterAccountKeyV1(scoped.start.binding));
 }
 
 /** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */

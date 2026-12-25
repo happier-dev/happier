@@ -39,6 +39,7 @@ import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSch
 import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
@@ -447,7 +448,7 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
 }
 
 type RestrictedMachineRunRoute = "claim" | "accepted-snapshot.resolve" | "initialize"
-    | "invocations.record_admission" | "invocations.read_admission" | "started";
+    | "invocations.record_admission" | "invocations.read_admission" | "started" | "named-plugins";
 
 const RESTRICTED_RUN_HEARTBEAT_ROUTE = "/v3/automations/runs/:runId/heartbeat";
 /** What a started Run's own step loop reads and writes. It lists no Runs and hands the Run key to nobody. */
@@ -469,8 +470,8 @@ function isEnrolledRunStepStart(request: AuthenticatedRouteRequest): boolean {
 
 const ACCOUNT_PLUGIN_LIST_HTTP_PATH = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.intents.list"];
 
-/** Before its first Agent step, a cold computer asks which of the plugins it names the person turned off. */
-function isEnrolledRunPluginRead(request: AuthenticatedRouteRequest): boolean {
+/** Before it offers an Agent, a Restricted computer asks which of the plugins it names the person turned off. */
+function isNamedPluginRead(request: AuthenticatedRouteRequest): boolean {
     return request.routeOptions?.url === ACCOUNT_PLUGIN_LIST_HTTP_PATH && Array.isArray(readRecord(request.body)?.pluginIds);
 }
 
@@ -478,7 +479,8 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
     if (request.method !== "POST") return undefined;
     if (request.routeOptions?.url === AUTOMATION_WORKER_CLAIM_HTTP_PATH) return "claim";
     if (request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE) return "started";
-    if (isEnrolledRunStepStart(request) || isEnrolledRunPluginRead(request)) return "started";
+    if (isEnrolledRunStepStart(request)) return "started";
+    if (isNamedPluginRead(request)) return "named-plugins";
     if (request.routeOptions?.url !== WORKFLOW_RUN_STORAGE_HTTP_PATH) return undefined;
     const operation = readRecord(request.body)?.operation;
     if (startedRestrictedRunOperations.has(operation)) return "started";
@@ -486,12 +488,27 @@ function readRestrictedMachineRunRoute(request: AuthenticatedRouteRequest): Rest
         || operation === "invocations.record_admission" || operation === "invocations.read_admission" ? operation : undefined;
 }
 
+async function holdsRun(accountId: string, runId: string, machineId: string, begun: boolean): Promise<boolean> {
+    return await db.automationRun.findFirst({ select: { id: true }, where: { ...workflowRunIdentityWhere({ accountId, runId }),
+        ...workflowRunHeldByMachineWhere(machineId),
+        ...(begun ? { workflowCheckpointEnvelope: { not: null } } : {}) } }) !== null;
+}
+
 /** Bind the signed request to the Run frozen in the managed enrollment. The Run owner rechecks its arm, assignment and lease in the transaction. */
 export async function resolveRestrictedMachineRunAdmission(request: FastifyRequest): Promise<RestrictedMachineRunAdmission | undefined> {
     if (request.authTokenKind !== "restricted_machine") return undefined;
     const route = readRestrictedMachineRunRoute(request);
     const scope = resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId);
-    if (!route || !scope?.managedEnrollment) return undefined;
+    if (!route || !scope) return undefined;
+    if (route === "named-plugins") {
+        // This read names no Run and no computer: the sign-in does. One made for a Run asks only while it holds that Run, begun.
+        if ((await readMachineIdsMadeForOneRunInTx(db, [scope.machineId])).size > 0
+            && !(scope.managedEnrollment && await holdsRun(request.userId, scope.managedEnrollment.requestId, scope.machineId, true))) return undefined;
+        const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
+            accountId: request.userId, request, machineId: scope.machineId, path: ACCOUNT_PLUGIN_LIST_HTTP_PATH });
+        return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
+    }
+    if (!scope.managedEnrollment) return undefined;
     const body = readRecord(request.body);
     const enrollment = scope.managedEnrollment;
     if (!body || body.teamArmedRunId !== undefined) return undefined;
@@ -500,20 +517,15 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         const runId = enrollment.requestId;
         const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
         const stepStart = isEnrolledRunStepStart(request);
-        // This read names no Run and no computer: the sign-in's own enrollment does.
-        const pluginRead = isEnrolledRunPluginRead(request);
         // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease and reads.
         const beforeBegin = heartbeat || body.operation === "get" || body.operation === "run-key.census";
-        if (!pluginRead && ((heartbeat ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
-            || (heartbeat || stepStart ? body.machineId : body.publisherMachineId) !== scope.machineId)
-            || !await db.automationRun.findFirst({ select: { id: true }, where: { ...workflowRunIdentityWhere({ accountId: request.userId, runId }),
-                ...workflowRunHeldByMachineWhere(scope.machineId),
-                ...(beforeBegin ? {} : { workflowCheckpointEnvelope: { not: null } }) } })) return undefined;
+        if ((heartbeat ? readRecord(request.params)?.runId : stepStart ? readRecord(body.enrolledWorkflowRunStep)?.runId : body.runId) !== runId
+            || (heartbeat || stepStart ? body.machineId : body.publisherMachineId) !== scope.machineId
+            || !await holdsRun(request.userId, runId, scope.machineId, !beforeBegin)) return undefined;
         const publisher = await resolveExactAutomationWorkerPublisher({ dependencies: DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
             accountId: request.userId, request, machineId: scope.machineId,
             path: heartbeat ? `/v3/automations/runs/${encodeURIComponent(runId)}/heartbeat`
-                : stepStart ? bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_SPAWN_NEW_ACTION_ID_V1)
-                    : pluginRead ? ACCOUNT_PLUGIN_LIST_HTTP_PATH : WORKFLOW_RUN_STORAGE_HTTP_PATH });
+                : stepStart ? bindExternalActionExecutionAuthorizationHttpPathV1(SESSION_SPAWN_NEW_ACTION_ID_V1) : WORKFLOW_RUN_STORAGE_HTTP_PATH });
         return publisher?.machineInstallationId === scope.installationId ? { route, publisher } : undefined;
     }
     const hostedClaim = route === "claim" && body.restrictedRunGrant === undefined ? {

@@ -114,6 +114,7 @@ import {
     listScopedTeamMachineCandidatesInTx,
     postQuantumAccountSelect,
     readAccessibleMachineOpeningsInTx,
+    readMachineIdsMadeForOneRunInTx,
     readSessionStartOnMachine,
     resolveEffectiveMachineAccessClassesInTx,
 } from '@/app/machines/machineAccess';
@@ -201,6 +202,8 @@ async function readAccessibleMachineProjectionsInTx(
     const postQuantumRequester = accessClasses !== undefined && [...openings].some(([id, opening]) => !opening.owned
         && accessClasses.get(id) !== 'restricted' && opening.machine.accessClass !== 'restricted')
         && isPostQuantumAccount(await tx.account.findUniqueOrThrow({ where: { id: input.actorAccountId }, select: postQuantumAccountSelect }));
+    const madeForOneRun = accessClasses ? await readMachineIdsMadeForOneRunInTx(tx, [...openings].flatMap(([id, opening]) =>
+        opening.owned && opening.machine.accessClass === 'restricted' ? [id] : [])) : undefined;
     const openingRows = [...openings.values()].map(opening => opening.machine);
     const includeOrdinaryBodies = input.projection === undefined || preparedBirth;
     const children = includeOrdinaryBodies ? await projectMachineDevcontainerChildrenInTx(tx, openingRows) : null;
@@ -221,7 +224,7 @@ async function readAccessibleMachineProjectionsInTx(
         const accessClass = accessClasses?.get(machineId) ?? (accessClasses && machine.accessClass === 'restricted' ? 'restricted' : undefined);
         const sessionStart = accessClasses && readSessionStartOnMachine({ requesterAccountId: input.actorAccountId,
             custodianAccountId: machine.accountId, effectiveAccessClass: accessClasses.get(machineId) ?? null,
-            installationAccessClass: machine.accessClass, postQuantumRequester });
+            installationAccessClass: machine.accessClass, postQuantumRequester, madeForOneRun: madeForOneRun?.has(machineId) === true });
         const ownInstallation = input.includeOwnInstallationProof && opening.owned;
         const currentOwnInstallation = ownInstallation && machine.accessClass !== 'restricted'
             && classifyMachineAvailabilityState(machine) === 'available';

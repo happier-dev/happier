@@ -925,6 +925,8 @@ export function isManagedControllerCodecRootV1(binding: ExternalActionExecutionA
 /** The authenticated routing facts that select an invocation codec at the Action receiver. */
 export function usesManagedControllerExternalActionCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return (binding.accountId !== binding.custodianAccountId
+    // A Restricted computer opens its own person's start with this codec too. A step it starts itself was never sealed.
+    || binding.restrictedSessionSpawnCodec === true && !binding.enrolledWorkflowRunStep
     || binding.requesterOperationRead === true
     || binding.telemetryCollectorCodec === true
     || isReviewedMachineSetupCodecV1(binding))

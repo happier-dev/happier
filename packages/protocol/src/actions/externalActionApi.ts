@@ -2019,10 +2019,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
       message: 'Home placement requires an exact foreign Account spawn' });
   }
   if (value.startedByApiTokenId !== undefined && (!('authentication' in value) || value.authentication.kind !== 'terminal'
-    || value.accountEncryptionMode !== 'plain' || !value.restrictedTarget || value.accountId === value.custodianAccountId
+    || value.accountEncryptionMode !== 'plain' || !value.restrictedTarget
     || value.homeMcp || !isOriginalAccountSessionSpawnCustodyV1(value) || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId)) {
-    context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start on a foreign Machine names the API key behind it.' });
+    context.addIssue({ code: 'custom', path: ['startedByApiTokenId'], message: 'Only a Session start without the person\'s sign-in names the API key behind it.' });
   }
   if (value.restrictedReviewStartCodec && (!('authentication' in value)
     || value.actionId !== 'review.start' || value.accountEncryptionMode !== 'e2ee'

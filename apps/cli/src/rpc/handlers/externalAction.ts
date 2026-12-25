@@ -22,7 +22,7 @@ import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions
 import { REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { RestrictedMachineCredentialScopeV1 } from '@happier-dev/protocol/auth/authToken';
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
+import { matchesInstalledRestrictedActionScope, matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
 
 /** Receiving custody is host-private and never replaces the approved origin. */
 export type ExternalActionApprovalReplay = ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'];
@@ -160,14 +160,15 @@ export function registerExternalActionRpcHandler(
     trace('rpc.account_resolution.end');
     const installationId = options.resolveInstallationId();
     const binding = request.executionAuthorization.binding;
+    const restrictedMachineScope = options.resolveRestrictedMachineScope?.();
     const installedRestrictedSpawn = options.sessionId === undefined && matchesInstalledRestrictedSpawnScope(
-      options.resolveRestrictedMachineScope?.(), request.executionAuthorization,
+      restrictedMachineScope, request.executionAuthorization,
     );
     // Home admitted a member's start with a Team Preset; it brings its own one-use codec, never the member's sign-in.
     const delegatedPresetStart = options.sessionId === undefined && isDelegatedPresetStartV1(binding);
     const requiresInstalledSpawn = binding.restrictedSessionSpawnCodec === true
       || (!delegatedPresetStart && (binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId === REVIEW_START_ACTION_ID_V1)
-        && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId);
+        && binding.restrictedTarget === true);
     const machineAdmission = context?.machineAdmission;
     const tokenAdmission = 'credentialId' in binding && machineAdmission !== undefined
       && machineAdmission.actorAccountId === binding.accountId
@@ -181,7 +182,9 @@ export function registerExternalActionRpcHandler(
     const refusedTargetPhase = signal?.aborted ? 'target_cancelled'
       : accountId !== binding.custodianAccountId ? 'target_custodian'
       : installationId !== binding.installationId ? 'target_installation'
-      : requiresInstalledSpawn && !installedRestrictedSpawn ? 'target_requester_context'
+      // A Restricted computer takes only the starts that bring no sign-in, its own person's included, and what follows one up.
+      : requiresInstalledSpawn && !installedRestrictedSpawn || restrictedMachineScope !== undefined
+        && !matchesInstalledRestrictedActionScope(restrictedMachineScope, request.executionAuthorization) ? 'target_requester_context'
       // Shared Account effects need requester-owned dependency ports. Managed
       // effects instead open their exact invocation-only controller codec in
       // the execution owner below; they must not require requester Account keys.

@@ -22,8 +22,8 @@ export type AccountPluginDeclarationCensus = Readonly<{
 
 export async function postAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
     input.signal?.throwIfAborted();
-    // A cold computer may read only for the Run it holds, so the Home asks for this installation's signature too.
-    const installationProof = readRestrictedMachineCredentialScope(input.credentials.token)?.managedEnrollment
+    // The Home answers a Restricted computer only with this installation's signature too.
+    const installationProof = readRestrictedMachineCredentialScope(input.credentials.token)
         ? await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body }) : null;
     const response = await axios.post(`${input.serverUrl.replace(/\/+$/, '')}${path}`, body, {
         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.credentials.token}`,

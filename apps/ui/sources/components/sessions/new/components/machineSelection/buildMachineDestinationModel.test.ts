@@ -215,6 +215,18 @@ describe('buildMachineDestinationModel', () => {
         // A Run on the same guest is still placed there.
         expect(resolveMachineDestinationPurposeEligibility('workflow', undefined, guest)).toEqual({ eligible: true });
     });
+    it('offers a person\'s own Restricted computer while it runs, and asks them to start it first while it sleeps', () => {
+        const own = (overrides: Parameters<typeof machine>[1]) => machine('own-restricted', { accessClass: 'restricted', access: {
+            custodian: { accountId: 'account-a', displayName: 'Me' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready',
+            sessionStart: 'scoped',
+        }, ...overrides });
+        expect(resolveMachineDestinationPurposeEligibility('session', undefined, own({}))).toEqual({ eligible: true });
+        const asleep = own({ active: false, activeAt: 0, managedInputRuntime: { nativeReady: false, wakeState: 'asleep',
+            newSessionWake: { kind: 'available' }, state: 'asleep' } });
+        const eligibility = resolveMachineDestinationPurposeEligibility('session', undefined, asleep);
+        expect(eligibility.eligible).toBe(false);
+        expect(describeMachineDestinationEligibility(eligibility, asleep)).toBe(t('managedWake.startBeforeSend'));
+    });
     it.each([false, true])('does not let worker admission select an offline Machine (shared=%s)', isShared => {
         const candidate = machine('offline', { active: false, activeAt: 0, isShared, access: {
             custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
