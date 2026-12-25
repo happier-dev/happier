@@ -1276,6 +1276,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         actionRequestAttributionV1?: ActionRequestAttributionV1;
     }>) | undefined;
     const turnInteraction = createNativeAgentTurnInteraction(runId);
+    let autonomousTurnId: string | undefined;
     let conversationTurnSettlement: Promise<void> | null = null;
     const readRefusedTurnEnd = createRefusedToolTurnEndReader({
         readRefusedTool: (params.createExecutionRunContext ?? params.createSessionContext)?.readRefusedTool,
@@ -1638,6 +1639,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 return;
             case 'turn-start':
                 if (event.continuationId === undefined) {
+                    if (event.startedBy === 'provider' && turnSettled) autonomousTurnId = event.turnId;
                     const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
                     for (const listener of runtimeEventListeners) listener(evidence);
                 }
@@ -1649,11 +1651,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             case 'turn-complete':
             case 'turn-cancelled':
             case 'turn-failed': {
-                const settle = () => emitRunEvent(event.kind === 'turn-failed'
-                    ? { kind: 'run-failed', diagnostic: event.diagnostic }
-                    : event.kind === 'turn-cancelled'
-                        ? { kind: 'run-cancelled', ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}) }
-                        : { kind: 'run-complete' });
+                const settle = () => {
+                    if (autonomousTurnId === event.turnId) {
+                        autonomousTurnId = undefined;
+                        for (const listener of runtimeEventListeners) listener({ ...event, emittedAtMs: event.emittedAtMs ?? Date.now() });
+                        return;
+                    }
+                    emitRunEvent(event.kind === 'turn-failed'
+                        ? { kind: 'run-failed', diagnostic: event.diagnostic }
+                        : event.kind === 'turn-cancelled'
+                            ? { kind: 'run-cancelled', ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}) }
+                            : { kind: 'run-complete' });
+                };
                 const onTurnTerminal = (params.createExecutionRunContext ?? params.createSessionContext)?.onTurnTerminal;
                 if (onTurnTerminal) {
                     const settlement = cleanUpNative(() => onTurnTerminal(event.turnId)).then(settle);

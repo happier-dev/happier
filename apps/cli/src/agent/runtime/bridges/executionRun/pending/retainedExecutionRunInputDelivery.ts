@@ -112,34 +112,23 @@ function readContinuedWorkSource({ controller, runId, runs }: RetainedExecutionR
     return reporting?.launch?.workPermissionAuthority?.sourceAuthority ?? runs.get(runId)?.launch?.workPermissionAuthority?.sourceAuthority;
 }
 
-/**
- * Deliver one admitted input into the exact retained Agent Session runtime.
- *
- * The provider action is chosen from the canonical pending vocabulary the server
- * already resolved for this target, combined with this Run's own turn activity —
- * never the parent Session's. A refusal is reported only when it happened before
- * any provider effect; anything else stays outcome-unknown so the durable row
- * remains `delivering` for the incumbent reconciliation owner.
- */
-export function createRetainedExecutionRunInputDelivery(
-    options: RetainedExecutionRunInputDeliveryOptions,
-): RetainedExecutionRunInputDelivery {
+/** Observe the turn lifecycle independently of the transport that delivers input. */
+export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecutionRunInputDeliveryOptions,
+    'controller' | 'runId' | 'agentId' | 'onInputTurnUpdated' | 'onTurnComplete' | 'onTurnFailed' | 'onTurnCancelled'
+    | 'prepareNextBoundedTurn'> & Readonly<{
+    autonomousOnly?: true;
+    takeResultContract?: () => ExecutionRunResultContractV1 | undefined;
+    readInterruptedTurnId?: () => string | null;
+}>) {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
-    /** Asked for with the input handed to the Agent last, until its turn starts. */
-    let nextResultContract: ExecutionRunResultContractV1 | undefined;
-    /** The turn a "Stop and send" message ends here. */
-    let interruptedTurnId: string | null = null;
-    /** Messages whose refused steer lets them wait instead of settling them. */
-    const heldInputIds = new Set<string>();
     const beginTurn = (turnId: string) => {
         if (activeTurnId === turnId) return;
         controller.initialInputPending = false;
         activeTurnId = turnId;
         // A bounded command can be admitted before the Agent emits its first event.
         if (options.prepareNextBoundedTurn && controller.turnInFlight) return;
-        beginExecutionRunTurn(controller, nextResultContract);
-        nextResultContract = undefined;
+        beginExecutionRunTurn(controller, options.takeResultContract?.());
     };
     /** Reads the finished turn's answer in the form that was asked for; until then the turn counts as working. */
     const settleTurnResult = (turnId: string, rawText: string) => {
@@ -150,6 +139,12 @@ export function createRetainedExecutionRunInputDelivery(
     };
     const unsubscribeRuntimeEvents = controller.backend.subscribeRuntimeEvents?.((event) => {
         if (controller.cancelled || controller.delegatedTurn) return;
+        if (options.autonomousOnly) {
+            if (event.kind === 'turn-start') {
+                if (event.startedBy !== 'provider' || controller.turnInFlight) return;
+            } else if (event.kind !== 'turn-complete' && event.kind !== 'turn-failed' && event.kind !== 'turn-cancelled') return;
+            else if (activeTurnId !== event.turnId) return;
+        }
         if (event.kind === 'input-accepted') {
             if (controller.pendingHostInput && event.inputIds.includes(controller.pendingHostInput)) {
                 controller.pendingHostInput = undefined;
@@ -198,7 +193,7 @@ export function createRetainedExecutionRunInputDelivery(
                 );
             }
             if (event.kind === 'turn-cancelled' && acceptedInput && options.onTurnCancelled) {
-                const cancelled = nameTurnStoppedByPerson(event, event.turnId === interruptedTurnId
+                const cancelled = nameTurnStoppedByPerson(event, event.turnId === options.readInterruptedTurnId?.()
                     || (controller.turnCancelEpoch === controller.turnEpoch
                         && (controller.turnCancelReason === 'cancel' || controller.turnCancelReason === 'steer')));
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
@@ -227,6 +222,37 @@ export function createRetainedExecutionRunInputDelivery(
             }
             options.onInputTurnUpdated?.();
         }
+    });
+    return { readActiveTurnId: () => activeTurnId, dispose: () => unsubscribeRuntimeEvents?.() };
+}
+
+/**
+ * Deliver one admitted input into the exact retained Agent Session runtime.
+ *
+ * The provider action is chosen from the canonical pending vocabulary the server
+ * already resolved for this target, combined with this Run's own turn activity —
+ * never the parent Session's. A refusal is reported only when it happened before
+ * any provider effect; anything else stays outcome-unknown so the durable row
+ * remains `delivering` for the incumbent reconciliation owner.
+ */
+export function createRetainedExecutionRunInputDelivery(
+    options: RetainedExecutionRunInputDeliveryOptions,
+): RetainedExecutionRunInputDelivery {
+    const { controller, runId } = options;
+    /** Asked for with the input handed to the Agent last, until its turn starts. */
+    let nextResultContract: ExecutionRunResultContractV1 | undefined;
+    /** The turn a "Stop and send" message ends here. */
+    let interruptedTurnId: string | null = null;
+    /** Messages whose refused steer lets them wait instead of settling them. */
+    const heldInputIds = new Set<string>();
+    const turnObservation = observeRetainedExecutionRunTurns({
+        ...options,
+        takeResultContract: () => {
+            const contract = nextResultContract;
+            nextResultContract = undefined;
+            return contract;
+        },
+        readInterruptedTurnId: () => interruptedTurnId,
     });
     // This delivery instance belongs to one provider occurrence. Explicit
     // pre-effect refusal retains its initial context; unknown custody does not
@@ -384,7 +410,7 @@ export function createRetainedExecutionRunInputDelivery(
         };
         if (providerAction === 'interrupt_and_send') {
             try {
-                interruptedTurnId = activeTurnId;
+                interruptedTurnId = turnObservation.readActiveTurnId();
                 await controller.backend.cancel(runtimeId);
                 // The native acknowledgement precedes the incumbent turn's terminal event.
                 try {
@@ -478,6 +504,6 @@ export function createRetainedExecutionRunInputDelivery(
             }) ?? (() => {}),
         }),
         readActiveTurnAdmissionWitness: () => controller.backend.readActiveTurnAdmissionWitness?.() ?? null,
-        dispose: () => unsubscribeRuntimeEvents?.(),
+        dispose: turnObservation.dispose,
     });
 }

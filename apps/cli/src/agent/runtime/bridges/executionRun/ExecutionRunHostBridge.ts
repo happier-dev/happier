@@ -147,7 +147,7 @@ import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/set
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
-import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
+import { createRetainedExecutionRunInputDelivery, observeRetainedExecutionRunTurns, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
@@ -1062,7 +1062,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           this.emitPublicStateUpdated(runId);
         }
       }) : undefined;
-    return () => { unsubscribeRuntimeEvents?.(); occurrence.dispose(); };
+    const run = this.runs.get(runId);
+    const detachedTurns = controller.kind === 'backend' && run?.sessionId === null && run.runClass === 'long_lived'
+      ? observeRetainedExecutionRunTurns({
+        runId, controller, autonomousOnly: true,
+        onInputTurnUpdated: () => this.emitPublicStateUpdated(runId),
+        onTurnComplete: async turn => {
+          await publishExecutionRunTurn({
+            ...turn, runId, controller, runs: this.runs, controllers: this.controllers,
+            profileCatalog: controller.profileCatalog ?? this.executionRunProfileCatalog,
+            parentProvider: this.parentProvider, sendAcp: this.sendAcp,
+            onPublicStateUpdated: id => this.emitPublicStateUpdated(id),
+          });
+        },
+      }) : undefined;
+    return () => { detachedTurns?.dispose(); unsubscribeRuntimeEvents?.(); occurrence.dispose(); };
   }
 
   private async handleBackendRuntimeEnded(
@@ -1182,6 +1196,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const issue = controller.lastInputTurn?.turnId === failure.turnId
       ? controller.lastInputTurn.error?.runtimeIssueV1 : undefined;
     const project = this.createRunFailureProjector(runId, session);
+    if (!('sequence' in failure)) throw createExecutionRunTranscriptCustodyError();
     const event = { ...failure, sessionId: session.sessionId };
     // Some Agents end their answer with the reason itself, such as a usage limit. The writer doesn't repeat it.
     const reason = failure.diagnostic.message?.trim();
