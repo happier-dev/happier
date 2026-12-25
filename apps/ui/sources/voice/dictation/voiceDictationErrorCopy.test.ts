@@ -11,6 +11,9 @@ import {
 const EXPECTED_FAILURE_KEYS = {
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
+    plan_config_unavailable: 'errors.hostedVoicePlanUnavailable',
+    voice_bridge_unavailable: 'errors.hostedVoiceBridgeUnavailable',
+    misconfigured: 'voice.readiness.hosted_voice_unconfigured',
     transcription_credentials_required: 'voiceAssistant.dictationErrors.transcriptionCredentialsRequired',
     transcription_machine_unavailable: 'voiceAssistant.dictationErrors.transcriptionMachineUnavailable',
     transcription_model_not_installed: 'voice.readiness.model_missing',

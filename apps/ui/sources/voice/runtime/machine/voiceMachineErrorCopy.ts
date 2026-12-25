@@ -5,6 +5,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { readLegacyExecutionRunFailureMessage } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+import { HOSTED_VOICE_START_COPY } from '@/voice/minutes/hostedVoiceStartCopy';
 import { HOSTED_VOICE_STOP_COPY } from '@/voice/minutes/hostedVoiceStopCopy';
 
 /** The daemon owns retry scheduling; a provider reset alone promises no automatic retry. */
@@ -53,6 +54,7 @@ export const VOICE_MACHINE_ERROR_TRANSLATION_KEYS = {
  * raw reason code or transport text is never shown.
  */
 export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
+    ...HOSTED_VOICE_START_COPY,
     ...HOSTED_VOICE_STOP_COPY,
     voice_context_limit: 'settingsVoice.local.machineErrors.conversation_full',
     voice_audio_buffer_limit: 'settingsVoice.local.machineErrors.audio_buffer_limit',

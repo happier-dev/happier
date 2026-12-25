@@ -1,3 +1,4 @@
+import { isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { isMicrophoneUnavailableError, isPermissionDeniedMicrophoneError } from '@/utils/platform/microphonePermissions';
 import type { MicSessionFailure } from '@/voice/runtime/mic/MicSession';
 import { readVoiceProviderCredentialRemediationCode } from '@happier-dev/protocol/voice/providerOperations';
@@ -102,7 +103,7 @@ export function resolveVoiceMachineErrorKind(reason: string, preferredKind?: Voi
         || reason === 'voice_agent_selection_unavailable') return 'provider_setup_required';
     if (readVoiceProviderCredentialRemediationCode({ code: reason })) return 'provider_auth_invalid';
     if (reason === 'VOICE_AGENT_TARGET_MACHINE_UNOBSERVED') return 'service_temporarily_unavailable';
-    if (reason === 'VOICE_AGENT_START_OUTCOME_UNKNOWN' || reason === 'upstream_error') return 'service_temporarily_unavailable';
+    if (reason === 'VOICE_AGENT_START_OUTCOME_UNKNOWN' || reason === 'upstream_error' || isHostedVoiceStartFailure(reason)) return 'service_temporarily_unavailable';
     if (reason === 'VOICE_AGENT_TARGET_MACHINE_OFFLINE'
         || reason === 'VOICE_CONVERSATION_TARGET_MISSING'
         || reason === 'VOICE_AGENT_TARGET_MACHINE_KEY_UNAVAILABLE'

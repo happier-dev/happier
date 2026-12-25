@@ -1,7 +1,9 @@
 import type { VoiceDictationFailureReason } from './VoiceDictationController';
+import { HOSTED_VOICE_START_COPY, isHostedVoiceStartFailure } from '@/voice/minutes/hostedVoiceStartCopy';
 import { HOSTED_VOICE_STOP_COPY } from '@/voice/minutes/hostedVoiceStopCopy';
 
 const FAILURE_TRANSLATION_KEYS = {
+    ...HOSTED_VOICE_START_COPY,
     ...HOSTED_VOICE_STOP_COPY,
     capture_failed: 'voiceAssistant.dictationErrors.captureFailed',
     provider_unavailable: 'voiceAssistant.dictationErrors.providerUnavailable',
@@ -44,6 +46,7 @@ export function resolveVoiceDictationStartErrorTranslationKey(
     const code = error && typeof error === 'object' && 'code' in error
         ? (error as Readonly<{ code?: unknown }>).code
         : null;
+    if (isHostedVoiceStartFailure(code)) return HOSTED_VOICE_START_COPY[code];
     switch (code) {
         case 'voice_capture_busy_conversation':
             return 'voiceAssistant.dictationErrors.microphoneOwnedByVoice';

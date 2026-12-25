@@ -9283,6 +9283,8 @@ const enErrors = {
   sessionNotFound: 'Session not found',
   voiceSessionFailed: 'Failed to start voice session',
   dictationFailed: 'Dictation failed',
+  hostedVoicePlanUnavailable: "The plan for Happier Voice isn’t configured on this Home.",
+  hostedVoiceBridgeUnavailable: "Voice on this Home isn’t ready yet. Try again shortly.",
   voiceServiceUnavailable: 'Voice service is temporarily unavailable',
   voiceSessionLimitStarted: ({ duration }: { duration: string }) =>
     `Voice session limit: about ${duration}.`,

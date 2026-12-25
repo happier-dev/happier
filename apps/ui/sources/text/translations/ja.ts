@@ -9225,6 +9225,8 @@ localTailscale: {
       sessionNotFound: "セッションが見つかりません",
       voiceSessionFailed: "音声セッションの開始に失敗しました",
       dictationFailed: "音声入力に失敗しました",
+      hostedVoicePlanUnavailable: "このホームでは Happier Voice のプランが設定されていません。",
+      hostedVoiceBridgeUnavailable: "このホームの音声機能はまだ準備ができていません。しばらくしてからもう一度お試しください。",
       voiceServiceUnavailable: "音声サービスは一時的に利用できません",
       voiceSessionLimitStarted: ({ duration }: { duration: string }) =>
       `音声セッションの上限: 約${duration}です。`,

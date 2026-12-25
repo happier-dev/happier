@@ -8656,6 +8656,8 @@ export const ru: TranslationStructure = {
       sessionNotFound: "Сессия не найдена",
         voiceSessionFailed: "Не удалось запустить голосовую сессию",
         dictationFailed: "Не удалось выполнить диктовку",
+        hostedVoicePlanUnavailable: "На этом Home не настроен тариф Happier Voice.",
+        hostedVoiceBridgeUnavailable: "Голос на этом Home ещё не готов. Попробуйте снова через некоторое время.",
         voiceServiceUnavailable: "Голосовой сервис временно недоступен",
         voiceSessionLimitStarted: ({ duration }: { duration: string }) =>
           `Лимит голосовой сессии: примерно ${duration}.`,

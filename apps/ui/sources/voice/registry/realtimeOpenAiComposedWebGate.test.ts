@@ -675,7 +675,11 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('says why a Hosted Start failed: the Home refuses the call for now, or the App has no connection', async () => {
+  it.each([
+    [null, 'errors.voiceServiceUnavailable'],
+    ['plan_config_unavailable', 'errors.hostedVoicePlanUnavailable'],
+    ['voice_bridge_unavailable', 'errors.hostedVoiceBridgeUnavailable'],
+  ] as const)('presents the Hosted Start refusal %s and distinguishes an offline Home', async (reason, copy) => {
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     vi.stubGlobal('WebSocket', XaiVoiceWebSocket);
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
@@ -697,10 +701,12 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           attemptSessionId: snapshot.sessionId, startSessionId: null, globalStartAuthorized: false },
         serviceTitle: 'Happier', agentTitle: null, agentMachineLabel: null,
       });
-      voiceRequest.mockImplementation(path => path === '/v1/voice/token' ? Response.json({ error: 'not ready' }, { status: 503 }) : undefined);
+      voiceRequest.mockImplementation(path => path === '/v1/voice/token'
+        ? Response.json(reason ? { allowed: false, reason } : { error: 'not ready' }, { status: 503 })
+        : undefined);
       await adapter.start({ sessionId: '', requestedTargetSessionAddress: null, initialContext: '' }).catch(() => {});
       const refused = adapter.getSnapshot();
-      expect(present(refused)).toMatchObject({ failureMessage: t('errors.voiceServiceUnavailable'), recovery: { action: 'retry' } });
+      expect(present(refused)).toMatchObject({ failureMessage: t(copy), recovery: { action: 'retry' } });
 
       // Without a connection the App sends nothing. This is its real refusal, as a Start gets it.
       const { resolveServerAccountRequestContext } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerAccountRequestContext');
@@ -1114,7 +1120,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const dock = await renderScreen(React.createElement(Dock));
     try {
       await act(async () => { await lifecycle.toggle(null); });
-      expect(voiceRequest).toHaveBeenCalledWith('/v1/voice/token');
+      expect(voiceRequest.mock.calls.filter(([path]) => path === '/v1/voice/token')).toHaveLength(1);
       expect(getVoiceSessionSnapshot()).toMatchObject({
         status: 'error', errorCode: reason, errorMessage: reason, errorRecoveryAction: 'none',
       });

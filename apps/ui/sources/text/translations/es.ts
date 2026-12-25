@@ -8910,6 +8910,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       sessionNotFound: "Sesión no encontrada",
       voiceSessionFailed: "Falló al iniciar sesión de voz",
       dictationFailed: "Error de dictado",
+      hostedVoicePlanUnavailable: "El plan de Happier Voice no está configurado en este Home.",
+      hostedVoiceBridgeUnavailable: "La voz de este Home aún no está lista. Inténtalo de nuevo en unos instantes.",
       voiceServiceUnavailable:
       "El servicio de voz no está disponible temporalmente",
       voiceSessionLimitStarted: ({ duration }: { duration: string }) =>

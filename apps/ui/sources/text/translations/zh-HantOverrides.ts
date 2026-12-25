@@ -7718,6 +7718,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         sessionNotFound: '工作階段未找到',
         voiceSessionFailed: '啟動語音工作階段失敗',
         dictationFailed: '聽寫失敗',
+        hostedVoicePlanUnavailable: "此 Home 尚未設定 Happier Voice 方案。",
+        hostedVoiceBridgeUnavailable: "此 Home 的語音服務尚未就緒。請稍後再試。",
         voiceServiceUnavailable: '語音服務暫時無法使用',
         voiceSessionLimitStarted: ({ duration }: { duration: string }) => `語音工作階段時長上限：約 ${duration}。`,
         voiceSessionLimitExpiring: ({ duration }: { duration: string }) => `語音工作階段將在約 ${duration} 後結束。`,

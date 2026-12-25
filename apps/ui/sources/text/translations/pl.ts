@@ -8758,6 +8758,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       sessionNotFound: "Sesja nie została znaleziona",
       voiceSessionFailed: "Nie udało się uruchomić sesji głosowej",
       dictationFailed: "Dyktowanie nie powiodło się",
+    hostedVoicePlanUnavailable: "Plan Happier Voice nie został skonfigurowany na tym serwerze Home.",
+    hostedVoiceBridgeUnavailable: "Głos na tym serwerze Home nie jest jeszcze gotowy. Spróbuj ponownie za chwilę.",
     voiceServiceUnavailable: "Usługa głosowa jest tymczasowo niedostępna",
     voiceSessionLimitStarted: ({ duration }: { duration: string }) =>
       `Limit sesji głosowej: około ${duration}.`,

@@ -30,6 +30,8 @@ type VoiceDenyReason =
     | "voice_global_cap_reached"
     | "too_many_sessions"
     | "misconfigured"
+    | "voice_bridge_unavailable"
+    | "plan_config_unavailable"
     | "upstream_error";
 
 function createVoiceProviderBindingNonce(): string {
@@ -140,7 +142,7 @@ export function registerVoiceMintRoute(
             reply.raw.off("close", abort);
         }
         if (!ready || signal.aborted) {
-            return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
+            return reply.code(503).send({ allowed: false, reason: "voice_bridge_unavailable" satisfies VoiceDenyReason });
         }
 
         const maxMinutesPerDay = Math.max(0, parseIntEnv(env.VOICE_MAX_MINUTES_PER_DAY, 0));
@@ -158,7 +160,7 @@ export function registerVoiceMintRoute(
                     const quota = await readHostedVoiceQuota(tx, userId, env, now);
                     if (!quota.ok) {
                         if (quota.error === "plan_config_unavailable") {
-                            return { ok: false as const, statusCode: 503 as const, reason: "misconfigured" satisfies VoiceDenyReason };
+                            return { ok: false as const, statusCode: 503 as const, reason: quota.error satisfies VoiceDenyReason };
                         }
                         return { ok: false as const, statusCode: 403 as const, reason: "quota_exceeded" satisfies VoiceDenyReason };
                     }
@@ -212,7 +214,7 @@ export function registerVoiceMintRoute(
                 let admission = await readAdmission();
                 // The answer to an earlier start may never have reached the person. Its lease
                 // counts as a call and holds minutes, so it must not refuse the next start.
-                if (!admission.ok && admission.reason !== "misconfigured"
+                if (!admission.ok && admission.reason !== "misconfigured" && admission.reason !== "plan_config_unavailable"
                     && await endUnclaimedHostedVoiceLeases(tx, { accountId: userId }, now) > 0) {
                     admission = await readAdmission();
                 }

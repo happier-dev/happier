@@ -8733,6 +8733,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       sessionNotFound: "Session introuvable",
       voiceSessionFailed: "Impossible de démarrer la session vocale",
       dictationFailed: "Échec de la dictée",
+      hostedVoicePlanUnavailable: "Le forfait Happier Voice n’est pas configuré sur ce Home.",
+      hostedVoiceBridgeUnavailable: "La voix n’est pas encore prête sur ce Home. Réessayez dans un instant.",
       voiceServiceUnavailable:
       "Le service vocal est temporairement indisponible",
       voiceSessionLimitStarted: ({ duration }: { duration: string }) =>

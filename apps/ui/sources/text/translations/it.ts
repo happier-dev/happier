@@ -9141,6 +9141,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       sessionNotFound: "Sessione non trovata",
       voiceSessionFailed: "Avvio della sessione vocale non riuscito",
       dictationFailed: "Dettatura non riuscita",
+      hostedVoicePlanUnavailable: "Il piano di Happier Voice non è configurato su questo Home.",
+      hostedVoiceBridgeUnavailable: "La voce su questo Home non è ancora pronta. Riprova tra poco.",
       voiceServiceUnavailable:
       "Il servizio vocale non è temporaneamente disponibile",
       voiceSessionLimitStarted: ({ duration }: { duration: string }) =>

@@ -102,7 +102,7 @@ it("refuses hosted mint without private callbacks and admits Voice once configur
     const unconfiguredApp = await startRoleApi();
     const refused = await mint(unconfiguredApp.listeningOrigin);
     expect(refused.status).toBe(503);
-    expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
+    expect(await refused.json()).toEqual({ allowed: false, reason: "voice_bridge_unavailable" });
     expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(1);
 });
 
@@ -119,11 +119,21 @@ it("keeps Home HTTP available and refuses minting when the private callback list
         const app = await startRoleApi();
         const refused = await mint(app.listeningOrigin);
         expect(refused.status).toBe(503);
-        expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
+        expect(await refused.json()).toEqual({ allowed: false, reason: "voice_bridge_unavailable" });
         expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(0);
     } finally {
         await new Promise<void>((resolve, reject) => occupied.close(error => error ? reject(error) : resolve()));
     }
+});
+
+it("refuses an unavailable Hosted Voice plan without reserving any minutes", async () => {
+    harness.resetEnv({ VOICE_BRIDGE_INTERNAL_PORT: "0", HAPPIER_PLANS__CONFIG: "invalid" });
+    const { account, mint } = await createMintAccount();
+    const app = await startRoleApi();
+    const refused = await mint(app.listeningOrigin);
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ allowed: false, reason: "plan_config_unavailable" });
+    expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(0);
 });
 
 it("starts recovery of expired attested leases even with the private listener disabled", async () => {
@@ -290,7 +300,7 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
             publicApis.push(app);
             const refused = await mint(app.listeningOrigin);
             expect(refused.status).toBe(503);
-            expect(await refused.json()).toEqual({ allowed: false, reason: "misconfigured" });
+            expect(await refused.json()).toEqual({ allowed: false, reason: "voice_bridge_unavailable" });
         }
         expect([...owners]).toEqual([]);
 
@@ -305,7 +315,7 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
         stopWorker = undefined;
         const refusedAfterStop = await mint(publicApis[0]!.listeningOrigin);
         expect(refusedAfterStop.status).toBe(503);
-        expect(await refusedAfterStop.json()).toEqual({ allowed: false, reason: "misconfigured" });
+        expect(await refusedAfterStop.json()).toEqual({ allowed: false, reason: "voice_bridge_unavailable" });
 
         const unconfiguredWorker = prepareServerRoleWork({
             env: { ...process.env, VOICE_BRIDGE_INTERNAL_SECRET: undefined },
@@ -315,7 +325,7 @@ it.skipIf(process.platform === "win32")("keeps both API replicas free of worker 
         stopWorker = await unconfiguredWorker.start();
         const refusedWithoutSecret = await mint(publicApis[0]!.listeningOrigin);
         expect(refusedWithoutSecret.status).toBe(503);
-        expect(await refusedWithoutSecret.json()).toEqual({ allowed: false, reason: "misconfigured" });
+        expect(await refusedWithoutSecret.json()).toEqual({ allowed: false, reason: "voice_bridge_unavailable" });
         expect(await db.voiceSessionLease.count({ where: { accountId: account.id } })).toBe(1);
     } finally {
         stopObserving();

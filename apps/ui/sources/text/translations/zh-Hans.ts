@@ -8636,6 +8636,8 @@ export const zhHans: TranslationStructure = {
       sessionNotFound: "会话未找到",
       voiceSessionFailed: "启动语音会话失败",
       dictationFailed: "听写失败",
+      hostedVoicePlanUnavailable: "此 Home 尚未配置 Happier Voice 套餐。",
+      hostedVoiceBridgeUnavailable: "此 Home 的语音服务尚未就绪。请稍后重试。",
       voiceServiceUnavailable: "语音服务暂时不可用",
       voiceSessionLimitStarted: ({ duration }: { duration: string }) =>
       `语音会话时长上限：约 ${duration}。`,
