@@ -837,6 +837,7 @@ export async function runTriageConfiguredActionV1(
                 ...(outcome.review === null ? {} : { reviewInstructions: outcome.review.instructions }),
             };
             if (options?.signal?.aborted) return { v: 1, status: 'cancelled', ...retained };
+            if (outcome.phase.kind === 'waitingForApproval') return { v: 1, status: 'unavailable', reason: 'startOutcomeUnknown', ...retained };
             if (outcome.phase.kind === 'unavailable') return { v: 1, status: 'unavailable', reason: outcome.phase.reason,
                 ...(outcome.phase.failure === undefined ? {} : { failure: outcome.phase.failure }), ...retained };
             return { v: 1, status: 'seeded' };

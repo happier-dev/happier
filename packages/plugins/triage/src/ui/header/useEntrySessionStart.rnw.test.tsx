@@ -18,6 +18,7 @@ import type { PluginTargetedContributionSelectionV1, PluginUiTargetedContributio
 import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
     type TriageStartEntrySessionInputV1,
+    type TriageStartEntrySessionActionResultV1,
     type TriageStartEntrySessionResultV1,
 } from '../../actions/entrySessionProtocol.js';
 import { buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
@@ -255,7 +256,7 @@ async function mountProbe(input: Readonly<{
     seedResult?: unknown;
     seedError?: Error;
     /** What this plugin's own start Action answers, press by press. */
-    startResults?: readonly ('lost' | TriageStartEntrySessionResultV1)[];
+    startResults?: readonly ('lost' | TriageStartEntrySessionActionResultV1)[];
     /** How the host answers the source selection, in order. Default: submitted. */
     selectionResults?: readonly ScriptedSelection[];
     beforePreparedSelection?: (signal: AbortSignal) => Promise<void>;
@@ -943,6 +944,27 @@ describe('a start whose own response never arrived', () => {
         } });
         expect(startInputs[0]?.prepareReviewWorkspaceSelection?.credentialRef).toBeUndefined();
         expect(startCarriers[0]).toEqual({ operation: PREPARED_OPERATION, result: preparedSelections[0] });
+    });
+    it('claims nothing while creating the Session waits for approval, and rejoins the same start afterwards', async () => {
+        const { fixture } = await mountProbe({
+            request: SETTLED_SEND_START_REQUEST,
+            startResults: [
+                { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.spawn_new' },
+                REJOINED_RESULT,
+            ],
+        });
+        const press = await fixture.getByRole('button', { name: 'Compose in worktree' });
+        await act(async () => { await fixture.press(press); });
+        await settle();
+        // The surface's own pending approval says what it waits for.
+        expect(notice).toBeNull();
+
+        await act(async () => { await fixture.press(press); });
+        await settle();
+        expect(startInputs).toHaveLength(2);
+        expect(startInputs[1]?.destination).toEqual(startInputs[0]?.destination);
+        expect(startInputs[1]?.delivery?.idempotencyKey).toBe(startInputs[0]?.delivery?.idempotencyKey);
+        expect(mintedKeys).toHaveLength(2);
     });
     it('retries the identical creation and delivery identity rather than starting a second session', async () => {
         const { fixture } = await mountProbe({

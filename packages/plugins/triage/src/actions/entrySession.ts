@@ -35,6 +35,7 @@ import {
     type TriageEntrySessionStartResultV1,
 } from '../sessions/entrySessionOrchestrator.js';
 import type {
+    TriageStartEntrySessionActionResultV1,
     TriageStartEntrySessionInputV1,
     TriageStartEntrySessionResultV1,
     TriageStartPullRequestReviewInputV1,
@@ -548,6 +549,15 @@ export async function startTriageEntrySession(
     return projectStartResult(result, input);
 }
 
+type SessionApprovalReceipt = Exclude<TriageStartEntrySessionActionResultV1, TriageStartEntrySessionResultV1>;
+
+/** Leaves the start phases when one of their Session Actions waits for approval. */
+class SessionActionApprovalDeferred extends Error {
+    constructor(readonly receipt: SessionApprovalReceipt) {
+        super('triage:sessionAction:approvalDeferred');
+    }
+}
+
 /** Runs the common start phases in the invocation that owns this preparation. */
 export async function startTriageEntrySessionInContext(
     input: TriageStartEntrySessionInputV1,
@@ -575,7 +585,7 @@ export async function startTriageEntrySessionInContext(
                 options ?? {},
             );
             if (isPluginActionApprovalRequestCreated(result)) {
-                throw new Error('triage:sessionAction:approvalDeferred');
+                throw new SessionActionApprovalDeferred(result);
             }
             return result;
         },
@@ -586,14 +596,20 @@ export async function startTriageEntrySessionInContext(
 
 export function createTriageStartEntrySessionActionHandler(): ActionHandler<
     TriageStartEntrySessionInputV1,
-    TriageStartEntrySessionResultV1
+    TriageStartEntrySessionActionResultV1
 > {
     return async (input, context: PluginInvocationContext) => {
         const prepareReviewWorkspace = input.destination.kind === 'new' && input.destination.materialization.kind === 'reviewWorkspace'
             ? await readCurrentPrepareReviewWorkspace(input.destination.materialization.request, input.prepareReviewWorkspaceSelection, context)
             : undefined;
-        return await startTriageEntrySessionInContext(input, context,
-            typeof prepareReviewWorkspace === 'string' ? undefined : prepareReviewWorkspace);
+        try {
+            return await startTriageEntrySessionInContext(input, context,
+                typeof prepareReviewWorkspace === 'string' ? undefined : prepareReviewWorkspace);
+        } catch (error) {
+            // Nothing exists yet while creation waits; the host shows the receipt as the surface's pending approval.
+            if (error instanceof SessionActionApprovalDeferred && error.receipt.actionId === 'session.spawn_new') return error.receipt;
+            throw error;
+        }
     };
 }
 

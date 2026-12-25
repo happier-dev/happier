@@ -3,9 +3,9 @@ import type { PluginUiActionExecutionOptions } from '@happier-dev/plugin-sdk/ui'
 
 import {
     TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1,
-    TriageStartEntrySessionResultV1Schema,
+    TriageStartEntrySessionActionResultV1Schema,
+    type TriageStartEntrySessionActionResultV1,
     type TriageStartEntrySessionInputV1,
-    type TriageStartEntrySessionResultV1,
 } from '../../actions/entrySessionProtocol.js';
 
 /**
@@ -40,7 +40,7 @@ export async function submitTriageEntrySessionStart(
     host: TriageSessionStartHostV1,
     input: TriageStartEntrySessionInputV1,
     options?: PluginUiActionExecutionOptions,
-): Promise<TriageStartEntrySessionResultV1> {
+): Promise<TriageStartEntrySessionActionResultV1> {
     const result = await host.executeAction(
         { pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 },
         // Passed through as the caller settled it. The entry reference in
@@ -52,5 +52,5 @@ export async function submitTriageEntrySessionStart(
     );
     // The Action crosses a JSON transport, so its own published result schema —
     // not a cast — is what admits the value the header's state is taken from.
-    return TriageStartEntrySessionResultV1Schema.parse(result);
+    return TriageStartEntrySessionActionResultV1Schema.parse(result);
 }

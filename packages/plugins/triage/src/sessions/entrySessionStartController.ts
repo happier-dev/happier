@@ -284,6 +284,8 @@ export type TriageEntrySessionStartPhaseV1 =
     | Readonly<{ kind: 'choosing' }>
     /** `review`: the pull request's code and a Session are being made for a Review the person asked for. */
     | Readonly<{ kind: 'starting'; review?: true }>
+    /** Creating the Session waits for a person's approval; nothing exists yet. */
+    | Readonly<{ kind: 'waitingForApproval' }>
     /** The configured Action retains its native receipt, refusal and recovery unchanged. */
     | Readonly<{ kind: 'handoffSettled'; result: TriageRunConfiguredActionResultV1 }>
     /** The orchestrator answered. Every arm — including its refusals — is here. */
@@ -336,6 +338,7 @@ export type TriagePendingPullRequestReviewV1 = Readonly<{
 }>;
 
 const IDLE: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'idle' });
+const WAITING_FOR_APPROVAL: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'waitingForApproval' });
 const RESOLVING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'resolving' });
 const CHOOSING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'choosing' });
 const STARTING: TriageEntrySessionStartPhaseV1 = Object.freeze({ kind: 'starting' });
@@ -616,6 +619,9 @@ export function createTriageEntrySessionStartController(
             request.action.target.kind === 'reviewStart' ? request.sourceInstance.source : undefined);
     };
 
+    /** The host shows the approval on this surface. Custody stays, so the next press rejoins this same start. */
+    const waitForApproval = () => { if (!retired.current || admittedReview) setPhase(WAITING_FOR_APPROVAL); };
+
     /**
      * Records a send start's verdict and decides whether a retry still has
      * something to resume. Compose returns before this callback is reachable.
@@ -886,6 +892,7 @@ export function createTriageEntrySessionStartController(
                         setPhase(startingPhase);
                     }
                     const result = await submitStart(input, options);
+                    if ('kind' in result) { waitForApproval(); return; }
                     await settle(request, retained.input, result, retained.reviewInstructions, retained);
                 } catch {
                     // Custody is deliberately left in place: this retry left
@@ -1219,6 +1226,7 @@ export function createTriageEntrySessionStartController(
                 // The workspace approval can navigate away after the Action takes custody.
                 admittedReview = reviewInstructions !== undefined;
                 const result = await submitStart(input, startOptions);
+                if ('kind' in result) { waitForApproval(); return; }
                 await settle(request, input, result, reviewInstructions);
             } catch (error) {
                 if (!retired.current || admittedReview) {

@@ -231,6 +231,8 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                 ...(preparationSelection === undefined ? {} : { prepareReviewWorkspaceSelection: preparationSelection }),
                 ...(resume === undefined ? {} : { resume }),
             }, { ...startOptions, requestId }).finally(() => input.onRequest?.(null));
+            // A batch keeps no way to continue one waiting start; its unit stays unsettled, as for a lost answer.
+            if ('kind' in result) throw new Error('triage:sessionAction:approvalDeferred');
             input.onStarted?.();
             const secondaryLinks: readonly TriageBulkLinkOutcomeV1[] =
                 result.type === 'opened' || result.type === 'openPending' || result.type === 'linked'

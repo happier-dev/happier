@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { isPluginError, readPluginErrorRequestIdV1, type PluginError } from '@happier-dev/plugin-sdk';
+import { PendingApprovalLine } from '../../sessions/pullRequestGlance/PendingApprovalLine.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 
 import { presentRetiredTriageSourceConnection, presentTriageSourceConnectionFailure } from '../configuration/sourceConnectionFailure.js';
@@ -805,6 +806,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
       {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
       {controller.review !== null && sessionFailure === undefined ? null : renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
       {renderEntrySessionNotice(retainedNotice, text)}
+      {controller.phase.kind === 'waitingForApproval' ? <PendingApprovalLine /> : null}
       {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />
       )}

@@ -119,8 +119,8 @@ import {
   TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
   TRIAGE_UNLINK_ENTRY_FROM_SESSION_ACTION_LOCAL_ID_V1,
   TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1,
+  TriageStartEntrySessionActionResultV1Schema,
   TriageStartEntrySessionInputV1Schema,
-  TriageStartEntrySessionResultV1Schema,
   TriageStartPullRequestReviewInputV1Schema,
   TriageStartPullRequestReviewResultV1Schema,
   TriageUnlinkEntryFromSessionActionInputV1Schema,
@@ -218,7 +218,7 @@ type TriageActionSchemas = TriageAccountActionSchemas & {
   readonly [TRIAGE_SOURCE_PANEL_REVEAL_ACTION_V1]: readonly [typeof TriageMountedSourceRevealInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_SOURCE_PANEL_INSERT_ACTION_V1]: readonly [typeof TriageMountedSourceInsertInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1]: readonly [typeof TriageMountedUiInputV1Schema, typeof TriageMountedUiResultV1Schema];
-  readonly [TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageStartEntrySessionInputV1Schema, typeof TriageStartEntrySessionResultV1Schema];
+  readonly [TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1]: readonly [typeof TriageStartEntrySessionInputV1Schema, typeof TriageStartEntrySessionActionResultV1Schema];
   readonly [TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1]: readonly [typeof TriageStartPullRequestReviewInputV1Schema, typeof TriageStartPullRequestReviewResultV1Schema];
 };
 
@@ -486,7 +486,7 @@ function createTriagePlugin(): TriagePlugin {
           confirmLabel: { key: 'plugins.triage.text.startSession', fallback: 'Start session' },
         },
         inputSchema: TriageStartEntrySessionInputV1Schema,
-        resultSchema: TriageStartEntrySessionResultV1Schema,
+        resultSchema: TriageStartEntrySessionActionResultV1Schema,
         // The one Collection it touches is `session-links`, through the same
         // canonical writer the link Action uses.
         hostAccess: ['account-storage'],

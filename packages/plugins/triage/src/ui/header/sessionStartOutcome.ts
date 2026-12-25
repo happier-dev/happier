@@ -273,6 +273,8 @@ export function describeTriageEntrySessionPhaseV1(
     case 'choosing':
     case 'resolving':
     case 'starting':
+    // The host's pending approval says this one, with the way to it.
+    case 'waitingForApproval':
       return null;
     case 'handoffSettled': {
       const result = phase.result.handoff;

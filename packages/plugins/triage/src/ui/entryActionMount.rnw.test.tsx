@@ -547,7 +547,7 @@ let newSessionSeeds: unknown[] = [];
 let connectedAccountOpens: unknown[] = [];
 
 async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ available: boolean }> = false, chooseDraft?: (signal: AbortSignal) => Promise<SessionServerStartSpawnDraftV1 | null>,
-    page?: Readonly<{ launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[] }>): Promise<PluginUiTestkit> {
+    page?: Readonly<{ pendingApproval?: Readonly<{ artifactId: string; href: string }>; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; opens?: PluginUiTestkitOpenSurfaceInput[] }>): Promise<PluginUiTestkit> {
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
     const presented: TriageRunConfiguredActionInputV1[] = [];
@@ -588,6 +588,7 @@ async function mountShell(harness: Harness, hostedDetail: boolean | Readonly<{ a
             },
             ...(page?.launchInput === undefined ? {} : { launchInput: page.launchInput }),
             surfaceContext: createSurfaceContextFixture({
+                ...(page?.pendingApproval === undefined ? {} : { pendingApproval: page.pendingApproval }),
                 targetedContributions: {
                     target: TARGET_IDENTITY,
                     points: [{
@@ -1337,6 +1338,27 @@ describe('the entry action controls on the mounted detail header', () => {
             sessionId: 'session-a',
             disposition: 'created',
         });
+    }, 15_000);
+
+    it('shows the way to the approval that creating the Session waits for', async () => {
+        const harness = createHarness();
+        harness.setActions([{
+            actionId: 'send',
+            label: 'Send',
+            enabled: true,
+            appliesTo: ['pullRequest', 'issue', 'errorIssue'],
+            profileId: 'profile-1',
+            workspaceMode: 'reference_only',
+            target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Start this entry.', delivery: 'send' },
+        }]);
+        harness.setStartResults([{ kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.spawn_new' }]);
+        resolveDirectStart(harness);
+        const shell = await mountShell(harness, false, undefined, { pendingApproval: { artifactId: 'approval-1', href: '/approvals/approval-1' } });
+        await openTheRow(shell);
+        await expect(shell.queryByRole('button', { name: 'Open approval' })).resolves.toBeUndefined();
+        await pressAction(shell, 'Send');
+        await expect(shell.findByRole('button', { name: 'Open approval' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toMatch(/could not confirm whether this session was created/);
     }, 15_000);
 
     it('carries a settled spawn delivery through a mounted open retry', async () => {

@@ -14,6 +14,7 @@ import {
     defineProtocolObject,
     defineProtocolString,
     defineProtocolUnion,
+    ProtocolActionApprovalRequestCreatedResultSchema,
     ProtocolLaunchProfileIdV2Schema,
     ProtocolWorkspaceAddressV1Schema,
     type ProtocolComposableSchema,
@@ -763,6 +764,17 @@ export type TriageStartEntrySessionResultV1 = ProtocolSchemaOutput<typeof startE
 export const TriageStartEntrySessionResultV1Schema: ProtocolComposableSchema<
     TriageStartEntrySessionAuthoredResultV1, TriageStartEntrySessionResultV1
 > = startEntrySessionResult;
+
+/** What the start Action answers: its verdict, or the approval that creating the Session waits for. */
+const startEntrySessionActionResult = defineProtocolUnion([
+    startEntrySessionResult,
+    ProtocolActionApprovalRequestCreatedResultSchema,
+]);
+export type TriageStartEntrySessionActionAuthoredResultV1 = ProtocolSchemaInput<typeof startEntrySessionActionResult>;
+export type TriageStartEntrySessionActionResultV1 = ProtocolSchemaOutput<typeof startEntrySessionActionResult>;
+export const TriageStartEntrySessionActionResultV1Schema: ProtocolComposableSchema<
+    TriageStartEntrySessionActionAuthoredResultV1, TriageStartEntrySessionActionResultV1
+> = startEntrySessionActionResult;
 
 /**
  * The explicit undo.

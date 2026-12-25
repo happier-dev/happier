@@ -826,19 +826,16 @@ describe('the Session-start Action a mounted header can actually press', () => {
         ]);
     });
 
-    it('fails closed when a nested Session Action requires present-user approval', async () => {
+    it('hands on the approval that creating the Session waits for', async () => {
         const { collections } = createTestkitCorpusCollections();
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
 
+        const receipt = { kind: 'approval_request_created', artifactId: 'approval-artifact-1', actionId: 'session.spawn_new' };
         await expect(handler({
             ...START_INPUT_BASE,
             workspaceMode: 'reference_only',
             destination: NEW_DESTINATION,
-        }, await createContext(collections, undefined, async () => ({
-            kind: 'approval_request_created',
-            artifactId: 'approval-artifact-1',
-            actionId: 'session.spawn_new',
-        })))).rejects.toThrow('triage:sessionAction:approvalDeferred');
+        }, await createContext(collections, undefined, async () => receipt))).resolves.toEqual(receipt);
     });
 
     it('rejects the retired singular-plus-additional delivery spelling', () => {
