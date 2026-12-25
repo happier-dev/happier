@@ -3,7 +3,7 @@ import axios from 'axios';
 import { readSessionDraftPresence } from './readSessionDraftPresence';
 
 // The authenticated HTTP boundary is the only mock; paging and schema reads stay real.
-vi.mock('axios', () => ({ default: { post: vi.fn() } }));
+vi.spyOn(axios, 'post');
 const requester = { token: 'requester-token', serverHttpBaseUrl: 'https://server.invalid', isCurrent: async () => true };
 
 describe('session draft presence', () => {

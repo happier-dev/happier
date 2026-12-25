@@ -3811,7 +3811,8 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       let stored = { header: encodeBase64(encryptWithDataKey(header, dataKey)), body: encodeBase64(encryptWithDataKey({ body: 'first' }, dataKey)),
         provenance: null as string | null, provenanceDataEncryptionKey: null as string | null, headerVersion: 1, bodyVersion: 1 };
       const delivered: string[][] = [];
-      mockGet.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/recipients') ? {
+      // Bob has written no record of his own.
+      mockGet.mockImplementation(async (url: string) => new URL(url).pathname.startsWith('/v1/kv') ? { status: 404, data: { error: 'not_found' } } : ({ status: 200, data: new URL(url).pathname.endsWith('/recipients') ? {
         artifactId: 'item', ownerAccountId: 'ada', access: 'edit', encryptionMode: 'e2ee', dataEncryptionKey: recipients[0]!.encryptedDataKey,
         callerDataEncryptionKey: recipients[1]!.encryptedDataKey, provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
         callerProvenanceDataEncryptionKey: null, recipients,
@@ -3829,7 +3830,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
           provenanceDataEncryptionKey: input.provenanceDataEncryptionKey as string ?? null, headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 };
         return { status: 200, data: { success: true, headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } };
       });
-      homeNamesItself();
+      sealAtHome({ token: accountToken('bob'), encryption: deviceCustody(bobSecret) });
       const { contentRoot: _contentRoot, ...withoutRoot } = deviceCustody(bobSecret);
       const store = createAccountArtifactStore({ getAccountEncryptionMode: async () => 'e2ee', serverIdentityId: SEALING_HOME_ID,
         credentials: { token: accountToken('bob'), encryption: signIn === 'current' ? deviceCustody(bobSecret) : withoutRoot } });

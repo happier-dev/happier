@@ -124,9 +124,10 @@ describe('fetchChanges', () => {
   });
 
   it.each([401, 403] as const)('returns canonical not_authenticated error for auth status %i', async (status) => {
+    // A 403 that names its reason is a refusal; without one it is a failed sign-in.
     (axios.get as any).mockResolvedValue({
       status,
-      data: { error: 'not-authenticated' },
+      data: status === 401 ? { error: 'not-authenticated' } : '',
     });
 
     const result = await fetchChanges({ token: 't', after: 0 });
@@ -147,9 +148,10 @@ describe('fetchChanges', () => {
     expect(typeof changesModule.fetchChangesAccountId).toBe('function');
     if (!changesModule.fetchChangesAccountId) return;
 
+    // A 403 that names its reason is a refusal; without one it is a failed sign-in.
     (axios.get as any).mockResolvedValue({
       status,
-      data: { error: 'not-authenticated' },
+      data: status === 401 ? { error: 'not-authenticated' } : '',
     });
 
     await expect(changesModule.fetchChangesAccountId({ token: 't' })).rejects.toMatchObject({
