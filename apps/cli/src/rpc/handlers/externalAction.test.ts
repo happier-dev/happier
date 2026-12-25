@@ -75,6 +75,11 @@ const currentInstallationBoundary = {
   verifyExecutionAuthorization: async () => true,
 };
 
+/** A full API token proves itself by sealing with the keys this computer's own sign-in holds. */
+function installedAccountKeys(material: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>) {
+  return { ...material, publicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey };
+}
+
 function registerHandlerForTest() {
   const handlers = new Map<string, RpcHandler>();
   const registrar: RpcHandlerRegistrar = {
@@ -115,8 +120,7 @@ describe('registerExternalActionRpcHandler', () => {
       binding, material, input: { action, input }, randomBytes: tweetnacl.randomBytes });
     const admitted = authorizedDispatch({ actionId, envelope, principal, placement: { machineId: target.machineId, target } });
     const dispatch = { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
-      binding: { ...admitted.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId,
-        accountEncryptionMode: 'e2ee' as const } } };
+      binding: { ...admitted.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId } } };
     const writes: unknown[] = [];
     let approval: TargetActionApprovalRequestV1 | undefined;
     let published!: () => void;
@@ -156,10 +160,10 @@ describe('registerExternalActionRpcHandler', () => {
       targetActionApprovalReplay: createTargetActionApprovalDecision({ read, update }),
     });
     registerExternalActionRpcHandler(registrar, {
-      machineId: target.machineId, currentServerId: 'home-profile',
+      machineId: target.machineId, currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://home.test',
       resolveAccountId: async () => principal.accountId, ...currentInstallationBoundary,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
-      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+      resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material, accountContentEncryption: installedAccountKeys(material) }),
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
       approvalAcknowledgement, executor,
     });
@@ -218,8 +222,7 @@ describe('registerExternalActionRpcHandler', () => {
       binding, material, input: { name: 'SDK private fixture', kind: 'apiKey', value: syntheticValue }, randomBytes: tweetnacl.randomBytes });
     const admitted = authorizedDispatch({ actionId, envelope, principal, placement: { machineId: target.machineId, target } });
     const dispatch = { ...admitted, executionAuthorization: { ...admitted.executionAuthorization,
-      binding: { ...admitted.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId,
-        accountEncryptionMode: 'e2ee' as const } } };
+      binding: { ...admitted.executionAuthorization.binding, serverIdentityId: binding.serverIdentityId } } };
     const writes: unknown[] = [];
     let approval: ApprovalRequestV2 | undefined;
     let waiting!: () => void;
@@ -261,13 +264,13 @@ describe('registerExternalActionRpcHandler', () => {
       admitOpenApprovalDecision: ({ artifactId: waitingId }) => coordinator.getLiveWaiterCount(waitingId) > 0 ? { kind: 'local' } : null,
       isApprovalExecutionOriginCurrent: async () => true,
     });
-    registerExternalActionRpcHandler(registrar, { machineId: target.machineId, currentServerId: 'home-profile',
+    registerExternalActionRpcHandler(registrar, { machineId: target.machineId, currentServerId: 'home-profile', currentServerHttpBaseUrl: 'https://home.test',
       resolveAccountId: async () => principal.accountId, ...currentInstallationBoundary,
       externalActionMachineRequestPrivateKey: installationIdentity.secretKey,
       resolveEncryption: async () => {
         opening();
         if (disconnect === 'before') await encryptionPaused;
-        return { serverIdentityId: binding.serverIdentityId, material };
+        return { serverIdentityId: binding.serverIdentityId, material, accountContentEncryption: installedAccountKeys(material) };
       },
       resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
       approvalAcknowledgement, executor,
@@ -781,13 +784,17 @@ describe('registerExternalActionRpcHandler', () => {
     const send = () => handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!(dispatch, {
       authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal,
     });
-    const refusedWithoutAdmission = parseExternalActionDaemonDispatchResultV1(await send());
-    expect(refusedWithoutAdmission).toMatchObject({ kind: 'response', prepared: { response: { execution: {
-      ok: false, errorCode: 'target_unavailable',
-      failureCause: { phase: 'action.automations.admission', nativeErrorReason: 'action_automation_owner_unavailable' },
-    } } } });
-    expect(sessionSpawnNew).not.toHaveBeenCalled();
-    automationIndexAvailable = true;
+    if (!fullTeamInstallation) {
+      const refusedWithoutAdmission = parseExternalActionDaemonDispatchResultV1(await send());
+      expect(refusedWithoutAdmission).toMatchObject({ kind: 'response', prepared: { response: { execution: {
+        ok: false, errorCode: 'target_unavailable',
+        failureCause: { phase: 'action.automations.admission', nativeErrorReason: 'action_automation_owner_unavailable' },
+      } } } });
+      expect(sessionSpawnNew).not.toHaveBeenCalled();
+      automationIndexAvailable = true;
+    }
+    // Home marks a start that carries no sign-in. The member's own Before rules ran where they started it,
+    // so this computer starts it without an Automation index of its own.
     expectPreparedRelayResponse(await send(), { v: 1, actionId: 'session.spawn_new', requestId: 'foreign-birth',
       execution: { ok: true, result: SESSION_SPAWN_PENDING_RESULT } });
     currentHomeAuthorization = false;
