@@ -280,6 +280,38 @@ describe("plugin Account data erasure", () => {
         })).resolves.toEqual([{ teamId: sole.id, immediate: true }]);
     });
 
+    it("deletes a Team with its last membership, and keeps one that somebody can still recover or that holds its own files", async () => {
+        const accountId = "last-team-member";
+        const suspendedId = "suspended-team-member";
+        await createPlainAccount(accountId);
+        await createPlainAccount(suspendedId);
+        const empty = await db.team.create({ data: { name: "Nobody left", paidSeats: 2 } });
+        const recoverable = await db.team.create({ data: { name: "Suspended member left" } });
+        const custody = await db.team.create({ data: { name: "Keeps a file" } });
+        const cloud = await db.team.create({ data: { name: "Keeps a cloud computer preset" } });
+        await db.teamMembership.createMany({ data: [
+            ...[empty, recoverable, custody, cloud].map(team => ({ teamId: team.id, accountId, role: "owner" as const })),
+            { teamId: recoverable.id, accountId: suspendedId, role: "member", status: "suspended" },
+        ] });
+        await db.teamInvitation.create({ data: { teamId: empty.id, tokenHash: Buffer.from("last-member-invite"), role: "member",
+            historyAccess: "from_membership", createdByAccountId: accountId, expiresAt: new Date(Date.now() + 60_000) } });
+        await db.artifact.create({ data: { id: crypto.randomUUID(), ownerTeamId: custody.id, teamEncryptionMode: "plain",
+            kind: "markdown", header: Buffer.from("{}"), headerVersion: 1, body: Buffer.from("{}"), bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        // A cloud computer somebody still has to clean up needs its preset and the Team's credential.
+        await db.managedMachinePreset.create({ data: { homeId: "home", teamId: cloud.id, name: "Build box" } });
+
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
+
+        await expect(db.team.findMany({ where: { id: { in: [empty.id, recoverable.id, custody.id, cloud.id] } }, select: { name: true }, orderBy: { name: "asc" } }))
+            .resolves.toEqual([{ name: "Keeps a cloud computer preset" }, { name: "Keeps a file" }, { name: "Suspended member left" }]);
+        await expect(db.teamInvitation.count({ where: { teamId: empty.id } })).resolves.toBe(0);
+        // Ending the paid plan doesn't depend on the Team's row.
+        await expect(db.teamBillingCancellation.count({ where: { teamId: empty.id, completedAt: null } })).resolves.toBe(1);
+        await db.artifact.deleteMany({ where: { ownerTeamId: custody.id } });
+        await db.team.deleteMany({ where: { id: { in: [recoverable.id, custody.id, cloud.id] } } });
+    });
+
     it('erases Account content and retries every live Polar subscription after a provider failure', async () => {
         const accountId = 'polar-erasure-owner';
         await createPlainAccount(accountId);

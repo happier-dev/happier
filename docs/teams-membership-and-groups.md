@@ -167,7 +167,11 @@ retired:
 
 - another structurally active owner remains → allowed;
 - otherwise the Team is archived, or has no other structurally active member → allowed, and
-  the Team may remain ownerless with its rows and derived recovery state intact;
+  the Team may remain ownerless with its rows and derived recovery state intact. If the erased
+  person held its last membership (suspended ones count), nobody is left to promote: the Team is
+  deleted with the Account, unless it still holds Team-owned files, sign-in connections, directory
+  sources, GitHub Apps, Machine pools or cloud computer presets (cleaning up a cloud computer
+  needs its preset and the Team's credential);
 - otherwise → `team_owner_transfer_required`, refused before any irreversible work.
 
 A guest counts as a member for this question: an ownerless staffed Team is still a Team with
