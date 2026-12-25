@@ -1,4 +1,10 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
+import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { ApiSessionClient } from '@/api/session/sessionClient';
+import { createDeferred } from '@/testkit/async/deferred';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createPlainSessionFixture } from '@/testkit/backends/sessionFixtures';
 import type { AgentSessionRuntime, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
@@ -12,6 +18,14 @@ import {
     createNativeSessionClientTestPort,
     createSessionHostServiceOwners,
 } from './nativeAgentSession.composed.testkit';
+
+// Observe the same fixture Home through both HTTP transports. The fresh
+// connection probe uses the Home HTTP dispatcher instead of global fetch.
+vi.mock('@/utils/proxy/resolveHomeTransportForUrl', async importOriginal => ({
+    ...await importOriginal(),
+    createHomeConnectionObservationFetch: () => (...args: Parameters<typeof fetch>) => fetch(...args),
+    fetchHomeConnectionObservation: (...args: Parameters<typeof fetch>) => fetch(...args),
+}));
 
 it('separates retained source loading from the actual factory call in the native open record', async () => {
     const agentId = 'acme-runtime-factory';
@@ -197,4 +211,107 @@ describe('native Session host-service phase attribution', () => {
             clock.mockRestore();
         }
     });
+});
+
+it.each(['recover', 'stop', 'native failure'] as const)('settles a native conversation reopen during a Home outage: %s', async outcome => {
+    const agentId = 'acme-reopen-home';
+    const sessionId = 'session-' + outcome.replace(' ', '-');
+    const providerSessionId = 'retained-conversation';
+    const serverId = 'reopen-home';
+    const openStop = new AbortController();
+    const firstRead = createDeferred();
+    const sockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
+    const connectionReady = vi.fn();
+    let homeAvailable = true;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/auth/ping') return { status: 200, data: { ok: true } };
+        if (path === `/v1/sessions/${sessionId}/messages`) {
+            if (!homeAvailable) firstRead.resolve();
+            return homeAvailable ? { status: 200, data: { messages: [], hasMore: false } } : { status: 503, data: {} };
+        }
+        return { status: 404, data: {} };
+    });
+    vi.stubGlobal('fetch', async () => homeAvailable
+        ? Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_reopen-home' } } })
+        : new Response(null, { status: 503 }));
+    const client = new ApiSessionClient('reopen-home-test-token', createPlainSessionFixture({ id: sessionId }), {
+        onSessionFollowInvalidated: connectionReady,
+        localMachineId: 'machine-reopen-home',
+        metadataAuthority: { kind: 'shared_editor' },
+        durableMutationDeliveryInitiallyActive: false,
+        transport: {
+            serverId, serverUrl: 'https://reopen-home.test',
+            createSessionSocketTransport: () => {
+                const socket = createApiSessionSocketStub({ id: 'socket-' + sockets.length });
+                sockets.push(socket);
+                return { socket: socket as never, transport: createSocketTransportAdapter(socket) };
+            },
+        },
+    });
+    const nativeFailure = new Error('native launcher stopped');
+    const open = vi.fn(async (request: AgentSessionOpenRequest): Promise<AgentSessionRuntime> => {
+        if (request.kind === 'resume' && outcome === 'native failure') throw nativeFailure;
+        return {
+            getSessionId: () => providerSessionId,
+            send: async () => ({ status: 'admitted' }),
+            watch: () => ({ dispose() {} }),
+            dispose: async () => undefined,
+        };
+    });
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        ...createExternalContributionFixtures(agentId),
+        runtime: { sessions: { open } }, lease: createLease(agentId),
+        createSessionHostServiceOwners,
+        createInvocationServices: async () => createUnavailablePluginServices(),
+        sessionInput: buildPluginSessionBindingInput({
+            credentials: { token: 'reopen-home-test-token', encryption: null },
+            directory: '/tmp/reopen-home',
+            backendTarget: { kind: 'backend', backendId: agentId },
+        }),
+    });
+    let started: Awaited<ReturnType<typeof plan.config.createSessionRuntime>> | undefined;
+    try {
+        await vi.waitFor(() => expect(connectionReady).toHaveBeenCalled());
+        started = await plan.config.createSessionRuntime({
+            directory: '/tmp/reopen-home', metadata: {}, machineId: 'machine-reopen-home',
+            session: client, transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+            openStopSignal: openStop.signal,
+        } as never);
+        homeAvailable = false;
+        const socket = sockets[0];
+        socket.connected = false;
+        socket.trigger('disconnect', 'transport close');
+        const operations = started.operations;
+        const replacement = operations.resetOrDisposeRuntime('session_closed', {
+            kind: 'resume', providerSessionId, importHistory: false,
+        });
+        const settled = replacement.then(() => 'reopened' as const, (error: unknown) => ({ error }));
+        await Promise.race([firstRead.promise, settled.then(result => {
+            throw new Error('Reopen settled before reading the transcript baseline', { cause: result });
+        })]);
+        expect(open.mock.calls.map(([request]) => request.kind)).toEqual(['create']);
+        if (outcome === 'stop') {
+            openStop.abort();
+            expect(await settled).toMatchObject({ error: expect.any(Error) });
+            expect(open.mock.calls.map(([request]) => request.kind)).toEqual(['create']);
+            return;
+        }
+
+        homeAvailable = true;
+        if (outcome === 'native failure') {
+            expect(await settled).toMatchObject({ error: { code: 'agent_startup_failed' } });
+        } else {
+            expect(await settled).toBe('reopened');
+        }
+        expect(open.mock.calls.map(([request]) => request.kind)).toEqual(['create', 'resume']);
+        expect(open.mock.lastCall?.[0]).toMatchObject({ providerSessionId });
+    } finally {
+        openStop.abort();
+        await started?.operations.resetOrDisposeRuntime('session_closed');
+        await client.close();
+        get.mockRestore();
+        vi.unstubAllGlobals();
+    }
 });

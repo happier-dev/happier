@@ -3643,7 +3643,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (openRequest?.kind === 'resume' && fetchCommittedTranscriptLocalIdBaseline
                     && (openRequest.runtimeDescriptorV1?.agent.source !== 'cloud'
                         || (openIntent.kind === 'resume' && openIntent.importHistory))) {
-                    await fetchCommittedTranscriptLocalIdBaseline.call(hostRuntimeParams.session, { signal });
+                    await fetchCommittedTranscriptLocalIdBaseline.call(hostRuntimeParams.session, { signal, waitForHome: signal });
                 }
                 const openNativeSession = async (): Promise<AgentSessionRuntime> => {
                     const request = openRequest;
