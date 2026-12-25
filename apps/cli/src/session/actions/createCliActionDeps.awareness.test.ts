@@ -1,3 +1,4 @@
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -369,7 +370,7 @@ describe('CLI activity compatibility awareness', () => {
       options: { condition: { kind }, timeoutMs: 10_000, deadlineMs: now + 10_000 },
       readAwareness: () => owner.sessionActivityGet({ context, sessionId, view: 'awareness' }),
     }).then((result) => { settled(result); return result; });
-    await vi.advanceTimersByTimeAsync(0);
+    await settleLazyImports();
     expect(settled).not.toHaveBeenCalled();
     const reads = vi.mocked(axios.get).mock.calls.length;
     await vi.advanceTimersByTimeAsync(500);

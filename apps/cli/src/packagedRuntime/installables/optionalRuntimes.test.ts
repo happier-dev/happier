@@ -29,6 +29,7 @@ vi.mock('@/configuration', () => ({
     get serversDir() { return join(boundary.home, 'servers'); },
     get activeServerDir() { return join(boundary.home, 'servers', 'fixture'); },
     activeServerId: 'fixture',
+    organizationPolicy: { status: 'absent' },
     buildDefaultProfile: { home: null },
     currentCliVersion: '0.2.13-dev.6',
     publicReleaseRing: 'publicdev',

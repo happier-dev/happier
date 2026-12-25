@@ -1,3 +1,4 @@
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
@@ -215,9 +216,11 @@ describe('Account plugin Settings record storage', () => {
             });
             const access = await adapter.bindOperation();
             const read = access.readRecord(model);
+            await settleLazyImports();
             await vi.advanceTimersByTimeAsync(16_000);
             expect(await read).toMatchObject({ status: 'present', revision: 4 });
             const write = access.writeRecord(model, { expectedRevision: 4, values: { theme: 'light' } });
+            await settleLazyImports();
             await vi.advanceTimersByTimeAsync(16_000);
             expect(await write).toEqual({ status: 'updated', revision: 5 });
         } finally { vi.useRealTimers(); }

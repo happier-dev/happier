@@ -471,7 +471,11 @@ describe('startHappyServer notification stream', () => {
     it('advertises the canonical Discussion reply through Session MCP without bypassing exposure policy', async () => {
         daemonCatalogBoundary.read.mockReset();
         daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
-        let settings = accountSettingsParse({});
+        // Only a small core is listed by default (27f2d38c6c7); the person lists more tools here.
+        const listed = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
+            'discussion.reply': { toolExposureModes: { agent: 'direct' } },
+        } } });
+        let settings = listed;
         let features: CliServerFeaturesSnapshot = { status: 'ready', features: FeaturesResponseSchema.parse({
             features: { sessions: { enabled: true, conversations: { enabled: true } },
                 sharing: { session: { enabled: true } } }, capabilities: {},
@@ -503,7 +507,7 @@ describe('startHappyServer notification stream', () => {
                 phase = nextPhase;
                 return (await client.listTools()).tools.map(tool => tool.name);
             };
-            expect(await names('default inventory')).toContain('discussion_reply');
+            expect(await names('listed inventory')).toContain('discussion_reply');
             settings = { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
                 'discussion.reply': { toolExposureModes: { agent: 'discoverable_only' } },
             } }) };
@@ -516,7 +520,7 @@ describe('startHappyServer notification stream', () => {
                 'discussion.reply': { enabled: false },
             } }) };
             expect(await names('disabled Action inventory')).not.toContain('discussion_reply');
-            settings = accountSettingsParse({});
+            settings = listed;
             features = { status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) };
             expect(await names('disabled feature inventory')).not.toContain('discussion_reply');
         } catch (cause) {
@@ -741,7 +745,7 @@ describe('startHappyServer notification stream', () => {
             expect(await names()).toContain('change_title');
             tools = [{ toolId: 'acme.plugin/read', actionId: formatQualifiedPluginActionId({ pluginId: 'acme.plugin', localId: 'read-action' }), name: 'plugin_read',
                 title: 'Plugin read', description: 'Read', inputSchema: { type: 'object', properties: {} },
-                surfaces: ['agent'], expectedContributorOccurrenceId: 'occurrence-one' }];
+                surfaces: ['agent'], toolExposure: { agent: 'direct' }, expectedContributorOccurrenceId: 'occurrence-one' }];
             expect(await names()).toContain('plugin_read');
             tools = tools.map(tool => ({ ...tool, name: 'replacement_read', expectedContributorOccurrenceId: 'occurrence-two' }));
             expect(await names()).not.toContain('plugin_read');

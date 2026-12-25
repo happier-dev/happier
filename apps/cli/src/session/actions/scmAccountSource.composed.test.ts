@@ -411,7 +411,8 @@ it.each(['cli', 'rpc', 'guest-manage-rpc', 'guest-use-rpc', 'review', 'agent-rev
         const createsBeforeRefusal = approvalCreateAttempts;
         await expect(harness.deps.approvalsCreate!({
           request, serverId, context: { ...context, externalActionExecutionAuthorization: { ...authorization } },
-        })).rejects.toMatchObject({ errorCode: 'requester_context_unavailable', effectAttempted: false });
+        })).rejects.toMatchObject({ errorCode: 'approvals_not_supported', effectAttempted: false,
+          failureCause: { nativeErrorReason: 'requester_sign_in_required' } });
         expect(approvalCreateAttempts).toBe(createsBeforeRefusal);
         const settled = await guest.execute('approval.request.decide', decision, person);
         expect(settled, JSON.stringify(settled)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });

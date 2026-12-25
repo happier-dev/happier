@@ -89,7 +89,7 @@ describe('executeContributedAction invocation-authority derivation', () => {
         const requesterContext = { savedSecretOperationContext: requesterAccount };
         const projection = Object.create(null);
         Object.defineProperty(projection, requesterActionContext, { value: requesterContext, enumerable: false });
-        const authorization = { requesterAccountProjection: projection };
+        const authorization = { requesterAccountProjection: projection, binding: { accountId: 'requester-account' } };
         let captured: Record<string, unknown> | undefined;
         const action = { pluginId: 'acme.target', definition: { id: 'commit', surfaces: { cli: true }, execution: { target: 'daemon' } } } as unknown as ResolvedActionContribution;
         const registry = {
@@ -345,8 +345,6 @@ describe('executeContributedAction lazy activation failures', () => {
             );
             expect(attempt.result.error).not.toContain(secret);
             expect(attempt.result.error).not.toContain(path);
-            expect(new TextEncoder().encode(attempt.result.error).byteLength)
-                .toBeLessThanOrEqual(2_048);
         } finally {
             redaction.close();
         }

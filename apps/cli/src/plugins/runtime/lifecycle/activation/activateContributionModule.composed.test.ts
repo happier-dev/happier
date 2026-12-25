@@ -107,9 +107,10 @@ describe('contribution module activation', () => {
             isOccurrenceCurrent: () => true, manifest: bundled.manifest, manifestAuthority: 'bundled_first_party', moduleNamespace: openrouter });
         try {
             expect(result.status, JSON.stringify(result.diagnostics)).toBe('active');
-            expect(result.registrations).toMatchObject([{ family: 'providers', localId: 'openrouter', value: {
-                usageParsers: { 'openrouter-key-usage': expect.any(Function), 'openrouter-account-credits': expect.any(Function) },
-            } }]);
+            expect(result.registrations).toMatchObject([{ family: 'connectedAccountDescriptors', localId: 'openrouter-api-key' },
+                { family: 'providers', localId: 'openrouter', value: {
+                    usageParsers: { 'openrouter-key-usage': expect.any(Function), 'openrouter-account-credits': expect.any(Function) },
+                } }]);
         } finally { await result.dispose(); }
     });
 

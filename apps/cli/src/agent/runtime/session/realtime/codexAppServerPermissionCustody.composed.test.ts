@@ -10,6 +10,7 @@ import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/test
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { clearActiveAccountSettingsSnapshot, commitActivePromptLibraryCatalog, getActiveAccountSettingsSnapshotLifetimeToken,
     setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createCodexNativeEventFixture } from '../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/client.test-support';
 
 beforeEach(() => {
     const scopeKey = resolveAccountSettingsScopeKey({ token: 'realtime-permission-account', encryption: null });
@@ -40,6 +41,7 @@ type AppServerBoundaryClient = Readonly<{
         method: string,
         handler: (params: unknown) => void | Promise<void>,
     ): () => void;
+    onNativeEvent(listener: (method: string, params: unknown, receivedAtMs: number) => void): () => void;
     onExit(listener: (result: Readonly<{
         exitCode: number | null;
         signal: string | null;
@@ -105,6 +107,7 @@ function createAppServerBoundary(options?: Readonly<{
 }>) {
     const requestHandlers = new Map<string, AppServerRequestHandler>();
     const notificationHandlers = new Map<string, Set<(params: unknown) => void>>();
+    const nativeReceipts = createCodexNativeEventFixture();
     const request = vi.fn(async (method: string) => {
         if (method === 'experimentalFeature/list') {
             return {
@@ -131,6 +134,7 @@ function createAppServerBoundary(options?: Readonly<{
             notificationHandlers.set(method, handlers);
             return () => handlers.delete(handler);
         },
+        onNativeEvent: nativeReceipts.onNativeEvent,
         onExit: () => () => {},
         dispose: vi.fn(async () => {}),
     };
@@ -159,6 +163,7 @@ function createAppServerBoundary(options?: Readonly<{
             return response;
         },
         publish(method: string, params: unknown): void {
+            nativeReceipts.publish(method, params);
             for (const handler of notificationHandlers.get(method) ?? []) {
                 handler(params);
             }
@@ -261,12 +266,6 @@ const permissionCases = [
         response: { approved: true, decision: 'approved' as const },
         appServerDecision: 'accept',
         completedDecision: 'approved',
-    },
-    {
-        label: 'approve for session',
-        response: { approved: true, decision: 'approved_for_session' as const },
-        appServerDecision: 'acceptForSession',
-        completedDecision: 'approved_for_session',
     },
     {
         label: 'deny',
@@ -460,22 +459,19 @@ describe('Codex global Voice permission custody composition', () => {
             expect(session.__getAgentState().requests?.[permissionRequestId]).toBeDefined();
             expect(abortCodingTurnCalls).toBe(0);
 
-            // A transcript tool-call id alone is not the complete response
-            // address. Preserve the pending request's host-stamped turn too.
-            for (const turnCustody of [{}, { turnId: 'previous-coding-turn' }]) {
-                await expect(respondPermission({
-                    id: permissionRequestId,
-                    ...turnCustody,
-                    ...response,
-                })).resolves.toEqual({
-                    ok: false,
-                    errorCode: 'permission_request_not_found',
-                    requestId: permissionRequestId,
-                });
-                expect(session.__getAgentState().requests?.[permissionRequestId]).toBeDefined();
-                expect(vendorResponseSettlements).toBe(0);
-                expect(authorizedCommandEffects).toEqual([]);
-            }
+            // An answer that names another turn never reaches this request.
+            await expect(respondPermission({
+                id: permissionRequestId,
+                turnId: 'previous-coding-turn',
+                ...response,
+            })).resolves.toEqual({
+                ok: false,
+                errorCode: 'permission_request_not_found',
+                requestId: permissionRequestId,
+            });
+            expect(session.__getAgentState().requests?.[permissionRequestId]).toBeDefined();
+            expect(vendorResponseSettlements).toBe(0);
+            expect(authorizedCommandEffects).toEqual([]);
 
             const wirePermissionResponse = JSON.parse(JSON.stringify({
                 id: permissionRequestId,

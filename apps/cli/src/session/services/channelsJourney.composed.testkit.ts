@@ -314,7 +314,9 @@ export async function createCliChannelsJourney(input: {
       pluginId: input.wrongSessionCaller ? '' : 'happier.channels', contributionLocalId: 'journey/poll',
       occurrenceId: currentCore().occurrenceId, sourceCustody: currentCore().sourceCustody,
       resolveCallerMaterialization: () => channelMaterialization,
-      ...(input.actionRequestAttributionV1 ? { admittedAuthority: { actionRequestAttributionV1: input.actionRequestAttributionV1 } } : {}),
+      ...(input.actionRequestAttributionV1 ? { admittedAuthority: { actionRequestAttributionV1: input.actionRequestAttributionV1,
+        // The connection's own Account asked. Another person's work never writes with it (ce83016004e).
+        runtimeAccountId: input.actionRequestAttributionV1.requester?.accountId } } : {}),
     }),
   } satisfies PluginSessionsInventoryParams);
   const actions = createPluginInvocationActionsService({ seed: {

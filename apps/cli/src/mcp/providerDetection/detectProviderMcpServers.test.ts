@@ -207,6 +207,7 @@ describe('detectProviderMcpServers', () => {
       source: {
         kind: 'project',
         path: 'plugin:pi.synthetic',
+        workspaceRoot: '/tmp/project',
       },
     }]);
   });
@@ -288,6 +289,7 @@ describe('detectProviderMcpServers', () => {
       source: {
         kind: 'project',
         path: 'plugin:opencode.synthetic',
+        workspaceRoot: '/tmp/project',
       },
     }]);
   }, 1_000);

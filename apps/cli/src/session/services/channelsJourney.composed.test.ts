@@ -406,14 +406,14 @@ describe('registered Channels composed journeys through real CLI Session admissi
   });
 
   it.each([
-    { choice: undefined, captured: undefined, expected: undefined },
+    { choice: undefined, captured: undefined, expected: null },
     { choice: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, captured: undefined, expected: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
     { choice: 'profile:channel-support', captured: undefined, expected: 'profile:channel-support' },
     { choice: null, captured: undefined, expected: null },
     { choice: 'profile:channel-support', captured: null, expected: null },
   ])('delivers Channel profile $choice to a receiving Session Action with captured choice $captured', async ({ choice, captured, expected }) => {
-    const actionRequestAttributionV1 = { requestRef: 'accepted-guest-request',
-      requester: { serverId: 'server-1', accountId: 'guest-account' },
+    const actionRequestAttributionV1 = { requestRef: 'accepted-owner-request',
+      requester: { serverId: 'server-1', accountId: 'owner-account' },
       persona: { serverId: 'server-1', sessionId: 'session-journey-1' }, origin: null };
     const fixture = await journey({
       ...(choice === undefined ? {} : { defaultApprovalProfileId: choice }),

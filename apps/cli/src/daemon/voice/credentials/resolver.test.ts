@@ -19,6 +19,7 @@ import {
   setActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretCatalogResourceInputV1 } from '@/settings/secrets/savedSecretCatalog';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import {
   createVoiceCredentialResolver,
@@ -82,6 +83,13 @@ function publishQualified(params: Readonly<{
   savedSecretCatalogState?: 'ready' | 'temporarily_unavailable';
 }>) {
   const credentialSlotId = params.credentialSlotId ?? 'api_key';
+  // A person's own keys are rows of their Saved Secrets, like a shared one.
+  const ownSecret = (id: string, value: string) => homeSavedSecretFixture({
+    resourceId: `${params.scopeKey}-${id}`, value, revision: params.secretUpdatedAt ?? 1 });
+  const account = ownSecret('account', params.accountValue);
+  const machine = params.machineValue ? ownSecret('machine', params.machineValue) : undefined;
+  const savedSecretResources = params.savedSecretResources
+    ?? (params.includeSecret === false ? (params.secretId ? undefined : []) : [account.resource, ...(machine ? [machine.resource] : [])]);
   setActiveAccountSettingsSnapshot({
     source: 'network',
     scopeKey: params.scopeKey,
@@ -98,37 +106,15 @@ function publishQualified(params: Readonly<{
       }] : [],
     }) } },
     settings: accountSettingsParse({
-      secrets: params.includeSecret === false
-        ? []
-        : [
-            SavedSecretSchema.parse({
-              id: `${params.scopeKey}-account`,
-              name: 'Account key',
-              kind: 'apiKey',
-              encryptedValue: { _isSecretValue: true, value: params.accountValue },
-              createdAt: 1,
-              updatedAt: params.secretUpdatedAt ?? 1,
-            }),
-            ...(params.machineValue
-              ? [SavedSecretSchema.parse({
-                  id: `${params.scopeKey}-machine`,
-                  name: 'Machine key',
-                  kind: 'apiKey',
-                  encryptedValue: { _isSecretValue: true, value: params.machineValue },
-                  createdAt: 1,
-                  updatedAt: params.secretUpdatedAt ?? 1,
-                })]
-              : []),
-          ],
       voiceSettingsV1: {
         credentialBindings: [{
           contribution: params.contribution,
           credentialSlotId,
           credentialSource: { kind: params.credentialSource ?? 'savedSecret' },
           credentialBindings: {
-            account: { [credentialSlotId]: params.secretId ?? `${params.scopeKey}-account` },
-            ...(params.machineValue
-              ? { byMachineId: { machine_a: { [credentialSlotId]: `${params.scopeKey}-machine` } } }
+            account: { [credentialSlotId]: params.secretId ?? account.ref },
+            ...(machine
+              ? { byMachineId: { machine_a: { [credentialSlotId]: machine.ref } } }
               : {}),
           },
         }],
@@ -144,10 +130,17 @@ function publishQualified(params: Readonly<{
           : {}),
       },
     }),
-    ...(params.savedSecretResources ? { savedSecretResources: params.savedSecretResources } : {}),
+    ...(savedSecretResources ? { savedSecretResources } : {}),
     ...(params.savedSecretCatalogState ? { savedSecretCatalogState: params.savedSecretCatalogState } : {}),
   });
 }
+
+/** The Home admits every key again as it is published here. */
+const admitPublished = async () => {
+  const snapshot = getActiveAccountSettingsSnapshot();
+  if (!snapshot) throw new Error('Voice Account settings are not published');
+  return snapshot;
+};
 
 afterEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -195,7 +188,7 @@ describe('Voice credential resolver', () => {
 
   it('does not admit the predecessor providerId request shape at the current resolver boundary', async () => {
     publishLegacy({ scopeKey: 'account-a', accountValue: 'account-key' });
-    const resolver = createVoiceCredentialResolver({ machineId: null });
+    const resolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
     const legacyProvider = 'google_gemini' as unknown as Parameters<VoiceCredentialResolver['status']>[0];
     const legacyInput = {
       providerId: 'google_gemini',
@@ -220,7 +213,7 @@ describe('Voice credential resolver', () => {
       machineValue: 'machine-key',
       contribution: GOOGLE_STT_CONTRIBUTION,
     });
-    const resolver = createVoiceCredentialResolver({ machineId: 'machine_a' });
+    const resolver = createVoiceCredentialResolver({ machineId: 'machine_a', refreshForOperation: admitPublished });
     expect(resolver.status(identityFor(GOOGLE_STT_CONTRIBUTION))).toEqual({
       available: true,
       source: 'machine_override',
@@ -233,7 +226,7 @@ describe('Voice credential resolver', () => {
   });
 
   it('does not reuse account A after the active snapshot switches to account B', async () => {
-    const resolver = createVoiceCredentialResolver({ machineId: 'machine_a' });
+    const resolver = createVoiceCredentialResolver({ machineId: 'machine_a', refreshForOperation: admitPublished });
     publishQualified({ scopeKey: 'account-a', accountValue: 'a-key', contribution: GOOGLE_STT_CONTRIBUTION });
     await expect(resolver.withSecret({ identity: identityFor(GOOGLE_STT_CONTRIBUTION), use: async (secret) => secret }))
       .resolves.toBe('a-key');
@@ -282,7 +275,7 @@ describe('Voice credential resolver', () => {
 
     for (const replacement of replacements) {
       resetActiveAccountSettingsSnapshotForTests();
-      const resolver = createVoiceCredentialResolver({ machineId: null });
+      const resolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
       publishQualified({
         scopeKey: 'account-a',
         accountValue: 'a-key',
@@ -334,7 +327,7 @@ describe('Voice credential resolver', () => {
       machineValue: 'machine-key',
       contribution: GOOGLE_STT_CONTRIBUTION,
     });
-    const resolver = createVoiceCredentialResolver({ machineId: null });
+    const resolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
     expect(resolver.status(identityFor(GOOGLE_STT_CONTRIBUTION))).toEqual({
       available: true,
       source: 'account',
@@ -448,7 +441,7 @@ describe('Voice credential resolver', () => {
           materialStatus,
         }],
       });
-      const resolver = createVoiceCredentialResolver({ machineId: null });
+      const resolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
 
       expect(resolver.status(identityFor(GOOGLE_STT_CONTRIBUTION))).toEqual({
         available: false,
@@ -567,7 +560,7 @@ describe('Voice credential resolver', () => {
       savedSecretResources: [],
       savedSecretCatalogState: 'ready',
     });
-    const resolver = createVoiceCredentialResolver({ machineId: null });
+    const resolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
 
     expect(resolver.status(identityFor(GOOGLE_STT_CONTRIBUTION))).toEqual({
       available: false,
@@ -579,7 +572,7 @@ describe('Voice credential resolver', () => {
   it('resolves canonical bindings only for the exact qualified contribution and declared slot', async () => {
     const contribution = GOOGLE_STT_CONTRIBUTION;
     publishQualified({ scopeKey: 'account-a', accountValue: 'account-key', contribution });
-    const resolver = createVoiceCredentialResolver({ machineId: null });
+    const resolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
 
     expect(resolver.status(identityFor(contribution))).toEqual({
       available: true,
@@ -614,8 +607,8 @@ describe('Voice credential resolver', () => {
         contribution: GOOGLE_STT_CONTRIBUTION,
         credentialSource,
       });
-      const accountResolver = createVoiceCredentialResolver({ machineId: null });
-      const machineResolver = createVoiceCredentialResolver({ machineId: 'machine_a' });
+      const accountResolver = createVoiceCredentialResolver({ machineId: null, refreshForOperation: admitPublished });
+      const machineResolver = createVoiceCredentialResolver({ machineId: 'machine_a', refreshForOperation: admitPublished });
 
       expect(accountResolver.status(identityFor(GOOGLE_STT_CONTRIBUTION)))
         .toEqual({ available: false, source: null, materialStatus: 'missing' });
@@ -634,7 +627,7 @@ describe('Voice credential resolver', () => {
 
   it('fails closed when the binding, record, or decryptable value is unavailable', async () => {
     publishQualified({ scopeKey: 'account-a', accountValue: 'a-key', contribution: GOOGLE_STT_CONTRIBUTION });
-    const resolver = createVoiceCredentialResolver({ machineId: 'machine_a' });
+    const resolver = createVoiceCredentialResolver({ machineId: 'machine_a', refreshForOperation: admitPublished });
     await expect(resolver.withSecret({
       identity: identityFor({ pluginId: 'happier.voice.google', localId: 'google-cloud-tts' }),
       use: async () => undefined,

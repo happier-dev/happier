@@ -518,8 +518,9 @@ describe("W87 CLI Parallel I/O P5 cost contracts (Part 2: W2a, W2b, W3, W9, W12)
     }
     console.log("W87_BENCH_W12=" + JSON.stringify({ medianMs: median(times), maxInFlight: observedMaxInFlight, samples: times.map(t => Number(t.toFixed(2))) }));
 
-    // Negative/fail-closed parity: malformed JSON returns operation_failed; aborted returns canceled
-    expect((await runList(0, { badJsonIndex: 0 })).res).toMatchObject({ ok: false, diagnostic: { code: "operation_failed" } });
+    // One malformed file is shown as unreadable and hides no other hook; aborted returns canceled
+    expect((await runList(0, { badJsonIndex: 0 })).res).toMatchObject({ ok: true, hooks: expect.arrayContaining([
+      expect.objectContaining({ readOnlyReason: "unreadable" }), expect.objectContaining({ name: "p2" })]) });
     expect((await runList(0, { abort: true })).res).toMatchObject({ ok: false, diagnostic: { code: "canceled" } });
 
     // Cost contract: 5 hook config files read concurrently (maxInFlight >= 5, was 1)

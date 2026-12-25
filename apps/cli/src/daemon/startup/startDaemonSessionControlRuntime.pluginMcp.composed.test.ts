@@ -241,6 +241,8 @@ it.each(['plugin_mcp_preparation_unavailable', 'team_credential_provider_selecti
   const refusal = await h.dispatch({ kind: 'mcp.plugin.prepare', preparationId: 'b0848cfe-730b-4a8d-9904-615950c78503',
     directory: h.cwd, catalog: { bindings: [] } });
   if (refusal.ok) throw new Error('Expected real daemon MCP refusal');
+  // The refusal is what ends this start; a start that somebody stopped says so instead (c5030da3d78).
+  delete h.tracked.stopRequestedAtMs;
   const error = code === 'team_credential_provider_selection_not_current'
     ? new SessionTeamCredentialLaunchUnavailableError()
     : new PluginError({ code: refusal.error.code, message: 'PRIVATE_BODY' });

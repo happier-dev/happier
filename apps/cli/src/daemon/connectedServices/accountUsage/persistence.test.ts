@@ -1,3 +1,4 @@
+import { settleLazyImports } from '@/testkit/async/settleLazyImports';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { normalizeAcquiredProviderAccountUsageSnapshot } from '@/daemon/connectedServices/accountUsage/acquiredSnapshot';
@@ -185,15 +186,18 @@ describe('provider account usage persistence scheduler', () => {
         const confirmRecovered = vi.fn();
         try {
             await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(previous, { kind: 'acquired', acquiredAtMs: 1_000 }), { targets });
+            await settleLazyImports();
             await vi.runAllTimersAsync();
             await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets, confirmation: { sessionId: 'refused', onPersisted: confirmRefused },
             });
+            await settleLazyImports();
             await vi.runAllTimersAsync();
             expect(post).toHaveBeenCalledTimes(2);
             expect(await scheduler.recordInBandSnapshot(normalizeAcquiredProviderAccountUsageSnapshot(refreshed, { kind: 'acquired', acquiredAtMs: 1_000 }), {
                 targets, confirmation: { sessionId: 'recovered', onPersisted: confirmRecovered },
             })).toMatchObject({ status: 'enqueued' });
+            await settleLazyImports();
             await vi.runAllTimersAsync();
             expect(post).toHaveBeenCalledTimes(3);
             expect(confirmRefused).not.toHaveBeenCalled();

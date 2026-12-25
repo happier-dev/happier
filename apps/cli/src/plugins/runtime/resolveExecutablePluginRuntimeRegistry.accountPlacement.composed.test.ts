@@ -154,7 +154,8 @@ it.each([
             }, workflow);
             expect(workflowRead, JSON.stringify(workflowRead)).toEqual({ ok: true, result: { value: machineId } });
             expect(childContexts).toEqual([expect.objectContaining({ actionCaller: expect.objectContaining({
-                runId: workflowRunId, cause: expect.objectContaining({ triggerKind: 'schedule' }),
+                runId: workflowRunId,
+                automation: expect.objectContaining({ cause: expect.objectContaining({ triggerKind: 'schedule' }) }),
             }) })]);
 
             admission = { ...admission, actorAccountId: 'other-account' };

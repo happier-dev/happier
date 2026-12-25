@@ -32,6 +32,8 @@ vi.mock('socket.io-client', () => ({ io: vi.fn() }));
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); resetServerFeaturesClientForTests(); });
 
+const destinationMachine = (id: string) => ({ machine: { id, kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null } });
+
 it.each(['destination', 'source'] as const)('reads Handoff %s with the admitted requester at Home', async phase => {
   const home = 'srv_handoff_home';
   const serverHttpBaseUrl = 'https://handoff.example.test';
@@ -129,6 +131,8 @@ it('retains admitted handoff custody through source enrichment and rejects a cha
     encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } })));
   vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/v2/sessions/')
     ? { status: 200, data: { session } }
+    // Start first looks whether the destination is an own computer that has to be started.
+    : String(url).includes('/v1/machines/') ? { status: 200, data: destinationMachine(String(url).split('/').at(-1)!) }
     : { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
       updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } });
   const executor = createActionExecutor(createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null },
@@ -197,7 +201,9 @@ async function runForeignRequesterAction(corridor: ForeignRequesterCorridor) {
   // Home is the HTTP boundary: every read is the requester's own bearer.
   vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     const path = new URL(String(url)).pathname;
-    expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+    // Every read is the requester's: signed by the admitted root, or with the requester's own bearer.
+    if (!config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) expect(config?.headers?.Authorization, path).toBe(`Bearer ${token}`);
+    if (path === `/v1/machines/${corridorTargetMachineId}`) return { status: 200, data: destinationMachine(corridorTargetMachineId) };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
