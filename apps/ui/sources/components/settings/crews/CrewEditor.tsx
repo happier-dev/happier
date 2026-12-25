@@ -136,11 +136,11 @@ export function CrewEditor(props: CrewEditorProps) {
     const crewIds = React.useMemo(() => [...crew.members.flatMap(row => row.setup?.kind === 'crew' ? [row.setup.crewId] : []),
         ...(saved && saved.access !== 'owner' ? [saved.crewId] : [])], [crew.members, saved]);
     const crewReferences = useProjectCrewReferences(props.scope ?? null, crewIds);
-    const setupProblem = (row: CrewRowV1) => row.setup?.kind === 'crew'
-        ? crewReferences.get(row.setup.crewId)?.kind === 'notShared' ? { kind: 'gone' as const, name: row.setup.crewName } : null
-        : props.setupProblemForRow?.(row, crewRowStarters(rows, row));
     // Without a lead, whichever Session uses this list starts its rows.
     const startedBySession = crew.lead === undefined;
+    const setupProblem = (row: CrewRowV1) => row.setup?.kind === 'crew'
+        ? crewReferences.get(row.setup.crewId)?.kind === 'notShared' ? { kind: 'gone' as const, name: row.setup.crewName } : null
+        : props.setupProblemForRow?.(row, crewRowStarters(rows, row), startedBySession);
     const agentIds = React.useMemo(() => agentIdForRow ? rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row), startedBySession)) : [],
         [agentIdForRow, rows, startedBySession]);
 

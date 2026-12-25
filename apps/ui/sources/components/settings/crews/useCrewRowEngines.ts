@@ -4,7 +4,7 @@ import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins
 import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
-import { resolveRoleEngineTargetKey, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { resolveRoleEngineTargetKey, useDefaultRoleEngineEntry, useRoleEngineCatalog, useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
@@ -31,7 +31,9 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
 }>) {
     const { profiles, hasCompleteData } = useHomeAiLaunchProfileCatalog(scope);
     const presentEngine = useRoleEnginePresentation(scope?.serverId);
-    const { entries } = useRoleEngineCatalog(scope?.serverId);
+    const catalog = useRoleEngineCatalog(scope?.serverId);
+    const { entries } = catalog;
+    const defaultEntry = useDefaultRoleEngineEntry(catalog);
     const presets = React.useMemo(() => [...profiles, ...unsavedPresets], [profiles, unsavedPresets]);
     const roles = React.useMemo(() => new Map(roleEntries.map(entry => [entry.roleId, entry.role])), [roleEntries]);
     const markId = useCrewMarkIds(roleEntries, presets);
@@ -53,14 +55,15 @@ export function useCrewRowEngines({ scope, roleEntries, unsavedPresets = NO_PRES
             markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), startedBySession), [markId]),
         startEngineForRow,
         /** A missing preset is said only once this person's presets are read, an Agent's limits only when it declares them. */
-        setupProblemForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = []): CrewRowSetupProblem | null => {
+        setupProblemForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false): CrewRowSetupProblem | null => {
             if (hasCompleteData && row.setup?.kind === 'preset' && !findCrewRowPreset(row, presets)) return { kind: 'gone', name: row.setup.presetName };
             if (!row.roleId || roles.get(row.roleId)?.workspaceWrites !== 'deny') return null;
             const engine = startEngineForRow(row, starters);
             const targetKey = engine ? resolveRoleEngineTargetKey(engine.agentTargetKey) : null;
-            const capabilities = entries.find(entry => entry.backendTargetKey === targetKey)?.agentCatalogEntry.capabilities;
+            const entry = engine === undefined ? startedBySession ? undefined : defaultEntry : entries.find(entry => entry.backendTargetKey === targetKey);
+            const capabilities = entry?.agentCatalogEntry.capabilities;
             return capabilities && !supportsAgentWorkspaceWriteDenial(capabilities.sessions) ? { kind: 'agentChangesFiles' } : null;
-        }, [entries, hasCompleteData, presets, roles, startEngineForRow]),
+        }, [defaultEntry, entries, hasCompleteData, presets, roles, startEngineForRow]),
         engineLabelForRow: React.useCallback((row: CrewRowV1, starters: readonly CrewRowV1[] = [], startedBySession = false) => {
             const engine = startEngineForRow(row, starters);
             if (engine === undefined && startedBySession) return t('agentInput.agent.sameAsSession');

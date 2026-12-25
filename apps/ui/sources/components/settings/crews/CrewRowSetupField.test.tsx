@@ -275,6 +275,20 @@ it('says on the row that its Agent can\u2019t keep to a Role that changes no fil
     expect(allowed.find('crew.row.child.setupProblem')).toBeFalsy();
 });
 
+it('says it also of the Agent a row takes because nothing names another', async () => {
+    const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { readBackendTargetRefV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const f = await openCrew();
+    const useByDefault = (key: string) => act(async () => rememberLastUsedBackendSelection(getActiveServerAccountScope(), {
+        lastUsedBackendTarget: readBackendTargetRefV2(key), lastUsedAgent: null }));
+    await useByDefault('agent:happier.agent.kilo/kilo');
+    await vi.waitFor(() => expect(f.find('crew.row.child.setupProblem')).toBeTruthy(), { timeout: 10_000 });
+    expect(f.text()).toContain(t('errors.rolePolicyUnenforceable'));
+    await useByDefault('agent:happier.agent.claude/claude');
+    await vi.waitFor(() => expect(f.find('crew.row.child.setupProblem')).toBeFalsy());
+});
+
 it('names the presets that start this crew, and opens one', async () => {
     const saved = [['release-prep', 'delivery'], ['site-prep', 'website']].map(([id, crewId]) => ProfileRowV1Schema.parse({ id, revision: 1, content: { t: 'plain', v: {
         v: 1, id, definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({ v: 3, id, name: id, createdAt: 0, updatedAt: 0,
