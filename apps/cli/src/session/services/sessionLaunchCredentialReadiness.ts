@@ -84,7 +84,10 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
             if (defaults?.kind === 'unavailable' && defaults.reason === 'connected_account_purpose_catalog_unavailable') {
                 return { kind: 'unavailable', reason: 'account_metadata_unavailable' };
             }
-            const native = defaults?.kind === 'unavailable' ? null : await probeAgentLaunchSignIn(agentId);
+            // The sign-in and set-up on this computer are its owner's; another person's launch never uses them.
+            const admission = input.operationContext?.machineAdmission;
+            const ownComputer = admission?.actorAccountId === admission?.custodianAccountId;
+            const native = defaults?.kind === 'unavailable' || !ownComputer ? null : await probeAgentLaunchSignIn(agentId);
             signal?.throwIfAborted();
             if (native?.signIn.status === 'signedIn') return { kind: 'inherited' };
             let metadataUnavailable = false;
@@ -102,12 +105,10 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
                 signal?.throwIfAborted();
                 metadataUnavailable = true;
             }
-            // A connected account the Agent can use goes first; without one it starts as its owner set it up here,
-            // which is not for another person's launch.
-            const admission = input.operationContext?.machineAdmission;
-            if (native?.runsWithoutSignIn && admission?.actorAccountId === admission?.custodianAccountId) return { kind: 'inherited' };
+            // A connected account the Agent can use goes first; without one it starts as it is set up here.
+            if (native?.runsWithoutSignIn) return { kind: 'inherited' };
             return { kind: 'unavailable', reason: metadataUnavailable ? 'account_metadata_unavailable'
-                : defaults?.kind === 'unavailable' ? 'connected_default_unavailable'
+                : defaults?.kind === 'unavailable' || !ownComputer ? 'connected_default_unavailable'
                     : native?.signIn.status === 'signedOut' ? 'native_sign_in_required' : 'native_auth_unavailable' };
         } });
     } finally {

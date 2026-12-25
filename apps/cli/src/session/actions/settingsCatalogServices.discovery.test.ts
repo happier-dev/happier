@@ -239,7 +239,7 @@ async function createNativeCatalog() {
                 if (!result.ok || !result.result || typeof result.result !== 'object' || !('scmDiffSummaryCatalog' in result.result)) throw new Error('Missing native catalog');
                 return ScmDiffSummaryModelCatalogObservationV1Schema.parse(result.result.scmDiffSummaryCatalog);
             };
-            return { executor, observe, configuredTargetKey,
+            return { executor, credentials, observe, configuredTargetKey,
                 setNativeSignIn: (signedIn: boolean) => writeTextFileSync(signInFile, signedIn ? 'yes' : 'no'),
                 setOwnModelProvider: (own: boolean) => own ? writeTextFileSync(ownProviderFile, 'yes') : rmSync(ownProviderFile, { force: true }),
                 setTeamMember: (member: boolean) => { teamMember = member; },
@@ -299,6 +299,23 @@ describe('Summary native model discovery', () => {
                 expect(await readAs('owner')).toEqual({ kind: 'inherited' });
                 expect(await readAs('guest')).toMatchObject({ kind: 'unavailable' });
             } finally { catalog.setOwnModelProvider(false); catalog.setNativeSignIn(true); }
+    });
+
+    it('gives another person their own connected account, never the sign-in of the computer\'s owner', async () => {
+            const readAs = (actorAccountId: string) => withSessionLaunchCredentialReadiness({
+                agentIds: ['codex', 'claude'], credentials: catalog.credentials,
+                operationContext: createInvocationSavedSecretOperationContextV1({
+                    machineAdmission: { actorAccountId, custodianAccountId: 'owner', role: 'use' },
+                    credentials: catalog.credentials, snapshot: getActiveAccountSettingsSnapshot(), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true,
+                }),
+            }, readiness => readiness.readAgent('codex', codexTargetKey));
+            // The owner is signed in to Codex on this computer.
+            expect(await readAs('owner')).toEqual({ kind: 'inherited' });
+            expect(await readAs('guest')).toEqual({ kind: 'unavailable', reason: 'connected_default_unavailable' });
+            catalog.setContributorAvailable(true);
+            try {
+                expect(await readAs('guest')).toEqual({ kind: 'personal', connectedServices: contributorBinding });
+            } finally { catalog.setContributorAvailable(false); }
     });
 
     it('offers a runnable Claude model with a personal connection and no purpose default', async () => {

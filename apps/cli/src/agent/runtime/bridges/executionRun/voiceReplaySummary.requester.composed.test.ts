@@ -15,16 +15,18 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
 }));
 
-// An Agent's own program answers for its sign-in and its models; this Agent has none.
+// An Agent's own program answers for its models; this Agent has none.
 vi.mock('@/capabilities/probes/agentModelsProbe', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/capabilities/probes/agentModelsProbe')>(),
   probeAgentModelsBestEffort: async () => ({ provider: 'test', source: 'dynamic', supportsFreeform: false,
     availableModels: [{ id: 'summary-model', name: 'Summary model' }] }),
 }));
-vi.mock('@/capabilities/cliAuth/agentSignIn', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/capabilities/cliAuth/agentSignIn')>(),
-  probeAgentLaunchSignIn: async () => ({ signIn: { status: 'signedIn' }, runsWithoutSignIn: false }),
-}));
+// It also declares no connected service, so the asker's own default account stands here as chosen.
+vi.mock('@/session/services/agentConnectedDefaultRoutes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/session/services/agentConnectedDefaultRoutes')>();
+  return { ...actual, readAgentConnectedDefaultRoutes: async (input: Parameters<typeof actual.readAgentConnectedDefaultRoutes>[0]) => ({
+    purposeCatalog: null, selections: new Map(), dispositions: new Map(input.agentIds.map(id => [id, { kind: 'connected' }])) }) };
+});
 
 // The summary is a Run started through the Home, as the credentials it is given.
 const { summaryStarts } = vi.hoisted(() => ({ summaryStarts: [] as Array<{ token: string; agent: unknown; model: unknown }> }));
