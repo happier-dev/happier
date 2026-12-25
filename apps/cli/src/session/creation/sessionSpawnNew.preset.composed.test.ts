@@ -81,6 +81,25 @@ describe('Session start from a Preset', () => {
         expect(start({}, { allowedTools: ['Read'] })).toEqual({ permission: undefined, configuration: undefined });
     });
 
+    it.each(['preset', 'row'] as const)('keeps a %s that only reads read-only with another Agent, and hands over no other permission', source => {
+        const [own, key] = [buildBackendTargetKeyV2(builtin), buildBackendTargetKeyV2(installed)];
+        const routing = [{ target: builtin, key: own }, { target: installed, key }];
+        const start = (saved: object, composer: object = {}, more: object = {}) => {
+            const setup = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-work', name: 'My work', createdAt: 1, updatedAt: 1,
+                preferredAgentTargetKey: own, defaultPermissionModeByTargetKey: saved, ...more });
+            const decision = resolveSessionStartV1({ [source]: setup, managed: {}, composer: { target: { target: installed, key }, ...composer },
+                account: { permissionMode: 'safe-yolo' }, routingFor: candidate => routing.find(entry => entry.key === resolveBackendTargetKeyV2(candidate)) });
+            if (!decision.ok) throw new Error('start refused');
+            return { permission: decision.fields.permissionMode, source: decision.provenance.permission };
+        };
+        expect(start({ [own]: 'read-only' })).toEqual({ permission: 'read-only', source });
+        expect(start({}, {}, { configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 }, options: {},
+            permissionIntent: { value: 'read-only', updatedAtMs: 1 } } })).toEqual({ permission: 'read-only', source });
+        for (const looser of ['default', 'safe-yolo', 'yolo']) expect(start({ [own]: looser })).toMatchObject({ permission: 'safe-yolo' });
+        expect(start({ [own]: 'read-only', [key]: 'yolo' })).toEqual({ permission: 'yolo', source });
+        expect(start({ [own]: 'read-only' }, { permissionMode: 'yolo' })).toEqual({ permission: 'yolo', source: 'composer' });
+    });
+
     it('refuses a Preset excluded from the admitted Agent without excluding other Agents', () => {
         const builtinKey = buildBackendTargetKeyV2(builtin);
         const installedKey = buildBackendTargetKeyV2(installed);

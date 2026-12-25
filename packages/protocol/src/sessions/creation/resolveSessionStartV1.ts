@@ -13,6 +13,7 @@ import { readRoleEngineSessionModelSelectionV1 } from '../../prompts/roles/roleA
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
 import type { SessionModelSelection } from '../../providers/selection/schemas.js';
 import { mergeSessionCapabilitySelectionsV1, type SessionCapabilitySelectionV1 } from '../../reach/sessionCapabilitySelectionV1.js';
+import { resolvePermissionPrivilegeOrdinal } from '../../actions/permissionPrivilege.js';
 import { parseAgentPermissionIntentV1Alias, type AgentPermissionIntentV1 } from '../../runtime/permissionIntentV1.js';
 import type { AgentSessionConfigurationSnapshotV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import { prepareTargetKeyedManagedSessionDefaults, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
@@ -244,7 +245,12 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const key = target.key;
     const sameParentTarget = parent?.target?.key === key;
     const namesTarget = (setup: Setup) => setup.preferredAgentTargetKey === undefined || routingFor(setup.preferredAgentTargetKey)?.key === key;
-    /** A setup's limits hold for every Agent; its permission, mode, model and options belong to the Agent it names. */
+    /** A setup's limits hold for every Agent, "Read only" among them; any other permission, mode, model and options belong to the Agent it names. */
+    const setUpPermission = (setup: Setup | undefined) => {
+      const saved = setup?.defaultPermissionModeByTargetKey;
+      if (!setup?.preferredAgentTargetKey || saved?.[key] !== undefined || namesTarget(setup)) return saved?.[key];
+      return resolvePermissionPrivilegeOrdinal(saved?.[setup.preferredAgentTargetKey] ?? setup.configuration?.permissionIntent.value) === 0 ? 'read-only' : undefined;
+    };
     const setUpConfiguration = (setup: Setup | undefined) => {
       const configuration = setup?.configuration;
       if (!setup || !configuration || namesTarget(setup)) return configuration;
@@ -265,7 +271,7 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const model = choice(['composer', facts.modelSelection === undefined ? composer.modelSelection : facts.modelSelection], ['preset', eligibleSetupModel(preset)],
       ['row', eligibleSetupModel(row)], ['role', roleModel], ['parent', sameParentTarget ? parent?.modelSelection : undefined]);
     const permission = readSessionStartPermissionChoiceV1({ composer: composer.permissionMode,
-      preset: preset?.defaultPermissionModeByTargetKey?.[key] ?? preset?.legacyPermissionMode, row: row?.defaultPermissionModeByTargetKey?.[key],
+      preset: setUpPermission(preset) ?? preset?.legacyPermissionMode, row: setUpPermission(row),
       parent: sameParentTarget ? parent?.permissionMode : undefined });
     const approval = choice(['composer', composer.approvalProfileId], ['preset', preset?.approvalProfileId], ['row', row?.approvalProfileId]);
     const setupConnectedServices = resolveSessionSetupConnectedServicesV1({
