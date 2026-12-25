@@ -793,10 +793,10 @@ export function ExpressionPickerView(
           iconName="image"
           title={t('agentInput.expressions.stickersEmptyTitle')}
           reason={t('agentInput.expressions.stickersEmptyReason')}
-          action={{
-            label: t('agentInput.expressions.manageInStore'),
-            onPress: props.onManagePacks,
-          }}
+          action={props.onDiscoverPacks ? {
+            label: t('agentInput.expressions.morePacks'),
+            onPress: props.onDiscoverPacks,
+          } : undefined}
         />
       );
     }

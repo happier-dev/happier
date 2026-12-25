@@ -339,8 +339,8 @@ describe('ExpressionPicker', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the Store way in when no sticker pack is installed', async () => {
-    const manage = vi.fn();
+  it('leads to the packs in the Store when no sticker pack is installed', async () => {
+    const discover = vi.fn();
     const screen = await renderScreen(
       <ExpressionPickerView
         recentsScope={null}
@@ -350,13 +350,13 @@ describe('ExpressionPicker', () => {
         gifSource={null}
         askBeforeLoadingExternalGifs
         onAlwaysLoadGifs={noop}
-        onManagePacks={manage}
+        onManagePacks={noop}
+        onDiscoverPacks={discover}
         initialTab="stickers"
       />,
     );
-    expect(
-      screen.findByTestId('expression-picker-stickers-empty'),
-    ).not.toBeNull();
+    await screen.pressByTestIdAsync('expression-picker-stickers-empty-action');
+    expect(discover).toHaveBeenCalledTimes(1);
   });
 
   it('changes the skin tone from the header and shows people emoji in that tone', async () => {
