@@ -1,9 +1,8 @@
 {
-  "channels.telegram.setup.title": "Настроить каналы Telegram",
-  "channels.telegram.setup.description": "Выберите подключённую учётную запись бота Telegram для проверки.",
+  "channels.telegram.setup.title": "Подключите Telegram",
+  "channels.telegram.setup.description": "Выберите бота, которому будут писать люди.",
   "channels.telegram.setup.submit": "Проверить бота",
   "channels.telegram.setup.credential": "Учётная запись бота Telegram",
-  "channels.telegram.setup.credential.description": "Выберите существующую подключённую учётную запись бота Telegram.",
   "channels.telegram.setup.transport": "Получение сообщений",
   "channels.telegram.setup.transport.poll": "Happier регулярно проверяет",
   "channels.telegram.setup.transport.webhooks": "Telegram отправляет их",

@@ -100,6 +100,7 @@ function admittedProviderOperation(input: Readonly<{
 
 const setupAction = admittedProviderOperation({ role: 'setup' });
 const webhookRegistrationAction = admittedProviderOperation({ role: 'webhookRegistration' });
+const webhookRemovalAction = admittedProviderOperation({ role: 'webhookRemoval' });
 const connectionTestAction = admittedProviderOperation({ role: 'connectionTest' });
 const messageDeliverAction = admittedProviderOperation({ role: 'messageDeliver' });
 const connectionStopAction = admittedProviderOperation({ role: 'connectionStop' });
@@ -1227,6 +1228,56 @@ describe('checkpointed poll source custody', () => {
 });
 
 describe('deleteConversationConnectionForInvocation transport ownership', () => {
+  const ownAddress = 'https://home.example/v1/plugins/webhooks/own';
+  it.each([
+    { name: 'tells the app to forget its address', answer: () => ({ kind: 'removed' }), remains: false },
+    { name: 'still deletes when the app doesn’t answer', answer: () => ({ kind: 'outcomeUnknown' }), remains: true },
+    { name: 'still deletes when the app no longer takes the token', answer: () => { throw new Error('credential unavailable'); }, remains: true },
+    { name: 'says the address may remain when nobody named it', answer: () => ({ kind: 'removed' }), publicUrl: undefined, remains: true },
+  ])('$name', async (testCase) => {
+    const publicUrl = 'publicUrl' in testCase ? undefined : ownAddress;
+    const connectionId = 'connection-webhook-address';
+    const collection = createMutableConnectionStateCollection();
+    const authority = {
+      providerPluginId: providerSelection.contributor.pluginId,
+      providerContributionSelection: { contributionId: providerSelection.contributor.contributionId },
+      providerSetupInput: { source: 'saved' },
+      credentialRef: selectedCredentialRef,
+      transportOrigin: { serverIdentityId: 'srv_example', materializationRef: {
+        pluginId: providerSelection.contributor.pluginId, machineId: 'machine-example', materializationId: 'materialization-example' } },
+      providerConnectionKey: 'example:connection',
+      providerConfig: { opaque: true },
+      routingIdentityKey: 'r'.repeat(43),
+      integrationPrincipal: { id: 'example-bot' },
+      authorityEpoch: 1,
+    } as const satisfies ConversationConnectionFixtureAuthority;
+    collection.rows.set(connectionId, { rowId: connectionId, revision: 1, value: createCurrentConversationConnectionFixture({
+      configurationRevision: 1, connectionId, authority,
+      transport: { kind: 'durablePush',
+        webhookContributionRef: { pluginId: providerSelection.contributor.pluginId, localId: 'webhook' },
+        webhookEndpointId: DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, webhookSourceInstanceId: `channels.connection.${connectionId}` },
+      overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
+    }) });
+    const removals: unknown[] = [];
+    const context = invocationContext({
+      actions: { executeAdmittedTargetedOperationWithExecutionOrigin: async (operation: unknown, input: unknown) => {
+        expect(operation).toBe(webhookRemovalAction);
+        removals.push(input);
+        return { result: testCase.answer() };
+      } } as unknown as ActionsService,
+      targetedContributions: targetedContributionsFixture({
+        contributorImmutableGenerationId: providerSelection.contributor.sourceCustody.immutableGenerationId,
+        operations: { setup: setupAction, connectionTest: connectionTestAction, messageDeliver: messageDeliverAction, webhookRemoval: webhookRemovalAction },
+      }),
+      stateCollection: collection,
+    });
+    const deleted = await deleteConversationConnectionForInvocation({ connectionId, expectedRevision: 1,
+      ...(publicUrl === undefined ? {} : { webhookPublicUrl: publicUrl }) }, context);
+    expect(deleted.kind).toBe('deleteFinalizing');
+    expect(deleted.webhookAtProvider).toBe(testCase.remains ? 'mayRemain' : undefined);
+    expect(removals).toEqual(publicUrl === undefined ? [] : [{ credentialRef: selectedCredentialRef, publicUrl }]);
+  });
+
   it('detaches a durable-push Channels connection without invoking provider stop or webhook revoke', async () => {
     const connectionId = 'connection-durable-push-delete';
     const collection = createMutableConnectionStateCollection();

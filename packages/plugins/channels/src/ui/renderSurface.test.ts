@@ -2922,16 +2922,19 @@ describe('Channels mounted binding creation', () => {
       accountEncryptionMode: 'plain' as const,
       expected: 'so that it can read them',
       unexpected: 'stored encrypted',
+      transport: 'durablePush' as const,
     },
     {
       accountEncryptionMode: 'e2ee' as const,
       expected: 'stored encrypted. Your Home can read only what it needs',
       unexpected: 'so that it can read them',
+      transport: 'socket' as const,
     },
   ])('states the $accountEncryptionMode Account storage boundary before confirmation', async ({
     accountEncryptionMode,
     expected,
     unexpected,
+    transport,
   }) => {
     const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingResolve) {
@@ -2953,7 +2956,8 @@ describe('Channels mounted binding creation', () => {
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
         executeAction,
-        readResource: bindingResourceReader(),
+        readResource: async ({ resource }) => resourceFixtureLocalId(resource) === CONNECTIONS_RESOURCE.localId
+          ? connectionsResourceForTransport(transport) : bindingsResource,
       },
     });
 
@@ -2974,10 +2978,8 @@ describe('Channels mounted binding creation', () => {
         disclosure?.textContent,
         'Expected the confirmation to disclose that the connected provider sees this conversation.',
       ).toContain('The app you connect always sees this conversation');
-      expect(
-        disclosure?.textContent,
-        'Expected the confirmation to disclose hosted-webhook server transit custody.',
-      ).toContain('pass through your Home, which reads them');
+      // Only an app that sends to the Home's webhook address has messages pass through the Home.
+      expect(disclosure?.textContent?.includes('pass through your Home, which reads them')).toBe(transport === 'durablePush');
     } finally {
       await fixture.dispose();
     }
@@ -8642,9 +8644,13 @@ describe('Channels connection lifecycle actions', () => {
     try {
       await pressButtonWithAccessibleLabelFragment('Example conversation');
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
-      await expect(fixture.getByRole('button', { name: 'Cancel transfer' })).resolves.toBeDefined();
-      await fixture.press(await fixture.getByRole('button', { name: 'Cancel transfer' }));
+      // While the bot moves, nothing else is offered for it; Cancel brings its other actions back.
+      await expect(fixture.queryByRole('button', { name: 'Test connection' })).resolves.toBeUndefined();
+      await expect(fixture.queryByRole('button', { name: 'Delete connection' })).resolves.toBeUndefined();
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
       expect(document.querySelector('[data-testid="channels-connection-transfer-form"]')).toBeNull();
+      expect(['channels-connection-transfer-open', 'channels-connection-retest', 'channels-connection-delete']
+        .map((id) => document.querySelector(`[data-testid="${id}"]`)?.textContent)).toEqual(['Transfer', 'Test', 'Delete']);
       expect(executeAction).not.toHaveBeenCalled();
 
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
@@ -8652,9 +8658,12 @@ describe('Channels connection lifecycle actions', () => {
       await expect(fixture.getByText('Operations account')).resolves.toBeDefined();
       await expect(fixture.getByText('Office workstation')).resolves.toBeDefined();
       await chooseFieldOption('How messages arrive', 'Receives messages while this machine is online');
-      await fixture.press(await fixture.getByRole('button', { name: 'Back' }));
+      // Cancel is the way back; a transfer opened again asks for a fresh choice.
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Transfer connection' }));
       await expect(fixture.queryByRole('button', { name: 'Confirm transfer' })).resolves.toBeUndefined();
       await fixture.press(await fixture.getByRole('button', { name: 'Transfer with Integration provider' }));
+      await chooseFieldOption('How messages arrive', 'Receives messages while this machine is online');
       await vi.waitFor(() => expect(transferArrival()?.textContent).toContain('Receives messages while this machine is online'));
       await fixture.press(await fixture.getByRole('button', { name: 'Confirm transfer' }));
 
@@ -8761,13 +8770,6 @@ describe('Channels connection lifecycle actions', () => {
         const transportField = document.querySelector<HTMLElement>('[data-testid="channels-connection-transfer-transport"]');
         expect(transportField).not.toBeNull();
         expect(transportField?.contains(document.activeElement) || document.activeElement === transportField).toBe(true);
-      });
-
-      // Back returns to provider selection and announces it the same way.
-      await fixture.press(await fixture.getByRole('button', { name: 'Back' }));
-      await vi.waitFor(() => {
-        expect(focusTarget).toHaveBeenCalledTimes(3);
-        expect(document.activeElement).toBe(headingFor('Transfer connection'));
       });
     } finally {
       await fixture.dispose();
@@ -9023,10 +9025,7 @@ describe('Channels connection lifecycle actions', () => {
       expect(document.querySelector(
         '[data-testid="channels-connection-transfer-result-failed"]',
       )).toBeNull();
-      await expect(fixture.getByRole('button', {
-        name: 'Transfer with Integration provider',
-        state: { disabled: true },
-      })).resolves.toBeDefined();
+      await expect(fixture.queryByRole('button', { name: 'Transfer with Integration provider' })).resolves.toBeUndefined();
       expect(transferArrival()?.textContent).toContain('Receives messages even while this machine is offline');
       expect(transferArrival()?.outerHTML).toContain('aria-disabled="true"');
       await expect(fixture.getByRole('button', {
@@ -9212,19 +9211,20 @@ describe('Channels connection lifecycle actions', () => {
   });
 
   it.each([
-    { webhook: 'is turned off', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false },
+    { webhook: 'is turned off', revoke: () => ({ kind: 'revoked', webhookEndpointId: 'wh_ep_connection1', revision: 4 }), leftOn: false, atProvider: true },
     { webhook: 'stays for a trigger that uses it', revoke: () => ({ kind: 'inUse', webhookEndpointId: 'wh_ep_connection1', revision: 3 }), leftOn: false },
     { webhook: 'could not be turned off', revoke: () => { throw new Error('unavailable'); }, leftOn: true },
-  ])('deletes a connection whose webhook $webhook', async ({ revoke, leftOn }) => {
+  ])('deletes a connection whose webhook $webhook', async ({ revoke, leftOn, ...app }) => {
     let deleted = false;
     const actions: unknown[] = [];
     const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput) => {
       actions.push([action, input]);
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {
         deleted = true;
-        return { kind: 'deleteFinalizing', connectionId: 'connection-1', revision: 2, authorityEpoch: 2 };
+        return { kind: 'deleteFinalizing', connectionId: 'connection-1', revision: 2, authorityEpoch: 2, acceptedPossibleLoss: false,
+          ...('atProvider' in app ? { webhookAtProvider: 'mayRemain' } : {}) };
       }
-      if (action === 'plugin.webhook.endpoint.read') return { webhookEndpointId: 'wh_ep_connection1', revision: 3 };
+      if (action === 'plugin.webhook.endpoint.read') return { webhookEndpointId: 'wh_ep_connection1', revision: 3, publicUrl: 'https://home.example/own' };
       if (action === 'plugin.webhook.endpoint.revoke') return revoke();
       throw new Error(`Unexpected mounted Action: ${String(action)}`);
     });
@@ -9255,12 +9255,13 @@ describe('Channels connection lifecycle actions', () => {
         expect(document.querySelector('[data-testid="channels-connection-deleted-announcement"]')).not.toBeNull();
       });
       expect(actions).toEqual([
-        [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete, { connectionId: 'connection-1', expectedRevision: 1 }],
         ['plugin.webhook.endpoint.read', { webhookEndpointId: 'wh_ep_connection1' }],
+        [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete, { connectionId: 'connection-1', expectedRevision: 1, webhookPublicUrl: 'https://home.example/own' }],
         ['plugin.webhook.endpoint.revoke', { webhookEndpointId: 'wh_ep_connection1', expectedRevision: 3,
           idempotencyKey: 'connection-deleted:wh_ep_connection1:3', onlyIfUnused: true }],
       ]);
       expect(document.querySelector('[data-testid="channels-connection-webhook-left-on"]') !== null).toBe(leftOn);
+      expect(document.querySelector('[data-testid="channels-connection-webhook-at-provider"]') !== null).toBe('atProvider' in app);
     } finally {
       await fixture.dispose();
     }

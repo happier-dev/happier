@@ -294,6 +294,7 @@ type ConversationConnectionDeleteResult = Readonly<{
   revision: number;
   authorityEpoch: number;
   acceptedPossibleLoss: false;
+  webhookAtProvider?: 'mayRemain';
 }>;
 type ConversationBindingUpdateResult = ConversationBindingUpdateResultV1;
 type ConversationBindingCreateResult = ConversationBindingCreateResultV1;
@@ -3026,6 +3027,7 @@ function deleteResult(input: Readonly<{
   connectionId: string;
   revision: number;
   lifecycle: ConversationConnectionLifecycleStateV1;
+  providerForgotWebhook: boolean;
 }>): ConversationConnectionDeleteResult {
   return {
     kind: input.kind,
@@ -3033,7 +3035,40 @@ function deleteResult(input: Readonly<{
     revision: input.revision,
     authorityEpoch: input.lifecycle.authorityEpoch,
     acceptedPossibleLoss: false,
+    ...(input.providerForgotWebhook ? {} : { webhookAtProvider: 'mayRemain' as const }),
   };
+}
+
+/**
+ * Asks the provider once to forget the deleted connection's webhook address, or its app goes on sending people's
+ * messages there. The deletion is already saved, so whatever goes wrong here is only said beside it (`false`).
+ */
+async function forgetConnectionWebhookAtProvider(
+  current: ConversationConnectionUpdateRow,
+  publicUrl: string | undefined,
+  context: PluginInvocationContext,
+): Promise<boolean> {
+  const transport = own(current.payload, 'transport');
+  if (!isJsonRecord(transport) || transport.kind !== 'durablePush') return true;
+  try {
+    const provider = await readCurrentProviderContributionForPersistedSelection({
+      context: { targetedContributions: context.services.targetedContributions, signal: context.signal },
+      providerPluginId: current.providerPluginId,
+      providerContributionSelection: current.providerContributionSelection,
+    });
+    const operation = provider.operations.webhookRemoval;
+    if (operation === undefined) return true;
+    if (publicUrl === undefined) return false;
+    // No execution routing: the computer that ran the connection may be asleep or gone.
+    const execution = await context.services.actions.executeAdmittedTargetedOperationWithExecutionOrigin(
+      operation, { credentialRef: own(current.payload, 'credentialRef'), publicUrl }, { signal: context.signal },
+    );
+    return ConversationProvidersContributionProtocolV1.operations.webhookRemoval.declaration.resultSchema
+      .parse(execution.result).kind === 'removed';
+  } catch (error) {
+    context.services.logger.debug('The provider may still hold a deleted connection\'s webhook address', { error: projectPluginFailureText(error) });
+    return false;
+  }
 }
 
 /**
@@ -3061,15 +3096,17 @@ export async function deleteConversationConnectionForInvocation(
     throw pluginError('channels_connection_delete_authority_epoch_exhausted', 'Connection authority cannot advance further.');
   }
   if (transition.kind === 'rejoined') {
+    const providerForgotWebhook = await forgetConnectionWebhookAtProvider(current, deleteInput.webhookPublicUrl, context);
     await finishConversationConnectionDelete(deleteInput.connectionId, context);
-    return deleteResult({ kind: 'rejoined', connectionId: deleteInput.connectionId,
+    return deleteResult({ kind: 'rejoined', connectionId: deleteInput.connectionId, providerForgotWebhook,
       revision: current.configurationRevision, lifecycle: transition.connection });
   }
   const persisted = await persistConversationConnectionLifecycle({
     collection, row, current, lifecycle: transition.connection, operation: 'channels_connection_delete',
   }, context);
+  const providerForgotWebhook = await forgetConnectionWebhookAtProvider(current, deleteInput.webhookPublicUrl, context);
   await finishConversationConnectionDelete(deleteInput.connectionId, context);
-  return deleteResult({ kind: 'deleteFinalizing', connectionId: deleteInput.connectionId,
+  return deleteResult({ kind: 'deleteFinalizing', connectionId: deleteInput.connectionId, providerForgotWebhook,
     revision: persisted.configurationRevision, lifecycle: transition.connection });
 }
 

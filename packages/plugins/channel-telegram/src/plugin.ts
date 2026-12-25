@@ -41,6 +41,7 @@ import {
   createTelegramObservationPoller,
   setupTelegramChatEventSource,
   registerTelegramWebhook,
+  releaseTelegramWebhook,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
   TELEGRAM_REMEDIATE_INPUT_PROTOCOL_SCHEMA,
@@ -189,6 +190,19 @@ function createTelegramPluginDefinition() {
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE }],
       run: registerTelegramWebhook,
     },
+    [TELEGRAM_CHANNEL_ACTION_IDS.webhookRelease]: {
+      title: 'Clear a deleted connection’s Telegram webhook',
+      inputSchema: providers.operations.webhookRemoval.declaration.input.schema.jsonSchema,
+      resultSchema: providers.operations.webhookRemoval.declaration.resultSchema.jsonSchema,
+      surfaces: providers.operations.webhookRemoval.declaration.surfaces,
+      dangerLevel: providers.operations.webhookRemoval.declaration.dangerLevel,
+      // Deleting the connection is the wish; its confirmation answers for this step too.
+      confirmationWhen: { presentUserUi: false },
+      changesAccount: true,
+      hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+      connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE }],
+      run: releaseTelegramWebhook,
+    },
     [TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive]: {
       title: 'Receive a verified Telegram update',
       execution: { target: 'daemon' },
@@ -228,20 +242,16 @@ function createTelegramPluginDefinition() {
       }],
       dangerLevel: providers.operations.setup.declaration.dangerLevel,
       inputHints: {
-        title: { key: 'channels.telegram.setup.title', fallback: 'Set up Telegram Channels' },
+        title: { key: 'channels.telegram.setup.title', fallback: 'Connect Telegram' },
         description: {
           key: 'channels.telegram.setup.description',
-          fallback: 'Select the Connected Account for the Telegram bot to verify.',
+          fallback: 'Choose the bot people will write to.',
         },
         submitLabel: { key: 'channels.telegram.setup.submit', fallback: 'Verify bot' },
         fields: [
           {
             path: 'credentialRef',
             title: { key: 'channels.telegram.setup.credential', fallback: 'Telegram bot account' },
-            description: {
-              key: 'channels.telegram.setup.credential.description',
-              fallback: 'Choose the existing Telegram bot Connected Account.',
-            },
             widget: 'select',
             connectedAccountOptions: true,
             required: true,
@@ -448,6 +458,7 @@ function createTelegramPluginDefinition() {
           operations: {
             setup: providers.operations.setup.bind(TELEGRAM_CHANNEL_ACTION_IDS.setup),
             webhookRegistration: providers.operations.webhookRegistration.bind(TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister),
+            webhookRemoval: providers.operations.webhookRemoval.bind(TELEGRAM_CHANNEL_ACTION_IDS.webhookRelease),
             setupRemediation: providers.operations.setupRemediation.bind(
               TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
             ),

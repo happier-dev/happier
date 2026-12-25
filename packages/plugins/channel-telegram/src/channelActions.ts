@@ -762,6 +762,24 @@ export async function registerTelegramWebhook(input: unknown, context: PluginInv
   return readFailure(result);
 }
 
+/** A deleted connection's address: cleared only while Telegram still names exactly that one. */
+export async function releaseTelegramWebhook(input: unknown, context: PluginInvocationContext) {
+  assertTelegramChannelsCoreCaller(context);
+  context.signal.throwIfAborted();
+  const request = ConversationProvidersContributionProtocolV1.operations.webhookRemoval.declaration.input.schema.parse(input);
+  if (!isTelegramCredential(request.credentialRef)) {
+    return { kind: 'notReady', reason: 'credentialInvalid' } as const;
+  }
+  const api = await createExactTelegramBotApi(context, request.credentialRef);
+  if ('kind' in api) return api;
+  const webhook = await api.getWebhookInfo({ signal: context.signal });
+  if ('kind' in webhook) return readFailure(webhook);
+  if (webhook.url !== new URL(request.publicUrl).href) return { kind: 'removed' } as const;
+  const result = await api.deleteWebhook({ signal: context.signal });
+  if (result.kind === 'deleted') return { kind: 'removed' } as const;
+  return result.kind === 'outcomeUnknown' ? result : readFailure(result);
+}
+
 /**
  * The optional provider remediation role is the sole Telegram mutation path
  * for a webhook that blocks polling setup. Its Action declaration carries the

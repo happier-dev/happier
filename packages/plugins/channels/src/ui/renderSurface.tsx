@@ -3,7 +3,7 @@ import * as React from 'react';
 import { NotificationDestinationPicker } from './notificationDestinationPicker.js';
 import { BindingSelectionActions } from './bindingSelectionActions.js';
 import { useWebhookPairingOffer, type WebhookPairing } from './webhookPairingOffer.js';
-import { releaseConnectionWebhook } from './releaseConnectionWebhook.js';
+import { readConnectionWebhook, releaseConnectionWebhook } from './releaseConnectionWebhook.js';
 import { ConnectIntakeNotice, ConnectionWaitingBanner, useConnectionWaiting, usePageMachineIntakeOff, useUntakenWebhookMessages, type UntakenWebhookMessages } from './connectionWaiting.js';
 import { HomeChannelAppPlaceSheet, HomeChannelAppProgress } from './homeChannelApp.js';
 import { useExplicitFreshRereadAfterUnknownOutcome } from './useExplicitFreshRereadAfterUnknownOutcome.js';
@@ -128,6 +128,7 @@ import {
   ConversationConnectionRetestResultV1Schema,
   ConversationProviderSetupRemediationResultV1Schema,
   ConversationConnectionTransferInputV1Schema,
+  ConversationConnectionDeleteResultV1Schema,
   ConversationConnectionTransferResultV1Schema,
   ConversationPairingCancelInputV1Schema,
   ConversationPairingCancelResultV1Schema,
@@ -1173,6 +1174,8 @@ function connectionPolicyOutcome(
 /** Who can read a connected conversation, said the same way for the bot and for the chat it is linked to. */
 function ConversationPrivacyNote(props: Readonly<{
   accountEncryptionMode: 'plain' | 'e2ee';
+  /** Only messages sent to the Home's webhook address pass through the Home. */
+  transport: ConnectionCreateTransport | undefined;
   testID?: string;
   t: Translate;
 }>): React.ReactElement {
@@ -1183,10 +1186,12 @@ function ConversationPrivacyNote(props: Readonly<{
       title={props.accountEncryptionMode === 'plain'
         ? props.t('plugins.channels.surface.bindingCreatePrivacyPlain', 'Your Home stores these settings and messages so that it can read them.')
         : props.t('plugins.channels.surface.bindingCreatePrivacyE2ee', 'Your messages and settings are stored encrypted. Your Home can read only what it needs to deliver them.')}
-      description={props.t(
-        'plugins.channels.surface.bindingCreatePrivacyTransit',
-        'The app you connect always sees this conversation. Messages that arrive at your Home’s webhook address also pass through your Home, which reads them to check that they are genuine.',
-      )}
+      description={props.transport === 'durablePush'
+        ? props.t(
+          'plugins.channels.surface.bindingCreatePrivacyTransit',
+          'The app you connect always sees this conversation. Messages that arrive at your Home’s webhook address also pass through your Home, which reads them to check that they are genuine.',
+        )
+        : props.t('plugins.channels.surface.bindingCreatePrivacyApp', 'The app you connect always sees this conversation.')}
     />
   );
 }
@@ -1194,8 +1199,11 @@ function ConversationPrivacyNote(props: Readonly<{
 function ConnectionPreparationReview(props: Readonly<{
   presentation: PreparedConnectionPresentation;
   accountEncryptionMode: 'plain' | 'e2ee';
+  selectedTransport: ConnectionCreateTransport;
   /** How messages arrive, as a row of the same sheet: chosen here, or stated when the app has one way. */
-  transport?: React.ReactElement;
+  transport?: React.ReactElement<{ showDivider?: boolean }>;
+  /** Inside an opened row, whose step already has its heading: the facts stand on that row's own edge. */
+  inOpenRow?: boolean;
   testID: string;
   t: Translate;
 }>): React.ReactElement {
@@ -1207,22 +1215,24 @@ function ConnectionPreparationReview(props: Readonly<{
     { key: 'account', label: props.t('plugins.channels.surface.connectionAccount', 'Connected Account'), value: props.presentation.connectedAccountLabel ?? props.presentation.destinationLabel ?? unavailable },
     { key: 'machine', label: props.t('plugins.channels.surface.selectedMachineSummary', 'Runs on your selected machine'), value: props.presentation.machineDisplayName ?? unavailable },
   ];
+  const title = props.t('plugins.channels.surface.connectionReviewTitle', 'Review connection');
+  // A section draws its own lines; rows on an open row's edge say theirs.
+  const divider = props.inOpenRow ? { showDivider: true } : {};
+  const privacy = <ConversationPrivacyNote accountEncryptionMode={props.accountEncryptionMode} transport={props.selectedTransport} t={props.t} />;
   return (
     <Stack gap="small" testID={props.testID}>
-      <ItemGroup title={props.t('plugins.channels.surface.connectionReviewTitle', 'Review connection')}>
+      <ItemGroup {...(props.inOpenRow ? { accessibilityLabel: title } : { title })}>
         {facts.map((fact) => (
-          <Item key={fact.key} testID={`${props.testID}-${fact.key}`} title={fact.label} detail={fact.value} />
+          <Item key={fact.key} testID={`${props.testID}-${fact.key}`} title={fact.label} detail={fact.value} {...divider} />
         ))}
-        {props.transport}
+        {props.transport === undefined ? null : React.cloneElement(props.transport, divider)}
         <Item
           testID={`${props.testID}-continuity`}
           title={props.t('plugins.channels.surface.connectionReviewContinuity', 'If something interrupts it')}
           subtitle={connectionPolicyOutcome(props.presentation, props.t)}
         />
       </ItemGroup>
-      <ContentInset>
-        <ConversationPrivacyNote accountEncryptionMode={props.accountEncryptionMode} t={props.t} />
-      </ContentInset>
+      {props.inOpenRow ? privacy : <ContentInset>{privacy}</ContentInset>}
     </Stack>
   );
 }
@@ -1235,15 +1245,18 @@ function ConnectionTransportRow(props: Readonly<{
   onSelect: (transport: string) => void;
   disabled: boolean;
   focusTarget?: ReturnType<typeof usePluginUiFocusTarget>;
+  /** The sheet's hairline below this row (the group decides it). */
+  showDivider?: boolean;
   t: Translate;
 }>): React.ReactElement {
   const title = props.t('plugins.channels.surface.transport', 'How messages arrive');
   if (props.transports.length <= 1) {
-    return <Item testID={props.testID} title={title} detail={transportOutcomeLabel(props.selected, props.t)} />;
+    return <Item testID={props.testID} title={title} showDivider={props.showDivider} detail={transportOutcomeLabel(props.selected, props.t)} />;
   }
   return (
     <Item
       title={title}
+      showDivider={props.showDivider}
       subtitle={props.t(
         'plugins.channels.surface.providerSetupTransportDescription',
         'Choose how Happier will receive conversation updates from this provider.',
@@ -3432,7 +3445,7 @@ function ConversationsEmptyPage(props: Readonly<{
       <EmptyState
         testID="channels-page-no-bots"
         layout="page"
-        scene="firstRun"
+        scene="connectAccount"
         title={providerNames.length === 0
           ? t('plugins.channels.page.noBotsTitleGeneric', 'Talk to your sessions from the apps your team already uses')
           : t('plugins.channels.page.noBotsTitleProviders', 'Talk to your sessions from {providers}', {
@@ -3458,7 +3471,7 @@ function ConversationsEmptyPage(props: Readonly<{
     <EmptyState
       testID="channels-page-no-conversations"
       layout="page"
-      scene="firstRun"
+      scene="connectAccount"
       title={t('plugins.channels.page.noConversationsTitle', 'Link a conversation to a session')}
       description={bots.length === 1
         ? t('plugins.channels.page.noConversationsOneBot', '{bot} is connected. Choose a chat and the session it should talk to.', {
@@ -7450,6 +7463,7 @@ function BindingCreateJourney(props: Readonly<{
               <ConversationPrivacyNote
                 testID="channels-binding-create-privacy-disclosure"
                 accountEncryptionMode={surface.accountEncryptionMode}
+                transport={currentConnection?.selectedTransport}
                 t={props.t}
               />
               <Stack gap="medium" testID="channels-binding-create-summary">
@@ -10447,7 +10461,7 @@ function ConnectionRow(props: Readonly<{
   policyOperation?: ConnectionPolicyOperation;
   resolveOperation?: DeliveryResolveOperation;
   providerDependentOperationsAvailable?: boolean;
-  onLifecycleSettled?: (connectionId: string, webhookReleased: boolean) => void;
+  onLifecycleSettled?: (connectionId: string, webhook: DeletedConnectionWebhook) => void;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement {
@@ -10469,6 +10483,8 @@ function ConnectionRow(props: Readonly<{
   });
 
   const recommendedControl = connectionRecoveryControlOf(props.connection.recommendedRecovery);
+  // While the bot is being moved, the transfer is the row's one task: its other actions wait for Cancel.
+  const [transferOpen, setTransferOpen] = React.useState(false);
   const controlElements: ReadonlyArray<readonly [ConnectionRecoveryControl, React.ReactNode]> = [
     ['reconnect', recommendedControl === 'reconnect' && props.connection.recommendedRecovery ? (
       <ConnectionReconnectControl
@@ -10487,6 +10503,8 @@ function ConnectionRow(props: Readonly<{
           signal={props.signal}
           targetPluginId={props.targetPluginId}
           resource={props.resource}
+          open={transferOpen}
+          onOpenChange={setTransferOpen}
           onRefresh={requestRefresh}
           t={props.t}
         />
@@ -10545,7 +10563,8 @@ function ConnectionRow(props: Readonly<{
     // Reconnect and delivery decisions are blocks of their own; the connection's operations share one
     // wrapping action row (each control's flow opens on a line of its own), destructive last.
     blocks: others.filter(([control]) => !CONNECTION_ACTION_ROW_CONTROLS.has(control)).map(([, element]) => element),
-    actions: others.filter(([control]) => CONNECTION_ACTION_ROW_CONTROLS.has(control)).map(([, element]) => element),
+    actions: others.filter(([control]) => CONNECTION_ACTION_ROW_CONTROLS.has(control)
+      && (!transferOpen || control === 'transfer')).map(([, element]) => element),
   };
 
   return (
@@ -10725,6 +10744,8 @@ function connectionRecoveryControlDraws(control: ConnectionRecoveryControl, conn
 const CONNECTION_ACTION_ROW_CONTROLS: ReadonlySet<ConnectionRecoveryControl> = new Set(['transfer', 'pollRetry', 'retest', 'lifecycle']);
 /** An action-row item keeps its own width until its flow or notice needs the whole row. */
 const CONNECTION_ACTION_ROW_ITEM_STYLE = { maxWidth: '100%' } as const;
+/** An open transfer takes the whole row. */
+const CONNECTION_TRANSFER_FORM_STYLE = { width: '100%' } as const;
 /** Deleting stands apart, at the row's end. */
 const CONNECTION_ACTION_ROW_LAST_ITEM_STYLE = { ...CONNECTION_ACTION_ROW_ITEM_STYLE, marginLeft: 'auto' } as const;
 
@@ -10959,6 +10980,9 @@ function ConnectionHistoryGapNotice(props: Readonly<{
   );
 }
 
+/** Where a deleted connection's webhook address is still set: at the Home, at the app, or nowhere. */
+type DeletedConnectionWebhook = Readonly<{ leftOn: boolean; mayRemainAtProvider: boolean }>;
+
 /**
  * Destructive connection lifecycle decisions stay at the registered mounted
  * Actions. This surface supplies only the current row precondition and always
@@ -10967,7 +10991,7 @@ function ConnectionHistoryGapNotice(props: Readonly<{
 function ConnectionLifecycleControls(props: Readonly<{
   connection: ChannelsConnection;
   resource: ResourcePresentation;
-  onSettled?: (connectionId: string, webhookReleased: boolean) => void;
+  onSettled?: (connectionId: string, webhook: DeletedConnectionWebhook) => void;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
@@ -10990,13 +11014,19 @@ function ConnectionLifecycleControls(props: Readonly<{
       || deleteAction.execution.status === 'outcomeUnknown') {
       return;
     }
+    const webhook = await readConnectionWebhook(hostApi, props.connection.webhookEndpointId);
     const settled = await deleteAction.execute({
       connectionId: props.connection.connectionId,
       expectedRevision: props.connection.revision,
+      ...(typeof webhook === 'string' ? {} : { webhookPublicUrl: webhook.publicUrl }),
     });
     if (settled.status === 'success') {
-      const webhookReleased = await releaseConnectionWebhook(hostApi, props.connection.webhookEndpointId);
-      props.onSettled?.(props.connection.connectionId, webhookReleased);
+      const deleted = ConversationConnectionDeleteResultV1Schema.safeParse(settled.result);
+      const released = await releaseConnectionWebhook(hostApi, webhook);
+      props.onSettled?.(props.connection.connectionId, {
+        leftOn: !released,
+        mayRemainAtProvider: deleted.success && deleted.data.webhookAtProvider === 'mayRemain',
+      });
     }
     if (settled.status !== 'pending' && settled.status !== 'outcomeUnknown') {
       props.onRefresh();
@@ -11011,10 +11041,11 @@ function ConnectionLifecycleControls(props: Readonly<{
     <Stack testID="channels-connection-lifecycle-controls" gap="small" style={CONNECTION_ACTION_ROW_LAST_ITEM_STYLE}>
       <Button
         testID="channels-connection-delete"
+        size="small"
         variant="destructive"
         title={busy
           ? props.t('plugins.channels.surface.deleting', 'Deleting…')
-          : title}
+          : props.t('plugins.channels.surface.deleteShort', 'Delete')}
         accessibilityLabel={title}
         busy={busy}
         disabled={busy || outcomeUnknown}
@@ -11078,8 +11109,7 @@ function ConnectionTransferProviderButton(props: Readonly<{
   return (
     <Button
       testID={`channels-connection-transfer-provider-${operationKey}`}
-      title={`${props.t('plugins.channels.surface.connectionTransferWith', 'Transfer with')} ${providerDisplayName}`}
-      variant="secondary"
+      title={props.t('plugins.channels.surface.connectionTransferWith', 'Transfer with {provider}', { provider: providerDisplayName })}
       busy={props.busy}
       disabled={props.disabled}
       onPress={() => { void props.onPress(props.operation); }}
@@ -11163,9 +11193,12 @@ function ConnectionTransferControls(props: Readonly<{
   signal: AbortSignal;
   targetPluginId: string;
   resource: ResourcePresentation;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onRefresh: () => void;
   t: Translate;
 }>): React.ReactElement | null {
+  const { open, onOpenChange: setOpen } = props;
   const hostApi = usePluginHostApi();
   const surface = useSurfaceContext();
   const resolveProviderDisplayName = useConversationProviderDisplayNameResolver();
@@ -11176,7 +11209,6 @@ function ConnectionTransferControls(props: Readonly<{
     CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionTransfer,
   );
   const ensureEndpointAction = useExecutePluginAction('plugin.webhook.endpoint.ensure');
-  const [open, setOpen] = React.useState(false);
   const [selectionPending, setSelectionPending] = React.useState(false);
   const [selectedOperationKey, setSelectedOperationKey] = React.useState<string | undefined>();
   const [selectedTransport, setSelectedTransport] = React.useState<ConnectionCreateTransport>(
@@ -11193,16 +11225,16 @@ function ConnectionTransferControls(props: Readonly<{
   const [transferFailed, setTransferFailed] = React.useState(false);
   const [endpointSetupRequired, setEndpointSetupRequired] = React.useState<EndpointSetupPresentation | undefined>();
   // The transfer form's two phases announce themselves through the same mounted
-  // focus owner the binding wizards use: opening the form and returning to
-  // provider selection move logical focus to the form heading, and choosing a
-  // provider moves it to the transport phase's first control.
+  // focus owner the binding wizards use: opening the form moves logical focus
+  // to its heading, and choosing a provider moves it to the transport phase's
+  // first control.
   const formHeadingFocusTarget = usePluginUiFocusTarget();
   const transportPhaseFocusTarget = usePluginUiFocusTarget();
   React.useEffect(() => {
     if (!open) return;
-    if (selectedOperationKey !== undefined) transportPhaseFocusTarget.focus();
+    if (selectedOperationKey !== undefined && supportedTransports.length > 1) transportPhaseFocusTarget.focus();
     else formHeadingFocusTarget.focus();
-  }, [formHeadingFocusTarget, open, selectedOperationKey, transportPhaseFocusTarget]);
+  }, [formHeadingFocusTarget, open, selectedOperationKey, supportedTransports.length, transportPhaseFocusTarget]);
   const selectionPendingRef = React.useRef(false);
   const selectedProviderSetupActionInputRef = React.useRef<SelectedProviderSetupActionInput | undefined>(undefined);
   const selectedProviderSetupLifetimeRef = React.useRef<AbortController | undefined>(undefined);
@@ -11288,25 +11320,6 @@ function ConnectionTransferControls(props: Readonly<{
     transferAction.execution.status,
     transferAction.reset,
   ]);
-
-  const backToProviderSelection = React.useCallback(() => {
-    if (selectionPending
-      || transferAction.execution.status === 'pending'
-      || transferAction.execution.status === 'outcomeUnknown') {
-      return;
-    }
-    // Provider setup input is a transient host-issued settlement. Back keeps
-    // the user-selected transport draft, but requires a fresh provider setup
-    // selection before a terminal transfer can execute.
-    retireSelectedProviderSetup();
-    setSelectedOperationKey(undefined);
-    setSelectionUnavailable(false);
-    setPreparedPresentation(undefined);
-    setTransferFailed(false);
-    setEndpointSetupRequired(undefined);
-    transferAction.reset();
-    ensureEndpointAction.reset();
-  }, [ensureEndpointAction.reset, retireSelectedProviderSetup, selectionPending, transferAction.execution.status, transferAction.reset]);
 
   const onTransferOutcomeReconciled = React.useCallback(() => {
     retireSelectedProviderSetup();
@@ -11505,6 +11518,7 @@ function ConnectionTransferControls(props: Readonly<{
         retireSelectedProviderSetup();
         setSelectedOperationKey(undefined);
         setTransferFailed(false);
+        setOpen(false);
         props.onRefresh();
         return;
       }
@@ -11541,8 +11555,13 @@ function ConnectionTransferControls(props: Readonly<{
       setTransferFailed(true);
       return;
     }
-    if (ensured.result.readiness === 'providerConfirmationRequired'
-      || ensured.result.readiness === 'credentialDisclosureLost') {
+    const registrationSecret = ensured.result.oneTimeGeneratedSecret ?? retained.registrationSecret;
+    const personFinishesSetup = (ensured.result.readiness === 'providerConfirmationRequired'
+      || ensured.result.readiness === 'credentialDisclosureLost')
+      && !(registrationSecret !== undefined && providerRegistersOwnWebhook(
+        surface.targetedContributions, props.targetPluginId, selectedActionInput.operation,
+      ));
+    if (personFinishesSetup) {
       const setupRequired = ConversationConnectionCreateResultV1Schema.safeParse({
         kind: 'webhookEndpointSetupRequired',
         webhookEndpointId: ensured.result.webhookEndpointId,
@@ -11558,7 +11577,6 @@ function ConnectionTransferControls(props: Readonly<{
       }
       setEndpointSetupRequired(setupRequired.data);
     }
-    const registrationSecret = ensured.result.oneTimeGeneratedSecret ?? retained.registrationSecret;
     retainedEndpointEnsureRef.current = { ...retained, registrationSecret };
     // The one selected Connected Account stays purpose-bound through the
     // continuation too. Dropping the carrier here would make the continuation
@@ -11587,6 +11605,7 @@ function ConnectionTransferControls(props: Readonly<{
     retireSelectedProviderSetup();
     setSelectedOperationKey(undefined);
     setTransferFailed(false);
+    if (!personFinishesSetup) setOpen(false);
     props.onRefresh();
   }, [
     ensureEndpointAction,
@@ -11595,26 +11614,39 @@ function ConnectionTransferControls(props: Readonly<{
     props.connection.revision,
     props.onRefresh,
     props.signal,
+    props.targetPluginId,
     retireSelectedProviderSetup,
     selectedOperationKey,
     selectedTransport,
+    setOpen,
+    surface.targetedContributions,
     transferAction,
     transferBlocked,
   ]);
 
-  if (!supportsActionInputSelection || operations.length === 0 || transferBlocked) return null;
+  const available = supportsActionInputSelection && operations.length > 0 && !transferBlocked;
+  React.useEffect(() => {
+    // A form that can't be shown any more must not keep the row's other actions away.
+    if (!available) setOpen(false);
+    return () => setOpen(false);
+  }, [available, setOpen]);
+  if (!available) return null;
 
   return (
-    <Stack testID="channels-connection-transfer-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
-      <Button
-        testID="channels-connection-transfer-open"
-        title={props.t('plugins.channels.surface.connectionTransfer', 'Transfer connection')}
-        variant="secondary"
-        disabled={actionUnavailable}
-        onPress={openTransfer}
-      />
+    <Stack testID="channels-connection-transfer-controls" gap="small" style={open ? CONNECTION_TRANSFER_FORM_STYLE : CONNECTION_ACTION_ROW_ITEM_STYLE}>
+      {open ? null : (
+        <Button
+          testID="channels-connection-transfer-open"
+          size="small"
+          title={props.t('plugins.channels.surface.connectionTransferShort', 'Transfer')}
+          accessibilityLabel={props.t('plugins.channels.surface.connectionTransfer', 'Transfer connection')}
+          variant="secondary"
+          disabled={actionUnavailable}
+          onPress={openTransfer}
+        />
+      )}
       {open ? (
-        <Stack testID="channels-connection-transfer-form" gap="small">
+        <Stack testID="channels-connection-transfer-form" gap="medium">
           <Heading
             level={3}
             value={props.t('plugins.channels.surface.connectionTransferTitle', 'Transfer connection')}
@@ -11626,34 +11658,13 @@ function ConnectionTransferControls(props: Readonly<{
               'Choose the setup that replaces this connection. Its conversations stay linked.',
             )}
           />
-          <Button
-            testID="channels-connection-transfer-cancel"
-            title={props.t('plugins.channels.surface.connectionTransferCancel', 'Cancel transfer')}
-            variant="plain"
-            disabled={selectionPending
-              || transferAction.execution.status === 'pending'
-              || transferOutcomeUnknown}
-            onPress={cancelTransfer}
-          />
-          {operations.map((operation) => {
-            const operationKey = pluginUiTargetedContributionOperationKey(operation);
-            return (
-              <ConnectionTransferProviderButton
-                key={operationKey}
-                operation={operation}
-                busy={selectionPending}
-                disabled={transferIdentityUnavailable}
-                onPress={selectProvider}
-                t={props.t}
-              />
-            );
-          })}
           {selectedOperationKey === undefined ? null : (
             <>
               {preparedPresentation === undefined ? null : (
                 <ConnectionPreparationReview
                   presentation={preparedPresentation}
                   accountEncryptionMode={surface.accountEncryptionMode}
+                  selectedTransport={selectedTransport}
                   transport={(
                     <ConnectionTransportRow
                       testID="channels-connection-transfer-transport"
@@ -11667,30 +11678,12 @@ function ConnectionTransferControls(props: Readonly<{
                       t={props.t}
                     />
                   )}
+                  inOpenRow
                   testID="channels-connection-transfer-review"
                   t={props.t}
                 />
               )}
-              <Button
-                testID="channels-connection-transfer-back"
-                {...(supportedTransports.length > 1 ? {} : { focusTarget: transportPhaseFocusTarget })}
-                title={props.t('plugins.channels.surface.back', 'Back')}
-                variant="plain"
-                disabled={selectionPending
-                  || transferAction.execution.status === 'pending'
-                  || transferOutcomeUnknown}
-                onPress={backToProviderSelection}
-              />
               {intakeOff === null ? null : <ConnectIntakeNotice intakeOff={intakeOff} t={props.t} />}
-              <Button
-                testID="channels-connection-transfer-submit"
-                title={transferAction.execution.status === 'pending'
-                  ? props.t('plugins.channels.surface.connectionTransferring', 'Transferring…')
-                  : props.t('plugins.channels.surface.connectionTransferConfirm', 'Confirm transfer')}
-                busy={transferAction.execution.status === 'pending'}
-                disabled={actionUnavailable}
-                onPress={transfer}
-              />
             </>
           )}
           {endpointSetupRequired === undefined ? null : (
@@ -11798,6 +11791,35 @@ function ConnectionTransferControls(props: Readonly<{
               )}
             />
           ) : null}
+          <BindingCreateStepActions
+            disabled={selectionPending || transferAction.execution.status === 'pending' || transferOutcomeUnknown}
+            onCancel={cancelTransfer}
+            {...(selectedOperationKey === undefined ? {
+              primary: operations.map((operation) => (
+                <ConnectionTransferProviderButton
+                  key={pluginUiTargetedContributionOperationKey(operation)}
+                  operation={operation}
+                  busy={selectionPending}
+                  disabled={transferIdentityUnavailable}
+                  onPress={selectProvider}
+                  t={props.t}
+                />
+              )),
+            } : {
+              primary: (
+                <Button
+                  testID="channels-connection-transfer-submit"
+                  title={transferAction.execution.status === 'pending'
+                    ? props.t('plugins.channels.surface.connectionTransferring', 'Transferring…')
+                    : props.t('plugins.channels.surface.connectionTransferConfirm', 'Confirm transfer')}
+                  busy={transferAction.execution.status === 'pending'}
+                  disabled={actionUnavailable}
+                  onPress={transfer}
+                />
+              ),
+            })}
+            t={props.t}
+          />
         </Stack>
       ) : null}
     </Stack>
@@ -12031,10 +12053,9 @@ function ConnectionRetestControls(props: ConnectionRetestProps): React.ReactElem
     <Stack testID="channels-connection-retest-controls" gap="small" style={CONNECTION_ACTION_ROW_ITEM_STYLE}>
       <Button
         testID="channels-connection-retest"
+        size="small"
         variant={props.primary === true ? 'primary' : 'secondary'}
-        title={busy
-          ? props.t('plugins.channels.surface.connectionRetesting', 'Testing connection…')
-          : props.t('plugins.channels.surface.connectionRetest', 'Test connection')}
+        title={props.t('plugins.channels.page.test', 'Test')}
         accessibilityLabel={props.t('plugins.channels.surface.connectionRetest', 'Test connection')}
         busy={busy}
         disabled={busy || outcomeUnknown}
@@ -12925,6 +12946,17 @@ function ConnectAppSheet(props: Readonly<{
   );
 }
 
+/** This provider enters the webhook address on its own side by itself; the person has nothing to copy. */
+function providerRegistersOwnWebhook(
+  targetedContributions: SurfaceContext['targetedContributions'],
+  targetPluginId: string,
+  setup: ProviderSetupOperation | undefined,
+): boolean {
+  return setup !== undefined && currentProviderOperationsForRole(
+    targetedContributions, targetPluginId, 'webhookRegistration', undefined, setup,
+  ).length > 0;
+}
+
 /**
  * The public Channels intent retains the exact host-issued provider selection
  * carrier, just like prepare. The core resolves the current remediation role
@@ -13033,13 +13065,10 @@ function ProviderSetupPicker(props: Readonly<{
     [props.targetPluginId, remediationSetupOperation, surface.targetedContributions],
   );
   const remediationOperation = remediationOperations.length === 1 ? remediationOperations[0] : undefined;
-  /** This provider enters the webhook address on its own side by itself; the person has nothing to copy. */
-  const registersOwnWebhook = (operationKey: string): boolean => {
-    const setup = operations.find((candidate) => pluginUiTargetedContributionOperationKey(candidate) === operationKey);
-    return setup !== undefined && currentProviderOperationsForRole(
-      surface.targetedContributions, props.targetPluginId, 'webhookRegistration', undefined, setup,
-    ).length > 0;
-  };
+  const registersOwnWebhook = (operationKey: string): boolean => providerRegistersOwnWebhook(
+    surface.targetedContributions, props.targetPluginId,
+    operations.find((candidate) => pluginUiTargetedContributionOperationKey(candidate) === operationKey),
+  );
   const supportsActionInputSelection = hostApi.version().methods.includes('selectActionInput');
   const prepareOutcomeUnknown = prepareAction.execution.status === 'outcomeUnknown';
   const createOutcomeUnknown = createAction.execution.status === 'outcomeUnknown';
@@ -14026,6 +14055,7 @@ function ProviderSetupPicker(props: Readonly<{
           <ConnectionPreparationReview
             presentation={preparedConnection.presentation}
             accountEncryptionMode={surface.accountEncryptionMode}
+            selectedTransport={preparedConnection.selectedTransport}
             testID="channels-provider-setup-review"
             transport={(
               <ConnectionTransportRow
@@ -14217,7 +14247,7 @@ function ProviderSetupGuidanceSteps(props: Readonly<{
     title: t('plugins.channels.surface.setupGuidanceVerify', 'Create and test the connection'),
     detail: t(
       'plugins.channels.surface.setupGuidanceVerifyDetail',
-      'Create it below. Then Test connection checks that Happier can reach {provider} with it.',
+      'Create it below. Then “Test” checks that Happier can reach {provider} with it.',
       { provider: providerDisplayName },
     ),
   };
@@ -14343,10 +14373,10 @@ function ConnectionsContent(props: Readonly<{
     () => props.bindingPresentations.map((presentation) => presentation.binding),
     [props.bindingPresentations],
   );
-  const [webhookLeftOn, setWebhookLeftOn] = React.useState(false);
-  const onLifecycleSettled = React.useCallback((connectionId: string, webhookReleased: boolean) => {
+  const [deletedWebhook, setDeletedWebhook] = React.useState<DeletedConnectionWebhook | undefined>();
+  const onLifecycleSettled = React.useCallback((connectionId: string, webhook: DeletedConnectionWebhook) => {
     setPendingDeletedConnectionId(connectionId);
-    setWebhookLeftOn(!webhookReleased);
+    setDeletedWebhook(webhook);
     setAnnounceDeletedConnection(false);
   }, []);
   const untakenMessages = useUntakenWebhookMessages(props.signal);
@@ -14417,7 +14447,7 @@ function ConnectionsContent(props: Readonly<{
   const canConnect = props.targetPluginId !== undefined;
   return (
     <Stack gap="large">
-      {webhookLeftOn ? (
+      {deletedWebhook?.leftOn === true ? (
         <Banner
           testID="channels-connection-webhook-left-on"
           tone="warning"
@@ -14425,6 +14455,17 @@ function ConnectionsContent(props: Readonly<{
           description={props.t(
             'plugins.channels.surface.webhookLeftOnDescription',
             'The connection is deleted and answers nobody. Turn the address off in Settings, under Plugins and “Plugin webhooks”.',
+          )}
+        />
+      ) : null}
+      {deletedWebhook?.mayRemainAtProvider === true ? (
+        <Banner
+          testID="channels-connection-webhook-at-provider"
+          tone="warning"
+          title={props.t('plugins.channels.surface.webhookAtProviderTitle', 'The app may still send messages to the old address')}
+          description={props.t(
+            'plugins.channels.surface.webhookAtProviderDescription',
+            'The connection is deleted. To clear the address, connect the same bot again: Happier then offers to remove it.',
           )}
         />
       ) : null}

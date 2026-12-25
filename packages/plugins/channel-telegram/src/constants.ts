@@ -16,6 +16,7 @@ export const TELEGRAM_CHANNEL_ACTION_IDS = Object.freeze({
   observationsPoll: 'telegram/poll-updates',
   webhookReceive: 'telegram/receive-update',
   webhookRegister: 'telegram/register-webhook',
+  webhookRelease: 'telegram/release-webhook',
   messageDeliver: 'telegram/post-message',
   attachmentFetch: 'telegram/fetch-attachments',
 });

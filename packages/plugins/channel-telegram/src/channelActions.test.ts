@@ -18,6 +18,7 @@ import {
   deliverTelegramMessage,
   fetchTelegramAttachments,
   pollTelegramObservations,
+  releaseTelegramWebhook,
   remediateTelegramWebhook,
   resolveTelegramEndpoint,
   setupTelegramChannels,
@@ -564,6 +565,23 @@ describe('Telegram Channel provider actions', () => {
     // Telegram defaults `drop_pending_updates` to false when omitted. The
     // confirmed remediation must not discard valid user messages.
     expect(request?.body).toBeUndefined();
+  });
+
+  const ownAddress = 'https://home.example/v1/plugins/webhooks/own';
+  it.each([
+    { name: 'clears its own address', info: { ok: true, result: { url: ownAddress, pending_update_count: 0 } }, result: { kind: 'removed' }, cleared: true },
+    { name: 'leaves an address somebody set elsewhere', info: { ok: true, result: { url: 'https://other.example/hook', pending_update_count: 0 } }, result: { kind: 'removed' }, cleared: false },
+    { name: 'says a token Telegram no longer takes', info: { ok: false, error_code: 401, description: 'Unauthorized' }, result: { kind: 'notReady', reason: 'credentialInvalid' }, cleared: false },
+  ])('on a deleted connection $name', async ({ info, result, cleared }) => {
+    const methods: string[] = [];
+    const http = { request: vi.fn(async ({ url }: TelegramHttpRequestInput) => {
+      const method = url.slice(url.lastIndexOf('/') + 1);
+      methods.push(method);
+      return response(method === 'getWebhookInfo' ? info : { ok: true, result: true });
+    }) };
+    await expect(releaseTelegramWebhook({ credentialRef: telegramAccount, publicUrl: ownAddress }, coreContext(http)))
+      .resolves.toMatchObject(result);
+    expect(methods).toEqual(cleared ? ['getWebhookInfo', 'deleteWebhook'] : ['getWebhookInfo']);
   });
 
   it('does not begin a webhook remediation after its host lifetime is cancelled', async () => {

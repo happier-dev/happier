@@ -224,6 +224,9 @@ picker; account-local editing offers Session target controls only.
   Deleting a connection also turns off the webhook address made for it, unless
   something else still receives through it. If that fails, the connection is
   deleted all the same, and the page tells you where to turn the address off.
+  Telegram is told to forget the address too, as long as it still points to this
+  connection. If Telegram can't be reached, the page says that the address is
+  still set there and how to clear it.
   A connection can also be deleted when the computer that ran it is gone: any of
   your computers finishes the removal as soon as it is on. A message that was
   being sent at that moment isn't sent again. Until the removal has ended,
@@ -332,7 +335,7 @@ workspace or Discord server, the connection stops working, and adding the app
 back doesn't restart it by itself. Choose **Slack** or **Discord** again and
 approve the same place: the connection you already have works again and keeps its
 links to Sessions. An approval you left halfway doesn't block you either: approve
-again and the new one takes its place. In Discord, **Test connection** also tells
+again and the new one takes its place. In Discord, **Test** also tells
 you when the bot can no longer read the approved channel.
 
 **Offering these apps on your Home.** The Home reads them from its environment,

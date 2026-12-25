@@ -384,19 +384,15 @@ function createDiscordPlugin() {
         purpose: DISCORD_BOT_CREDENTIAL_PURPOSE,
       }],
       inputHints: {
-        title: { key: 'channels.discord.setup.title', fallback: 'Set up Discord Channels' },
+        title: { key: 'channels.discord.setup.title', fallback: 'Connect Discord' },
         description: {
           key: 'channels.discord.setup.description',
-          fallback: 'Select the Connected Account for the Discord bot to verify.',
+          fallback: 'Choose the bot people will write to.',
         },
         submitLabel: { key: 'channels.discord.setup.submit', fallback: 'Verify bot' },
         fields: [{
           path: 'credentialRef',
           title: { key: 'channels.discord.setup.credential', fallback: 'Discord bot account' },
-          description: {
-            key: 'channels.discord.setup.credential.description',
-            fallback: 'Choose the existing Discord bot Connected Account; bot tokens are never entered here.',
-          },
           widget: 'select',
           connectedAccountOptions: true,
           required: true,

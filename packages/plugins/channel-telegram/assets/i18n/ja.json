@@ -1,9 +1,8 @@
 {
-  "channels.telegram.setup.title": "Telegram チャンネルを設定",
-  "channels.telegram.setup.description": "確認する Telegram Bot の接続済みアカウントを選択してください。",
+  "channels.telegram.setup.title": "Telegram を接続",
+  "channels.telegram.setup.description": "みんなが書き込む相手の Bot を選んでください。",
   "channels.telegram.setup.submit": "Bot を確認",
   "channels.telegram.setup.credential": "Telegram Bot アカウント",
-  "channels.telegram.setup.credential.description": "既存の Telegram Bot 接続済みアカウントを選択してください。",
   "channels.telegram.setup.transport": "メッセージの受信",
   "channels.telegram.setup.transport.poll": "Happier が定期的に確認",
   "channels.telegram.setup.transport.webhooks": "Telegram が送信",

@@ -1,9 +1,8 @@
 {
-  "channels.telegram.setup.title": "設定 Telegram 頻道",
-  "channels.telegram.setup.description": "選擇要驗證的 Telegram 機器人已連線帳戶。",
+  "channels.telegram.setup.title": "連結 Telegram",
+  "channels.telegram.setup.description": "選擇大家要傳訊息的機器人。",
   "channels.telegram.setup.submit": "驗證機器人",
   "channels.telegram.setup.credential": "Telegram 機器人帳戶",
-  "channels.telegram.setup.credential.description": "選擇現有的 Telegram 機器人已連結帳戶。",
   "channels.telegram.setup.transport": "接收訊息",
   "channels.telegram.setup.transport.poll": "由 Happier 定期檢查",
   "channels.telegram.setup.transport.webhooks": "由 Telegram 傳送",

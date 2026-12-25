@@ -205,6 +205,18 @@ export const ConversationProviderWebhookRegistrationResultV1Schema = defineProto
     ConversationProviderFailureV1ProtocolSchema,
 ]);
 
+/** Clears the connection's own webhook address at the provider; an address set by anybody else stays. */
+export const ConversationProviderWebhookRemovalInputV1Schema = defineProtocolObject({
+    credentialRef: ConversationQualifiedConnectedAccountRefV1ProtocolSchema,
+    publicUrl: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+
+export const ConversationProviderWebhookRemovalResultV1Schema = defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('removed') }, { policy: 'closed' }),
+    conversationProviderSetupRemediationOutcomeUnknownV1,
+    ConversationProviderFailureV1ProtocolSchema,
+]);
+
 /** @internal Relative-only input for every valid setup role outcome. */
 export const ConversationProviderSetupOutcomeV1ProtocolSchema = defineProtocolUnion([
     ConversationProviderSetupResultV1ProtocolSchema,

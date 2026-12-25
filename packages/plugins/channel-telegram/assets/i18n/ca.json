@@ -1,9 +1,8 @@
 {
-  "channels.telegram.setup.title": "Configura els canals de Telegram",
-  "channels.telegram.setup.description": "Selecciona el compte connectat del bot de Telegram per verificar-lo.",
+  "channels.telegram.setup.title": "Connecta Telegram",
+  "channels.telegram.setup.description": "Tria el bot a qui escriurà la gent.",
   "channels.telegram.setup.submit": "Verifica el bot",
   "channels.telegram.setup.credential": "Compte del bot de Telegram",
-  "channels.telegram.setup.credential.description": "Tria el compte connectat existent del bot de Telegram.",
   "channels.telegram.setup.transport": "Rebre missatges",
   "channels.telegram.setup.transport.poll": "Happier ho comprova regularment",
   "channels.telegram.setup.transport.webhooks": "Telegram els envia",

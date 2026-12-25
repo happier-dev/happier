@@ -1,9 +1,8 @@
 {
-  "channels.telegram.setup.title": "Configurar canais do Telegram",
-  "channels.telegram.setup.description": "Selecione a conta conectada do bot do Telegram para verificá-la.",
+  "channels.telegram.setup.title": "Conectar Telegram",
+  "channels.telegram.setup.description": "Escolha o bot para quem as pessoas vão escrever.",
   "channels.telegram.setup.submit": "Verificar bot",
   "channels.telegram.setup.credential": "Conta do bot do Telegram",
-  "channels.telegram.setup.credential.description": "Escolha a conta conectada existente do bot do Telegram.",
   "channels.telegram.setup.transport": "Receber mensagens",
   "channels.telegram.setup.transport.poll": "O Happier verifica regularmente",
   "channels.telegram.setup.transport.webhooks": "O Telegram as envia",

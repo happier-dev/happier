@@ -1,9 +1,8 @@
 {
-  "channels.telegram.setup.title": "设置 Telegram 频道",
-  "channels.telegram.setup.description": "选择要验证的 Telegram 机器人已连接账户。",
+  "channels.telegram.setup.title": "连接 Telegram",
+  "channels.telegram.setup.description": "选择大家要发消息的机器人。",
   "channels.telegram.setup.submit": "验证机器人",
   "channels.telegram.setup.credential": "Telegram 机器人账户",
-  "channels.telegram.setup.credential.description": "选择现有的 Telegram 机器人已连接账户。",
   "channels.telegram.setup.transport": "接收消息",
   "channels.telegram.setup.transport.poll": "由 Happier 定期检查",
   "channels.telegram.setup.transport.webhooks": "由 Telegram 发送",

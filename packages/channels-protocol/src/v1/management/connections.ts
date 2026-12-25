@@ -236,6 +236,8 @@ const conversationConnectionDeleteResultV1 = defineProtocolObject({
     revision: configurationRevision,
     authorityEpoch: authorityEpochV1,
     acceptedPossibleLoss: protocolBoolean,
+    /** The provider may still hold this connection's webhook address. */
+    webhookAtProvider: defineProtocolLiteral('mayRemain').optional(),
 }, { policy: 'closed' });
 
 /**
@@ -340,6 +342,8 @@ export const ConversationStreamNoticeDismissResultV1JsonSchema: PluginJsonSchema
 export const ConversationConnectionDeleteInputV1Schema = defineProtocolObject({
     connectionId: ConversationConnectionIdV1ProtocolSchema,
     expectedRevision: configurationRevision,
+    /** The connection's own webhook address, as its owner reads it, so that the provider can forget exactly that one. */
+    webhookPublicUrl: defineProtocolString({ minLength: 1 }).optional(),
 }, { policy: 'closed' });
 export type ConversationConnectionDeleteInputV1 = ReturnType<
     typeof ConversationConnectionDeleteInputV1Schema.parse

@@ -37,6 +37,7 @@ const TELEGRAM_CHANNEL_PROVIDER_OPERATIONS = Object.freeze({
   setup: TELEGRAM_CHANNEL_ACTION_IDS.setup,
   setupRemediation: TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation,
   webhookRegistration: TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister,
+  webhookRemoval: TELEGRAM_CHANNEL_ACTION_IDS.webhookRelease,
   connectionTest: TELEGRAM_CHANNEL_ACTION_IDS.connectionTest,
   endpointResolve: TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve,
   observationsPoll: TELEGRAM_CHANNEL_ACTION_IDS.observationsPoll,
@@ -97,6 +98,7 @@ describe('Telegram Channel plugin activation', () => {
   it.each([
     ['registers the webhook on the press that creates the connection', TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister],
     ['removes the webhook on the press of "Remove webhook"', TELEGRAM_CHANNEL_ACTION_IDS.setupRemediation],
+    ['clears the address at Telegram on the press that deletes the connection', TELEGRAM_CHANNEL_ACTION_IDS.webhookRelease],
   ])('%s, and asks everybody else', (_name, actionId) => {
     const action = PluginActionContributionV2Schema.parse(
       PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === actionId));
@@ -219,6 +221,7 @@ describe('Telegram Channel plugin activation', () => {
       })]);
       expect(testkit.registrations()).toEqual([
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister },
+        { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookRelease },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive },
         { family: 'actions', localId: CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 },
         { family: 'actions', localId: TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup },
@@ -290,6 +293,7 @@ describe('Telegram Channel plugin activation', () => {
         })]);
       expect((PLUGIN_MANIFEST.contributes.actions ?? []).map(({ id }) => id)).toEqual([
         TELEGRAM_CHANNEL_ACTION_IDS.webhookRegister,
+        TELEGRAM_CHANNEL_ACTION_IDS.webhookRelease,
         TELEGRAM_CHANNEL_ACTION_IDS.webhookReceive,
         CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
         TELEGRAM_CHANNEL_ACTION_IDS.notificationSetup,
