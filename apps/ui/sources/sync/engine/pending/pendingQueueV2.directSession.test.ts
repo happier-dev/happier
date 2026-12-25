@@ -4,6 +4,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 beforeAll(loadSyncSingletonForTests);
 
 import type { Encryption } from '@/sync/encryption/encryption';
+import { settleSentMessageRow, showSentMessage } from '@/components/sessions/composer/sentMessageCustody';
 import { projectAcceptedNewSessionFirstTurn, projectLaunchingNewSessionFirstTurn } from '@/components/sessions/new/navigation/presentCreatedNewSession';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -44,7 +45,7 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
     /** The Home's answer to a queue read. Each test starts offline. */
     let home: () => Promise<Response>;
 
-    const read = (options: Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'reason' | 'invalidateSnapshot'>) =>
+    const read = (options: Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'reason' | 'invalidateSnapshot' | 'recipient'>) =>
         fetchAndApplyPendingMessagesV2({ sessionId, encryption, outboxScope: scope, isOutboxScopeCurrent: () => true, ...options,
             request: () => home() });
 
@@ -53,7 +54,7 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         revision = 0;
         home = async () => { throw new TypeError('Network request failed'); };
         // The signed-in connection behind the App's own read; the read itself is the real one.
-        vi.spyOn(sync, 'fetchPendingMessages').mockImplementation((_id, _scope, _recipient, options) => read({ ...options }));
+        vi.spyOn(sync, 'fetchPendingMessages').mockImplementation((_id, _scope, recipient, options) => read({ ...options, recipient }));
         encryption = await createPendingQueueEncryption({ sessionId });
         storage.getState().applySessions([buildSession({ sessionId,
             overrides: { encryptionMode, currentStorageState: 'machine_only', pendingCount: 0, pendingVersion: 0 } })]);
@@ -168,5 +169,33 @@ describe.each(['plain', 'e2ee'] as const)('messages of a Direct Session (%s)', e
         projectFirstMessage();
         await homeReports([]);
         expect(shownLocalIds()).toEqual([FIRST]);
+    });
+
+    it('keeps a message sent to a Run while its queue cannot be read, until the Home stops naming it', async () => {
+        storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, currentStorageState: 'hosted' }]);
+        const recipient = { kind: 'execution_run' as const, runId: 'run-1' };
+        const message = { lifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose: () => undefined }) }, sessionId, localId: 'to-the-run', recipient };
+        showSentMessage(message, { text: 'to-the-run' });
+        settleSentMessageRow(message, true);
+        await vi.waitFor(() => expect(sync.fetchPendingMessages).toHaveBeenCalled());
+        await Promise.allSettled(vi.mocked(sync.fetchPendingMessages).mock.results.map(result => result.value));
+        expect(shownLocalIds()).toEqual(['to-the-run']);
+
+        const runQueue = async (pending: readonly HomeRow[]) => {
+            revision += 1;
+            home = async () => Response.json({ pending, pendingCount: 0, pendingVersion: revision });
+            await read({ recipient });
+        };
+        await runQueue([await waitingRow('to-the-run', { recipient })]);
+        expect(shownLocalIds()).toEqual(['to-the-run']);
+        await runQueue([]);
+        expect(shownLocalIds()).toEqual([]);
+
+        // Taken before this App read the queue again: nothing stays beside the delivered message.
+        const taken = { ...message, localId: 'taken-at-once' };
+        showSentMessage(taken, { text: 'taken-at-once' });
+        home = async () => Response.json({ pending: [], pendingCount: 0, pendingVersion: revision });
+        settleSentMessageRow(taken, true);
+        await vi.waitFor(() => expect(shownLocalIds()).toEqual([]));
     });
 });

@@ -472,6 +472,7 @@ beforeEach(async ({ task }) => {
             }
             if (request.path.includes('/messages') || request.path.includes('/pending')) {
                 httpReads.push(request);
+                if (request.path.includes('/messages/by-local-id/')) return Response.json({ error: 'message_not_found' }, { status: 404 });
                 if (request.url.searchParams.get('scope') === 'sidechain' && sidechainHistory) return Response.json(sidechainHistory);
                 if (request.path.includes('/messages') && initialHistoryResponse) return initialHistoryResponse;
                 return Response.json(request.path.endsWith('/pending')
@@ -1786,6 +1787,52 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findByTestId('permission-footer.allow')).toBeNull();
     });
 
+    function queuedRunRow(localId: string, text: string, kind: 'enqueue' | 'steer_now'): (typeof pendingRows)[number] {
+        return { localId, recipient: { kind: 'execution_run', runId: 'run_1' }, messageRole: 'user', requestedAction: { v: 1, kind },
+            content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
+                role: 'user', content: { type: 'text', text }, meta: {},
+            } }), status: 'queued', position: 0, createdAt: 1, updatedAt: 1 };
+    }
+
+    function tellRunQueueChanged() {
+        const accountSocket = boundary.accountSockets.find(socket => socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected())!;
+        accountSocket.trigger('update', { id: `pending-${++pendingVersion}`, seq: pendingVersion, createdAt: pendingVersion,
+            body: { t: 'pending-changed', sid: 's1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion,
+                recipient: { kind: 'execution_run', runId: 'run_1' } } });
+    }
+
+    it('keeps a queued message in view from Send until the Run takes it', async () => {
+        runState = liveRun({ intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
+        getStorage().setState(state => ({ settings: { ...state.settings, sessionMessageSendMode: 'server_pending' } }));
+        const admission = createDeferred<void>();
+        messageAcceptance = admission.promise;
+        await mount(); await loaded();
+        await vi.waitFor(() => expect(composer().some(node => node.props.canSendMessages === true)).toBe(true));
+        await selectRunDelivery('enqueue');
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Then update the index' }));
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(1));
+        const { localId } = sentMessages[0] as { localId: string };
+        const waiting = () => getStorage().getState().sessionPending.s1?.messages ?? [];
+        const seen: string[][] = [];
+        const stop = getStorage().subscribe(() => { seen.push(waiting().map(message => message.text)); });
+
+        // Home queues it and says so; its list is still on the way when the Send itself is answered.
+        const read = { asked: createDeferred<void>(), answer: createDeferred<void>() };
+        delayedPendingRead = read;
+        pendingRows.push(queuedRunRow(localId, 'Then update the index', 'enqueue'));
+        await act(async () => { tellRunQueueChanged(); await read.asked.promise; });
+        await act(async () => { admission.resolve(); });
+        await act(async () => { read.answer.resolve(); });
+        await vi.waitFor(() => expect(waiting()).toEqual([expect.objectContaining({ source: 'server_pending', localId })]));
+        stop();
+        expect(seen.every(texts => texts.length === 1 && texts[0] === 'Then update the index')).toBe(true);
+
+        pendingRows.length = 0;
+        await act(async () => { tellRunQueueChanged(); });
+        await vi.waitFor(() => expect(waiting()).toEqual([]));
+    });
+
     it('keeps a "Steer now" message in view when the Run cannot take it', async () => {
         runState = liveRun({ intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral', turnInFlight: true });
         getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, pendingVersion: 1, pendingCount: 0 }]);
@@ -1800,13 +1847,8 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         const { localId } = sentMessages[0] as { localId: string };
 
         // Home hands it to the Run at once and the Run can't take it: each step is told before the App has read the one before.
-        const row = { localId, recipient, messageRole: 'user' as const, requestedAction: { v: 1 as const, kind: 'steer_now' as const },
-            content: SessionStoredMessageContentSchema.parse({ t: 'plain', v: {
-                role: 'user', content: { type: 'text', text: 'Also check the links' }, meta: {},
-            } }), status: 'queued' as const, position: 0, createdAt: 1, updatedAt: 1 };
-        const accountSocket = boundary.accountSockets.find(socket => socket.serverUrl === home.homes.home!.serverUrl && socket.isConnected())!;
-        const tellChanged = () => accountSocket.trigger('update', { id: `pending-${++pendingVersion}`, seq: pendingVersion, createdAt: pendingVersion,
-            body: { t: 'pending-changed', sid: 's1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion, recipient } });
+        const row = queuedRunRow(localId, 'Also check the links', 'steer_now');
+        const tellChanged = tellRunQueueChanged;
         const read = { asked: createDeferred<void>(), answer: createDeferred<void>() };
         delayedPendingRead = read;
         pendingRows.push(row);

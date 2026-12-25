@@ -6,7 +6,7 @@ import { isRecoveredHistoryTranscriptObservation } from '@happier-dev/session-co
 import { hasSessionMessageAtHome } from '@/sync/api/session/sessionMessageInvocationApi';
 import { clearLocalOutboundUserMessage, projectLocalOutboundUserMessage } from '@/sync/domains/messages/outgoingUserMessage';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { ArmedAgentContinuationInputCustody } from '@/sync/domains/session/input/continueSessionWithArmedAgent';
 import { storage } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
@@ -85,9 +85,10 @@ export function settleSentMessageRow(message: SentMessageAddress, arrived: boole
         return;
     }
     storage.getState().upsertPendingMessage(sessionId, { ...shown, deliveryStatus: 'accepted' });
-    // A Run's conversation doesn't match its messages to waiting rows, so this row goes once the Run's queue was read.
-    if (recipient) fireAndForget(sync.fetchPendingMessages(sessionId, lifetime.scope, recipient, { accountLifetime: lifetime })
-        .finally(() => settleSentMessageRow(message, false)), { tag: 'composer.settleRunMessageRow' });
+    // The read of the Run's queue puts the Home's own row in its place, or takes it away once the Run has it,
+    // also when the person has left the page by then.
+    if (recipient) fireAndForget(sync.fetchPendingMessages(sessionId, lifetime.scope, recipient, { accountLifetime: readServerAccountScopeOwnerLifetime(lifetime) }),
+        { tag: 'composer.settleRunMessageRow' });
 }
 
 /** Still waiting there, or already in the conversation. The queue is read first: a message moves from it to the conversation. */

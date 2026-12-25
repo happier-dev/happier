@@ -763,7 +763,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
         const sentMessage: SentMessageAddress | null = props.sessionId !== null && composerAccountLifetime ? {
             lifetime: composerAccountLifetime, sessionId: props.sessionId, localId: submissionLocalId,
-            ...(props.recipient?.kind === 'execution_run' ? { recipient: props.recipient } : {}),
+            ...(props.recipient?.kind === 'execution_run' ? { recipient: { kind: 'execution_run', runId: props.recipient.runId } } : {}),
         } : null;
         let submissionFailure: Readonly<{ errorCode?: string }> | null = null;
         fireAndForget(submitComposerSnapshot({

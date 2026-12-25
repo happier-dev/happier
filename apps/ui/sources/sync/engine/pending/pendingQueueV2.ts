@@ -1189,22 +1189,22 @@ export type PendingSnapshotReadBinding = Readonly<Pick<CapturedServerReadTranspo
 }>;
 
 /**
- * A Direct Session stores no transcript row, so no committed twin ever retires an accepted message
- * there. Its Home lists every message until the Agent took it, then leaves it out. So a message that
- * was accepted before a read began, and that this read does not name, was taken. An older read says
- * nothing about it.
+ * A Direct Session stores no transcript row, and a Run's conversation doesn't match its rows to waiting
+ * ones, so no committed twin ever retires an accepted message there. The Home lists every message until
+ * the Agent took it, then leaves it out. So a message that was accepted before a read began, and that
+ * this read does not name, was taken. An older read says nothing about it.
  */
-function readAcceptedDirectSessionLocalIds(sessionId: string): ReadonlySet<string> {
+function readAcceptedLocalIdsWithoutTranscriptTwin(sessionId: string, recipient: PendingMessage['recipient']): ReadonlySet<string> {
     const state = storage.getState();
-    if (getSessionStorageKind(state.sessions[sessionId]) !== 'direct') return new Set();
+    if (!recipient && getSessionStorageKind(state.sessions[sessionId]) !== 'direct') return new Set();
     return new Set((state.sessionPending[sessionId]?.messages ?? [])
-        .filter((message) => message.deliveryStatus === 'accepted' && isPendingMessageForRecipient(message, undefined))
+        .filter((message) => message.deliveryStatus === 'accepted' && isPendingMessageForRecipient(message, recipient))
         .map(getLocallyOwnedOutboundLocalId)
         .filter((localId) => localId !== null));
 }
 
 type PendingSnapshotRefreshToken = {
-    readonly acceptedDirectLocalIdsAtCapture: ReadonlySet<string>;
+    readonly acceptedLocalIdsWithoutTranscriptTwinAtCapture: ReadonlySet<string>;
     readonly readBinding: PendingSnapshotReadBinding | undefined;
     readonly acceptedLocalIdsAfterCapture: Set<string>;
     readonly committedTranscriptSeqAtCapture: number | null;
@@ -2251,7 +2251,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     const refreshToken: PendingSnapshotRefreshToken = {
         readBinding: params.readBinding,
         acceptedLocalIdsAfterCapture: new Set<string>(),
-        acceptedDirectLocalIdsAtCapture: params.recipient ? new Set() : readAcceptedDirectSessionLocalIds(sessionId),
+        acceptedLocalIdsWithoutTranscriptTwinAtCapture: readAcceptedLocalIdsWithoutTranscriptTwin(sessionId, params.recipient),
         committedTranscriptSeqAtCapture: captureCommittedTranscriptSeqForSession(sessionId),
         pendingVersionAtCapture,
         skipHttpRead,
@@ -2485,7 +2485,7 @@ async function fetchAndApplyPendingMessagesV2Owned(
     const visible = withholdPendingRowsCommittedAfterSnapshotCapture(sessionId, refreshToken, reconciled);
     const rowsByLocalId = new Map(rows.map((row) => [row.localId, row]));
     const takenLocalIds = refreshToken.skipHttpRead || snapshotVersion === null ? []
-        : [...refreshToken.acceptedDirectLocalIdsAtCapture].filter((localId) => !rowsByLocalId.has(localId));
+        : [...refreshToken.acceptedLocalIdsWithoutTranscriptTwinAtCapture].filter((localId) => !rowsByLocalId.has(localId));
     for (const localId of takenLocalIds) storage.getState().removePendingMessage(sessionId, localId);
     const latest = storage.getState().sessionPending[sessionId];
     const previousActorsByLocalId = new Map(
