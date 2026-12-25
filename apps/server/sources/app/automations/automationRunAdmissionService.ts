@@ -1,5 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prismaRuntime } from "@/storage/prisma";
+import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
 import { randomUUID } from "node:crypto";
 import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readRestrictedDriveTargetsInTx, type MachineDriveCaller } from '../machines/machineDriveReach';
 import { AutomationRunAdmissionCauseSchema, type AutomationRunAdmissionCause, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
@@ -896,7 +897,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const cloudLearning = !terminal ? params.admission.cloudLearning : undefined;
     const runId = pinnedRunId ?? (cloudLearning || (!botPaused && request.replyHandoff) ? randomUUID() : null);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
-    let workflowCustodyState = workflowDefinitionEnvelope !== null
+    let workflowCustodyState: WorkflowRunCustodyState | null = workflowDefinitionEnvelope !== null
         ? (terminal ? "settled" : "pending")
         : null;
     let cloudWorkflow: ReturnType<typeof preparePlainCloudWorkflowRun> | undefined;
