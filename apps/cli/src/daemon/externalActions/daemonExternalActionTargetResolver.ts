@@ -691,6 +691,8 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
     | Promise<CliServerFeaturesSnapshot | undefined>;
   currentMachineHost?: string | null;
   currentMachineHomeDir?: string | null;
+  /** Whether this Machine keeps the person's own sign-in for that Session. A sealed Account's Session names its Machine only to its person. */
+  keepsRequesterSession?: (sessionId: string) => Promise<boolean>;
 }>): ResolveExternalActionTarget {
   return async ({ actionId, actionInput, target, currentMachineId, context, onAdmittedSessionMachine, onSharedSession, signal }) => {
     if (!target) {
@@ -720,6 +722,12 @@ export function createDaemonExternalActionTargetResolver(input: Readonly<{
     const transport = input.serverApiUrl
       ? await runWithServerHttpBaseUrl(input.serverApiUrl, resolveTransport)
       : await resolveTransport();
+    // Home served the Session to this person, but where it runs is sealed for them: their sign-in kept here for it answers that.
+    if (!transport.ok && transport.code === 'encryption_material_unavailable' && transport.sessionId === target.sessionId
+      && await input.keepsRequesterSession?.(target.sessionId)) {
+      onAdmittedSessionMachine?.(currentMachineId);
+      return target;
+    }
     if (!transport.ok || transport.sessionId !== target.sessionId || transport.rawSession.id !== target.sessionId) return null;
     const localityRecord = readSessionOwnerLocality({
       metadata: tryDecryptSessionOwnerMetadataView({ credentials: input.credentials,

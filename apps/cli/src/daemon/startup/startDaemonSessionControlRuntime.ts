@@ -13020,11 +13020,38 @@ export async function startDaemonSessionControlRuntime(
             const isRetainedCustodyCurrent = async () => !controlRuntimeResourcesDisposed && !isRuntimePublicationQuiescing()
               && !shutdownCancellationDomains.daemonWorkSignal.aborted;
             let executeManagedFiniteWake: ((request: ManagedMachinePolicyRequest) => Promise<ActionExecuteResult>) | undefined;
+            const resolveRequesterSessionBootstrap: NonNullable<Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['resolveRequesterSessionBootstrap']> = async (sessionId, attribution) => {
+              const runtime = await params.resolveRequesterSessionRuntimeContext?.(sessionId, attribution);
+              if (runtime) {
+                // The Session may end while this request still uses its sign-in.
+                const releaseOperation = retainRequesterSessionRuntimeContext(runtime);
+                return { ...runtime.bootstrap, isCurrent: () => runtime.isCurrent(signal),
+                  release: async () => { releaseOperation(); await releaseSessionAccountContext(runtime); } };
+              }
+              // Native Account Sessions have no private birth. Replay uses the
+              // same exact-Session custody owner as their original admission.
+              const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
+                happyHomeDir: configuration.happyHomeDir,
+                serverId: params.requesterSessionCustodyServerId ?? params.serverId,
+                serverHttpBaseUrl: params.serverBaseUrl, sessionId, machineId: params.machineId,
+                hostHomeServerIdentityId: authorization.binding.serverIdentityId,
+                sessionCustodianAccountId: params.externalActionAccountId,
+                credentials: params.credentials, attribution,
+                isCurrent: isRetainedCustodyCurrent,
+                ...(signal ? { signal } : {}),
+              });
+              return custody ? { ...custody, release: async () => {} } : null;
+            };
             const prepared = await prepareInstalledRequesterAccountActionContext({ authorization, purpose: privatePurpose,
               targetResolution: {
                 ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
                 ...(params.currentMachineHost ? { currentMachineHost: params.currentMachineHost } : {}),
                 ...(params.currentMachineHomeDir ? { currentMachineHomeDir: params.currentMachineHomeDir } : {}),
+                keepsRequesterSession: async sessionId => {
+                  const kept = await resolveRequesterSessionBootstrap(sessionId, { serverId: params.serverId,
+                    accountId: authorization.binding.accountId, machineId: params.machineId, installationId: authorization.binding.installationId });
+                  try { return kept !== null && await kept.isCurrent(); } finally { await kept?.release(); }
+                },
               },
               ...(ownExternalSessionCloudRead ? { ownExternalSessionCloudRead } : {}),
               isRetainedCustodyCurrent,
@@ -13040,28 +13067,7 @@ export async function startDaemonSessionControlRuntime(
               resolveAuthenticatedOwnAccountId: async accountSignal => await params.getApiMachineForSessions()?.resolveAuthenticatedAccountIdForBearer({
                 token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl, signal: accountSignal,
               }),
-              resolveRequesterSessionBootstrap: async (sessionId, attribution) => {
-                const runtime = await params.resolveRequesterSessionRuntimeContext?.(sessionId, attribution);
-                if (runtime) {
-                  // The Session may end while this request still uses its sign-in.
-                  const releaseOperation = retainRequesterSessionRuntimeContext(runtime);
-                  return { ...runtime.bootstrap, isCurrent: () => runtime.isCurrent(signal),
-                    release: async () => { releaseOperation(); await releaseSessionAccountContext(runtime); } };
-                }
-                // Native Account Sessions have no private birth. Replay uses the
-                // same exact-Session custody owner as their original admission.
-                const custody = await readOrdinaryRequesterSessionAccountCustodyForHost({
-                  happyHomeDir: configuration.happyHomeDir,
-                  serverId: params.requesterSessionCustodyServerId ?? params.serverId,
-                  serverHttpBaseUrl: params.serverBaseUrl, sessionId, machineId: params.machineId,
-                  hostHomeServerIdentityId: authorization.binding.serverIdentityId,
-                  sessionCustodianAccountId: params.externalActionAccountId,
-                  credentials: params.credentials, attribution,
-                  isCurrent: isRetainedCustodyCurrent,
-                  ...(signal ? { signal } : {}),
-                });
-                return custody ? { ...custody, release: async () => {} } : null;
-              },
+              resolveRequesterSessionBootstrap,
               resolveScopedRequesterSession: async (sessionId, attribution) => readScopedRequesterSessionCustody({
                 trackedSessions: params.trackedSessionsByKey, sessionId, serverId: params.serverId,
                 serverHttpBaseUrl: params.serverBaseUrl, attribution,

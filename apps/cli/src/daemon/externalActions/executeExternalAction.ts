@@ -6,6 +6,7 @@ import { isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
 import { retainRequesterReviewKey, retainRequesterWorkspaceSyncRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readReviewRunKeyRefusal } from './reviewRunKeyRefusal';
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readDaemonHostResourceActionFailure } from '@/rpc/handlers/daemonHostResourceRead';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
@@ -817,6 +818,9 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     decodedInput = selection.input;
   }
+
+  const reviewKeyRefusal = await readReviewRunKeyRefusal(actionId.data, decodedInput, requesterContext?.authorization);
+  if (reviewKeyRefusal) return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId, execution: reviewKeyRefusal });
 
   // Token Session custody admitted a discovery root; its opened input must describe a covered Action.
   if (executionAuthorization?.success

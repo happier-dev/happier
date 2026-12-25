@@ -1836,6 +1836,146 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor('/v2/account/settings')).toHaveLength(1);
     });
 
+    it.each([
+        { name: 'a Review start', request: 'start', owner: 'custodian', asks: true },
+        { name: 'a new round', request: 'round', owner: 'custodian', asks: true },
+        { name: 'a Review start on the person’s own Machine', request: 'start', owner: 'owner', asks: false },
+        { name: 'other Run work', request: 'delegate', owner: 'custodian', asks: false },
+        { name: 'a Review start on a Machine that is Restricted for them', request: 'start', owner: 'custodian', accessClass: 'restricted', asks: false },
+        { name: 'a new round while the Home doesn’t say what the Machine may do', request: 'round', owner: 'custodian', accessClass: undefined, asks: false },
+        { name: 'a Review start by a background program', request: 'start', owner: 'custodian', authority: 'account_automation', asks: false },
+    ] as const)('takes a Session’s Review of an encrypted guest over the road that can carry its key ($name)', async scenario => {
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { createUiExecutionRunActionDeps } = await import('@/sync/ops/actions/executionRunActionDeps');
+        const secret = new Uint8Array(32).fill(72);
+        const captured = await captureEncryptedActionHome(secret, 1);
+        if (!captured) throw new Error('Expected captured encrypted Account');
+        const machineId = 'machine-1';
+        // Another person's Machine runs their Sessions without their sign-in, as for everybody with the new encryption.
+        const access = { custodian: { accountId: scenario.owner, displayName: 'Machine owner' }, role: 'use' as const,
+            resourceMode: 'plain' as const, accessState: 'ready' as const, ...(scenario.owner === 'custodian' ? { sessionStart: 'scoped' as const } : {}) };
+        const accessClass = 'accessClass' in scenario ? scenario.accessClass : 'full';
+        const priorStorage = storage.getState();
+        onTestFinished(() => storage.setState(priorStorage, true));
+        storage.setState({ profileScope: captured.accountLifetime.scope });
+        storage.getState().applyMachines([{ ...createMachineFixture({ id: machineId, installationId: 'installation-1' }), access }]);
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: scenario.owner }), ...(accessClass ? { accessClass } : {}),
+            installationId: 'installation-1', installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64'), access };
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? row : null).json(),
+        }) });
+        homes.answer(serverId, `/v1/machines/${machineId}`, { body: { machine: row } });
+        // This person has no Project on that computer.
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+        homes.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
+        const dataKey = new Uint8Array(32).fill(75);
+        const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue({ dataKey,
+            dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey,
+                contentRoot: deriveAccountContentRootV2(secret), randomBytes: getRandomBytes })) } as never);
+        const actionId = scenario.request === 'round' ? 'review.new_round' : 'execution.run.start';
+        const asked = vi.fn();
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            asked({ names: JSON.stringify(mint).includes('the-guests-discussion') });
+            return { status: 409, body: { error: 'target_unavailable' } };
+        } });
+        const deps = createUiExecutionRunActionDeps(captured.accountLifetime.scope, captured);
+        const options = { serverId, surface: 'ui' as const, authority: 'authority' in scenario ? scenario.authority : 'present_user' as const, exactMachineId: machineId,
+            actionCaller: { kind: 'host' as const } };
+        const result = scenario.request === 'round'
+            ? await deps.executionRunAction('session-1', { runId: 'run-1', actionId: 'review.new_round',
+                input: { continuedReviewId: 'the-guests-discussion' } }, options)
+            : await deps.executionRunStart('session-1', { intent: scenario.request === 'delegate' ? 'delegate' : 'review', instructions: 'Check this',
+                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response',
+                ...(scenario.request === 'delegate' ? {} : { intentInput: { reviewRound: { reviewId: 'the-guests-discussion', roundOrdinal: 1 } } }),
+            } as Parameters<typeof deps.executionRunStart>[1], options);
+
+        expect(result).toMatchObject({ ok: false });
+        // The sealed request never shows the Home which Discussion it is.
+        expect(asked.mock.calls, JSON.stringify(result)).toEqual(scenario.asks ? [[{ names: false }]] : []);
+        expect(openDiscussion).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { name: 'a Review start', request: 'start' },
+        { name: 'a new round', request: 'round' },
+        { name: 'a Review start the Home signed without an installation', request: 'start', sealed: false, refused: 'admission_unavailable' },
+        { name: 'a Review start sealed to another installation', request: 'start', installation: 'another-installation', refused: 'admission_unavailable' },
+        { name: 'a Review start whose Discussion this device cannot open', request: 'start', discussion: null, refused: 'review_record_unavailable' },
+        { name: 'a Review start for which the Home serves a Document', request: 'start', header: { kind: 'document.v1', title: 'Private notes' }, refused: 'review_record_unavailable' },
+        { name: 'a new round for which the Home serves another Review', request: 'round', header: { kind: 'review.v1', v: 1, reviewId: 'another-discussion', title: 'Review' }, refused: 'review_record_unavailable' },
+    ] as const)('sends another person’s Machine one Discussion key, only sealed to it ($name)', async scenario => {
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const secret = new Uint8Array(32).fill(72);
+        const captured = await captureEncryptedActionHome(secret, 1);
+        if (!captured) throw new Error('Expected captured encrypted Account');
+        const machineId = 'machine-1';
+        const installationId = 'guest-review-installation';
+        const custodian = { accountId: 'custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(24));
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(74));
+        const kem = await loadXWingDraft11();
+        const discussionId = 'the-guests-discussion';
+        const discussionKey = new Uint8Array(32).fill(75);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const dataEncryptionKey = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', contentRoot,
+            dataKey: discussionKey, randomBytes: getRandomBytes }));
+        const opened = 'discussion' in scenario ? scenario.discussion : { dataKey: discussionKey, dataEncryptionKey,
+            artifact: { rawHeader: 'header' in scenario ? scenario.header : { kind: 'review.v1', v: 1, reviewId: discussionId, title: 'Review' } } };
+        const openDiscussion = vi.spyOn(captured, 'openArtifactForCarriedAsk').mockResolvedValue(opened as never);
+        const actionId = scenario.request === 'round' ? 'review.new_round' : 'execution.run.start';
+        const input = scenario.request === 'round' ? { sessionId: 'session-1', runId: 'run-1' }
+            : { sessionId: 'session-1', intent: 'review', instructions: 'Check this', connectedServices: { v: 2, bindingsByServiceId: {} },
+                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+                intentInput: { reviewRound: { reviewId: discussionId, roundOrdinal: 1 } } };
+        // This person has no Project on that computer.
+        homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete', rows: [] } });
+        homes.answer(serverId, `${PROJECT_TRUST_ROUTE_V1}/list`, { body: { rows: [] } });
+        const root = { ...binding, actionId, requestId: 'guest-encrypted-review' };
+        const sealed = 'sealed' in scenario ? scenario.sealed : true;
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-review-proof',
+                binding: { ...root, machineId, installationId, admittedMachineRole: 'use', accountEncryptionMode: 'e2ee',
+                    custodianAccountId: custodian.accountId, ...(sealed ? { fullRequesterStart: true } : {}),
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) },
+                ...(sealed ? { sessionSpawnInstallation: {
+                    installationId: 'installation' in scenario ? scenario.installation : installationId, accessClass: 'full',
+                    installationPublicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    installationXWingPublicKey: encodeBase64(recipient.publicKey, 'base64url') } } : {}),
+            } };
+        } });
+        const received = vi.fn();
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+            received(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).executionAuthorization);
+            return { body: {} };
+        } });
+
+        const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+            binding: root, input, authority: 'present_user', ...(scenario.request === 'round' ? { reviewDiscussionId: discussionId } : {}),
+            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+        });
+
+        if ('refused' in scenario) {
+            expect(dispatched).toMatchObject({ ok: false, errorCode: scenario.refused });
+            expect(received).not.toHaveBeenCalled();
+            return;
+        }
+        expect(received, JSON.stringify(dispatched)).toHaveBeenCalledOnce();
+        expect(openDiscussion).toHaveBeenCalledWith(discussionId, undefined);
+        const address = { authorization: received.mock.calls[0]![0], machineId, installationId, serverIdentityId: root.serverIdentityId,
+            installationPrivateKey: installation.secretKey, purpose: { kind: 'external_action' as const }, includeInvocation: true as const };
+        expect(openExternalActionRequesterAccountContextV1(address)).toBeNull();
+        const box = openExternalActionRequesterAccountContextV1({ ...address, installationXWing: { recipient, kem } });
+        expect(box?.reviewRunKey).toEqual({ discussionId, reviewDataKey: encodeBase64(discussionKey), dataEncryptionKey });
+        const carried = JSON.stringify(box);
+        expect([secret, contentRoot].some(key => carried.includes(encodeBase64(key)) || carried.includes(encodeBase64(key, 'base64url')))).toBe(false);
+    });
+
     it.each(['signed encrypted', 'signed plain', 'other installation key'] as const)(
         'gives an encrypted Workflow on another person’s Machine only that Run’s key (%s)', async variant => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');

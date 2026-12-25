@@ -116,6 +116,8 @@ export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObj
   scope: z.optional(ReviewNewRoundScopeV1Schema),
   /** Fresh acknowledgement of the paid reviewers displayed for this launch. */
   costConsent: z.optional(z.boolean()),
+  /** The Review the person continues. Only the device that sends the request reads it, to pick that Discussion's key. */
+  continuedReviewId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 /** Person-only records and explicit native routing share the existing Workflow replay Action. */

@@ -5096,6 +5096,39 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('seals a new round of an encrypted guest’s Review like the Run that started it', async () => {
+            const shared = await sharedFullMachine('plain');
+            const { app, fixture, requester, machineId, installationId } = shared;
+            const newRound = async (options: Parameters<typeof shared.mint>[2] = {}) =>
+                (await shared.mint('review.new_round', { sessionId: 'session', runId: 'run' }, options)).response;
+            const refused = { code: 'pq_account_foreign_machine' };
+            try {
+                await shared.registerInstallationKey();
+                await shared.startAgentSession();
+                const admitted = await newRound();
+                expect(admitted.statusCode, admitted.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json());
+                expect(authorization.binding).toMatchObject({ actionId: 'review.new_round', accountId: requester.accountId,
+                    custodianAccountId: fixture.account.id, fullRequesterStart: true, accountEncryptionMode: 'e2ee' });
+                expect(authorization.sessionSpawnInstallation).toMatchObject({ installationId,
+                    installationXWingPublicKey: Buffer.from(shared.installation.publicKey).toString('base64url') });
+                // An Agent's call seals nothing, and a person without access starts nothing there.
+                expect((await newRound({ agent: true })).json()).toMatchObject(refused);
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect((await newRound({ accountId: outsider.id })).statusCode).not.toBe(200);
+                // A guest whose Account isn't encrypted needs no key: a new round is their own work there, like a start.
+                const plainGuest = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    principal: { kind: 'account', accountId: plainGuest.id }, level: 'view', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+                const plainRound = await newRound({ accountId: plainGuest.id });
+                expect(plainRound.statusCode, plainRound.body).toBe(200);
+                expect(ExternalActionExecutionAuthorizationV1Schema.parse(plainRound.json()).binding).not.toHaveProperty('fullRequesterStart');
+                // With only Restricted access nothing is sealed.
+                await db.machineGrant.updateMany({ where: { machineId, accountId: requester.accountId }, data: { accessClass: 'restricted' } });
+                expect((await newRound()).json()).toMatchObject(refused);
+            } finally { await app.close(); }
+        });
+
         it('starts a step Session of an encrypted guest’s Run on the computer that runs it, and of no other Run', async () => {
             const { deriveRestrictedSpawnSessionCreationTagV1, publishRestrictedSpawnSessionV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { createSessionDataKeyCipher } = await import('../../../../../../cli/src/api/encryption');

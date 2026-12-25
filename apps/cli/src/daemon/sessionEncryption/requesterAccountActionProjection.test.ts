@@ -1833,6 +1833,89 @@ describe('admitted requester Action projection', () => {
   });
 
   it.each([
+    { name: 'a start for its own Discussion', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-x', roundOrdinal: 1 } } }, refused: null },
+    { name: 'a start for another Discussion', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-y', roundOrdinal: 1 } } }, refused: 'review_key_mismatch' },
+    { name: 'other Run work', input: { intent: 'delegate' }, refused: 'review_key_mismatch' },
+    { name: 'a start without its key', input: { intent: 'review', intentInput: { reviewRound: { reviewId: 'discussion-x', roundOrdinal: 1 } } }, keyless: true, refused: 'requester_account_material_unavailable' },
+    { name: 'a new round of the recorded Discussion', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-x' }, refused: null },
+    { name: 'a new round without its key', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-x' }, keyless: true, refused: 'requester_account_material_unavailable' },
+    { name: 'a new round whose record names the guest’s other Discussion', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-y' }, refused: 'review_key_mismatch' },
+    { name: 'a new round of somebody else’s Run', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-other' }, refused: 'review_record_unavailable' },
+    { name: 'a new round without a record', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-gone' }, refused: 'review_record_unavailable' },
+  ])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start', input, keyless, refused }) => {
+    const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
+    const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { readReviewRunKeyRefusal } = await import('@/daemon/externalActions/reviewRunKeyRefusal');
+    const { retainExecutionRunState } = await import('@/daemon/executionRunRegistry');
+    const homeId = 'srv_current_machine_fixture';
+    const accountSecret = new Uint8Array(32).fill(41);
+    const homeProof = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'bob', accountSecret });
+    const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
+    const installationSeed = new Uint8Array(32).fill(44);
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation', createdAt: 1,
+      publicKey: Buffer.from(installation.publicKey).toString('base64url'), privateKey: Buffer.from(installation.secretKey).toString('base64url') });
+    vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(async () => installationSeed.slice());
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null,
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)), updatedAt: 1, settingsVersion: 1, ...homeProof } };
+      if (new URL(url).pathname.endsWith('/access')) return { status: 200, data: createMachineAccessReadFixture({ machineId: 'machine',
+        custodianAccountId: 'alice', effectiveAccessClass: 'full' }) };
+      throw new Error(`Unexpected requester GET ${url}`);
+    });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
+    })), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'guest-review', binding: {
+      accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+      serverIdentityId: homeId, machineId: 'machine', installationId: 'installation', actionId, requestId: 'review',
+      target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'use',
+      fullRequesterStart: true,
+    } });
+    const reviewDataKey = new Uint8Array(32).fill(46);
+    const reviewRunKey = { discussionId: 'discussion-x', reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(
+      sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'artifact', contentRoot: accountSecret, dataKey: reviewDataKey, randomBytes: nacl.randomBytes })) };
+    const purpose = { kind: 'external_action' } as const;
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose, ...(keyless ? {} : { reviewRunKey }),
+      credentials: { token: fixtureAccountToken('bob', 'bob-guest'),
+        accountXWingPublicKey: encodeBase64(Buffer.from(homeProof.signedXWingRecipient.binding.xWingDraft11Pk, 'base64url')) },
+      invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+        requesterPolicy: { actionId, requestId: 'review', approvalRequired: false } },
+      transportMaterial: { type: 'dataKey', machineKey: new Uint8Array(32).fill(47) }, installationPublicKey: installation.publicKey,
+      installationXWing: { publicKey: (await createXWingDraft11Recipient(installationSeed)).publicKey, kem: await loadXWingDraft11() },
+      randomBytes: nacl.randomBytes });
+    await withConfiguredDaemonTestHome({ prefix: 'guest-review-key-' }, async () => {
+      for (const run of [{ runId: 'run-x', reviewId: 'discussion-x', accountId: 'bob' }, { runId: 'run-y', reviewId: 'discussion-y', accountId: 'bob' },
+        { runId: 'run-other', reviewId: 'discussion-x', accountId: 'carol' }]) {
+        const requester = { serverId: 'home-profile', accountId: run.accountId, machineId: 'machine', installationId: 'installation' };
+        await retainExecutionRunState({ runId: run.runId, callId: 'call', sidechainId: 'side', sessionId: 'session', depth: 0, intent: 'review',
+          backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review', permissionMode: 'read_only',
+          retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+          intentInput: { reviewRound: { reviewId: run.reviewId, roundOrdinal: 1 } }, requesterWorkAttributionV1: requester }, undefined, requester);
+      }
+      const prepared = await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ authorization: sealed,
+        purpose, machineId: 'machine', serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+        ownCredentials: { token: fixtureAccountToken('alice', 'alice-owner'), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(48) } },
+        resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+          serverUrl: 'https://requester-home.test', resolveCurrentMachineId: () => 'machine',
+        }), createExecutor: () => ({ execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) }) });
+      if (!prepared) throw new Error('Missing the admitted guest Review');
+      try {
+        const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared.authorization);
+        expect(admitted?.reviewRunKey).toEqual(keyless ? undefined : reviewRunKey);
+        // Whatever prints or forwards the sign-in never carries the Discussion's key.
+        expect(inspect(admitted?.credentials, { depth: null })).not.toContain(reviewRunKey.reviewDataKey);
+        const refusal = await readReviewRunKeyRefusal(actionId, input, prepared.authorization);
+        if (refused === null) expect(refusal).toBeNull();
+        else expect(refusal).toMatchObject({ ok: false, errorCode: refused, effectAttempted: false });
+      } finally { await prepared.dispose(); }
+    });
+  });
+
+  it.each([
     ['their App', 'older ones', 3], ['a terminal', 'older ones', 2], ['an Agent', 'older ones', 2], ['a Workflow', 'older ones', 2],
     ['their App', 'none', 3], ['a terminal', 'none', 3], ['an Agent', 'none', 3], ['a Workflow', 'none', 3],
   ] as const)(

@@ -218,7 +218,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
 
 /** The sealed native reference demands only its own header, and only while confirmation is open. */
 export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & RoundScopeChoice & Readonly<{
-    previousRound: number; reference: NativeRef; lifetime: ServerAccountScopeLifetime;
+    previousRound: number; reviewId: string; reference: NativeRef; lifetime: ServerAccountScopeLifetime;
     execute: Execution['execute']; people: readonly ReviewNewRoundReviewer[];
 }>) {
     const { theme } = useUnistyles();
@@ -265,7 +265,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     // Another Agent or model never asks what the one it replaces costs, or whether that one can run.
     const costFailure = changed ? undefined : costs.failure;
     const onStart: ReviewNewRoundStart = async costConsent => {
-        const result = await props.execute('review.new_round', { runId: props.reference.runId,
+        const result = await props.execute('review.new_round', { runId: props.reference.runId, continuedReviewId: props.reviewId,
             ...(props.scope === undefined ? {} : { scope: props.scope }),
             ...(props.reference.sessionId ? { sessionId: props.reference.sessionId } : { target: { kind: 'detached' } }),
             ...(changed ? { reviewer: changed } : {}), ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {

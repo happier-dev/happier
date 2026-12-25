@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -176,6 +176,11 @@ export function requesterSessionCredentialPath(binding: Pick<RequesterCredential
   & Readonly<{ attribution: Pick<RequesterWorkAttributionV1, 'serverId'> }>): string {
   return join(requesterSessionCredentialDirectory(binding),
     `${requesterSessionCredentialFilePrefix(binding)}${encodeURIComponent(binding.sessionId)}${REQUESTER_SESSION_CREDENTIAL_FILE_SUFFIX}`);
+}
+
+/** Review keys lie here only while a Review request starts its Run; the directory goes with the Session's sign-in. */
+export function requesterSessionReviewKeyDirectory(credentialPath: string, sessionId: string): string {
+  return join(dirname(credentialPath), 'review-keys', encodeURIComponent(sessionId));
 }
 
 /** Retire the obsolete development record before the tolerant reader can discard its root. */

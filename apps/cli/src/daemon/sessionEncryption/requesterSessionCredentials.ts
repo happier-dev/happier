@@ -1,5 +1,6 @@
 import { CustodySchema, WorkspaceSyncManagedTargetCustodySchema, readRequesterCredentialCustodyRecord,
   type RequesterSessionCredentialBinding, type RequesterCredentialCustodyBinding, type ManagedWorkspaceSyncCredentialCustodyBinding,
+  requesterSessionReviewKeyDirectory,
   requesterSessionCredentialPath, requesterSessionCredentialDirectory, isPublishedRequesterSessionCredentialFileName,
   readRequesterSessionCredentialFileSessionId,
   type WorkspaceSyncSourceStandingAdmission } from './requesterSessionCustody';
@@ -1663,6 +1664,7 @@ async function retireRequesterCredentialCustodyRecord(input: RequesterCredential
     if (!stored) return false;
     // Credential retirement never waits on a directory removal; a leftover home is removable by hand.
     await removePrivateBearerFile(path);
+    await rm(requesterSessionReviewKeyDirectory(path, binding.sessionId), { recursive: true, force: true });
     if (cause === 'session_deleted' && stored.materializationKey) {
       await removeRequesterSessionMaterializedHome({ happyHomeDir: binding.happyHomeDir,
         attribution: binding.attribution, materializationKey: stored.materializationKey }).catch((error: unknown) => {

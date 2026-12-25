@@ -208,6 +208,10 @@ export async function finishExecutionRun(args: Readonly<{
       }
     }
   }
+  // The round is written, so its Discussion key goes. The next round brings its own.
+  if (updated.requesterReviewPorts?.holdsReviewKey) {
+    updated = { ...updated, requesterReviewPorts: undefined, installedReviewCustody: 'refused' };
+  }
   // Comment, Review record and transcript writes precede terminal observation.
   if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
   const shouldPublishTranscriptMarker = profile && shouldPublishExecutionRunTranscriptMarker(profile, {

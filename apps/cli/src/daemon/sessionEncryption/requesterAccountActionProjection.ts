@@ -1937,6 +1937,7 @@ async function prepareRequesterAccountActionContextWithCustody(
       const retainForOperation: RequesterAccountActionContext['retainForOperation'] = admitted.retainCustody
         ? signal => retainOperation(admitted, signal) : undefined;
       const prepared = await prepareAuthorization(Object.freeze({ ...admitted,
+        ...(encoded?.reviewRunKey ? { reviewRunKey: encoded.reviewRunKey } : {}),
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
       if (!prepared) { await admitted.dispose(); return refused(phase); }
       const { mode } = admitted.accountEncryptionCurrentness;

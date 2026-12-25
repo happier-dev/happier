@@ -987,7 +987,8 @@ export function createAccountArtifactStore(params: Readonly<{
   const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey'>, codec: Codec, signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1,
     readRecorded: ReadShareAdmissions = publication?.shares ? namedBy(publication.shares) : readRecordedShares(signal)) => {
-    if (codec.mode === 'plain' || codec.historical) return;
+    // A carried key serves its one item here. Its owner's own devices hand keys to the people it is shared with.
+    if (codec.mode === 'plain' || codec.historical || cannotOpenAuthorNote) return;
     const provenanceCodec = stored.provenanceDataEncryptionKey
       ? await openCodec(contentCredentials, stored.provenanceDataEncryptionKey, stored.encryptionMode, 'artifact-provenance') : null;
     const sourceQuery = new URLSearchParams();
@@ -1430,7 +1431,7 @@ export function createAccountArtifactStore(params: Readonly<{
       : await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint));
     const { header } = openHeader(codec, stored.header, stored.id);
     return { codec, resource: { artifactId: stored.id, ...projectOwnerAccess(stored),
-      header, encryptionMode: codec.mode, dataKey: codec.dataKey } };
+      header, encryptionMode: codec.mode, dataKey: codec.dataKey, dataEncryptionKey: codec.dataEncryptionKey } };
   };
   const readKeyholdingContent = async (artifactId: string, options?: KeyholdingReadOptions) => {
     const stored = await fetchStored(artifactId, options?.signal, options?.authorizationHeaders);
@@ -3110,11 +3111,13 @@ export function createCredentialedAccountArtifactStore(credentials: StoredCreden
     serverIdentityId?: string;
     deploymentReceipts?: DeploymentReceiptCustody;
     getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
+    reviewKey?: Parameters<typeof createAccountArtifactStore>[0]['reviewKey'];
   }> = {}): AccountArtifactStore {
   const accountModeApi = options.getAccountEncryptionMode ? null : createConnectedServiceCredentialApi(credentials);
   const accountId = readAccountIdFromToken(credentials.token);
   return createAccountArtifactStore({
     credentials,
+    ...(options.reviewKey ? { reviewKey: options.reviewKey } : {}),
     serverIdentityId: options.serverIdentityId,
     ...(options.deploymentReceipts ? { deploymentReceipts: options.deploymentReceipts } : {}),
     resolveServerFeaturesSnapshot: options.resolveServerFeaturesSnapshot

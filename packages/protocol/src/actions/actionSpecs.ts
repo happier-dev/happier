@@ -173,6 +173,7 @@ import {
   type RuntimeActionIdV1,
   isCurrentUiContextActionId,
   isReviewAgentRunActionIdV1,
+  isBackgroundRunRequestV1,
   isRuntimeActionIdV1,
   isSessionPreparationRootActionIdV1,
   isWorkflowRunActionIdV1,
@@ -397,6 +398,8 @@ import { EXTERNAL_SESSION_ACTION_SPECS } from './specs/session/external.js';
 import { AGENT_CATALOG_ACTION_SPECS, AGENT_INVENTORY_ACTION_SPECS, ACP_BACKEND_ACTION_SPECS } from './specs/agentCatalog.js';
 import { PROMPT_DOCUMENT_ACTION_SPECS, PROMPT_INVOCATION_ACTION_SPECS, PROMPT_LIBRARY_ACTION_SPECS } from './specs/prompts.js';
 import { REVIEW_ACTION_SPECS } from './specs/reviews.js';
+import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
+import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
 import { SESSION_FOLLOW_ACTION_SPECS, SESSION_FOLLOW_RELATION_ACTION_SPECS } from './specs/session/follow.js';
 import { WORK_BOARD_ACTION_SPECS_V1, SESSION_BOARD_ACTION_SPECS } from './specs/session/boards.js';
@@ -2307,6 +2310,22 @@ export function isActionAboutSessionV1(request: Readonly<{
   const named = field?.split('.').reduce<unknown>((value, key) =>
     value !== null && typeof value === 'object' ? Reflect.get(value, key) : undefined, request.input);
   return typeof named === 'string' || Array.isArray(named) || named !== null && typeof named === 'object';
+}
+
+/**
+ * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
+ * Only a background Review or its next round, asked for by the person, where their Home says that Machine has
+ * full access. No answer counts as no, and so does an Agent, a program or an API key.
+ */
+export function bringsPersonSignInToFullMachineV1(request: Readonly<{
+  actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
+  credential: string | undefined; authority: ActionRequiredAuthority | undefined;
+  caller: Readonly<{ kind: string }> | undefined; surface: keyof ActionSurfaces | null | undefined;
+}>): boolean {
+  return request.accessClass === 'full'
+    && (request.credential === 'account' || request.credential === 'terminal') && request.authority === 'present_user'
+    && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli')
+    && isBackgroundRunRequestV1(request.actionId) && readReviewRunRequestV1(request.actionId, request.input) !== null;
 }
 
 export function getActionContextualDefaults(

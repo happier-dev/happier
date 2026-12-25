@@ -250,7 +250,8 @@ export async function dispatchReviewRoundAction(inv: RoundActionInvocation): Pro
         actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { ...(input.fresh === undefined ? {} : { fresh: input.fresh }),
           ...(input.reviewer === undefined ? {} : { reviewer: input.reviewer }),
           ...(input.costConsent === undefined ? {} : { costConsent: input.costConsent }),
-          ...(input.scope === undefined ? {} : { scope: input.scope }) } }, context);
+          ...(input.scope === undefined ? {} : { scope: input.scope }),
+          ...(input.continuedReviewId === undefined ? {} : { continuedReviewId: input.continuedReviewId }) } }, context);
       if (!response.ok) return response;
       const result = readReviewRunActionPayload(response.result);
       return readActionFailureEnvelope(result) ?? { ok: true, result };

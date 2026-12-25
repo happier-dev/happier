@@ -1,3 +1,4 @@
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
@@ -77,6 +78,7 @@ const homeId = 'srv_review';
 const actionId = 'review.start';
 const sessionId = 'c123456789012345678901234';
 const otherSessionId = 'c223456789012345678901234';
+const retainedRunId = 'finished-review-run';
 const target = { kind: 'machine' as const, machineId };
 const tokenFor = (accountId: string, authority: 'present_user' | 'account_automation' = 'present_user') =>
   `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 7,
@@ -87,6 +89,8 @@ type ReviewRequest = Readonly<{
   installedAccountId?: string;
   encrypted?: boolean;
   detachedEngine?: boolean;
+  /** Asks for a new round of a finished Run this Machine keeps, started by this Account, instead of a new Review. */
+  newRoundOf?: Readonly<{ startedBy: string; sessionId?: string }>;
   restricted?: boolean;
   /** An agent Session, not the person, asks for the Review. */
   agentSession?: boolean;
@@ -114,6 +118,7 @@ const reviewInput = (reviewedSessionId: string) => ({
 
 /** Sends one Review through the daemon's real ingress and the requester's real executor. */
 async function startReview(request: ReviewRequest = {}) {
+  const actionId = request.newRoundOf ? 'review.new_round' as const : 'review.start' as const;
   const channel = await createRequesterCurrentnessSocketHarness();
   const receiverStages: string[] = [];
   const homeUrl = channel.serverUrl;
@@ -167,7 +172,9 @@ async function startReview(request: ReviewRequest = {}) {
 
     const { sessionId: reviewedSessionId, ...review } = reviewInput(sessionId);
     const plainEnvelope = { v: 1 as const, requestId: 'review-request', target,
-      input: request.detachedEngine
+      input: request.newRoundOf ? { runId: retainedRunId,
+        ...(request.newRoundOf.sessionId ? { sessionId: request.newRoundOf.sessionId } : { target: { kind: 'detached' as const } }) }
+        : request.detachedEngine
         ? { ...review, target: { kind: 'detached' as const }, cwd,
           reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null }] }
         : (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
@@ -296,6 +303,14 @@ async function startReview(request: ReviewRequest = {}) {
 
     const launched: string[] = [];
     const machineRequests: string[] = [];
+    if (request.newRoundOf) {
+      const startedBy = { serverId: homeId, accountId: request.newRoundOf.startedBy, machineId, installationId: installation.installationId };
+      await retainExecutionRunState({ runId: retainedRunId, callId: 'call', sidechainId: 'side', sessionId: request.newRoundOf.sessionId ?? null,
+        depth: 0, intent: 'review', backendId: 'codex', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: 'Review',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded',
+        startedAtMs: 1, finishedAtMs: 2, intentInput: { reviewRound: { reviewId: 'finished-review', roundOrdinal: 1 } },
+        requesterWorkAttributionV1: startedBy }, undefined, startedBy);
+    }
     const executionRuns = request.detachedEngine ? new ExecutionRunHostBridge({
       parentProvider: 'codex', cwd, machineId, runtimeAccountId: custodianAccountId, sendAcp: async () => {},
     }) : undefined;
@@ -458,10 +473,11 @@ async function startReview(request: ReviewRequest = {}) {
       expect(artifacts.get(id)?.dataEncryptionKey).toBe(restrictedReviewBirth?.dataEncryptionKey);
       await expect(readWith(id, installed)).rejects.toThrow();
     }
+    const runOwnerEntered = receiverStages.includes('Run owner entered');
     const runs = executionRuns?.listPublic().map(run => ({
       runId: run.runId, requester: executionRuns.get(run.runId)?.requesterWorkAttributionV1,
     })) ?? [];
-    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs };
+    return { execution, launched, artifacts, openedSessionReads, machineRequests, runs, runOwnerEntered };
   }); } finally { await channel.close(); }
 }
 
@@ -520,6 +536,27 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.machineRequests.filter(method => method === RPC_METHODS.CAPABILITIES_DESCRIBE))
       .toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
     expect(review.machineRequests).not.toContain(RPC_METHODS.CAPABILITIES_DETECT);
+  });
+
+  it.each([
+    { name: 'the person who installed the Machine', newRoundOf: { startedBy: 'machine-custodian' } },
+    { name: 'another guest', newRoundOf: { startedBy: 'another-guest' } },
+    { name: 'another person, in a Session this guest cannot open', newRoundOf: { startedBy: 'another-guest', sessionId: otherSessionId },
+      session: 'another person' as const },
+  ])('refuses a plain guest a new round of a Run of $name before anything starts', async ({ newRoundOf, session }) => {
+    const review = await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian', newRoundOf, session });
+
+    expect(review.execution, JSON.stringify(review.execution)).toMatchObject({ ok: false });
+    if (!session) expect(review.execution).toMatchObject({ errorCode: 'execution_run_not_found' });
+    expect(review.runOwnerEntered).toBe(false);
+    expect(review.artifacts.size).toBe(0);
+    expect(review.launched).toEqual([]);
+  });
+
+  it('lets a plain guest name their own finished Run for a new round', async () => {
+    const review = await startReview({ detachedEngine: true, installedAccountId: 'machine-custodian', newRoundOf: { startedBy: requesterId } });
+
+    expect(review.execution, JSON.stringify(review.execution)).not.toMatchObject({ errorCode: 'execution_run_not_found' });
   });
 
   it('refuses the detached native Review for an unsigned foreign Session caller', async () => {

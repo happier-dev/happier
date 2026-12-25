@@ -28,6 +28,7 @@ import { type StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import type { RequesterReviewKey } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ReviewCommentResourceCryptoV1 } from '@happier-dev/protocol/reviews/comments/content';
 
 export type ReviewCommentActionExecutionOptions = Readonly<{
@@ -340,6 +341,8 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         resolveAccountId?: (token: string) => string;
         resolveAccountStorage?: (options: Readonly<{ usage: 'identity' | 'fresh-authority'; signal?: AbortSignal }>) => Promise<ReviewCommentAccountStorage>;
         randomBytes?: (length: number) => Uint8Array;
+        /** The one Discussion's key, for a person whose Account key isn't on this computer. */
+        reviewKey?: RequesterReviewKey;
     }>,
 ): ReviewCommentActionExecutor {
     const resolveAccountId = () => (params.resolveAccountId ?? resolveAccountIdFromToken)(params.credentials.token);
@@ -368,7 +371,8 @@ export function createCliReviewCommentActionExecutorFromCredentials(
         }
     };
     const readResource = async (reviewId: string, options?: ReviewCommentActionExecutionOptions): Promise<ReviewCommentResourceCryptoV1> => {
-        const held = await createCredentialedAccountArtifactStore(params.credentials).readForUpdate(reviewId,
+        const held = await createCredentialedAccountArtifactStore(params.credentials,
+            params.reviewKey ? { reviewKey: params.reviewKey } : {}).readForUpdate(reviewId,
             { prepareRecipients: false, includeSharedAudience: false,
                 ...(options?.authorizationHeaders ? { authorizationHeaders: options.authorizationHeaders } : {}),
                 ...(options?.signal ? { signal: options.signal } : {}) });

@@ -1169,6 +1169,47 @@ describe('requester bootstrap installation confidentiality', () => {
     }
   });
 
+  it('seals one Discussion key beside the guest sign-in only for a background Run the Home admitted', async () => {
+    const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
+    const accountRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(6));
+    const kem = await loadXWingDraft11();
+    const reviewDataKey = new Uint8Array(32).fill(8);
+    const binding = { accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' } };
+    const signed = (changes: Record<string, unknown> = {}) => ExternalActionExecutionAuthorizationV1Schema.safeParse({ v: 1, token: 'signed-start',
+      binding: { ...binding, fullRequesterStart: true, ...changes } });
+    // The mark exists only for an encrypted person's own Run request to somebody else's computer.
+    for (const changes of [{ accountEncryptionMode: 'plain' }, { custodianAccountId: 'requester' }, { restrictedTarget: true },
+      { actionId: 'execution.run.stop' }]) expect(signed(changes).success, JSON.stringify(changes)).toBe(false);
+    expect(signed({ actionId: 'review.new_round' }).success).toBe(true);
+    const authorization = signed().data!;
+    const unmarked = signed({ fullRequesterStart: undefined }).data!;
+    const reviewRunKey = { discussionId: 'discussion', reviewDataKey: encodeBase64(reviewDataKey),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'discussion',
+        contentRoot: new Uint8Array(32).fill(7), dataKey: reviewDataKey, randomBytes: tweetnacl.randomBytes })) };
+    const purpose = { kind: 'external_action' } as const;
+    const input = { authorization, credentials: { token: 'guest-sign-in', accountXWingPublicKey: encodeBase64(accountRecipient.publicKey) },
+      purpose, reviewRunKey, transportMaterial: { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(9) },
+      installationPublicKey: installation.publicKey, installationXWing: { publicKey: recipient.publicKey, kem }, randomBytes: tweetnacl.randomBytes };
+    const sealed = bootstrap.sealExternalActionRequesterAccountContextV1(input);
+    const route = { machineId: 'machine', installationId: 'installation', serverIdentityId: 'home',
+      installationPrivateKey: installation.secretKey, purpose, includeInvocation: true } as const;
+    const open = (value: unknown, installationXWing?: { recipient: typeof recipient; kem: typeof kem }) =>
+      bootstrap.openExternalActionRequesterAccountContextV1({ ...route, authorization: value, ...(installationXWing ? { installationXWing } : {}) });
+    expect(open(sealed, { recipient, kem })).toMatchObject({ credentials: input.credentials, reviewRunKey });
+    // Never in the classical box, and never read from one.
+    expect(open(sealed)).toBeNull();
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, installationXWing: undefined })).toThrow('installation_xwing_recipient_required');
+    // Never beside a request the Home didn't admit for it, when sealing and when opening.
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input, authorization: unmarked })).toThrow();
+    expect(open({ ...unmarked, requesterAccountContext: sealed.requesterAccountContext }, { recipient, kem })).toBeNull();
+    // A key this Account did not wrap for itself is not one of its Discussions.
+    expect(() => bootstrap.sealExternalActionRequesterAccountContextV1({ ...input,
+      reviewRunKey: { ...reviewRunKey, dataEncryptionKey: encodeBase64(new Uint8Array(64).fill(1)) } })).toThrow();
+  });
+
   it.each([
     { label: 'on another person\'s computer', changed: {}, admitted: true },
     { label: 'for a plain Account', changed: { accountEncryptionMode: 'plain' }, admitted: false },

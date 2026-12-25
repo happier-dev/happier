@@ -1,4 +1,6 @@
 import nacl from 'tweetnacl';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -145,17 +147,19 @@ it.each([
     } });
     const lentToRun = lentTo(buildBackendTargetKeyV2({ kind: 'agent', identity: fixture.agentIdentity }));
     const xWing = await createXWingDraft11Recipient(await readOrCreateInstallationXWingSeed(installation));
-    const authorization = sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
-      ...(encrypted ? { runSignIns: lentToRun, installationXWing: { publicKey: xWing.publicKey, kem: await loadXWingDraft11() },
+    const kem = await loadXWingDraft11();
+    const seal = (brought: Partial<Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]>) => sealExternalActionRequesterAccountContextV1({ authorization: signed, purpose, credentials: { token: fixture.credentials.token },
+      ...(encrypted ? { ...brought, installationXWing: { publicKey: xWing.publicKey, kem },
         transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) },
         invocation: { caller: { kind: 'host' as const }, surface: 'cli' as const, authority: 'present_user' as const, requesterPolicy: {
           actionId: 'execution.run.start' as const, requestId: 'detached-start', approvalRequired: false } } } : {}),
       installationPublicKey: Buffer.from(installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes });
-    const custody = await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
+    const admit = async (authorization: ReturnType<typeof seal>) => await prepareRequesterAccountActionContext({ authorization, purpose, machineId: requester.machineId,
       installationId: installation.installationId, installationPrivateKey: Buffer.from(installation.privateKey, 'base64url'),
       serverId: requester.serverId, serverIdentityId: 'fixture-home', serverHttpBaseUrl: fixture.serverHttpBaseUrl,
       isCurrent: async () => true, isCustodyCurrent: async () => true, isRetainedCustodyCurrent: async () => true,
       createExecutor: () => createActionExecutor({}) });
+    const custody = await admit(seal({ runSignIns: lentToRun }));
     if (!custody) throw new Error('The signed requester was not admitted');
     const actions = createExecutionRunRpcActionExecutor({ manager: bridge, isExecutionRunsEnabled: () => true,
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
@@ -165,13 +169,13 @@ it.each([
         resolveProjectLaunchContext: async context => context.signal ? {
           ingress: { ...context, signal: context.signal, localActionContext: { ...context } }, isCurrent: () => !context.signal!.aborted,
           resolveRuntime: async () => { throw new Error('This Run has no Project'); } } : null } });
-    const start = (intent: 'plan' | 'review', secret: string = SECRETS.own) => actions.execute('execution.run.start', {
+    const start = (intent: 'plan' | 'review', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
       instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
       ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
-      callerAuthority: 'present_user', callerInputAuthorization: custody.authorization, localActionContext: { surface: 'rpc',
+      callerAuthority: 'present_user', callerInputAuthorization, localActionContext: { surface: 'rpc',
         ...(encrypted ? { startedCrewRunRow: { rowId: 'build', title: 'Build', job: 'Build it.' } } : {}) },
       signal: new AbortController().signal, machineAdmission: { actorAccountId: requester.accountId, custodianAccountId, machineId: requester.machineId,
         installationId: installation.installationId, role: installedAccountId ? 'use' : 'manage', encryptionMode: encrypted ? 'e2ee' : 'plain' },
@@ -179,6 +183,13 @@ it.each([
     // Its findings would need a key that only a Review's own start brings.
     if (encrypted) {
       await expect(start('review')).resolves.toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
+      const reviewDataKey = nacl.randomBytes(32);
+      const withReviewKey = await admit(seal({ reviewRunKey: { discussionId: 'discussion', reviewDataKey: encodeBase64(reviewDataKey),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'discussion', contentRoot: nacl.randomBytes(32),
+          dataKey: reviewDataKey, randomBytes: nacl.randomBytes })) } }));
+      if (!withReviewKey) throw new Error('The Review with its key was not admitted');
+      try { expect(await start('review', SECRETS.own, withReviewKey.authorization)).not.toMatchObject({ errorCode: 'requester_account_material_unavailable' }); }
+      finally { await withReviewKey.dispose(); }
       // A Run that names no account works with the default the person's own device sent, not with one looked up here.
       // That default is a Pool, and the Run uses the account the Pool used at the start.
       const defaults = await resolveDetachedRunManagedDefaults({ sessionId: null, intent: 'plan',

@@ -115,7 +115,7 @@ export function useReviewNewRound(input: Readonly<{
             const { NativeReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
             Modal.show({ component: NativeReviewNewRoundDialog, props: { previousRound: previous.ordinal,
                 ...rangeOption, onRangeRefusal, pullRequest,
-                reference: native, lifetime: execution.binding, execute: execution.execute, people: input.people } });
+                reviewId: input.record.reviewId, reference: native, lifetime: execution.binding, execute: execution.execute, people: input.people } });
             return;
         }
         const { projectReviewNewRoundStart, showReviewNewRoundDialog } = await import('./ReviewNewRoundDialog');

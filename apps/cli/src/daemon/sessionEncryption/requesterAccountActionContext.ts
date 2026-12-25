@@ -1,3 +1,4 @@
+import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -42,6 +43,8 @@ export type RequesterAccountActionContext = Readonly<{
   deploymentChildExecution?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceExecutionV1;
   deploymentChild?: import('@happier-dev/protocol').DeploymentChildRpcV1;
   credentials: StoredCredentials;
+  /** The key of the one Discussion this Review request writes to, when the person's Account is encrypted. */
+  reviewRunKey?: ReviewRunKeyV1;
   /** Reads the one older encrypted Session a Plain Account's start names as its source; nothing is written with it. */
   olderSourceCredentials?: StoredCredentials;
   accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse;
@@ -108,7 +111,7 @@ export function createRequesterAccountContextRetiredError(effectAttempted?: fals
 
 /** Session issuers already own Account custody without an ingress settings lifetime. */
 export type RequesterAccountActionTransportContext = Pick<RequesterAccountActionContext,
-  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption'> & Readonly<{
+  'authorization' | 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'resolveEncryption' | 'reviewRunKey'> & Readonly<{
     /** Present only when the issuing Session holds its Account's private Settings. */
     readAccountSettings?(signal?: AbortSignal): Promise<Readonly<Record<string, unknown>> | null>;
   }>;

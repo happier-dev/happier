@@ -1,4 +1,5 @@
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
+import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { uiRequestOrigin } from '@/sync/http/requestOrigin';
@@ -29,7 +30,7 @@ import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCiph
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -56,6 +57,7 @@ import { openExternalActionResponseV2, prepareRecipientSealedExternalActionTrans
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -656,6 +658,8 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly
     movesSession?: MovedSessionStart;
     machineServiceLogsGeneration?: Parameters<typeof sealExternalActionRequestV2>[0]['machineServiceLogsGeneration'];
     registryThemeContent?: Parameters<typeof sealExternalActionRequestV2>[0]['registryThemeContent'];
+    /** The Discussion of the Run a new round continues; its request names only the Run. */
+    reviewDiscussionId?: string;
     signal?: AbortSignal;
     /** The invoking Action owns its budget; other Actions retain caller lifetime. */
     timeoutMs?: number;
@@ -934,6 +938,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     // This invocation key is independent of every Account key and credential.
     const codecMaterial = prepareManagedControllerCodec
         ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined;
+    // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
+    const reviewRun = foreignGuest && custody.accountMode === 'e2ee' ? readReviewRunRequestV1(binding.actionId, input) : null;
+    const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : params.reviewDiscussionId;
+    if (reviewRun && !reviewDiscussionId) return failure('review_record_unavailable');
     const selection = params.invocation?.selectedActionInput;
     if (selection) {
         const projected = projectPrivateMountedDatabaseReadInputV1(input);
@@ -1206,12 +1214,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
             || root.movesSession?.sessionId !== params.movesSession?.sessionId
             || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
+            || reviewRun !== null && !startsEncryptedForeignRunV1(root)
             || encryptedRestrictedSpawn && !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, params.restrictedSpawnBeforeActionSelection)) {
             return failure('admission_unavailable');
         }
         let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
         let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
         let workflowRunBirth: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunBirth'];
+        let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
         let workflowRunSources: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['workflowRunSources'];
         let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
         let restrictedInstallationPublicKey: Uint8Array | undefined;
@@ -1220,13 +1230,20 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const encryptedForeignRun = foreignGuest && custody.accountMode === 'e2ee' && startsEncryptedForeignRunV1(root);
         const encryptedForeignWorkflow = foreignGuest && custody.accountMode === 'e2ee' && root.fullRequesterStart === true && !encryptedForeignRun;
         if (encryptedForeignReview || encryptedForeignWorkflow || encryptedForeignRun) {
-            if (!sessionSpawnInstallation || encryptedForeignReview && signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
+            if (!sessionSpawnInstallation || (encryptedForeignReview || reviewRun) && signedAuthorization.managedFiniteWake) return failure('admission_unavailable');
             const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
             if (!verified) return failure('admission_unavailable');
             restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
             installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
             if (encryptedForeignRun) {
                 try {
+                    if (reviewRun && reviewDiscussionId) {
+                        const discussion = await account.openArtifactForCarriedAsk(reviewDiscussionId, params.signal);
+                        // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
+                        if (!discussion || !isReviewArtifactHeaderV1(discussion.artifact.rawHeader, reviewDiscussionId)) return failure('review_record_unavailable');
+                        reviewRunKey = { discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
+                            dataEncryptionKey: discussion.dataEncryptionKey };
+                    }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     runSignIns = await readBackgroundRunSignInsInContext(account, params.input, root.machineId, params.signal);
@@ -1482,7 +1499,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     params.signal?.throwIfAborted();
                     executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
                         credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
-                        ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}), ...(installationXWing ? { installationXWing } : {}),
+                        ...(workflowRunBirth ? { workflowRunBirth } : {}), ...(workflowRunSources ? { workflowRunSources } : {}), ...(runSignIns ? { runSignIns } : {}),
+                        ...(reviewRunKey ? { reviewRunKey } : {}), ...(installationXWing ? { installationXWing } : {}),
                         ...await prepareSyncRows(),
                         installationPublicKey: restrictedInstallationPublicKey ?? custody.installationPublicKey, randomBytes: getRandomBytes,
                         executorKeyPin: await readSignInPin(executionAuthorization.binding.machineId, !foreignGuest),
@@ -1769,6 +1787,8 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & Readonly<{
     reviewedChild?: ReviewedActionChildHttpProofV1;
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
+    /** The Discussion of the Run a new round continues; its request names only the Run. */
+    reviewDiscussionId?: string;
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
     movesSession?: MovedSessionStart;
@@ -1928,9 +1948,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         : await readActionMachineAtHome(account, params.machineId, params.signal);
     const directSpawn = params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !scopedController;
     // Whether a Machine runs the person's Sessions without their sign-in is known only with its access class.
-    const actsOnSession = !scopedController && isActionAboutSessionV1({ actionId: params.actionId, input: params.input, target,
-        caller: params.requesterContext?.actionCaller ?? params.invocation?.caller ?? params.actionCaller,
-        surface: params.requesterContext?.surface ?? params.invocation?.surface ?? 'ui' })
+    const caller = params.requesterContext?.actionCaller ?? params.invocation?.caller ?? params.actionCaller;
+    const surface = params.requesterContext?.surface ?? params.invocation?.surface ?? 'ui';
+    const actsOnSession = !scopedController && isActionAboutSessionV1({ actionId: params.actionId, input: params.input, target, caller, surface })
         && !isManagedControllerCodecActionV1({ actionId: params.actionId,
             managedAdmission: projectExternalActionManagedAdmissionV1(params.actionId, params.input) });
     const needsAccessClass = directSpawn || actsOnSession;
@@ -1970,7 +1990,11 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         } };
     }
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
-    if (actsOnSession && custody?.sessionStart === 'scoped') return refuseActionOnSessionWithoutRequesterSignInV1();
+    if (actsOnSession && foreignCustody && custody.sessionStart === 'scoped'
+        && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
+            credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface })) {
+        return refuseActionOnSessionWithoutRequesterSignInV1();
+    }
     const restrictedSpawn = custody?.sessionStart === 'scoped' && params.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const needsCustody = Boolean(telemetryRead || deploymentCarrierDispatch || workflowPlacement) || foreignCustody || restrictedSpawn || finite
         || custody?.managed && (runtimeDemand || readRequesterProviderMachineActionRoleV1(params.actionId))
@@ -2014,6 +2038,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
         ...(params.requesterContext ? { requesterContext: params.requesterContext } : {}),
         ...(params.reviewedChild ? { reviewedChild: params.reviewedChild } : {}),
         ...(params.workflowRequesterDisclosure ? { workflowRequesterDisclosure: params.workflowRequesterDisclosure } : {}),
+        ...(params.reviewDiscussionId ? { reviewDiscussionId: params.reviewDiscussionId } : {}),
         ...(params.resourceContinuation ? { resourceContinuation: params.resourceContinuation } : {}),
         ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}),
         ...(params.restrictedSpawnBeforeActionSelection ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),

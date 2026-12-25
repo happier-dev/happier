@@ -246,6 +246,11 @@ export function openReviewArtifactV1(row: Omit<Opened, 'revision'>): ReviewArtif
   if (header.reviewId !== row.artifactId || typeof row.body !== 'string') refused('artifact_content_unavailable');
   return { ...header, ...ReviewArtifactBodyV1Schema.parse(JSON.parse(row.body)) };
 }
+/** Whether an opened private header is this Review's own; its key may leave the device only then. */
+export function isReviewArtifactHeaderV1(header: unknown, reviewId: string): boolean {
+  const parsed = createStoredReadSchema(ReviewArtifactHeaderV1Schema).safeParse(header);
+  return parsed.success && parsed.data.reviewId === reviewId;
+}
 function content(record: ReviewArtifactV1) {
   const { rounds, ...header } = record;
   return { header, body: JSON.stringify({ v: 1, rounds }) };

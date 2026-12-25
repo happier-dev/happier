@@ -474,6 +474,20 @@ rule, and a start whose choices only the person's own device can open
 (`apiTokenGuestStart.ts`). The person's own Account must be plain. The owner's may be
 encrypted: their sealed share record then decides, as for a start from the app.
 
+A Review an encrypted person runs on another person's Machine writes into their
+encrypted Discussion there. The start, and each new round, is admitted like any other
+background Run (`fullRequesterStart`), and the person's device puts the Discussion's
+key in the same box as the sign-in, sealed to the Machine's X-Wing key only. The Home
+learns nothing about the Review's content. Whoever's computer runs a Review can read that whole Discussion.
+
+The Machine accepts the key only when the opened request is a Review of the Discussion
+the box names. A new round names only its Run, so the Machine compares with its own
+private record of that Run (`readReviewRunKeyRefusal`), never with an answer from the
+Home; without that record the person starts a new Review. For a Review in a Session,
+the daemon leaves the key in a private file beside that Session's sign-in only while
+the start call runs. The Run holds it in memory until its round is written, and the
+next round brings its own.
+
 Used directly, this sign-in can't approve a device, create or revoke an API token,
 end another sign-in, change Machine access, erase the Account, link or disconnect an
 identity, register a Machine or a temporary computer, grant or dismiss a plugin

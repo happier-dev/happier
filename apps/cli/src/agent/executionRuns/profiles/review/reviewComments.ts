@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { ReviewRunKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewRoundBindingV1, type ReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { prepareReviewRoundV1, projectPreparedReviewComparisonV1, readReviewPullRequestCaptureV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
@@ -27,6 +29,7 @@ import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCo
 import { createAcknowledgedAccountArtifactTransport, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { StoredCredentials } from '@/persistence';
@@ -53,23 +56,29 @@ export type ReviewRunCommentService = ReturnType<typeof createReviewRunCommentSe
 export type RequesterReviewRunPorts = Readonly<{
   execute: ReviewCommentActionExecutor;
   reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle' | 'linkExecutionRun'>;
+  /** These ports hold a Discussion's key, so they end with their round. */
+  holdsReviewKey?: true;
 }>;
 
 function createRequesterReviewRunPorts(requester: Readonly<{
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   machineId: string;
+  reviewRunKey?: ReviewRunKeyV1;
 }>): RequesterReviewRunPorts {
-  const { credentials, serverHttpBaseUrl, machineId } = requester;
+  const { credentials, serverHttpBaseUrl, machineId, reviewRunKey } = requester;
+  const reviewKey = reviewRunKey && { dataKey: decodeBase64(reviewRunKey.reviewDataKey), dataEncryptionKey: reviewRunKey.dataEncryptionKey };
   const comments = createCliReviewCommentActionExecutorFromCredentials({
     credentials,
+    ...(reviewKey ? { reviewKey } : {}),
     resolvePrincipalSigningContext: () => resolveCliReviewCommentPrincipalSigningContext(machineId),
   });
   const invoke = <T>(operation: () => T): T => runWithServerHttpBaseUrl(serverHttpBaseUrl, operation);
   const records = invoke(() => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
-    createCredentialedAccountArtifactStore(credentials),
+    createCredentialedAccountArtifactStore(credentials, reviewKey ? { reviewKey } : {}),
   )));
   return {
+    ...(reviewKey ? { holdsReviewKey: true as const } : {}),
     execute: Object.assign((...args: Parameters<ReviewCommentActionExecutor>) => invoke(() => comments(...args)), {
       createBatch: (...args: Parameters<NonNullable<ReviewCommentActionExecutor['createBatch']>>) =>
         invoke(() => comments.createBatch!(...args)),
@@ -86,7 +95,10 @@ function createRequesterReviewRunPorts(requester: Readonly<{
 export function bindRequesterReviewRunPorts(input: Readonly<{
   authorization?: ExternalActionExecutionAuthorizationV1;
   bootstrap?: Pick<AdmittedRequesterSessionBootstrap, 'credentials' | 'serverHttpBaseUrl' | 'attribution'>;
+  /** What this Session's daemon left for exactly this request; the Session's own sign-in writes with it. */
+  held?: HeldReviewRunKey | null;
 }>): RequesterReviewRunPorts | undefined {
+  if (input.held) return createRequesterReviewRunPorts(input.held);
   const requester = readRequesterAccountActionTransportContext(input.authorization);
   const binding = requester?.authorization.binding;
   if (requester && binding && 'machineId' in binding && typeof binding.machineId === 'string') {

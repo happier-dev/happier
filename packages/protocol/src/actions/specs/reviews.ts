@@ -133,6 +133,8 @@ function createReviewActionSpecs(): readonly [
     inputHints: { description: 'Review the current code again in the existing Review using its saved workflow or reviewer. To let another Agent or model review, for example after a usage limit, pass reviewer (one native reviewer) or reviewers by reviewer id (a workflow) as { kind: "engine", engineId, modelId }.', fields: [], },
     surfaces: { ui: true, cli: true, agent: true, mcp: true, voice: true, rpc: false },
     bindings: { mcpToolName: 'review_new_round', voiceClientToolName: 'review_new_round' },
+    // The same own work as Review start and `execution.run.action`, which this signed root stands for.
+    originalExecution: { machineAdmission: 'requester_own_work' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'new-round'], visibility: 'canonical' }] },
     inputSchema: ReviewNewRoundInputV1Schema, outputSchema: ReviewNewRoundResultV1Schema,
   } satisfies PreNormalizedActionSpec,

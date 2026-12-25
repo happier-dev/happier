@@ -46,6 +46,35 @@ describe('Session control catalog initialization', () => {
       !actionId.startsWith('devices.'));
   });
 
+  const asked = { accessClass: 'full', credential: 'account', authority: 'present_user', caller: { kind: 'host' }, surface: 'ui' } as const;
+  it.each([
+    ['a person in the App', {}, true],
+    ['a person in their terminal', { credential: 'terminal', surface: 'cli', caller: undefined }, true],
+    ['a Restricted Machine', { accessClass: 'restricted' }, false],
+    ['a Home that gives no answer', { accessClass: undefined }, false],
+    ['an API key', { credential: 'api_token' }, false],
+    ['no known sign-in', { credential: undefined }, false],
+    ['a request that names no authority', { authority: undefined }, false],
+    ['a background program', { authority: 'account_automation' }, false],
+    ['an Agent', { surface: 'agent' }, false],
+    ['a Session', { caller: { kind: 'session' } }, false],
+    ['a Workflow', { caller: { kind: 'workflowRun' } }, false],
+    ['a plugin', { caller: { kind: 'plugin' }, surface: 'plugin' }, false],
+    ['the Voice agent', { surface: 'voice' }, false],
+  ] as const)('lets only a person bring their sign-in for a Review to a Machine with full access (%s)', (_who, change, allowed) => {
+    if (!catalog) throw new Error('The Action catalog did not initialize');
+    const { bringsPersonSignInToFullMachineV1 } = catalog;
+    const request = { ...asked, ...change };
+    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'review' }], ['review.new_round', { sessionId: 's', runId: 'r' }]] as const) {
+      expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(allowed);
+    }
+    // No other Action about a Session, whoever asks.
+    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'delegate' }], ['review.start', { sessionId: 's' }],
+      ['execution.run.action', { sessionId: 's', runId: 'r', actionId: 'review.new_round' }], ['session.fork', { sessionId: 's' }]] as const) {
+      expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(false);
+    }
+  });
+
   it('needs a decision here before another Machine Action that takes a sessionId can carry the sign-in', () => {
     if (!catalog) throw new Error('The Action catalog did not initialize');
     const { isActionAboutSessionV1, listActionSpecs } = catalog;

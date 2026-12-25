@@ -3,6 +3,7 @@ import { actionTargetUnavailable, type ActionExecuteFailure } from '@happier-dev
 import { type ActionExecutorContext, type ActionId } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
+import { takeNamedReviewV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { projectExternalActionRequesterInvocationV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomUUID } from '@/platform/randomUUID';
 import type { LazyActionAccountContext } from './actionAccountContext';
@@ -22,6 +23,8 @@ export type AccountActionTransport = (input: Readonly<{
     invocation: ExternalActionRequesterInvocationV1;
     /** The requester disclosure the person confirmed for this foreign Workflow start. */
     workflowRequesterDisclosure?: NonNullable<NonNullable<ActionExecutorContext['presentUserConfirmation']>['requesterDisclosure']>;
+    /** The Review a new round continues; its request names only the Run. */
+    reviewDiscussionId?: string;
     onTransportIssued?: () => void;
 }>) => Promise<unknown>;
 
@@ -48,6 +51,8 @@ export function createUiAccountActionTransport(params: Readonly<{
     return async (args) => {
         const reviewRun = projectReviewNewRoundRunInvocationV1(args.actionId, args.input, args.context);
         if (reviewRun) args = { ...args, ...reviewRun };
+        const { input, reviewDiscussionId } = takeNamedReviewV1(args.actionId, args.input);
+        args = { ...args, input };
         try {
             params.account.assertCurrent();
         } catch {
@@ -87,6 +92,7 @@ export function createUiAccountActionTransport(params: Readonly<{
             payload: args.input,
             actionId: args.actionId, requestId: args.context.actionRequestId ?? randomUUID(), invocation: provenance,
             ...(args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && requesterDisclosure ? { workflowRequesterDisclosure: requesterDisclosure } : {}),
+            ...(reviewDiscussionId ? { reviewDiscussionId } : {}),
             ...(args.context.onTransportIssued ? { onTransportIssued: args.context.onTransportIssued } : {}),
             ...(signal ? { signal } : {}),
             // Admission may finish after connection/key hydration consumed the

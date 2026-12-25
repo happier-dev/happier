@@ -67,7 +67,7 @@ export function createSessionLentConnectedAccountsReader(tracked: TrackedSession
 export function createRunLentConnectedAccountsReader(signIns: WorkflowRunSignInsV1 | undefined): ReadLentConnectedAccounts {
   return connectedServices => {
     if (!signIns && parseConnectedServiceBindingSelections(connectedServices).length > 0) {
-      return refuse('connected_account_not_lent', 'Happier restarted on this computer, so this Run no longer has your AI account. Start a new Run.');
+      return refuse('connected_account_not_lent', 'This computer has no AI account of yours for this Run any more. Start a new Run.');
     }
     const lent = new Map<string, RestrictedDaemonSessionConnectedServiceGrant>();
     for (const selection of parseConnectedServiceBindingSelections(connectedServices)) {

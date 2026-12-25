@@ -473,6 +473,84 @@ it.each([
     requestId: 'request-1', approvalRequired: expect.any(Boolean) });
 });
 
+const guestReviewStart = { sessionId: 'shared-session', intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+  permissionMode: 'read_only', instructions: 'Review the work without edits.', connectedServices: { v: 2, bindingsByServiceId: {} },
+  intentInput: { reviewRound: { reviewId: 'discussion-1', roundOrdinal: 1 } } };
+const guestNewRound = { sessionId: 'shared-session', runId: 'run-1' };
+it.each([
+  { name: 'a start brings its Discussion’s key', actionId: 'execution.run.start', input: guestReviewStart, sent: true },
+  { name: 'a new round brings the key of the Review the person pressed', actionId: 'review.new_round', input: guestNewRound,
+    reviewDiscussionId: 'discussion-1', sent: true },
+  { name: 'a new round that names no Review stops here', actionId: 'review.new_round', input: guestNewRound, refused: 'review_record_unavailable' },
+  { name: 'a Discussion this person can’t open stops here', actionId: 'review.new_round', input: guestNewRound,
+    reviewDiscussionId: 'someone-elses', refused: 'review_record_unavailable' },
+  { name: 'a Document the Home serves under the Review’s id stops here', actionId: 'execution.run.start', input: guestReviewStart,
+    servedHeader: { kind: 'document.v1', title: 'Private notes' }, refused: 'review_record_unavailable' },
+  { name: 'another Review the Home serves under this one’s id stops here', actionId: 'review.new_round', input: guestNewRound, reviewDiscussionId: 'discussion-1',
+    servedHeader: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'another-discussion', title: 'Review' }, refused: 'review_record_unavailable' },
+  { name: 'Home signs a start without the installation it goes to', actionId: 'execution.run.start', input: guestReviewStart, unsealed: true, refused: 'admission_unavailable' },
+  { name: 'a computer that is Restricted for this person gets no sign-in', actionId: 'execution.run.start', input: guestReviewStart,
+    accessClass: 'restricted' as const, refused: 'requester_account_material_unavailable' },
+  { name: 'a Home that doesn’t say what the computer may do gets the same answer', actionId: 'review.new_round', input: guestNewRound, reviewDiscussionId: 'discussion-1',
+    accessClass: null, refused: 'requester_account_material_unavailable' },
+  { name: 'a background program is not the person', actionId: 'execution.run.start', input: guestReviewStart,
+    authority: 'account_automation' as const, refused: 'requester_account_material_unavailable' },
+])('sends an encrypted guest’s Review to a shared computer only with its own key ($name)', async ({ actionId, input, reviewDiscussionId, servedHeader, unsealed, accessClass, authority, sent, refused }) => {
+  const secret = new Uint8Array(32).fill(23);
+  const credentials: StoredCredentials = { token: token(), credentialProvenance: 'stored_session',
+    encryption: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } };
+  const resource = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
+  if (!resource.dataKey || !resource.dataEncryptionKey) throw new Error('Expected an encrypted Discussion');
+  const artifacts = fastify();
+  const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey!), 'base64');
+  registerAccountArtifactRoutes(artifacts, 'bob', { encryptionMode: 'e2ee' }).seed('discussion-1',
+    encode(servedHeader ?? { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'discussion-1', title: 'Shared Review' }),
+    encode({ body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [] })) }), resource.dataEncryptionKey);
+  await artifacts.ready();
+  const receiver = await createSignedFixtureInstallation();
+  const events: string[] = [];
+  // An Account that hasn't finished its upgrade is refused before any key is read; this one has.
+  const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+  const { default: nacl } = await import('tweetnacl');
+  const switchedRequesterFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+    nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey);
+  const target = await home('e2ee', events, { originalOwnAction: ActionIdSchema.parse(actionId), artifacts, switchedRequesterFingerprint, switchedRequesterInput: input,
+    // Their Sessions run there without their sign-in, as for everybody with the new encryption.
+    publishedMachineContent: true, sessionsWithoutSignIn: true, ...(accessClass === undefined ? {} : { machineAccessClass: accessClass }),
+    ...(unsealed ? {} : { backgroundRunInstallation: receiver.installation }) });
+  try {
+    const result = await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, credentials, serverHttpBaseUrl: target.url,
+      serverIdentityId: homeIdentityId, authority: authority ?? 'present_user', ...(reviewDiscussionId ? { reviewDiscussionId } : {}) });
+    if (!sent) {
+      expect(result).toMatchObject({ ok: false, errorCode: refused, effectAttempted: false });
+      expect(target.readReceived()).toBeUndefined();
+      return;
+    }
+    expect(events, JSON.stringify(result)).toContain('dispatch');
+    const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+    const opened = await openExternalActionRequesterAccountContextV1({ authorization: received.executionAuthorization, includeInvocation: true,
+      purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+      serverIdentityId: homeIdentityId, installationPrivateKey: target.privateKey, installationXWing: receiver.opener });
+    // The one Discussion's key goes along, and still no Account key.
+    expect(opened?.reviewRunKey).toEqual({ discussionId: 'discussion-1', reviewDataKey: encodeBase64(resource.dataKey),
+      dataEncryptionKey: resource.dataEncryptionKey });
+    expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
+    expect(JSON.stringify(received)).not.toContain(encodeBase64(resource.dataKey));
+  } finally { await artifacts.close(); }
+});
+it.each([{ name: 'the person’s own computer', custodianAccountId: 'bob', mode: 'e2ee' as const },
+  { name: 'an Account without encryption', custodianAccountId: 'alice', mode: 'plain' as const }])(
+  'leaves a Review on its usual road when it needs no key ($name)', async ({ custodianAccountId, mode }) => {
+    const target = await home(mode, [], { originalOwnAction: 'execution.run.start', custodianAccountId, publishedMachineContent: true });
+    expect(await dispatchOriginalAccountAction({ actionId: 'execution.run.start', input: guestReviewStart, requestId: 'request-1',
+      target: { kind: 'machine', machineId: 'alice-machine' }, serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId,
+      credentials: { token: token(), credentialProvenance: 'stored_session',
+        encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(23) } },
+      authority: 'present_user', foreignTargetOnly: 'review_key' })).toBeNull();
+    expect(target.readReceived()).toBeUndefined();
+  });
+
 it('tells the receiving computer that an agent Session’s Review was decided at its source', async () => {
   const { projectExternalActionAccountMaterialV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
   const secret = new Uint8Array(32).fill(23);
@@ -1709,6 +1787,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   }>;
   /** The Home's answer that this Machine runs the requester's Sessions without their sign-in. */
   sessionsWithoutSignIn?: boolean;
+  /** What the Home says this person may do there; null when it says nothing. */
+  machineAccessClass?: 'full' | 'restricted' | null;
   encryptedBirth?: Readonly<{
     beforeActionSelection?: readonly { automationId: string; triggerId: string; triggerRevision: number }[];
     installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
@@ -1861,7 +1941,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     };
     const machine = { id: 'alice-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
       installationId: 'alice-installation', installationPublicKey: encodeBase64(publicKey), ...content,
-      ...(options.omitMachineAccessClass ? {} : { accessClass: options.restrictedSessionBirth || options.restrictedProviderTarget ? 'restricted' : 'full' }),
+      ...(options.omitMachineAccessClass || options.machineAccessClass === null ? {}
+        : { accessClass: options.machineAccessClass ?? (options.restrictedSessionBirth || options.restrictedProviderTarget ? 'restricted' : 'full') }),
       access: { custodian: { accountId: options.custodianAccountId ?? 'alice', displayName: 'Alice' }, role: options.machineRole ?? 'use', resourceMode, accessState: 'ready',
         ...((options.restrictedSessionBirth || options.restrictedProviderTarget || options.sessionsWithoutSignIn) && !options.omitMachineAccessClass ? { sessionStart: 'scoped' as const } : {}) } };
     const controller = { ...machine, id: 'alice-controller', installationId: 'controller-installation',

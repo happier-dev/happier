@@ -600,6 +600,20 @@ describe('createDaemonExternalActionTargetResolver', () => {
     expect(mocks.fetchAccountMachineReplacements).not.toHaveBeenCalled();
   });
 
+  it.each([{ kept: true, name: 'keeps' }, { kept: false, name: 'keeps no' }])(
+    "answers for an encrypted person's own Session only where this computer $name sign-in for it, and never reads its raw row", async ({ kept }) => {
+    accountMode = 'e2ee';
+    mocks.fetchSessionById.mockResolvedValue({ ...encryptedSessionMetadata({ machineId: 'machine-local', rawMachineId: 'machine-local' }),
+      metadataLayoutVersion: 1 });
+    const asked: string[] = [];
+    const resolver = createDaemonExternalActionTargetResolver({ credentials: TOKEN_ONLY_CREDENTIALS,
+      keepsRequesterSession: async sessionId => { asked.push(sessionId); return kept; } });
+    const target = { kind: 'session' as const, sessionId: 'c111111111111111111111111' };
+
+    await expect(resolver({ actionId: 'review.start', target, currentMachineId: 'machine-local' })).resolves.toEqual(kept ? target : null);
+    expect(asked).toEqual([target.sessionId]);
+  });
+
   it('refuses a Session owned by another machine when no replacement proof exists', async () => {
     mocks.fetchSessionById.mockResolvedValue(session('machine-elsewhere'));
     mocks.fetchAccountMachineReplacements.mockResolvedValue([]);

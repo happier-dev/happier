@@ -1,0 +1,68 @@
+import axios from 'axios';
+import { randomBytes } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { bindRequesterReviewRunPorts } from './reviewComments';
+
+const reviewId = 'discussion-1';
+const dataEncryptionKey = 'discussion-key-wrapped-for-guest';
+const guestToken = `header.${Buffer.from(JSON.stringify({ sub: 'guest' })).toString('base64url')}.signature`;
+const round = { reviewId, title: 'Review', startedAt: 1, reviewerIds: ['reviewer'], subjectKind: 'localComparison' as const, sourceKind: 'workingTree' as const };
+
+afterEach(() => vi.restoreAllMocks());
+
+/** The Home's HTTP boundary: it keeps what was saved, and drops an author note when a new body comes without one. */
+function serveHome() {
+  const rows = new Map<string, Record<string, unknown>>();
+  const mutations: Record<string, unknown>[] = [];
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname } = new URL(url);
+    if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) };
+    const row = rows.get(pathname.split('/')[3] ?? '');
+    return { status: row ? 200 : 404, data: row ?? {} };
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, value) => {
+    if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(value, id => rows.get(id) ?? null);
+    const mutation = readCarrierMutation(value);
+    mutations.push(mutation);
+    const next = { ...rows.get(reviewId), header: mutation.header, body: mutation.body, provenance: mutation.provenance ?? null,
+      headerVersion: 2, bodyVersion: 2 };
+    rows.set(reviewId, next);
+    return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
+  });
+  return { rows, mutations };
+}
+
+describe('an encrypted guest’s Review on somebody else’s computer, which holds only the key of its Discussion', () => {
+  it.each([
+    ['saved without an author note', {}],
+    ['the guest’s App saved with a private author note', { provenance: 'note-sealed-for-guest', provenanceDataEncryptionKey: 'note-key-wrapped-for-guest' }],
+  ] as const)('writes the next round to a Discussion %s, and sends no note of its own', async (_name, authorNote) => {
+    const home = serveHome();
+    const reviewDataKey = new Uint8Array(randomBytes(32));
+    const { reviewRecords } = bindRequesterReviewRunPorts({ held: { credentials: { token: guestToken, encryption: null },
+      serverHttpBaseUrl: 'http://home.test', machineId: 'machine-1',
+      reviewRunKey: { discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey } } })!;
+    const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, reviewDataKey), 'base64');
+    // The guest's own device saved the Discussion with its first round.
+    home.rows.set(reviewId, { id: reviewId, access: 'owner', ownerAccountId: 'guest', publicAudience: 'none', encryptionMode: 'e2ee', dataEncryptionKey,
+      kindHint: null, seq: 1, createdAt: 1, updatedAt: 1, headerVersion: 1, bodyVersion: 1,
+      header: seal({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Review' }),
+      body: seal({ body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 1, reviewerIds: ['reviewer'], runs: [] }] }) }),
+      ...authorNote });
+
+    await expect(reviewRecords.start({ ...round, startedAt: 2, newRound: true })).resolves.toMatchObject({
+      reviewRound: { reviewId, roundOrdinal: 2 } });
+
+    expect((await reviewRecords.read(reviewId))?.rounds).toHaveLength(2);
+    expect(home.mutations).toHaveLength(1);
+    expect(home.mutations[0]?.provenance).toBeUndefined();
+    expect(home.mutations[0]?.provenanceDataEncryptionKey).toBeUndefined();
+  });
+});

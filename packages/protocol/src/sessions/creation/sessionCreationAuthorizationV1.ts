@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { isBackgroundRunRequestV1 } from '../../actions/actionIds.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { WorkspaceSyncSourceExecutionV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '../../rpc/socket.js';
@@ -133,7 +133,7 @@ type RestrictedSpawnRecipientInput = Readonly<{
 }>;
 
 /**
- * The invocation, the Session or Workflow Run key and a background Run's accounts all use the same direct installation recipient.
+ * The invocation, the Session or Workflow Run key and a background Run's accounts and Review key all use the same direct installation recipient.
  * A Restricted Machine needs its custodian's signature over these keys. A Full Machine may
  * have none; one the custodian's current key can check must still match.
  * The requester's own computer gets one only when it is Restricted or starts a step of its enrolled Run, and always with that signature.
@@ -143,7 +143,7 @@ export async function verifyRestrictedSpawnSessionRecipientV1({ binding, install
   const step = binding.enrolledWorkflowRunStep;
   const { custodianRecipient, installationBinding } = installation;
   if ((binding.actionId !== 'session.spawn_new' && binding.actionId !== 'review.start' && binding.actionId !== 'workflow.run.start'
-    && binding.actionId !== EXECUTION_RUN_START_ACTION_ID_V1)
+    && !isBackgroundRunRequestV1(binding.actionId))
     || binding.accountEncryptionMode !== 'e2ee'
     || step && (!sameAccount || binding.actionId !== 'session.spawn_new') || sameAccount && !step && installation.accessClass !== 'restricted'
     || installation.installationId !== binding.installationId

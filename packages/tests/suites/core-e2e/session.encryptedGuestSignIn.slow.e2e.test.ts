@@ -1,7 +1,7 @@
 // @happier-test-preparation host-native
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
@@ -14,6 +14,10 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
+import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewNativeNewRoundResultV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
@@ -28,10 +32,12 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
+import { execGit, initGitRepo } from '../../src/testkit/uiE2e/gitRepoFixtures';
 
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 const SERVICE = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
 type Person = Awaited<ReturnType<ProjectDaemonFixture['createAccount']>>;
+type Execute = Parameters<Parameters<Person['withPersonActionClient']>[0]>[0];
 
 async function accept(person: Person, actionId: ActionId, input: unknown) {
   const settled = await person.executeAsPerson(actionId, input);
@@ -89,7 +95,8 @@ async function readWorkingRunnerPid(homeDir: string, sessionId: string): Promise
   return null;
 }
 
-it("lets an encrypted guest hand work to a background Agent in their own Session on somebody else's computer, also after a restart", async () => {
+/** An encrypted guest with their own AI account, and somebody else's computer they may use fully. */
+async function shareComputer(scenario: 'echo-user-text' | 'review-json', workspaceDir?: string) {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   // The App ships Claude's declaration, which says what of a sign-in may be lent. This test App has no packaged plugins.
@@ -106,15 +113,22 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
   const team = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Shared computer',
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
   await accept(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(guest), role: 'member', historyAccess: 'all_existing' });
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
-  const machine = await fixture.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true, scenario, keepLaunchConfigDir: true });
+  const machine = await fixture.enrollDaemon(owner, { ...(workspaceDir ? { workspaceDir } : {}), env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
   await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
     principal: { kind: 'account', accountId: accountIdOf(guest) } });
   await accept(owner, 'machines.access.prepareKeys', machine.target);
   const connectedServices = await connectAccount(fixture.server.baseUrl, guest);
-  const answered = async (text: string) => fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
+  return { fixture, owner, guest, agent, machine, connectedServices };
+}
 
-  const start = async (execute: Person['executeAsPerson']) => {
+function guestCalls(execute: Execute, { machine, connectedServices }: Awaited<ReturnType<typeof shareComputer>>) {
+  const act = async (actionId: ActionId, input: unknown) => {
+    const settled = await execute(actionId, input);
+    if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+  const start = async () => {
     const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, await execute('session.spawn_new', {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'read-only',
       approvalProfileId: null, connectedServices, terminal: { mode: 'plain' } }));
@@ -122,13 +136,16 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
     if (session?.type !== 'success') throw new Error(`Session start: ${JSON.stringify(started)}`);
     return session.sessionId;
   };
+  return { act, start };
+}
+
+it("lets an encrypted guest hand work to a background Agent in their own Session on somebody else's computer, also after a restart", async () => {
+  const shared = await shareComputer('echo-user-text');
+  const { fixture, owner, guest, agent, machine } = shared;
+  const answered = async (text: string) => fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
 
   await guest.withPersonActionClient(async execute => {
-    const act = async (actionId: ActionId, input: unknown) => {
-      const settled = await execute(actionId, input);
-      if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
-      return settled.result;
-    };
+    const { act, start } = guestCalls(execute, shared);
     const say = async (sessionId: string, text: string) => {
       await act('session.message.send', { sessionId, message: text, reply: 'none' });
       const answer = await answered(text);
@@ -146,7 +163,7 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
       });
     };
 
-    const sessionId = await start(execute);
+    const sessionId = await start();
     await say(sessionId, `guest-first-${randomUUID()}`);
     await delegate(sessionId);
 
@@ -183,5 +200,52 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
 
   // Access withdrawn: nothing more starts there, on nobody's sign-in.
   await accept(owner, 'machines.access.grant.remove', { ...machine.target, principal: { kind: 'account', accountId: accountIdOf(guest) } });
-  await expect(start(guest.executeAsPerson)).rejects.toThrow('Session start');
+  await expect(guestCalls(guest.executeAsPerson, shared).start()).rejects.toThrow('Session start');
+}, 900_000);
+
+it("saves an encrypted guest's Review from somebody else's computer where the guest can read it, and a new round of it", async () => {
+  const workspaceDir = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-review-${randomUUID()}`);
+  await initGitRepo({ repoDir: workspaceDir });
+  await writeFile(join(workspaceDir, 'README.md'), 'Committed line\n');
+  execGit(workspaceDir, ['add', 'README.md']);
+  execGit(workspaceDir, ['commit', '-m', 'Create the Review baseline']);
+  await writeFile(join(workspaceDir, 'README.md'), 'Changed line\n');
+  const shared = await shareComputer('review-json', workspaceDir);
+  const { owner, guest, machine, connectedServices } = shared;
+
+  await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    const finish = async (sessionId: string, runId: string) => {
+      await act('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 120 });
+      const got = ExecutionRunGetResponseSchema.parse(await act('execution.run.get', { sessionId, runId, includeStructured: true }));
+      expect(got, JSON.stringify(got)).toMatchObject({ run: { status: 'succeeded' } });
+    };
+    const comments = async (reviewId: string) =>
+      ReviewCommentListResponseV1Schema.parse(await act('reviews.comments.list', { reviewId })).items;
+
+    const sessionId = await start();
+    const reviewers = [{ kind: 'engine' as const, engineId: 'claude', connectedServices }];
+    const started = readReviewStartActionResultV1(await act('review.start', { sessionId, reviewers,
+      instructions: 'Review the changed line.', changeType: 'uncommitted', reviewCommentAuthorIntent: 'open' }), { reviewers });
+    if (started.kind !== 'native' || started.runs.length !== 1 || !started.reviewRound) throw new Error(`Review start: ${JSON.stringify(started)}`);
+    const { reviewId } = started.reviewRound;
+    const { runId } = started.runs[0]!;
+    await finish(sessionId, runId);
+    const [first, ...others] = await comments(reviewId);
+    expect(others).toEqual([]);
+    expect(first).toMatchObject({ author: { kind: 'executionRun', runId } });
+
+    const next = ReviewNativeNewRoundResultV1Schema.parse(await act('review.new_round', { runId, sessionId, continuedReviewId: reviewId }));
+    expect(next.reviewRound).toEqual({ reviewId, roundOrdinal: 2 });
+    await finish(sessionId, next.runId);
+    expect((await comments(reviewId)).flatMap(comment => comment.appearances ?? []))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ roundOrdinal: 2, runId: next.runId })]));
+
+    // The computer's owner sees none of it, and nothing that opens the Review stays there after the round.
+    expect(await owner.executeAsPerson('reviews.comments.list', { reviewId })).toMatchObject({ ok: false });
+    expect((await readdir(machine.homeDir, { recursive: true })).filter(name => name.includes('review-keys') && name.endsWith('.json'))).toEqual([]);
+    const secrets = [guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
+      .flatMap(secret => (['base64', 'base64url', 'hex'] as const).map(encoding => Buffer.from(secret).toString(encoding)));
+    expect(await filesContaining(machine.homeDir, secrets)).toEqual([]);
+  });
 }, 900_000);

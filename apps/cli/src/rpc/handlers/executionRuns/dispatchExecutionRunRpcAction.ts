@@ -80,6 +80,8 @@ import { resolveReviewExecutionRunIntentInput } from '@/agent/reviews/resolveRev
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { readReviewRunKeyForSession, type HeldReviewRunKey } from '@/daemon/sessionEncryption/reviewRunKeyHandover';
+import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   createActionSettingsProvider,
@@ -300,6 +302,8 @@ const runInvocation = Symbol('runInvocation');
 type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' | 'projectSetupOperation'> & Readonly<{
   protectedSettings?: ProtectedSessionRunSettings;
   requesterQualification?: RunRequesterQualification;
+  /** The Discussion key this Session's daemon left for exactly this Review request. */
+  heldReviewRunKey?: HeldReviewRunKey;
 }>;
 const personRunStarterAccountId = Symbol('personRunStarterAccountId');
 type RunRequesterQualification = Readonly<{
@@ -846,9 +850,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         || !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
         && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
           isRecord(reviewRound) ? reviewRound : undefined));
+      const requesterReviewPorts = invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
       const requestedBy = readRunRequestAttribution(params.context, sessionId, caller, runAdmission.admittedAccountId);
       const started = await params.manager.start({
         ...runStartRequest,
+        ...(requesterReviewPorts ? { requesterReviewPorts } : {}),
         requestedBy,
         ...(isOwnWorkflowStepV1(actionOptions?.actionCaller) ? { ownWorkflowStep: true as const } : {}),
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
@@ -1394,6 +1400,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       let canUseInstalledAccount = false;
       if (parsed.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1) {
         const requesterReviewPorts = bindRequesterReviewRunPorts({
+          held: readRunInvocation(opts?.runtimeAccountContext)?.heldReviewRunKey,
           authorization: roundContext?.callerInputAuthorization ?? opts?.externalActionExecutionAuthorization
             ?? projectLaunchContext?.ingress?.callerInputAuthorization,
           bootstrap: projectLaunchContext?.requester?.bootstrap ?? roundContext?.requesterSessionBootstrap,
@@ -1652,6 +1659,7 @@ export function createExecutionRunRpcActionExecutor(
       const { readProtectedRunSettings } = params.context;
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId);
       let protectedSettings: RunInvocation['protectedSettings'];
+      let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
       const signedStart = callerContext?.callerInputAuthorization?.binding;
       const readsProtectedSettings = !observesProtectedRun && readProtectedRunSettings !== undefined
         && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
@@ -1661,11 +1669,17 @@ export function createExecutionRunRpcActionExecutor(
           if (readsProtectedSettings) protectedSettings = await readProtectedRunSettings(callerContext);
           if (protectedSettings?.settingsWithheld || encryptedGuestRun) {
             const request = readRecord(input);
+            if (readReviewRunRequestV1(actionId, request)) {
+              heldReviewRunKey = await readReviewRunKeyForSession(callerContext?.actionRequestId ?? undefined) ?? undefined;
+            }
             const start = actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? request
               : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && !request.runId ? readRecord(request.start) : null;
             const newReview = start?.intent === 'review' && resolveReviewExecutionRunIntentInput(start.intentInput).kind !== 'review_follow_up';
             const rolesLeftOut = protectedSettings?.rolesLeftOut;
-            if (newReview && !rolesLeftOut) {
+            // A background Review writes with the Discussion key its own request brought.
+            const bringsReviewKey = !readsProtectedSettings
+              && readRequesterAccountActionContext(callerContext?.callerInputAuthorization)?.reviewRunKey !== undefined;
+            if (newReview && !rolesLeftOut && !bringsReviewKey) {
               throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
             }
             const roleId = start?.roleId ?? (newReview ? resolveExecutionRunImplicitRoleIdV1('review') : undefined);
@@ -1715,7 +1729,7 @@ export function createExecutionRunRpcActionExecutor(
       // The settings just read, or the protected snapshot, supply Action governance and native launch.
       let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
         ? callerContext ?? {}
-        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification });
+        : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey });
       const executor = context.actionAutomationPort
         ? createActionExecutor({ ...deps, actionAutomations: context.actionAutomationPort }) : defaultExecutor;
       if (await deps.isActionEnabled?.(actionId, context ?? {}) === false) return await executor.execute(actionId, input, context);
@@ -1757,7 +1771,7 @@ export function createExecutionRunRpcActionExecutor(
         if (createsRun && params.context.resolveProjectLaunchContext && !projectLaunchContext) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
           error: 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         context = { ...context, [runInvocation]: {
-          protectedSettings, requesterQualification, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
+          protectedSettings, requesterQualification, heldReviewRunKey, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
         } };
       }
       const hostRoleStart = context?.authority === 'present_user'

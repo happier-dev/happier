@@ -1,4 +1,5 @@
 import { isOriginalSessionInputAccountActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isReviewArtifactHeaderV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -22,10 +23,11 @@ import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/pr
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -1041,6 +1043,8 @@ type OriginalAccountActionInput = Readonly<{
   authority?: ActionExecutorContext['authority'];
   managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
+  /** The Discussion of the Run a new round continues; its request names only the Run. */
+  reviewDiscussionId?: string;
   /** Somebody other than the person starts this Session, so their sign-in stays here even on a Full Machine. */
   startsWithoutSignIn?: true;
   /** Re-enter the Account executor before mint when original CLI ingress owns the invocation. */
@@ -1378,9 +1382,9 @@ function projectRequesterSealFailure(error: unknown, signal?: AbortSignal): Acti
 }
 
 /** Original Account/terminal delivery enters Home before a retained guest can accept it. */
-export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;
+export function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly: true | 'review_key' }>): Promise<ActionExecuteResult | null>;
 export function dispatchOriginalAccountAction(input: OriginalAccountActionInput): Promise<ActionExecuteResult>;
-export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>): Promise<ActionExecuteResult | null> {
+export async function dispatchOriginalAccountAction(input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>): Promise<ActionExecuteResult | null> {
   const prepared = await prepareOriginalAccountAction(input);
   return prepared && 'deliver' in prepared ? await prepared.deliver() : prepared;
 }
@@ -1419,14 +1423,14 @@ export async function prepareOriginalAccountPendingSessionResume(input: Readonly
 }
 
 function prepareOriginalAccountAction(
-  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>,
+  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>,
 ): Promise<OriginalAccountActionPreparation>;
 function prepareOriginalAccountAction(
-  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>,
+  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>,
   pendingSessionResume: Readonly<{ personStopHeld: boolean }>,
 ): Promise<PendingSessionResumePreparation>;
 async function prepareOriginalAccountAction(
-  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true }>,
+  input: OriginalAccountActionInput & Readonly<{ foreignTargetOnly?: true | 'review_key' }>,
   pendingSessionResume?: Readonly<{ personStopHeld: boolean }>,
 ): Promise<PendingSessionResumePreparation> {
   // Home holds a terminal to automation by its kind. This computer's own Account sign-in has no such floor, so a call
@@ -1664,6 +1668,8 @@ async function prepareOriginalAccountAction(
       ...(input.signal ? { signal: input.signal } : {}) }));
     if (!await isCurrent()) return fail('target_unavailable', 'dispatch.machine_inventory.currentness');
     const own = machines.find(row => row.id === machineId);
+    // Every other Review keeps its own road; only this one needs a key on somebody else's computer.
+    if (input.foreignTargetOnly === 'review_key' && (!own?.access || own.access.custodian.accountId === accountId)) return null;
     const ordinary = readAuthTokenProvenance(claims, { allowLegacyHome: true });
     if (pendingSessionResume) {
       if (!own?.access || !accountId) return fail('target_unavailable', 'dispatch.machine_inventory');
@@ -1833,6 +1839,12 @@ async function prepareOriginalAccountAction(
   const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped' || spawnInstallation !== null && input.startsWithoutSignIn === true;
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
   const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
+  // The other computer writes this Review into the person's Discussion, so its key goes along, and no Account key.
+  const reviewRun = foreign && !workflow && mode.mode === 'e2ee' ? readReviewRunRequestV1(input.actionId, input.input) : null;
+  const reviewDiscussionId = reviewRun?.kind === 'start' ? reviewRun.discussionId : input.reviewDiscussionId;
+  if (input.foreignTargetOnly === 'review_key' && !reviewRun) return null;
+  if (reviewRun && !reviewDiscussionId) return { ...fail('review_record_unavailable'),
+    error: 'Say which Review this round continues (continuedReviewId), so its key can go to the other computer.' };
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
   // That Machine never reads this person's Before rules or Action settings, so they are applied here first.
   if (restrictedSpawn && input.restrictedSpawnBeforeActionSelection === undefined) {
@@ -2195,10 +2207,13 @@ async function prepareOriginalAccountAction(
     const installed = scopedController ?? installedPublication;
     if (!installed && !telemetryRead && !linkCarrierDispatch) return fail('admission_unavailable', 'dispatch.machine_installation');
     // This root would carry the requester's sign-in, and this Machine runs their Sessions without it.
+    const caller = workflow?.context.actionCaller ?? input.invocation?.caller;
+    const surface = workflow?.context.surface ?? input.invocation?.surface ?? 'cli';
     if (startsWithoutKey && !controllerMaterial && installedPublication?.access?.sessionStart === 'scoped'
-      && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target,
-        caller: workflow?.context.actionCaller ?? input.invocation?.caller,
-        surface: workflow?.context.surface ?? input.invocation?.surface ?? 'cli' })) {
+      && isActionAboutSessionV1({ actionId: input.actionId, input: input.input, target: input.target, caller, surface })
+      && (workflow || !bringsPersonSignInToFullMachineV1({ actionId: input.actionId, input: input.input,
+        accessClass: installedPublication.accessClass, credential: kind,
+        authority: automationCeiling ? 'account_automation' : input.authority ?? input.invocation?.authority, caller, surface }))) {
       return { ...refuseActionOnSessionWithoutRequesterSignInV1(), error: input.actionId === SESSION_OPEN_ACTION_ID_V1
         ? 'This Session runs without your sign-in on that Machine. Send it a message to start it again.'
         : UNAVAILABLE_ON_SOMEONE_ELSES_COMPUTER_MESSAGE };
@@ -2261,11 +2276,13 @@ async function prepareOriginalAccountAction(
     const { telemetryReadInstallationPublicKey, deploymentReadCarrierInstallationPublicKey, sessionSpawnInstallation, ...signedAuthorization } = minted.authorization;
     if (Boolean(root.restrictedSessionSpawnCodec) !== encryptedRestrictedSpawn
       || Boolean(root.restrictedReviewStartCodec) !== encryptedForeignReview
+      || reviewRun !== null && !startsEncryptedForeignRunV1(root)
       || !sameStrictJsonValue(root.restrictedSpawnBeforeActionSelection, restrictedSpawnBeforeActionSelection)
       || restrictedSpawn && (!sessionSpawnInstallation || sessionSpawnInstallation.installationId !== root.installationId
         || signedAuthorization.managedFiniteWake)) return fail('admission_unavailable', 'dispatch.restricted_spawn_installation');
     let restrictedSessionBirth: RestrictedSessionBirthV1 | undefined;
     let restrictedReviewBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedReviewBirth'];
+    let reviewRunKey: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['reviewRunKey'];
     let restrictedInstallationKey: Uint8Array | undefined;
     let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
     let restrictedSessionDataKey: Uint8Array | undefined;
@@ -2278,6 +2295,21 @@ async function prepareOriginalAccountAction(
       if (!verified) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       restrictedInstallationKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
       installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
+    }
+    if (reviewRun && reviewDiscussionId) {
+      if (!installationXWing || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.review_key_recipient');
+      try {
+        const discussion = await phase('review_discussion_key', () => runWithServerHttpBaseUrl(homeUrl, () =>
+          createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(reviewDiscussionId, { signal: input.signal })));
+        // A sealed item can lack its own id, so the Home could serve another one here. Only this Review's key may go.
+        if (!discussion?.dataKey || !isReviewArtifactHeaderV1(discussion.header, reviewDiscussionId)) return fail('review_record_unavailable');
+        reviewRunKey = { discussionId: reviewDiscussionId, reviewDataKey: encodeBase64(discussion.dataKey),
+          dataEncryptionKey: discussion.dataEncryptionKey };
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
+      }
+      if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.review_key_recipient');
     }
     if (encryptedForeignReview) {
       if (!installationXWing || signedAuthorization.managedFiniteWake) return fail('admission_unavailable', 'dispatch.restricted_review_recipient');
@@ -2446,7 +2478,8 @@ async function prepareOriginalAccountAction(
             authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
               ...(foreign ? await prepareSyncRows(signal) : { accountProofKeys: resolveAccountProofKeys(input.credentials) }),
               credentials, purpose: { kind: 'external_action' }, ...(transportMaterial ? { transportMaterial } : {}),
-              ...(runSignIns ? { runSignIns } : {}), ...(encryptedForeignRun && installationXWing ? { installationXWing } : {}),
+              ...(runSignIns ? { runSignIns } : {}), ...(reviewRunKey ? { reviewRunKey } : {}),
+              ...(encryptedForeignRun && installationXWing ? { installationXWing } : {}),
               ...(invocation ? { invocation } : {}),
               installationPublicKey, randomBytes });
           }

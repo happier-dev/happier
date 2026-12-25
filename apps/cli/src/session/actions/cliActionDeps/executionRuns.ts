@@ -2,7 +2,7 @@ import type { ExecutionRunActionTransportOptions } from './types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity, ExecutionRunProtocolV2Requirement, ResolvedSessionTransport } from './types';
 import { executionRunAuthorityCeiling } from './machineTransport';
 import { resolveLocalSessionRpcRoute, type LocalSessionRpcActionContext } from '@/session/transport/rpc/localSessionRpcChannel';
-import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { withExecutionRunStartFailureDetails, ExecutionRunGetResponseSchema, ExecutionRunGetRequestSchema, ExecutionRunWaitResultSchema, type ExecutionRunStartTargetUnavailableReason } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -13,6 +13,8 @@ import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/action
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
@@ -255,11 +257,45 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       'Only the computer this Session runs on can continue this Run for the person who asked.') : { ok: true as const, localActionContext: undefined };
   };
 
+  /** A guest's Review key goes to their Session process beside this one call, never in it. */
+  const withRequesterReviewRunKey = async <T>(sessionId: string, opts: ExecutionRunActionTransportOptions | undefined, run: () => Promise<T>): Promise<T> => {
+    const requester = readRequesterAccountActionTransportContext(opts?.externalActionExecutionAuthorization
+      ?? opts?.runtimeAccountContext?.externalActionExecutionAuthorization);
+    if (!requester?.reviewRunKey) return await run();
+    if (!params.serverId || !opts?.actionRequestId) throw new Error('requester_session_custody_unavailable');
+    const { withReviewRunKeyForSession } = await import('@/daemon/sessionEncryption/reviewRunKeyHandover');
+    return await withReviewRunKeyForSession({ serverId: params.serverId, sessionId, requestId: opts.actionRequestId,
+      requesterAccountId: requester.authorization.binding.accountId, reviewRunKey: requester.reviewRunKey }, run);
+  };
+
+  /** Only a signed request can carry the Discussion's key to somebody else's computer. Null: this request needs none. */
+  const sendReviewWithItsKey = async (actionId: 'execution.run.start' | 'execution.run.action', machineId: string | null,
+    sessionId: string | null, request: object, opts?: ExecutionRunActionTransportOptions) => {
+    // Launch provenance belongs to the receiving computer.
+    const { launchOrigin: _launchOrigin, ...input } = { launchOrigin: undefined, ...request, sessionId };
+    if (!opts?.runtimeAccountContext || !machineId || machineId === params.machineActionDirectTargetTransport?.machineId
+      || !readReviewRunRequestV1(actionId, input)) return null;
+    const sent = await host.dispatchOriginalAccountMachineAction({ actionId, machineId, input, context: opts.runtimeAccountContext,
+      foreignTargetOnly: 'review_key', ...(opts.signal ? { signal: opts.signal } : {}) });
+    if (!sent || sent.ok || actionId !== 'execution.run.start') return sent && { result: sent.ok ? sent.result : sent };
+    return { result: { ...sent, details: withExecutionRunStartFailureDetails(sent.details,
+      sent.effectAttempted === false ? 'noRunCreated' : 'outcomeUnknown') } };
+  };
+
+  /** The Review a new round names helps only this device pick the key; an older computer refuses the unknown field. */
+  const withoutNamedReview = <T extends Readonly<{ actionId: string; input?: unknown }>>(request: T): T => {
+    if (request.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) return request;
+    const { continuedReviewId: _continuedReviewId, ...input } = readRecord(request.input);
+    return { ...request, input };
+  };
+
   const callDetachedExecutionRunRpc = async (
     sessionId: string | null,
     method: string,
     request: unknown,
     opts?: ExecutionRunActionTransportOptions,
+    /** The request as the person's device wrote it; only the signed road reads the Review it names. */
+    authored: object = readRecord(request),
   ): Promise<unknown> => {
     const isStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_START;
     const isSend = method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND;
@@ -290,6 +326,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ? opts.externalActionCredential.grant : undefined;
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated', describeExecutionRunTransportNextStep(target.errorCode));
+    const isAction = method === SESSION_RPC_METHODS.EXECUTION_RUN_ACTION;
+    const signed = isStart || isAction ? await sendReviewWithItsKey(isStart ? 'execution.run.start' : 'execution.run.action',
+      target.machineId, sessionId, authored, opts) : null;
+    if (signed) return signed.result;
     const direct = params.machineActionDirectTargetTransport;
     let ownAdmission: ActionExecutorContext['machineAdmission'];
     let ownRequester: Awaited<ReturnType<NonNullable<NonNullable<typeof direct>['acquireInstalledRequester']>>> = null;
@@ -597,6 +637,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };
       }
+      const signed = await sendReviewWithItsKey('execution.run.start', readExecutionRunTransportMachineId(transport), transport.sessionId, request, opts);
+      if (signed) return signed.result;
       if (localActionContext && readExecutionRunTransportMachineId(transport) !== params.machineActionDirectTargetTransport?.machineId) {
         return unavailable('direct_machine_mismatch');
       }
@@ -627,7 +669,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return unavailable('local_session_rpc_unavailable');
       }
       const { startExecutionRun } = await import("@/session/services/executionRuns");
-      const started = await startExecutionRun({
+      const started = await withRequesterReviewRunKey(transport.sessionId, opts, () => startExecutionRun({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
@@ -636,7 +678,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         localActionContext: localActionContext && { ...localActionContext, bypassApprovals: true },
         request: localActionContext ? withoutInheritedProfile(request, opts) as typeof request : request,
         ...(opts?.signal ? { signal: opts.signal } : {}),
-      });
+      }));
       if (started.ok && opts?.onStartMachine) {
         const machineId = readExecutionRunTransportMachineId(transport);
         if (machineId) opts.onStartMachine(machineId);
@@ -897,27 +939,30 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return await callDetachedExecutionRunRpc(
           sessionId,
           SESSION_RPC_METHODS.EXECUTION_RUN_ACTION,
-          request,
+          withoutNamedReview(request),
           opts,
+          request,
         );
       }
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
       if (!transport.ok) {
         return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
+      const signed = await sendReviewWithItsKey('execution.run.action', readExecutionRunTransportMachineId(transport), transport.sessionId, request, opts);
+      if (signed) return signed.result;
       const turn = await resolveExecutionRunTurnContext(transport.sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, opts);
       if (!turn.ok) return turn;
       const { executeExecutionRunAction } = await import("@/session/services/executionRuns");
-      return await executeExecutionRunAction({
+      return await withRequesterReviewRunKey(transport.sessionId, opts, () => executeExecutionRunAction({
         ...transport,
         token: params.token,
         sessionId: transport.sessionId,
         localActionContext: turn.localActionContext,
         ...(!turn.localActionContext && request.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
           ? sessionRpcAuthority('execution.run.action', opts) : executionRunAuthorityCeiling(opts)),
-        request,
+        request: withoutNamedReview(request),
         ...(opts?.signal ? { signal: opts.signal } : {}),
-      });
+      }));
     },
     executionRunPermissionRespond: async (request, context) => {
       if (!await isMachineActionServerScopeCurrent({ serverId: context.serverId, machineId: context.executionRunTargetMachineId, context, signal: context.signal })) {
