@@ -285,7 +285,7 @@ lines.close(); process.stdin.destroy();\n`);
                 if ('preparation' in frame) throw new Error('Unexpected preparation frame');
                 const result = frame.mode === 'check'
                     ? { status: 'checked', plan: await machineSetup.checkMachineSetupEffectPlan({ basis: frame.basis, steps: frame.steps, backend }) }
-                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame, backend });
+                    : await machineSetup.applyMachineSetupEffectPlans({ ...frame, daemonUsername: frame.daemonUsername ?? undefined, backend });
                 stdout = JSON.stringify({ type: 'result', result }) + '\n';
             }
             else if (ports.native?.publicAuthor && (command.includes('managed_guest_cli_absent') || command.includes('mkdir -p')
@@ -350,12 +350,12 @@ lines.close(); process.stdin.destroy();\n`);
             async (body: Parameters<TargetActionInvocationRegistration['handler']>[0], context: Parameters<TargetActionInvocationRegistration['handler']>[1]) => {
                 // The author owns every role. Only its native guest command
                 // transport is replaced by this journey's OS/process boundary.
-                let authored: unknown;
+                let authored: Awaited<ReturnType<TargetActionInvocationRegistration['handler']>> | undefined;
                 const execute = async () => {
                     authored = await Reflect.apply(entry.value, undefined, [body, context]);
                     if (entry.localId === 'exec' || entry.localId === 'put-file') {
                         await executeNativeRole(entry.localId === 'exec' ? 'exec' : 'putFile', body, context);
-                        if (entry.localId === 'exec') authored = nativeResults.exec;
+                        if (entry.localId === 'exec' && typeof nativeResults.exec !== 'function') authored = nativeResults.exec;
                     }
                 };
                 const role = roles.find(role => roleActionId(role) === entry.localId);

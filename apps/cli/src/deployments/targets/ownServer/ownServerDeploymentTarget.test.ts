@@ -1207,7 +1207,7 @@ describe('own-server target at the Action host boundary', () => {
                 let nativeRules = '';
                 const producerFirewall = createPrivateServicePublicationSettlementForHost({ ...host, readMachine,
                     captureNativeSetup: () => ({
-                        async readDesired() { return { status: 'ready', policy: createEmptyMachineSetupDesiredV1(), metadataVersion: 1 }; },
+                        async readDesired() { return { status: 'ready', source: 'default', policy: createEmptyMachineSetupDesiredV1(), metadataVersion: 1 }; },
                         elevation: {
                             async readPolicy() { throw new Error('Fixture records the native setup boundary directly'); },
                             async observe() { throw new Error('Fixture records the native setup boundary directly'); },
