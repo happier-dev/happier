@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveArtifactOrganizationHeaderV1 } from '@happier-dev/protocol/artifacts/artifactOrganizationV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { PromptFoldersV1 } from '@happier-dev/protocol/prompts/library/promptFoldersV1';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -177,7 +178,11 @@ describe('Prompt folders: the Artifacts folder tree filtered to prompts, through
         await vi.waitFor(() => expect(state.read().folders.find(folder => folder.id === 'parent')).toBeUndefined());
         expect(state.read().folders.find(folder => folder.id === 'child')?.parentId).toBeNull();
         expect(state.read().artifactHeadersById?.received).toEqual({ folderId: null, tags: ['personal'] });
-        expect(state.read().artifactHeadersById?.legacy).toEqual({ folderId: null, tags: ['legacy'] });
+        // An older prompt keeps its folder in its own header, which a personal delete never rewrites: the
+        // deleted folder is remembered instead, and the prompt stands outside any folder with its tags.
+        expect(resolveArtifactOrganizationHeaderV1({ artifactId: 'legacy', owned: true, organization: state.read(),
+            header: { title: 'Legacy', kind: 'prompt_doc.v2', folderId: 'parent', tags: ['legacy'] } }))
+            .toEqual({ folderId: null, tags: ['legacy'] });
         expect(state.fixture.boundary.read('legacy')).toEqual(before);
         expect(state.fixture.requests.some(request => request.path.startsWith('/v1/artifacts/') && request.method === 'POST')).toBe(false);
     });
