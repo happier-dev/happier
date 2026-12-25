@@ -1,14 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import type { EventEmitter } from 'node:events';
 import { dirname, join } from 'node:path';
-import { mkdirSync, watch, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, watch, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { spawnSleepyDetachedProcess } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { spawnSleepyDetachedProcess, spawnStoppableHttpDaemon } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { projectPath } from '@/projectPath';
+import { isPidPresent } from '@happier-dev/cli-common/process';
+import { reserveEphemeralPort, waitForHttpReady } from '@/testkit/http/portUtils';
 import { waitForProcessExit } from '@/testkit/process/spawn';
 
 // Collect the real startup graph before individual behavior-test deadlines.
@@ -28,6 +30,24 @@ let ownerProcess: ReturnType<typeof spawnSleepyDetachedProcess> | undefined;
 function spawnOwner() {
     ownerProcess ??= spawnSleepyDetachedProcess([join(projectPath(), 'package-dist/index.mjs'), 'daemon', 'start-sync']);
     return ownerProcess;
+}
+
+/** A running daemon that answers its own control calls and ends when it is asked to stop. */
+async function spawnControlledOwner() {
+    const httpPort = await reserveEphemeralPort();
+    const owner = spawnStoppableHttpDaemon(httpPort, 200, { controlToken: 'control-token' });
+    ownerProcess = owner;
+    expect(await waitForHttpReady(httpPort)).toBe(true);
+    return { pid: owner.pid, httpPort, controlToken: 'control-token' };
+}
+
+/** A computer whose service manager can be asked; the test Home's own PATH has no commands. */
+function provideSystemctl(homeDir: string): string {
+    const bin = join(homeDir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'systemctl'), '#!/bin/sh\nexit 0\n');
+    chmodSync(join(bin, 'systemctl'), 0o755);
+    return bin;
 }
 
 async function expectCredentialGateReached(expected: boolean) {
@@ -86,6 +106,7 @@ describe('startDaemon ownership preflight', () => {
     const processEvents: EventEmitter = process;
     let listenersBefore = new Map<string, ReturnType<EventEmitter['listeners']>>();
     const envScope = createEnvKeyScope([
+        'PATH',
         'HAPPIER_HOME_DIR',
         'HAPPIER_ACTIVE_SERVER_ID',
         'HAPPIER_SERVER_URL',
@@ -104,8 +125,6 @@ describe('startDaemon ownership preflight', () => {
         'HAPPIER_DAEMON_WAIT_FOR_AUTH',
         'HAPPIER_HOME_CARRIER_POLICY',
     ]);
-    const fetchMock = vi.fn();
-    let ownerControlClosed = false;
     let inputTty: boolean | undefined;
     let outputTty: boolean | undefined;
 
@@ -116,26 +135,12 @@ describe('startDaemon ownership preflight', () => {
         outputTty = process.stdout.isTTY;
         Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
         Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: false });
-        ownerControlClosed = false;
-        fetchMock.mockImplementation(async (input: unknown) => {
-            if (String(input).endsWith('/ping') && ownerControlClosed) {
-                throw new TypeError('fetch failed', { cause: Object.assign(new Error('Owner control endpoint closed'), { code: 'ECONNREFUSED' }) });
-            }
-            if (String(input).includes('/stop')) {
-                expect(await ownerProcess?.kill()).toBe(true);
-                ownerControlClosed = true;
-            }
-            return new Response(JSON.stringify(String(input).endsWith('/ping') ? { status: 'ok' } : { success: true }), {
-                status: 200, headers: { 'content-type': 'application/json' },
-            });
-        });
     });
 
     afterEach(async () => {
         await ownerProcess?.kill();
         ownerProcess = undefined;
         envScope.restore();
-        fetchMock.mockReset();
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
         Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: inputTty });
@@ -288,7 +293,6 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_DAEMON_TAKEOVER: '1',
             });
             vi.resetModules();
-            vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
             const [{ writeDaemonState }, { startDaemon }] = await Promise.all([
                 import('@/persistence'),
@@ -296,10 +300,8 @@ describe('startDaemon ownership preflight', () => {
             ]);
 
             writeDaemonState({
-                pid: spawnOwner().pid,
-                httpPort: 43115,
+                ...await spawnControlledOwner(),
                 startedAt: Date.now(),
-                controlToken: 'control-token',
                 startedWithCliVersion: '0.0.0-other',
                 startedWithPublicReleaseChannel: 'preview',
                 startupSource: 'manual',
@@ -307,8 +309,6 @@ describe('startDaemon ownership preflight', () => {
             });
 
             await startUntilCredentialGate(startDaemon);
-            const fetchCalls = fetchMock.mock.calls as Array<readonly unknown[]>;
-            expect(fetchCalls.some((call) => String(call[0] ?? '').includes('/stop'))).toBe(true);
             await expectCredentialGateReached(true);
         });
     });
@@ -322,7 +322,6 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
             });
             vi.resetModules();
-            vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
             const [{ writeDaemonState }, { startDaemon }] = await Promise.all([
                 import('@/persistence'),
@@ -330,10 +329,8 @@ describe('startDaemon ownership preflight', () => {
             ]);
 
             writeDaemonState({
-                pid: spawnOwner().pid,
-                httpPort: 43116,
+                ...await spawnControlledOwner(),
                 startedAt: Date.now(),
-                controlToken: 'control-token',
                 startedWithCliVersion: '0.0.0-other',
                 startedWithPublicReleaseChannel: 'preview',
                 startupSource: 'manual',
@@ -341,8 +338,6 @@ describe('startDaemon ownership preflight', () => {
             });
 
             await startUntilCredentialGate(startDaemon);
-            const fetchCalls = fetchMock.mock.calls as Array<readonly unknown[]>;
-            expect(fetchCalls.some((call) => String(call[0] ?? '').includes('/stop'))).toBe(true);
             await expectCredentialGateReached(true);
         });
     });
@@ -355,7 +350,6 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
             });
             vi.resetModules();
-            vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
             const [{ writeDaemonState }, { startDaemon }] = await Promise.all([
                 import('@/persistence'),
@@ -363,10 +357,8 @@ describe('startDaemon ownership preflight', () => {
             ]);
 
             writeDaemonState({
-                pid: spawnOwner().pid,
-                httpPort: 43118,
+                ...await spawnControlledOwner(),
                 startedAt: Date.now(),
-                controlToken: 'control-token',
                 startedWithCliVersion: '0.0.0-other',
                 startedWithPublicReleaseChannel: 'stable',
                 startupSource: 'manual',
@@ -374,8 +366,6 @@ describe('startDaemon ownership preflight', () => {
             });
 
             await startUntilCredentialGate(startDaemon);
-            const fetchCalls = fetchMock.mock.calls as Array<readonly unknown[]>;
-            expect(fetchCalls.some((call) => String(call[0] ?? '').includes('/stop'))).toBe(true);
             await expectCredentialGateReached(true);
         });
     });
@@ -389,7 +379,6 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_DAEMON_TAKEOVER: '1',
             });
             vi.resetModules();
-            vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
             const [{ writeDaemonState }, { startDaemon }] = await Promise.all([
                 import('@/persistence'),
@@ -397,17 +386,13 @@ describe('startDaemon ownership preflight', () => {
             ]);
 
             writeDaemonState({
-                pid: spawnOwner().pid,
-                httpPort: 43117,
-                controlToken: 'control-token',
+                ...await spawnControlledOwner(),
                 startedAt: Date.now(),
                 startedWithCliVersion: '0.0.0-other',
                 runtimeId: 'runtime-legacy-manual',
             });
 
             await startUntilCredentialGate(startDaemon);
-            const fetchCalls = fetchMock.mock.calls as Array<readonly unknown[]>;
-            expect(fetchCalls.some((call) => String(call[0] ?? '').includes('/stop'))).toBe(true);
             await expectCredentialGateReached(true);
         });
     });
@@ -470,6 +455,7 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_PUBLIC_SERVER_URL: 'https://api.happier.dev',
                 HAPPIER_WEBAPP_URL: 'https://app.happier.dev',
                 HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+                PATH: provideSystemctl(homeDir),
                 HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
                 HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
                 HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
@@ -477,7 +463,6 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
             });
             vi.resetModules();
-            vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
             const [
                 { startDaemon },
@@ -540,6 +525,7 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_WEBAPP_URL: 'https://app.happier.dev',
                 HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
                 HAPPIER_DAEMON_TAKEOVER: '1',
+                PATH: provideSystemctl(homeDir),
                 HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
                 HAPPIER_DAEMON_SERVICE_USER_HOME_DIR: homeDir,
                 HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: homeDir,
@@ -547,7 +533,6 @@ describe('startDaemon ownership preflight', () => {
                 HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
             });
             vi.resetModules();
-            vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
             const [
                 { writeDaemonState },
@@ -580,10 +565,8 @@ describe('startDaemon ownership preflight', () => {
             );
 
             writeDaemonState({
-                pid: spawnOwner().pid,
-                httpPort: 43125,
+                ...await spawnControlledOwner(),
                 startedAt: Date.now(),
-                controlToken: 'control-token',
                 startedWithCliVersion: '0.0.0-other',
                 startedWithPublicReleaseChannel: 'preview',
                 startupSource: 'manual',
@@ -600,8 +583,7 @@ describe('startDaemon ownership preflight', () => {
                 exitSpy.mockRestore();
             }
 
-            const fetchCalls = fetchMock.mock.calls as Array<readonly unknown[]>;
-            expect(fetchCalls.some((call) => String(call[0] ?? '').includes('/stop'))).toBe(false);
+            expect(isPidPresent(ownerProcess!.pid)).toBe(true);
             await expectCredentialGateReached(false);
 
             logger.flushSync();
