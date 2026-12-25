@@ -1040,6 +1040,7 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     const prepareRequesterAccountContext: NonNullable<Parameters<typeof createDaemonApprovalExecutionAuthorizationPreparer>[0]['prepareRequesterAccountContext']> = async input => prepareInstalledRequesterAccountActionContext({
       ownCredentials: installed.bootstrap.credentials,
       authorization: input.authorization, purpose: input.purpose ?? { kind: 'external_action' },
+      ...(input.approvedAskReplay ? { approvedAskReplay: input.approvedAskReplay } : {}),
       machineId: installed.machineId, serverId: installed.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl,
       isRetainedCustodyCurrent: async () => installed.isHomeCurrent(),
       // The installed Session owner: the asking Agent Session's own Account custody.

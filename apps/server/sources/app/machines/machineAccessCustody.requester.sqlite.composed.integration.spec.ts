@@ -74,7 +74,7 @@ import { encodeRequesterCredentials } from '../../../../cli/src/persistence';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readMachineDevcontainerWorkspaceSyncEndpointInTx } from '@/app/machines/managed/managedRows';
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { Socket } from 'socket.io';
@@ -86,6 +86,9 @@ import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRp
 import { registerProjectTrustRoutes } from '@/app/projects/trust/registerProjectTrustRoutes';
 import { PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
 import { MachineInstallationProofPayloadV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncConflictInspectRpcResultV1Schema, type WorkspaceSyncEntryExpectationV1, WorkspaceSyncRelationshipCreateRpcRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, buildProjectAccountRowPhysicalKeyV1, ProjectAccountRelationshipGraphV1Schema,
     type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -448,8 +451,9 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         const requesterSecret = encryptedRequester ? tweetnacl.randomBytes(32) : undefined;
         const requesterEncryption = requesterSecret ? { type: 'legacy' as const, secret: requesterSecret } : null;
         const requester = await db.account.create({ data: { id: 'member-a', ...(requesterSecret ? { encryptionMode: 'e2ee',
-            ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret)).publicKey),
+            ...createSignedAccountContentBinding(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret)).publicKey, deriveEd25519KeyPair(requesterSecret)),
         } : { publicKey: null, encryptionMode: 'plain' }) } });
+        if (requesterSecret) await enrollE2eeFixtureAccount(requester.id, requesterSecret);
         const custodian = await db.account.create({ data: { id: 'requester', publicKey: null, encryptionMode: 'plain' } });
         const targetCustodian = targetHasOwnCustodian ? await db.account.create({ data: { encryptionMode: 'plain' } }) : custodian;
         const requesterToken = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
@@ -460,8 +464,13 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         machinesRoutes(app);
         registerProjectAccountRowRoutes(app);
         registerAccountSignInRoutes(app);
-        if (currentRequester) registerAccountEncryptionRoutes(app);
+        if (currentRequester || encryptedRequester) registerAccountEncryptionRoutes(app);
         if (removesFiles) registerProjectTrustRoutes(app);
+        // An encrypted person's question is stored at the real Home, sealed to them; the computer can't open it again.
+        if (encryptedRequester) {
+            artifactsRoutes(app);
+            onTestFinished(async () => { await db.artifact.deleteMany({ where: { accountId: requester.id } }); });
+        }
         let projectRowsAtHome = false;
         let actionDaemon: ReturnType<typeof createAuthenticatedFakeSocket> | undefined;
         const actionIo = createSocketRoomDiscoveryHarness(async room => actionDaemon && (room === actionDaemon.id
@@ -508,10 +517,12 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 if (path === '/v2/sessions' || path === '/v2/sessions/archived') {
                     return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
                 }
-                if (!currentRequester || !projectRowsAtHome || path !== '/v1/account/encryption') return undefined;
-                const bearer = config?.headers?.Authorization;
-                const response = await app.inject({ method: 'GET', url: path,
-                    headers: typeof bearer === 'string' ? { authorization: bearer } : {} });
+                const encryptionRead = currentRequester ? projectRowsAtHome && path === '/v1/account/encryption'
+                    : encryptedRequester && (path === '/v1/account/encryption/currentness' || path.startsWith('/v1/artifacts/'));
+                if (!encryptionRead) return undefined;
+                const response = await app.inject({ method: 'GET', url: path + new URL(url).search,
+                    headers: Object.fromEntries(Object.entries(config?.headers ?? {})
+                        .filter((entry): entry is [string, string] => typeof entry[1] === 'string')) });
                 homeVerifications.push({ path, status: response.statusCode });
                 return { status: response.statusCode, data: response.json() };
             },
@@ -605,6 +616,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 }
                 if (!path.endsWith('/admission/verify') && !path.startsWith('/v1/actions/') && path !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1
                     && !(projectRowsAtHome && path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`))
+                    && !(encryptedRequester && (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')))
                     && !(removesFiles && path.startsWith(`${PROJECT_TRUST_ROUTE_V1}/`))) return undefined;
                 const headers = path.endsWith('/admission/verify')
                     ? { authorization: `Bearer ${path.includes('/target-parent/') ? targetCustodianToken : foreignSource ? custodianToken : requesterToken}` }
@@ -712,6 +724,16 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             : await readProjectAccountRows({ credentials: requesterCredentials, serverId: setup.installed.homeServerIdentityId,
                 serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, selection: { kinds: ['workspace-ref', 'relationship-graph'] } });
         if (!graph.relationships[0]) throw new Error('Missing committed relationship');
+        const features = FeaturesResponseSchema.parse({ features: {},
+            capabilities: { serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
+        // Before it runs an approved Ask, the computer asks its Home once more who it is.
+        const answerHomeIdentity = () => {
+            const outsideFetch = globalThis.fetch;
+            vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
+                ['/v1/features', '/v1/features/authenticated'].includes(new URL(input instanceof Request ? input.url : input).pathname)
+                    ? Response.json(features) : await outsideFetch(input, init));
+            onTestFinished(() => { vi.stubGlobal('fetch', outsideFetch); });
+        };
         if (conflictInspect) {
             const inspectConflict = (preview?: Readonly<{ workspaceRefId: string; expected: WorkspaceSyncEntryExpectationV1 }>) =>
                 dispatchOriginalAccountAction({ actionId: 'workspace.sync.conflict.inspect', requestId: randomUUID(),
@@ -751,20 +773,26 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
                 request: { relationshipId: graph.relationships[0].relationshipId, workspaceRefId: setup.targetRef.id, path: 'payload.txt' },
             })).rejects.toMatchObject({ rpcErrorCode: 'RPC_FORBIDDEN', failureCause: { phase: 'rpc.admission.machine' } });
             expect(forwarded).toHaveLength(beforeRawRead);
+            const dispatchAsPerson = (actionId: 'workspace.sync.conflict.resolve' | 'approval.request.decide', input: unknown,
+                asked: Readonly<{ surface: 'ui' | 'mcp'; authority: 'present_user' | 'account_automation' }> = { surface: 'ui', authority: 'present_user' }) =>
+                dispatchOriginalAccountAction({ actionId, requestId: randomUUID(), input,
+                    target: { kind: 'machine', machineId: source.id }, credentials: requesterCredentials,
+                    serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
+                    authority: asked.authority, invocation: { ...asked, caller: { kind: 'host' } }, onRequesterSessionCredentialDisclosure: () => true });
             // The person settles the conflict they see, first with the SOURCE version and then with the TARGET one.
-            const settle = async (from: string, to: string) => {
-                const versions = (await readConflict()).versions;
+            const settle = async (from: string, to: string, { keepBoth = false, proposed = false } = {}) => {
+                const { versions, preservationOptions } = await readConflict();
                 const expectedAt = (workspaceRefId: string) => {
                     const entry = versions.find(version => version.endpointWorkspaceRefIds.includes(workspaceRefId))?.entry;
                     if (!entry) throw new Error('Missing version');
                     return { workspaceRefId, expected: entry };
                 };
-                return await dispatchOriginalAccountAction({ actionId: 'workspace.sync.conflict.resolve', requestId: randomUUID(),
-                    input: { controllerMachineId: source.id, hubWorkspaceRefId: setup.sourceRef.id, path: 'payload.txt', strategy: 'use_source',
-                        source: expectedAt(from), targets: [expectedAt(to)], relationshipIds: [graph.relationships[0]!.relationshipId] },
-                    target: { kind: 'machine', machineId: source.id }, credentials: requesterCredentials,
-                    serverHttpBaseUrl: setup.installed.serverHttpBaseUrl, serverIdentityId: setup.installed.homeServerIdentityId,
-                    authority: 'present_user', invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } } });
+                const alternatives = (preservationOptions ?? []).flatMap(option => option.status === 'available' && option.source.workspaceRefId === to
+                    ? [{ source: option.source, destination: option.destination, consequence: option.consequence }] : []);
+                return await dispatchAsPerson('workspace.sync.conflict.resolve', { controllerMachineId: source.id, hubWorkspaceRefId: setup.sourceRef.id, path: 'payload.txt',
+                    ...(keepBoth ? { strategy: 'keep_both', alternatives } : { strategy: 'use_source' }), source: expectedAt(from),
+                    targets: [expectedAt(to)], relationshipIds: [graph.relationships[0]!.relationshipId] },
+                proposed ? { surface: 'mcp', authority: 'account_automation' } : undefined);
             };
             expect(await settle(setup.sourceRef.id, setup.targetRef.id)).toMatchObject({ ok: true,
                 result: { endpoints: [{ workspaceRefId: setup.targetRef.id, status: 'applied' }] } });
@@ -773,6 +801,29 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
             expect(await settle(setup.targetRef.id, setup.sourceRef.id)).toMatchObject({ ok: true,
                 result: { endpoints: [{ workspaceRefId: setup.sourceRef.id, status: 'applied' }] } });
             expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            // An MCP client only proposes; nothing changes on the other computer until the person approves.
+            answerHomeIdentity();
+            await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'before the approval');
+            const proposal = await settle(setup.sourceRef.id, setup.targetRef.id, { proposed: true });
+            expect(proposal, JSON.stringify(proposal)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+            expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('before the approval');
+            const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(proposal.ok ? proposal.result : null);
+            const beforeDecision = homeVerifications.length;
+            const decided = await dispatchAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
+            expect(decided, JSON.stringify({ decided, home: homeVerifications.slice(beforeDecision).filter(entry => entry.status !== 200) }))
+                .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
+                    result: { endpoints: [{ workspaceRefId: setup.targetRef.id, status: 'applied' }] } } } });
+            expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            // Keeping both puts the other computer's version beside the file here and the version of this one there.
+            await filesystem.writeFile(join(setup.targetPath, 'payload.txt'), 'their other version');
+            const keptBoth = await settle(setup.sourceRef.id, setup.targetRef.id, { keepBoth: true });
+            expect(keptBoth, JSON.stringify(keptBoth)).toMatchObject({ ok: true, result: { endpoints: [{ workspaceRefId: setup.targetRef.id, status: 'applied' }],
+                preserved: [{ sourceWorkspaceRefId: setup.targetRef.id, destinationWorkspaceRefId: setup.sourceRef.id, outcome: { status: 'preserved' } }] } });
+            const asideName = (await filesystem.readdir(setup.sourceRef.rootPath)).filter(name => name.includes('happier-conflict'));
+            expect(asideName).toHaveLength(1);
+            expect(await filesystem.readFile(join(setup.sourceRef.rootPath, asideName[0]!), 'utf8')).toBe('their other version');
+            expect(await filesystem.readFile(join(setup.sourceRef.rootPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
+            expect(await filesystem.readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('the version to keep');
             // Another content policy replaces the link; it needs what the link itself needed.
             await setup.prepareActionIngress();
             const replacementPolicy = { v: 1 as const, selection: 'all_files' as const, extraIncludePatterns: [], extraIgnorePatterns: ['private/**'] };
@@ -1044,14 +1095,7 @@ describe('Machine grant withdrawal through requester runtime custody', () => {
         projectRowsAtHome = true;
         const inspected = ProjectWorkerCopyInspectResultV1Schema.parse(result);
         if (!inspected.ok) throw new Error('Missing reviewed retained copy');
-        const features = FeaturesResponseSchema.parse({ features: {},
-            capabilities: { serverIdentity: { serverIdentityId: setup.installed.homeServerIdentityId } } });
-        // Before it runs an approved Ask, the computer asks its Home once more who it is.
-        const outsideFetch = globalThis.fetch;
-        vi.stubGlobal('fetch', async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-            ['/v1/features', '/v1/features/authenticated'].includes(new URL(input instanceof Request ? input.url : input).pathname)
-                ? Response.json(features) : await outsideFetch(input, init));
-        onTestFinished(() => { vi.stubGlobal('fetch', outsideFetch); });
+        answerHomeIdentity();
         const cleanup = runWithServerHttpBaseUrl(setup.installed.serverHttpBaseUrl, () => createExternalMcpServer({
             credentials: hostedCredentials, machineId: source.id, daemonControlTarget: null,
             serverFeaturesSnapshot: { status: 'ready', features },
