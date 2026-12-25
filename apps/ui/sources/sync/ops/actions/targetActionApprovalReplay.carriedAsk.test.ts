@@ -6,6 +6,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeOpenedTargetActionAskBodyDigestV1 } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
+import { PLUGIN_MANIFEST } from '@happier-dev/plugins-database-workbench/manifest';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -20,12 +21,14 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
+import { activate } from '../../../../../../packages/plugins/database-workbench/src/accountRuntime';
 
 const network = await installSessionOpsNetworkBoundary();
 await loadSyncSingletonForTests();
 const { captureLazyActionAccountContext } = await import('./actionAccountContext');
 const { createUiTargetActionApprovalReplay } = await import('./targetActionApprovalReplay');
 const { executeOriginalAccountMachineAction } = await import('@/sync/api/externalActionAccountTransport');
+const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
 afterAll(() => network.dispose());
 
 const serverUrl = 'https://carried-ask.example.test';
@@ -167,8 +170,12 @@ describe('an encrypted Account deciding its own Ask on another person\u2019s Mac
                 }) });
                 return (await machine.handle(url, init)) ?? createEmptyAccountBootstrapHttpResponse(url.pathname, init);
             }) });
+        let installed: Awaited<ReturnType<typeof installPortableAccountPluginReleaseForTest>> | undefined;
         try {
             const account = await captureLazyActionAccountContext(captureActiveServerAccountScopeLifetime()!.scope.serverId);
+            // The plugin's own part in the App says which saved rows the list needs: none here.
+            installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, activate,
+                accountLifetime: account.accountOnlyLifetime, publishProjection: true });
             const result = way !== 'approved Ask'
                 ? await executeOriginalAccountMachineAction({ account, machineId, actionId: 'action.invoke', requestId: 'press-1', authority: 'present_user',
                     input: { action: { pluginId: way === 'another plugin' ? 'example.notes' : 'happier.database', localId: 'targets/list' }, input: {} } })
@@ -178,6 +185,7 @@ describe('an encrypted Account deciding its own Ask on another person\u2019s Mac
             // Only the folders on that computer, and nothing about setup steps: reading a list runs none. Another plugin gets neither.
             expect(sent, JSON.stringify(result)).toEqual([way === 'another plugin' ? undefined : { workspaceRefs: [here] }]);
         } finally {
+            await installed?.dispose();
             await connection.dispose();
         }
     });
