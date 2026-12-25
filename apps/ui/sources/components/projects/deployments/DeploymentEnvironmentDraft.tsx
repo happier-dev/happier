@@ -672,11 +672,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const [folderEnvFiles, setFolderEnvFiles] = React.useState(false);
     const [ref, setRef] = React.useState<string | null>(null);
     // A copy is a new Environment beside its source, never a second production one by default (PAGE-ACCEPT-176 R10-D12).
-    // A stepped draft is named Production and marked so; until the person sets the switch, the mark follows that name,
+    // An Environment named Production is marked so; until the person sets the switch, the mark follows that name,
     // so one renamed Staging is not production (DESIGN-ACCEPT-OWNED-1202 §1).
     const [productionChoice, setProductionChoice] = React.useState<boolean | null>(props.createProduction ? true : null);
     const production = productionChoice
-      ?? (!props.copyFrom && stepped && isSameDeploymentName(name, t('newApp.deploy.defaultEnvironmentName')));
+      ?? (!props.copyFrom && isSameDeploymentName(name, t('newApp.deploy.defaultEnvironmentName')));
     const [deployerMode, setDeployerMode] = React.useState<DeploymentEnvironmentDetailV1['environment']['deployerMode']>(
       props.copyFrom?.environment.deployerMode ?? 'managers',
     );

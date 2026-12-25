@@ -1714,7 +1714,13 @@ describe('Environment draft Machine Home', () => {
       }
       const screen = await renderScreen(<DraftOwner />);
       const header = () => screen.findAllByType(PageHeader)[0]!;
+      // An environment named Production is marked so until the person says otherwise, or Promote can't find it.
+      const markedProduction = () => screen.findAllByType(Item)
+        .find(row => row.props.testID === 'project-deployments.draft.production')!.props.rightElement.props.value;
+      await act(async () => header().props.titleEditor.onChangeText('Production'));
+      expect(markedProduction()).toBe(true);
       await act(async () => header().props.titleEditor.onChangeText('Marketing site'));
+      expect(markedProduction()).toBe(false);
       // Each platform the plugins declare is a choice of its own, beside the person's Machines.
       await waitForTestEvent(screen.subscribe,
         () => screen.findHostByTestId(`project-deployments.draft.target:${pluginId}/beta`), node => node !== null);
