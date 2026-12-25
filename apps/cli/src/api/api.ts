@@ -1971,22 +1971,14 @@ export class ApiClient {
       // Registration may return an incumbent/winning row, never the proposed context.
       const registered = await ApiClient.decodePublishedMachineForAuthority(opts.machineId, MachinePublishedRowV1Schema.parse(raw),
         accountMode, registrationCredentials, undefined, undefined, history);
-      // At its start the daemon moves a Machine key only the recovery history opens to the current recipient. The Home
-      // accepts the move once this computer confirmed the current Account key under this sign-in, so that goes first.
+      // At its start the daemon moves a Machine key only the recovery history opens to the current recipient.
       // Registration already succeeded; a failed move leaves the key on the history and is reported beside it.
       if (registered.encryptionMode !== 'e2ee' || !registered.historical
         || !ownAccountId || !opts.publishInstallationKeySelfBinding) return registered;
       const moveKeyToCurrentRecipient = async (): Promise<Machine> => {
-        const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
-          import('@/daemon/identity/currentMachineInstallation'),
-          import('@/daemon/identity/upgradeMachineContentRoot'),
-        ]);
-        const installation = await readCurrentMachineInstallation();
-        const confirmedHomeId = await this.readRegistrationHomeId(registrationServerId, registrationServerUrl, registrationCredentials.token);
-        if (installation?.machineId !== opts.machineId || !confirmedHomeId || !await upgradeOwnMachineContentRoot({
-          installation, homeId: confirmedHomeId, serverId: registrationServerId, serverHttpBaseUrl: registrationServerUrl,
-          credentials: registrationCredentials, signal: new AbortController().signal,
-        })) throw new AccountEncryptionMaterialUnavailableError();
+        if (!await this.confirmOwnAccountKey(opts.machineId, registrationServerId, registrationServerUrl, registrationCredentials)) {
+          throw new AccountEncryptionMaterialUnavailableError();
+        }
         return await this.prepareMachineContentKey(opts.machineId, { history, onKeyProposed: key => proposeInstalledMachineKey({
           activeServerDir: registrationServerDir, accountId: ownAccountId, machineId: opts.machineId, key }) });
       };
@@ -2356,12 +2348,31 @@ export class ApiClient {
     return machineClient;
   }
 
+  /**
+   * The Home accepts a new Machine key only after this computer confirmed the current Account key under this sign-in,
+   * so that goes first.
+   */
+  private async confirmOwnAccountKey(machineId: string, serverId: string, serverHttpBaseUrl: string,
+    credentials: StoredCredentials): Promise<boolean> {
+    const [{ readCurrentMachineInstallation }, { upgradeOwnMachineContentRoot }] = await Promise.all([
+      import('@/daemon/identity/currentMachineInstallation'),
+      import('@/daemon/identity/upgradeMachineContentRoot'),
+    ]);
+    const installation = await readCurrentMachineInstallation();
+    const homeId = await this.readRegistrationHomeId(serverId, serverHttpBaseUrl, credentials.token);
+    if (installation?.machineId !== machineId || !homeId) return false;
+    return await upgradeOwnMachineContentRoot({
+      installation, homeId, serverId, serverHttpBaseUrl, credentials, signal: new AbortController().signal,
+    });
+  }
+
   private async replaceInstalledMachineKey(machineId: string, serverId: string, onKeyProposed: (key: Uint8Array) => Promise<void>): Promise<Machine> {
     const serverBaseUrl = resolveServerHttpBaseUrl();
     const isCurrent = () => configuration.activeServerId === serverId && resolveServerHttpBaseUrl() === serverBaseUrl;
     const credential = this.credential;
     if (!resolveCliAccountScopedCryptoMaterial(credential, 'exclude')?.contentRoot) throw new PairingContentRelinkRequiredError();
     try {
+      await this.confirmOwnAccountKey(machineId, serverId, serverBaseUrl, credential);
       return await (await this.forCredentials(credential)).prepareMachineContentKey(machineId, { replaceKey: true, isCurrent, onKeyProposed });
     } catch (error) {
       if (!(error instanceof AccountEncryptionMaterialUnavailableError) || !isCurrent()) throw error;

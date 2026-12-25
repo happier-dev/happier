@@ -80,8 +80,10 @@ export async function createEncryptedOwnerMachine(options: Readonly<{ wrapperles
     machineRow: { encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant, metadata: machineContent, metadataVersion: home.version,
       daemonStateVersion: home.version, dataEncryptionKey: home.dataEncryptionKey },
     connectMachine: async (...args) => {
-      if (options.recordedKey) await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId: 'owner',
-        machineId: 'machine', key: options.recordedKey });
+      // A Machine records its key before it registers; an older one without an envelope knows it from its sign-in.
+      const recordedKey = options.recordedKey ?? (options.wrapperless ? undefined : machineKey);
+      if (recordedKey) await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId: 'owner',
+        machineId: 'machine', key: recordedKey });
       return (await ApiClient.create(credentials)).machineSyncClient(...args);
     },
     readAdditionalHttpResponse: async url => {
@@ -97,6 +99,7 @@ export async function createEncryptedOwnerMachine(options: Readonly<{ wrapperles
       if (path === '/v1/machines/machine') return { status: 200, data: { machine: publishedRow() } };
       if (path === '/v1/machines/machine/content-key/transition') return { status: 200, data: { machine: row(),
         accountRecipient: { signedXWingRecipient: ownerProof, recipientEd25519Pk: ownerProof.binding.ed25519Pk } } };
+      if (path === '/v1/machines/machine/content-root-upgrade') return { status: 404, data: null };
       if (path === '/v1/machines/machine/data-key-envelopes') return { status: 200, data: { machineId: 'machine',
         custodianAccountId: 'owner', encryptionMode: 'e2ee', nextCursor: null, callerDataEncryptionKey: home.dataEncryptionKey,
         machineOwnerEnvelopeFingerprint: home.dataEncryptionKey && computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(home.dataEncryptionKey)),

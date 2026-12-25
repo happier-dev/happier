@@ -520,7 +520,11 @@ describe("Session starts after the Account's recovery key was rotated", () => {
         }, { authentication: "real" });
     });
 
-    it("opens its Machine again after the recovery key was replaced and the computer paired again", async () => {
+    it.each([
+        ["the recovery key was replaced", "the computer's own older key"],
+        // Turning encryption on: the person's App made the key, so this computer replaces it with one of its own.
+        ["encryption was turned on", "a key this computer didn't make"],
+    ] as const)("opens its Machine again after %s and the computer paired again (%s)", async (_change, rowKey) => {
         const requests: string[] = [];
         await withAuthenticatedTestApp(app => {
             app.addHook("onRequest", async request => { requests.push(`${request.method} ${request.url}`); });
@@ -550,7 +554,12 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                             contentRoot: deriveAccountContentRootV2(new Uint8Array(32).fill(seed)), randomBytes })) } });
                 } });
                 await updateMachineRegistration(current => ({ ...current, machineId, accountId }));
-                await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId, machineId, key: machineKey });
+                if (rowKey === "the computer's own older key") {
+                    await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId, machineId, key: machineKey });
+                } else {
+                    await db.machine.update({ where: { id: machineId }, data: { dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                        suite: "self", purpose: "machine", dataKey: machineKey, contentRoot: rotatedRoot, randomBytes })) } });
+                }
 
                 // A device holding the current recovery key approves this computer again.
                 const approverToken = await createAccountTokenForTests(accountId, { kind: "account", authority: "present_user", signIn: "new" });
@@ -583,15 +592,19 @@ describe("Session starts after the Account's recovery key was rotated", () => {
                     const client = await api.machineSyncClient(machine, undefined, { resolveCurrentServerIdentityId: () => homeId });
                     try {
                         await client.confirmOwnContentRoot();
-                        const host = await api.getMachine(machineId).then(row => row?.metadata?.host, (error: Error) => error.message);
-                        return { host, keyRequests };
+                        const row = await api.getMachine(machineId).catch((error: Error) => error);
+                        if (row instanceof Error || !row) return { host: row?.message, keyRequests };
+                        return { host: row.metadata?.host, keyRequests,
+                            replacedKey: row.encryptionMode !== "plain" && !Buffer.from(row.encryptionKey).equals(Buffer.from(machineKey)) };
                     } finally {
                         await client.shutdown();
                     }
                 };
                 // The first start opens it, without a restart; a later start has nothing to move and asks for nothing more.
-                expect.soft(await startDaemonAndReadMachine()).toMatchObject({ host: initialMachineMetadata.host });
-                expect.soft(await startDaemonAndReadMachine()).toEqual({ host: initialMachineMetadata.host, keyRequests: 0 });
+                // Remote calls need a key this computer made for the current Account key.
+                const opened = { host: initialMachineMetadata.host, replacedKey: true };
+                expect.soft(await startDaemonAndReadMachine()).toMatchObject(opened);
+                expect.soft(await startDaemonAndReadMachine()).toEqual({ ...opened, keyRequests: 0 });
             });
         }, { authentication: "real" });
     });

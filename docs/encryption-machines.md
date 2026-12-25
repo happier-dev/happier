@@ -1669,7 +1669,9 @@ On a first start or after a damaged record, a released 0.2 Machine can confirm t
 already holds in its Account sign-in. A key the Home supplies needs a matching local record.
 
 When a row carries a different key, the daemon makes one replacement through the existing
-content-key transition. The daemon records the proposal before publishing it and promotes
+content-key transition, for example after encryption was turned on and the computer was paired
+again. It first confirms the current Account key to the Home, which refuses the new key without that
+(`confirmOwnAccountKey`). The daemon records the proposal before publishing it and promotes
 it when the row confirms it. If the reply is lost, the next start can recognise the same
 proposal. Remote calls stay closed while the key is unconfirmed or when the row names a
 different Account. The RPC refusal gives the existing recovery action for missing Account
