@@ -75,8 +75,8 @@ export type ProvidersActionInputById = {
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
         deployment?: ActionDtoShape_8a38464082810d9b;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         roleModels?: Record<string, string> | null | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
         connectionId: string;
@@ -108,10 +108,10 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
-        displayNameMode?: 'automatic' | 'custom' | undefined;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         roleModels?: Record<string, string> | null | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
@@ -161,8 +161,8 @@ export type ProvidersActionInputById = {
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_fedb09e60fd0dcff;
         agentTargetKey: string;
-        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;
