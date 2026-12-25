@@ -1500,11 +1500,11 @@ export function ReviewRoundRuns(props: Readonly<{
           subtitle={failure ? reviewer.reason ?? failure.reason : joinHappierFacts(reviewer.outcome === null ? unfinished.has(reviewer.reviewerId)
             ? reviewRoundReviewerOutcomeLabel('partial') : null : reviewRoundReviewerStateLabel(reviewer), reviewer.outcome === 'failed' ? null : reviewer.reason) || undefined}
           // The details are a control of their own, so they stand under the row's press, inside its card.
-          {...(failure || signInRoute ? { bottomElement: <ItemGroupRowPositionBoundary>
+          {...(failure || signInRoute ? { bottomElement: <ItemGroupRowPositionBoundary><View style={styles.runActions}>
             {signInRoute ? <TextLinkButton size="meta" testID={`review-detail:run-sign-in:${reviewer.reviewerId}`}
               label={t('session.agentAuthRequired.action')} onPress={() => router.push(signInRoute as never)} /> : null}
             {failure ? <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
-              testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /> : null}</ItemGroupRowPositionBoundary>,
+              testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /> : null}</View></ItemGroupRowPositionBoundary>,
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
           // Its findings and how long it took sit in the row's right-aligned meta column (lab `detail-runs`).
           detail={joinHappierFacts(reviewer.findingsCount === null ? null
@@ -1642,6 +1642,8 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Each control reaches a full press target past its own line, so two of them need this much room between.
+  runActions: { gap: theme.space.s16 },
   failedActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16 },
   // One assumption per line on the section's text edge, at the body role.
   assumptions: { gap: theme.space.s4 },
