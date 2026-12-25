@@ -21,7 +21,8 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
   deps: Pick<ActionExecutorDeps, 'scmActionExecute'>; spec: ActionSpec; input: unknown; context: ActionExecutorContext;
 }>): Promise<Readonly<{ input: unknown; repository: ScmApprovalRepository }> | ActionExecuteFailure | null> {
   const question = spec.approvalPresentation?.scmRepository;
-  if (!question || !deps.scmActionExecute) return null;
+  // A person's own press in the App already stands in front of the repository, so its question waits for no read.
+  if (!question || !deps.scmActionExecute || context.surface === 'ui') return null;
   const spoken = context.surface === 'voice';
   const refuse = (errorCode: string, error: string) => spoken ? { ok: false as const, errorCode, error } : null;
   const operands = readRecord(input);
