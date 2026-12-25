@@ -235,6 +235,13 @@ supplies connection details separately for each session. Use the holder path in
 the environment where Claude Code runs and check the rule after updates that
 change this path. [Claude Code's MCP policy reference](https://code.claude.com/docs/en/managed-mcp#match-servers-by-url-command-or-name)
 
+If your organization allows servers by address instead, set
+`HAPPIER_CLAUDE_MCP_DIRECT_HTTP=1` in the environment of the Happier CLI or
+daemon that starts the Session. Claude Code then receives Happier's built-in
+tools at `http://127.0.0.1:<port>`, with a port chosen per Session, and a
+`serverUrl` rule such as `http://127.0.0.1:*` allows them. This is off by
+default. Your other managed servers still go through the session holder.
+
 ### Remote servers in ACP sessions
 
 In development builds with direct MCP delivery, Happier can pass a managed HTTP

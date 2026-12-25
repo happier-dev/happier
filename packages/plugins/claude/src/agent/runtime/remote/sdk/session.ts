@@ -3089,7 +3089,7 @@ export function createClaudeAgentSdkTurnOperations(
                 const resumeId = readCurrentResumeProviderSessionId();
                 terminalStartupInstructions ??= params.startupInstructions
                     ? materializeClaudeStartupInstructions(params.startupInstructions) : undefined;
-                terminalMcpConfig ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(mcpServers), message => params.ctx.logger.warn(message));
+                terminalMcpConfig ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(mcpServers, params.launchEnv), message => params.ctx.logger.warn(message));
                 await terminalLaunchArgs?.cleanup();
                 terminalLaunchArgs = materializeClaudeMcpConfigArgsForSpawn(resolveClaudeLaunchSettingsOverlayArgs({
                         args: [

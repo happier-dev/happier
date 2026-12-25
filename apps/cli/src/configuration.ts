@@ -100,6 +100,9 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly daemonLockFile: string
   // Session attach file pruning (best-effort; defense-in-depth for crash-before-read scenarios).
   public readonly sessionAttachFileMaxAgeMs: number
+
+  /** Claude Code gets Happier's tools at a loopback address, for organizations that allow servers by address. */
+  public readonly claudeMcpDirectHttpEnabled: boolean
   // Spawn/restart coordination: when resuming an existing session while a stop is in-flight, wait
   // briefly for the runner to exit so we don't strand the session stopped due to idempotency.
   public readonly daemonSpawnExistingSessionWaitForExitMs: number
@@ -190,6 +193,7 @@ class Configuration extends SessionRuntimeConfiguration {
     this.daemonStateFile = join(daemonLifecycleDir, CANONICAL_DAEMON_STATE_BASENAME)
     this.daemonLockFile = join(daemonLifecycleDir, `${CANONICAL_DAEMON_STATE_BASENAME}.lock`)
 
+    this.claudeMcpDirectHttpEnabled = ['1', 'true', 'yes', 'on'].includes(String(process.env.HAPPIER_CLAUDE_MCP_DIRECT_HTTP ?? '').trim().toLowerCase());
     const attachMaxAgeRaw = String(process.env.HAPPIER_SESSION_ATTACH_FILE_MAX_AGE_MS ?? '').trim();
     const attachMaxAgeMs = Number.parseInt(attachMaxAgeRaw, 10);
     // Default: 10 minutes. Set to 0 to disable pruning.

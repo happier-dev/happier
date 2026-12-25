@@ -124,6 +124,27 @@ describe('startHappyServer notification stream', () => {
             await session.close();
         }
     });
+    it.skipIf(process.platform === 'win32')('also offers an address beside the socket when asked, for the bearer holder only', async () => {
+        daemonCatalogBoundary.read.mockReset();
+        daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });
+        const session = createMutableApiSessionClientFixture({ sessionId: 'tools-by-address' });
+        const server = await startHappyServer(session, { localTransport: { agentUid: process.getuid!() }, offerAddress: true });
+        const post = (url: string, headers: Record<string, string>) => fetch(url, { method: 'POST', headers: {
+            'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers,
+        }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {
+            protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } } }) });
+        try {
+            expect(server.localContext).toHaveProperty('socketPath');
+            const address = server.streamableHttpContext;
+            if (!address) throw new Error('missing address');
+            expect(new URL(address.url).hostname).toBe('127.0.0.1');
+            expect((await post(address.url, {})).status).toBe(401);
+            expect((await post(address.url, { authorization: `Bearer ${address.bearerToken}` })).status).toBe(200);
+            await server.stop();
+            expect(server.streamableHttpContext).toBeUndefined();
+            await expect(post(address.url, {})).rejects.toBeDefined();
+        } finally { await server.stop(); await session.close(); }
+    });
     it('admits only the bearer holder on the non-isolated (Windows) loopback MCP endpoint', async () => {
         daemonCatalogBoundary.read.mockReset();
         daemonCatalogBoundary.read.mockResolvedValue({ kind: 'available', plugins: [], tools: [] });

@@ -58,7 +58,7 @@ export function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTurnOpera
                     ? ['--include-partial-messages'] : []),
                 ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
                 ...buildClaudePluginDirArgs({ hookPluginDir: state.hookPluginDir, skills: state.skills }),
-                ...buildClaudeMcpConfigArgs(state.mcpServers),
+                ...buildClaudeMcpConfigArgs(state.mcpServers, params.launchEnv),
             ],
             ...(settingsJson ? { settingsJson } : {}),
             ...(params.unlistedTools !== 'deny' || !state.hookPluginDir ? { canCallTool: state.resolvePermission } : {}),

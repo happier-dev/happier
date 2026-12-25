@@ -41,6 +41,11 @@ describe('Claude launch environment', () => {
     })).toEqual({});
   });
 
+  it('carries the switch for tools by address from the Session host to the launch', () => {
+    expect(resolveClaudeNativeBaseLaunchEnvironment({ processEnv: { HAPPIER_CLAUDE_MCP_DIRECT_HTTP: '1' } }))
+      .toEqual({ HAPPIER_CLAUDE_MCP_DIRECT_HTTP: '1' });
+  });
+
   it('recognizes only Claude\'s exact external sandbox assertion', () => {
     expect(resolveClaudeExternalSandboxEnv({ IS_SANDBOX: '1' })).toEqual({
       IS_SANDBOX: '1',

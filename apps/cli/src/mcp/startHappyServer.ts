@@ -139,6 +139,8 @@ export type HappySessionToolRuntimeOptions = Readonly<{
     managedNativeOnly?: boolean;
     onStartupPhase?: (phase: HappyMcpServerStartupPhase, startedAt: number) => void;
     localTransport?: SessionMcpLocalTransportOptions;
+    /** Also offers the tools at a loopback address where the Agent normally reaches them over a socket. */
+    offerAddress?: boolean;
     sessionToolsBridge?: SessionMcpCustomToolsBridge;
     mcpToolCallIdMetaKey?: string;
     sessionCredentials?: StoredCredentials | null;
@@ -524,10 +526,10 @@ export async function startHappyServer(
 
     const relayRetirements = new Set<() => Promise<void>>();
     const registerRelay = async (createRequestServer: typeof createRelayRequestServer,
-        httpHandler?: typeof handleRequest): Promise<SessionMcpEndpointRegistration> => {
+        httpHandler?: typeof handleRequest, isAddress = false): Promise<SessionMcpEndpointRegistration> => {
         bridgeSignal.throwIfAborted();
         const relayHost = { createRequestServer, forwardResources: httpHandler ? true : 'read' as const, lifetimeSignal: bridgeSignal, sessionId: client.sessionId };
-        const registration = await registerSessionMcpEndpointSession(opts?.localTransport, {
+        const registration = await registerSessionMcpEndpointSession(isAddress ? undefined : opts?.localTransport, {
             holderScope,
             handleRequest: httpHandler,
             handleUpgrade(request, socket, head) {
@@ -550,7 +552,7 @@ export async function startHappyServer(
                 relay.stdin.end();
             });
         };
-        const unregisterHeld = registration.localContext
+        const unregisterHeld = registration.localContext && !isAddress
             ? registerSessionMcpRelayAcceptor(holderScope, acceptHeldRelay, sessionMcpRegistrationId(registration.localContext))
             : undefined;
         const retire = async () => {
@@ -585,6 +587,7 @@ export async function startHappyServer(
     };
     const onOwnerAbort = () => { void stop(); };
     let registration: SessionMcpEndpointRegistration | undefined;
+    let address: SessionMcpEndpointRegistration | undefined;
     let baseUrl = '';
     const registrationStartedAt = performance.now();
     try {
@@ -592,6 +595,9 @@ export async function startHappyServer(
             registration = await registerRelay(createRelayRequestServer, handleRequest);
             // Socket transport: the URL is nominal (the SDK requires one); the dispatcher uses the socket.
             baseUrl = new URL(registration.url!).toString();
+            if (opts?.offerAddress && !registration.streamableHttpContext) {
+                address = await registerRelay(createRelayRequestServer, handleRequest, true);
+            }
         }
         bridgeSignal.addEventListener('abort', onOwnerAbort, { once: true });
         bridgeSignal.throwIfAborted();
@@ -604,7 +610,7 @@ export async function startHappyServer(
     return {
         url: baseUrl,
         get localContext() { return registration?.localContext; },
-        get streamableHttpContext() { return registration?.streamableHttpContext; },
+        get streamableHttpContext() { return registration?.streamableHttpContext ?? address?.streamableHttpContext; },
         ...(registration?.contextFilePath ? { contextFilePath: registration.contextFilePath } : {}),
         toolNames: toolNamesSnapshot,
         readToolNames: async (signal?: AbortSignal) => {

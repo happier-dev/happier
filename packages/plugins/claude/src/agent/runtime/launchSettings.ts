@@ -5,6 +5,7 @@ import type { ClaudeSettingSourceV2 } from '../../protocol/remoteSettings.js';
 import type { AgentLaunchEnvironment, AgentSessionConfigurationSnapshot, AgentSessionMcpToolPolicy, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { CLAUDE_MCP_DIRECT_HTTP_ENV_KEY } from '../mcp/materializeConfigArgs.js';
 import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS } from '../../protocol/sessionRetention.js';
 import { readClaudeCleanupPeriodDays } from '../settings/sessionRetention.js';
 import { listClaudeSettingsFiles, readClaudeJsonFile, resolveClaudeProjectSettingsDirectories } from '../settings/nativeSettingsFiles.js';
@@ -42,6 +43,7 @@ const CLAUDE_NATIVE_INHERITED_ENV_KEYS = [
   ...CLAUDE_CONFIG_DIR_ENV_KEYS,
   CLAUDE_LOCAL_AUTH_USER_ENV_KEY,
   CLAUDE_EXTERNAL_SANDBOX_ENV_KEY,
+  CLAUDE_MCP_DIRECT_HTTP_ENV_KEY,
 ] as const;
 
 type ClaudeSettingsReader = Readonly<{
@@ -363,6 +365,10 @@ export function resolveClaudeNativeBaseLaunchEnvironment(input: Readonly<{
     && !unset.includes(CLAUDE_EXTERNAL_SANDBOX_ENV_KEY)
   ) {
     Object.assign(values, resolveClaudeExternalSandboxEnv(processEnv));
+  }
+  const byAddress = processEnv[CLAUDE_MCP_DIRECT_HTTP_ENV_KEY];
+  if (byAddress && values[CLAUDE_MCP_DIRECT_HTTP_ENV_KEY] === undefined && !unset.includes(CLAUDE_MCP_DIRECT_HTTP_ENV_KEY)) {
+    values[CLAUDE_MCP_DIRECT_HTTP_ENV_KEY] = byAddress;
   }
   return values;
 }

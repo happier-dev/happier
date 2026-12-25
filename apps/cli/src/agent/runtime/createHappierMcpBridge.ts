@@ -5,6 +5,7 @@ import { readSessionTargetPlacement, resolveSessionAgentMcpContextFile } from '@
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope'
 import { agentSessionMcpStreamableHttp } from '@happier-dev/plugin-sdk/agents/runtime'
 import type { McpServerConfig } from '@/agent'
+import { configuration } from '@/configuration'
 import type { StoredCredentials } from '@/persistence'
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider'
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller'
@@ -129,6 +130,8 @@ export async function createHappierMcpBridgeWithOptions(
     ...(opts.sessionToolsBridge ? { sessionToolsBridge: opts.sessionToolsBridge } : {}),
     ...(opts.localTransport ? { localTransport: opts.localTransport }
       : supportsSessionMcpLocalTransport() && process.getuid ? { localTransport: { agentUid: process.getuid() } } : {}),
+    // Another Agent user on this computer keeps to its own socket.
+    ...(configuration.claudeMcpDirectHttpEnabled && !opts.localTransport ? { offerAddress: true } : {}),
     mcpToolCallIdMetaKey: opts.mcpToolCallIdMetaKey,
     sessionCredentials: opts.sessionCredentials ?? opts.credentials ?? null,
     credentials: opts.credentials ?? null,

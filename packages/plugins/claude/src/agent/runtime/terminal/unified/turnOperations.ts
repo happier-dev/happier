@@ -2084,7 +2084,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       await prepareClaudeTerminalConfigHome(params.launchEnv);
       startupInstructionsFile ??= params.startupInstructions
         ? materializeClaudeStartupInstructions(params.startupInstructions) : undefined;
-      mcpConfigForSpawn ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(params.mcpServers), message => params.ctx.logger.warn(message));
+      mcpConfigForSpawn ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(params.mcpServers, params.launchEnv), message => params.ctx.logger.warn(message));
       await launchArgsForSpawn?.cleanup();
       launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(applyClaudeUnifiedTerminalLaunchIntent(resolveClaudeLaunchSettingsOverlayArgs({
         args: [

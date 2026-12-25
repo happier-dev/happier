@@ -3,6 +3,7 @@ import { rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { createSecureTempDirectorySync, type SecureTempDirectory } from '@happier-dev/plugin-sdk/fs';
+import { agentSessionMcpStreamableHttp, type AgentSessionMcpLaunchConfig } from '@happier-dev/plugin-sdk/agents/runtime';
 import { countClaudeCliOptionValues } from '@happier-dev/agents/cli/claude-argv';
 
 export type MaterializedClaudeMcpConfigArgs = Readonly<{
@@ -11,8 +12,20 @@ export type MaterializedClaudeMcpConfigArgs = Readonly<{
     cleanup: () => Promise<void>;
 }>;
 
-export function buildClaudeMcpConfigArgs(mcpServers: Readonly<Record<string, unknown>> | null | undefined): string[] {
-    return mcpServers && Object.keys(mcpServers).length > 0 ? ['--mcp-config', JSON.stringify({ mcpServers })] : [];
+/** Companies that allow Claude only certain MCP servers can name an address more easily than Happier's program. */
+export const CLAUDE_MCP_DIRECT_HTTP_ENV_KEY = 'HAPPIER_CLAUDE_MCP_DIRECT_HTTP';
+
+export function buildClaudeMcpConfigArgs(
+    mcpServers: Readonly<Record<string, unknown>> | null | undefined,
+    launchEnv: Readonly<Record<string, string | undefined>>,
+): string[] {
+    if (!mcpServers || Object.keys(mcpServers).length === 0) return [];
+    const usesAddress = ['1', 'true', 'yes', 'on'].includes(launchEnv[CLAUDE_MCP_DIRECT_HTTP_ENV_KEY]?.trim().toLowerCase() ?? '');
+    const servers = Object.fromEntries(Object.entries(mcpServers).map(([name, config]) => {
+        const address = usesAddress ? (config as AgentSessionMcpLaunchConfig)[agentSessionMcpStreamableHttp] : undefined;
+        return [name, address ? { type: 'http', url: address.url, headers: { Authorization: address.authorization } } : config];
+    }));
+    return ['--mcp-config', JSON.stringify({ mcpServers: servers })];
 }
 
 function isInlineMcpConfig(value: string): boolean {

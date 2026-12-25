@@ -7,6 +7,7 @@ import type { HappyMcpSessionClient } from '@/mcp/startHappyServer'
 import { buildCodexAppServerConfigOverrides } from '@happier-dev/plugins-codex/agent/runtime/appServer/config/overrides'
 import { createApiSessionClientFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures'
 import { createEnvKeyScope } from '@/testkit/env/envScope'
+import { reloadConfiguration } from '@/configuration'
 
 const BEARER = 'b'.repeat(43)
 function liveServer() {
@@ -36,7 +37,7 @@ vi.mock('@/mcp/startHappyServer', () => ({
 }))
 
 const originalActionSettingsEnv = process.env.HAPPIER_ACTIONS_SETTINGS_V1
-const toolEnvironmentScope = createEnvKeyScope(['AGENT_BROWSER_IDLE_TIMEOUT_MS', 'PRIVATE_BRIDGE_ENV'])
+const toolEnvironmentScope = createEnvKeyScope(['AGENT_BROWSER_IDLE_TIMEOUT_MS', 'PRIVATE_BRIDGE_ENV', 'HAPPIER_CLAUDE_MCP_DIRECT_HTTP'])
 
 describe('createHappierMcpBridge', () => {
   it('omits native built-in tools after the Session opt-out', async () => {
@@ -103,6 +104,21 @@ describe('createHappierMcpBridge', () => {
     } finally {
       binding.happierMcpServer.stop()
       await sessionClient.close()
+    }
+  })
+
+  it.each([[undefined, undefined], ['1', true]])('asks for an address when HAPPIER_CLAUDE_MCP_DIRECT_HTTP is %s', async (value, offerAddress) => {
+    toolEnvironmentScope.patch({ HAPPIER_CLAUDE_MCP_DIRECT_HTTP: value })
+    reloadConfiguration()
+    try {
+      await createHappierMcpBridge(createApiSessionClientFixture())
+      await createHappierMcpBridge(createApiSessionClientFixture(), { localTransport: { agentUid: 12345 } })
+      const options = startHappyServerMock.mock.calls.map(call => (call as unknown[])[1] as { offerAddress?: boolean })
+      // Another Agent user on this computer keeps to its own socket.
+      expect(options.map(option => option.offerAddress)).toEqual([offerAddress, undefined])
+    } finally {
+      toolEnvironmentScope.patch({ HAPPIER_CLAUDE_MCP_DIRECT_HTTP: undefined })
+      reloadConfiguration()
     }
   })
 
