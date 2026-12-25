@@ -237,7 +237,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
       bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'firefox', capabilities });
       expect(bridge.isConnected()).toBe(true);
       expect(adapter.supportsOpenView({ kind: 'openView', commandId: 'hello-open',
-        browserSessionId: 'hello-session', viewId: 'hello-view', platform: 'web', engineOverride: 'userBrowser',
+        browserSessionId: 'hello-session', viewId: 'hello-view', platform: 'web', focus: true, engineOverride: 'userBrowser',
         target: { kind: 'externalUrl', targetId: 'hello-target', url: 'https://example.test/' },
       })).toBe(available);
     } finally { disconnect(); adapter.dispose(); bridge.dispose(); }
@@ -267,7 +267,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         } })).toMatchObject({ status: 'connected', browserName: 'Firefox', supportsCdpAutomation: false });
       } finally { actions.dispose(); }
       const command = { kind: 'openView', commandId: 'firefox-open',
-        browserSessionId: 'firefox-session', viewId: 'firefox-view', platform: 'web', engineOverride: 'userBrowser',
+        browserSessionId: 'firefox-session', viewId: 'firefox-view', platform: 'web', focus: true, engineOverride: 'userBrowser',
         target: { kind: 'externalUrl', targetId: 'firefox-target', url: 'https://example.test/' },
       } as const;
       expect(adapter.supportsOpenView(command)).toBe(false);
@@ -1724,12 +1724,12 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
 
     // Defer drag_in_ack so we can simulate the user dragging tab 71 back out before the reply arrives.
     const originalConnectNative = mock.chrome.runtime.connectNative;
-    let onMessageCallback: ((msg: unknown) => void) | null = null;
+    const extensionPort: { deliver?: (msg: unknown) => void } = {};
     let pendingDragInRequestId: string | null = null;
     (mock.chrome.runtime as Record<string, unknown>).connectNative = vi.fn((name: string) => {
       const port = originalConnectNative(name);
       port.onMessage.addListener = vi.fn((cb: (msg: unknown) => void) => {
-        onMessageCallback = cb;
+        extensionPort.deliver = cb;
         return 0;
       });
       port.postMessage = vi.fn((msg: unknown) => {
@@ -1767,7 +1767,7 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     mock.emitTabUpdated(71, { groupId: -1 });
 
     // Late allow arrives from daemon
-    onMessageCallback?.({
+    extensionPort.deliver?.({
       kind: 'drag_in_ack',
       requestId: pendingDragInRequestId,
       allowed: true,
@@ -2004,11 +2004,9 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     // Must immediately call debugger.detach and NEVER record tab 81 as attached!
     expect(mock.chrome.debugger.detach).toHaveBeenCalledWith({ tabId: 81 });
     expect(controller.getAttachedTabs().has(81)).toBe(false);
-    expect(
-      mock.postedNativeMessages.some(
-        (m) => m.kind === 'tab_lifecycle' && m.event === 'attached' && m.targetId === 'tab-81',
-      ),
-    ).toBe(false);
+    expect(mock.postedNativeMessages).not.toContainEqual(
+      expect.objectContaining({ kind: 'tab_lifecycle', event: 'attached', targetId: 'tab-81' }),
+    );
   });
 });
 

@@ -145,7 +145,7 @@ describe('browser sidecar product source owner', () => {
             const lifetime = new AbortController();
             const captureView = { ...view, viewId: 'capture' };
             expect(await runtime.adapter.dispatchCommand({
-                ...captureView, kind: 'openView', commandId: 'capture', platform: 'web', retireOnAbort: true,
+                ...captureView, kind: 'openView', commandId: 'capture', platform: 'web', focus: false, retireOnAbort: true,
                 target: { kind: 'externalUrl', targetId: 'capture', url: 'https://example.test/capture' },
             }, { signal: lifetime.signal })).toMatchObject({ status: 'dispatched' });
             try {

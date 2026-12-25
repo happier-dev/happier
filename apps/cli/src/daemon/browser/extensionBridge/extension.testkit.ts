@@ -138,7 +138,7 @@ export function createMockChrome() {
     debugger: {
       attach: vi.fn(async () => {}),
       detach: vi.fn(async () => {}),
-      sendCommand: vi.fn(async (_target: { tabId: number }, method: string) => {
+      sendCommand: vi.fn(async (_target: { tabId: number }, method: string): Promise<Record<string, unknown>> => {
         if (method === 'Emulation.setFocusEmulationEnabled') return {};
         if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main-frame' } } };
         if (method === 'Page.createIsolatedWorld') {
@@ -181,7 +181,7 @@ export function createMockChrome() {
       },
     },
     scripting: {
-      executeScript: vi.fn(async () => [{ result: { ok: true } }]),
+      executeScript: vi.fn(async (): Promise<Array<{ result: Record<string, unknown> }>> => [{ result: { ok: true } }]),
     },
   };
 

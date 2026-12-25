@@ -126,16 +126,15 @@ describe('daemon browser controller commands', () => {
       await harness.open();
       const navigation = harness.routes.dispatchCommand({ ...harness.view, kind: 'navigate', commandId: 'human', url: 'https://example.test/pending-human' }, { authority: 'present_user' });
       await harness.navigating.promise;
-      expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'handBack', commandId: 'early' }, { authority: 'present_user' }))
-        .toMatchObject({ status: 'failed' });
+      const handBack = harness.routes.dispatchCommand({ ...harness.view, kind: 'handBack', commandId: 'early' }, { authority: 'present_user' });
       await harness.automation.execute({ ...harness.request, automationRequestId: 'early-observation', actionKind: 'snapshot', payload: {} });
       expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'reload', commandId: 'early-agent' }, { authority: 'account_automation' }))
         .toMatchObject({ status: 'failed' });
       expect(harness.pageCommands).not.toContain('Page.reload');
+      expect(harness.automation.getStatus(harness.view).controller).toBe('human');
       harness.releaseNavigation.resolve();
       expect(await navigation).toMatchObject({ status: 'dispatched' });
-      expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'handBack', commandId: 'settled' }, { authority: 'present_user' }))
-        .toMatchObject({ status: 'dispatched' });
+      expect(await handBack).toMatchObject({ status: 'dispatched' });
       await harness.automation.execute({ ...harness.request, automationRequestId: 'observe', actionKind: 'snapshot', payload: {} });
       expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'reload', commandId: 'resumed' }, { authority: 'account_automation' }))
         .toMatchObject({ status: 'dispatched' });
@@ -170,8 +169,6 @@ describe('daemon browser controller commands', () => {
       const navigation = routes.dispatchCommand(command, { authority: 'present_user' });
       expect(automation.getStatus(view)).toMatchObject({ controller: 'human', interruptionSettling: true });
       expect(harness.pageCommands).not.toContain(method);
-      expect(await routes.dispatchCommand({ ...view, kind: 'handBack', commandId: 'early' }, { authority: 'present_user' }))
-        .toMatchObject({ status: 'failed' });
       harness.releasePress.resolve();
       await harness.releasing.promise;
       expect(harness.pageCommands).not.toContain(method);
@@ -282,8 +279,6 @@ describe('daemon browser controller commands', () => {
       const human = harness.routes.dispatchCommand({ ...harness.view, kind: 'navigate', commandId: 'human', url: 'https://example.test/human' }, { authority: 'present_user' });
       expect(harness.automation.getStatus(harness.view)).toMatchObject({ controller: 'human', interruptionSettling: true });
       expect(harness.navigationUrls).not.toContain('https://example.test/human');
-      expect(await harness.routes.dispatchCommand({ ...harness.view, kind: 'handBack', commandId: 'early' }, { authority: 'present_user' }))
-        .toMatchObject({ status: 'failed' });
       harness.releaseNavigation.resolve();
       expect(await agent).toMatchObject({ status: 'dispatched' });
       expect(await human).toMatchObject({ status: 'dispatched' });
@@ -369,6 +364,8 @@ describe('daemon browser controller commands', () => {
         stored = request;
         return { ok: true };
       },
+      // The Home holds the Session record; this Session chose no approval profile of its own.
+      readActionApprovalProfileId: async () => undefined,
       isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
         accountId: 'account', machineId: 'machine-browser', serverId: 'home',
         resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture-account-token', encryption: null } }),
@@ -385,8 +382,8 @@ describe('daemon browser controller commands', () => {
     try {
       if (kind === 'handBack') await control.dispatchCommand({ ...view, kind: 'takeControl', commandId: 'take' }, { authority: 'present_user' });
       const before = automation.getStatus(view).controller;
-      expect(await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'control' }, context))
-        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      const asked = await harness.executor.execute(`browser.control.${kind}`, { ...view, kind, commandId: 'control' }, context);
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       expect(automation.getStatus(view).controller).toBe(before);
       expect(stored).toMatchObject({ executionOriginV1: { authority: 'account_automation', machineId: context.defaultSessionMachineId } });
       const decisionContext = { ...context, surface: 'ui' as const, authority: 'present_user' as const };

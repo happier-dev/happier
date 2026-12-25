@@ -256,7 +256,7 @@ describe('browser extension tab groups', () => {
     try {
       // What an Agent's Action carries on its own computer: its Session, without a policy signed by the Home.
       const opened = await createExtensionBridgeControlAdapter({ bridge: ext.bridge, custodianAccountId: ACCOUNT }).dispatchCommand({
-        kind: 'openView', commandId: 'open-1', browserSessionId: 'sess-auth', viewId: 'view-1', platform: 'web',
+        kind: 'openView', commandId: 'open-1', browserSessionId: 'sess-auth', viewId: 'view-1', platform: 'web', focus: false,
         target: { kind: 'externalUrl', targetId: 'target-1', url: 'https://example.test/login' },
       }, browserCommandScope({ defaultSessionId: 'sess-auth', authenticatedLocalRootCustody: {
         accountId: ACCOUNT, machineId: 'm', installationId: 'i', serverIdentityId: 'h' } }));
