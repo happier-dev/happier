@@ -145,7 +145,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
     if (!accountId) throw new SessionTeamCredentialLaunchUnavailableError();
     const credentials = requester?.credentials ?? dependencies.credentials;
     const serverHttpBaseUrl = requester?.serverHttpBaseUrl ?? dependencies.serverHttpBaseUrl;
-    const homeDomainAction = createAccountServerActionDeps({ token: credentials.token, credentials,
+    const homeDomainAction = input.homeDomainAction ?? createAccountServerActionDeps({ token: credentials.token, credentials,
       serverId: dependencies.serverId, serverHttpBaseUrl }).homeDomainAction;
     if (!homeDomainAction) throw new SessionTeamCredentialLaunchUnavailableError();
     const openTunnel = dependencies.runtime
@@ -155,6 +155,7 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           beginSessionApplicationRequest: sessionId => sessionId === input.sessionId ? input.beginBrokerRequest?.() : undefined,
           observeSessionCarrierFailure: (sessionId, read) => { if (sessionId === input.sessionId) input.observeBrokerCarrierFailure?.(read); } })
       : undefined;
+    const lentRuntime = input.lentDirectMaterial?.material.kind === 'provider_api_key' ? input.lentDirectMaterial.material.runtimeBinding : undefined;
     const lease = await observePhase('runtime_registry', () => acquireAuthoritativePluginRuntimeRegistryLease({
       happyHomeDir: dependencies.happyHomeDir, controller: dependencies.controller,
     }));
@@ -177,6 +178,9 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
           agentTargetKey: input.agentTargetKey, resourceId: input.resourceId, teamId: input.teamId,
           executionMachineId: dependencies.machineId,
           deliveryMode: input.deliveryMode, signal, ...(application ? { application } : {}),
+          ...(lentRuntime?.provider ? { serves: ({ implementationIdentity, endpointTemplateId, protocol }) =>
+            implementationIdentity.pluginId === lentRuntime.provider?.identity.pluginId && implementationIdentity.localId === lentRuntime.provider.identity.localId
+            && lentRuntime.endpoints.some(endpoint => endpoint.endpointTemplateId === endpointTemplateId && endpoint.protocol === protocol) } : {}),
           ...(input.deliveryMode === 'brokered' && consumer?.kind !== 'execution_run' ? { brokerModelId: input.modelId } : {}),
         })),
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () => openTeamCredentialProviderBroker({

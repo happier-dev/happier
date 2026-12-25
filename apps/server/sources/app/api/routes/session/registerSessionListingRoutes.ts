@@ -96,7 +96,7 @@ import { PRESENT_USER_REQUIRED_ERROR, resolveRestrictedMachineSessionDetailAdmis
 import { projectSessionManagerForRowsInTx, readSessionFinishedTurnsInTx, SESSION_FINISHED_TURN_SELECT } from "@/app/session/awareness/sessionManagerProjection";
 import { projectSessionTurnWaitingCompatibility } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
-import { readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
+import { readAcceptedSessionTeamCredentialProviderModelBindingInTx, readAcceptedSessionTeamCredentialProviderModelBindingsInTx } from '@/app/teams/credentials/sessionBinding';
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from '@/app/session/follow/sessionManagerSubtree';
 import { SessionRuntimeManagedSubtreeSnapshotRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 
@@ -1854,8 +1854,10 @@ export function registerSessionListingRoutes(app: Fastify) {
                 if (detail.status !== 200) return detail;
                 // A computer that was away missed the live notice; the Session's signed start reads the same request here.
                 const waiting = admission.signedRuntime ? await readPendingActivationTargetInTx(tx, input.sessionId) : undefined;
+                // The computer runs the Team model the person's own device recorded here, and asks for no other.
+                const teamModel = admission.signedRuntime ? await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, input.sessionId) : null;
                 return { status: 200, body: parseProjectedSessionByIdResponse({
-                    session: { ...detail.body.session, dataEncryptionKey: null, ...(waiting?.machinePublication ? { pendingActivationAuthorization: {
+                    session: { ...detail.body.session, dataEncryptionKey: null, ...(teamModel ? { acceptedTeamCredentialBinding: teamModel } : {}), ...(waiting?.machinePublication ? { pendingActivationAuthorization: {
                         status: 'waiting', requestId: waiting.requestId, requestedAt: waiting.machinePublication.requestedAt,
                         admittedTarget: waiting.machinePublication.target } } : {}) },
                     accessKey: { machineEnvelope: admission.machineEnvelope },

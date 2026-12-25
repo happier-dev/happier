@@ -35,9 +35,11 @@ it.each([
   // On another person's Machine only the key their own device opened counts; without it nothing else is asked.
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true, lentKey: 'held' },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: false, lentKey: 'gone' },
+  // Without the guest's sign-in this computer asks on the start their Home signed, once, for the Provider the key is for.
+  { surface: 'Session', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
   { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
 ])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$lentKey)', async ({
-  surface, requester, audience, admitted, teamHidden, noModels, lentKey,
+  surface, requester, audience, admitted, teamHidden, noModels, lentKey, signedStart,
 }) => {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller });
@@ -70,6 +72,7 @@ it.each([
           transports: [credentialTransport] } },
         direct: { sourceMemberKey, sourceVersion } }],
     }] });
+    const signedReads: unknown[] = [];
     const daemonHome = 'https://installed-home.example';
     const serverHttpBaseUrl = requester === 'guest' ? 'https://requester-home.example' : daemonHome;
     const offerOwner = audience === 'guest' ? identities.requester : audience === 'custodian' ? identities.installed : identities.foreign;
@@ -132,10 +135,15 @@ it.each([
     if (surface === 'Session') {
       const opened = openBinding({ ...selection, agentId, sessionId: identities.agentSession.sessionId,
         ...(lentKey ? { lentDirectMaterial: lentKey === 'held' ? payload : null } : {}),
+        ...(signedStart ? { homeDomainAction: async asked => { signedReads.push(asked.input); return offered; } } : {}),
         providerSettingsOperationContext: operation, signal: new AbortController().signal });
       if (lentKey) {
         if (admitted) await (await opened).cleanup();
         else await expect(opened).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
+        if (signedStart) {
+          expect(signedReads).toEqual([expect.objectContaining({ teamId: 'team', resourceId: selection.resourceId, application })]);
+          expect(home).not.toHaveBeenCalled();
+        }
         expect(material).not.toHaveBeenCalled();
         return;
       }

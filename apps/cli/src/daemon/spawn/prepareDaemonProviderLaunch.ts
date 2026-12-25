@@ -105,6 +105,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         ...(sourceModel ? { sourceModel: sourceModel.descriptor } : {}),
         selection: {
             modelId: input.preparedManagedPurpose?.selection.modelId ?? input.modelSelection?.ref.modelId,
+            // A Team model without its row here is admitted when the Session's Agent opens it.
+            ...(input.preparedManagedPurpose ? {} : { modelSelection: input.modelSelection?.ref }),
             providerConnectionId: !input.preparedManagedPurpose && input.modelSelection
                 ? readSessionModelSelectionProviderConnectionId(input.modelSelection) : undefined,
             acpSessionModeId: input.options.agentModeId,

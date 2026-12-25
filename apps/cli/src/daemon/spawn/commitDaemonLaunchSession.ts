@@ -45,6 +45,7 @@ import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority 
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { describeMissingStartSecrets, readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { openRestrictedDaemonSession, readCopiedSessionRecap, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
+import { createScopedSessionTeamModelReads } from './scopedSessionHomeCalls';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
@@ -219,7 +220,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ...(scopedSessionReopen && requester?.startValues?.mcp
         ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
       openSession: () => openRestrictedDaemonSession(sessionRead),
-      readRecordedTeamModel: input.readRecordedTeamModel,
+      readRecordedTeamModel: input.readRecordedTeamModel
+        ?? ((id, readSignal) => createScopedSessionTeamModelReads({ authority, token, sessionId: id }).readRecorded(readSignal)),
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (grants === null) return refuse();

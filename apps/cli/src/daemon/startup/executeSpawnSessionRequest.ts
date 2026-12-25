@@ -1012,7 +1012,8 @@ export async function executeSpawnSessionRequest(
             // grants. The list of a Team's models is read as the person who picked one, never as this Machine's owner.
             const picksTeamModel = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
                 || options.teamCredentialBindings?.some(binding => binding.resourceId !== null && binding.slot.kind === 'provider_model');
-            if (scopedSession && picksTeamModel) {
+            // With Restricted access that sign-in isn't here: the Home answers the signed start once the Session exists.
+            if (scopedSession && picksTeamModel && scopedStartAuthorization?.binding.sealsRequesterSignIn === true) {
                 scopedTeamCredentials = await readScopedTeamCredentials();
                 if (!scopedTeamCredentials) return await refuseSpawn(projectSpawnValidationFailure('team_credential_provider_binding_unavailable'));
             }

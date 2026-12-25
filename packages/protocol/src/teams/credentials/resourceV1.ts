@@ -374,6 +374,8 @@ export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.str
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
   /** Current policy offer for a selected brokered model. No other model is disclosed by the check. */
   brokerModelId: z.optional(ProviderModelIdSchema),
+  /** The Session whose recorded Team model this reads. A computer that runs it with the person's signed start may read only that one. */
+  sessionId: z.optional(z.string().check(z.minLength(1))),
   /** Also asks the sharer's computer whether this one resource can be used now, as its owner's page does. */
   observeSource: z.optional(z.literal(true)),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),

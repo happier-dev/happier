@@ -14,7 +14,7 @@ export async function readCredentialEntitlement(
     actorAccountId: string,
     authentication: TeamOperationAuthenticationContext,
 ) {
-    const { brokerModelId, ...selection } = input;
+    const { brokerModelId, sessionId: _signedSession, ...selection } = input;
     const catalog = await inReadSnapshot(tx => readTeamCredentialCatalogInTx(tx, {
         ...selection,
         actorAccountId,

@@ -1,5 +1,6 @@
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { commitDaemonLaunchSession, type CommittedDaemonLaunchSession } from '../spawn/commitDaemonLaunchSession';
+import { createScopedSessionTeamModelReads, readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { createSessionAttachFile } from '../sessionAttachFile';
 import { archiveSessionOnceInactive } from '@/session/services/archiveSessionOnceInactive';
 import type { HostExternalSessionActionHandler } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
@@ -1347,6 +1348,8 @@ export async function startDaemonSessionControlRuntime(
         providerSettingsOperationContext?: SavedSecretOperationContextV1;
         /** The key another person's device opened for this Session, or null when this computer holds it no longer. Nothing else is read for it. */
         lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1 | null;
+        /** Reads the Team's offer for a Session whose person's sign-in isn't here. */
+        homeDomainAction?: ActionExecutorDeps['homeDomainAction'];
         exposeEndpoint?: import('@/providers/broker/managedProviderConsumerApplication').ExposeManagedProviderConsumerEndpoint;
         beginBrokerRequest?: () => import('@/providers/broker/providerBrokerApplicationFailure').SessionBrokerApplicationOutcomeRecorder | undefined;
         observeBrokerCarrierFailure?: (read: () => Promise<import('@/daemon/peer/iroh/machineCarrier').MachineCarrierFailureDiagnostic | undefined>) => void;
@@ -15476,7 +15479,13 @@ export async function startDaemonSessionControlRuntime(
               startSessionLaunchPhase('team_binding_requester_custody', timing);
             try {
               const signal = context.signal ?? new AbortController().signal;
-              opened = await withSessionAccountContext(sessionId, async requester => {
+              // With Restricted access the person's sign-in isn't here; the start their Home signed reads this Session's own Team model.
+              const scoped = carriesRunSelection ? undefined : tracked.scopedSessionRequester;
+              const signedStart = scoped?.start && scoped.start.binding.sealsRequesterSignIn !== true ? await readScopedSessionHomeAuthority({
+                token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, scoped) : null;
+              const signedReads = signedStart ? createScopedSessionTeamModelReads({ authority: signedStart.authority,
+                token: params.credentials.token, sessionId }) : undefined;
+              opened = await (signedReads ? withSessionProcessContext : withSessionAccountContext)(sessionId, async requester => {
                 finishRequesterCustody?.('completed');
                 finishRequesterCustody = undefined;
                 const result = await withSessionAccountHome(requester, async () => {
@@ -15494,10 +15503,10 @@ export async function startDaemonSessionControlRuntime(
                     }
                     // A new materialization is a natural admission boundary.
                     // Consume Home's accepted source, not the launch-time copy.
-                    const current = await measureSessionLaunchPhase('team_binding_accepted_selection', timing, () =>
-                      fetchSessionByIdCompat({ reason: 'session-control', sessionId,
-                        token: requester?.bootstrap.credentials.token ?? params.credentials.token, signal }));
-                    const teamBinding = current?.acceptedTeamCredentialBinding;
+                    const teamBinding = await measureSessionLaunchPhase('team_binding_accepted_selection', timing, async () => signedReads
+                      ? await signedReads.readRecorded(signal)
+                      : (await fetchSessionByIdCompat({ reason: 'session-control', sessionId,
+                        token: requester?.bootstrap.credentials.token ?? params.credentials.token, signal }))?.acceptedTeamCredentialBinding);
                     if (teamBinding?.slot.kind !== 'provider_model'
                       || teamBinding.resourceId !== operation.resourceId) return null;
                     // A warm Session runner can retain the previous revision across a reopen.
@@ -15534,6 +15543,7 @@ export async function startDaemonSessionControlRuntime(
                   modelId: operation.modelId,
                   ...(tracked.scopedSessionRequester && !carriesRunSelection && binding.deliveryMode === 'direct'
                     ? { lentDirectMaterial: tracked.lentTeamModelMaterial ?? null } : {}),
+                  ...(signedReads ? { homeDomainAction: signedReads.homeDomainAction } : {}),
                   ...(providerTarget ? { exposeEndpoint: input => exposeManagedTargetProviderConsumer({ ...input, target: providerTarget }) } : {}),
                   ...(operation.consumer?.kind === 'execution_run' ? {} : (() => {
                     const sessionEvidence = () => tracked.teamCredentialBrokerEvidence ??= createSessionBrokerApplicationEvidence({
@@ -15572,7 +15582,7 @@ export async function startDaemonSessionControlRuntime(
                     ? await getConnectedServiceStateSharingDescriptor(consumerAgentId)
                     : null;
                   await measureSessionLaunchPhase('team_binding_publish_currentness', timing, () =>
-                    assertSessionAccountCurrent(sessionId, requester, undefined, signal));
+                    (signedReads ? assertSessionProcessCurrent : assertSessionAccountCurrent)(sessionId, requester, undefined, signal));
                   if (target && material && descriptor) {
                     const projected = projectMemberProviderNativeHome({ material, descriptor, memberNativeConfig: result.memberNativeConfig });
                     if (projected !== material && !registry.replaceAgentLaunchMaterials(target, projected)) {

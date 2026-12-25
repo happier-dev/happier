@@ -5294,7 +5294,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       modelSelection: { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, resourceId: 'team-model', teamId: 'team',
         expectedResourceRevision: 1, deliveryMode: 'brokered' as const, modelId: 'model',
         agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) } } },
-      refusal: { errorMessage: 'This computer has restricted access. Use a Team model on a computer with Full access.' } },
+      refusal: { errorMessage: 'This computer has restricted access. Use this Team model on a computer with Full access.' } },
     { label: 'a launch profile selected', selection: { profileId: 'owner-profile' },
       refusal: { errorMessage: expect.stringContaining('its instructions and skills stay in your library'),
         errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'owner-profile' } } } },
@@ -5692,7 +5692,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
       }
       if (path === `/v2/sessions/${sessionId}`) {
         homeCalls.push('attach');
-        return homeResponse({ session: bornSession, accessKey: { machineEnvelope: encodeBase64(envelope) }, restrictedRuntimeAdmission: { v: 1 } });
+        // Only the signed start of this Session learns which Team model was recorded for it.
+        return homeResponse({ session: { ...bornSession, ...(input.restricted && input.teamModel && input.recorded !== false
+          && AxiosHeaders.from(config?.headers as never).get(EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER) === `installed-signature ${path}`
+          ? { acceptedTeamCredentialBinding: teamModelBinding } : {}) },
+          accessKey: { machineEnvelope: encodeBase64(envelope) }, restrictedRuntimeAdmission: { v: 1 } });
       }
       // The Machine owner's connected accounts and Settings live here; this launch must not read them.
       if (/\/(?:settings|entity-rows|connect)(?:\/|$)/u.test(path)) ownerReads.push(path);
@@ -5890,8 +5894,23 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(Object.values(launched ?? {})).not.toContain(teamKey);
   });
 
-  it("starts no Agent on a Team model its member's Home has not recorded for the Session", async () => {
-    const { result, launched } = await launchWithPickedAccount({ grant: 'served', teamModel: 'brokered', recorded: false });
+  it("launches a member's Session on their direct Team model with Restricted access, on the start they signed", async () => {
+    const { result, launched, ownerReads, teamReads, teamModelMaterial } = await launchWithPickedAccount({ grant: 'served', teamModel: 'direct', restricted: true, runs: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    // Nobody's sign-in asked for the Team's models: not the member's, which isn't here, and not the Machine owner's.
+    expect({ teamReads, ownerReads }).toEqual({ teamReads: [], ownerReads: [] });
+    expect(teamModelMaterial?.material).toMatchObject({ kind: 'provider_api_key', value: teamKey });
+    expect(Object.values(launched ?? {})).not.toContain(teamKey);
+  });
+
+  it('refuses a Team model that needs the sign-in of a member with Restricted access, before birth', async () => {
+    const { result, launched, homeCalls, teamReads } = await launchWithPickedAccount({ grant: 'served', teamModel: 'brokered', restricted: true });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorMessage: 'This computer has restricted access. Use this Team model on a computer with Full access.' });
+    expect({ launched, homeCalls, teamReads }).toEqual({ launched: undefined, homeCalls: [], teamReads: [] });
+  });
+
+  it.each([{ teamModel: 'brokered' }, { teamModel: 'direct', restricted: true }] as const)("starts no Agent on a Team model its member's Home has not recorded for the Session (%o)", async start => {
+    const { result, launched } = await launchWithPickedAccount({ grant: 'served', recorded: false, ...start });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect(launched).toBeUndefined();
   });

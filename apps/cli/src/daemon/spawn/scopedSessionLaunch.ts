@@ -110,10 +110,10 @@ export function refuseScopedSessionCredential(): ScopedLaunchRefusal {
     'This credential can’t be used on someone else’s computer yet. Choose a saved secret for this Agent, or use your own computer.');
 }
 
-/** A Team model works only with the person's own sign-in, which a computer with Restricted access never gets. */
+/** A model used through the Team's own computer needs the person's sign-in, which a computer with Restricted access never gets. */
 function refuseTeamModelOnRestrictedComputer(): ScopedLaunchRefusal {
   return projectSpawnValidationFailure('connected_account_session_binding_unavailable',
-    'This computer has restricted access. Use a Team model on a computer with Full access.');
+    'This computer has restricted access. Use this Team model on a computer with Full access.');
 }
 
 /**
@@ -147,16 +147,17 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   const picked = pickedByService.map(([, binding]) => binding);
   const teamModelPicked = input.modelSelection?.v === 2 && input.modelSelection.ref.source === 'team_resource'
     || input.teamCredentialBindings?.some(binding => binding.resourceId !== null && binding.slot.kind === 'provider_model');
-  if (teamModelPicked && input.requesterSignIn === 'restricted_computer') return refuseTeamModelOnRestrictedComputer();
   const teamPurposes = input.teamCredentialBindings?.filter(binding => binding.resourceId !== null && binding.slot.kind !== 'provider_model') ?? [];
   const teamSelection = input.startsSession ? readRestrictedSpawnTeamSelectionV1({ connectedServices: bindings.data,
     teamCredentialBindings: input.teamCredentialBindings, modelSelection: input.modelSelection }) : [];
   const granted = teamSelection?.filter(({ pick }) => pick.slot.kind === 'connected_service_purpose');
   const teamModel = teamSelection?.find(({ pick }) => pick.slot.kind === 'provider_model');
+  // The key of a direct one comes as this Session's own grant, and its signed start reads the rest.
+  const keyComesAlong = input.requesterSignIn === 'restricted_computer' && teamModel?.pick.deliveryMode === 'direct';
+  if (teamModelPicked && input.requesterSignIn === 'restricted_computer' && !keyComesAlong) return refuseTeamModelOnRestrictedComputer();
   const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
-  // A brokered purpose needs the Home to act for the member in the Agent itself, which this Machine cannot. A Team model
-  // is asked for with their own sign-in, so it needs one.
-  if (!granted || granted.length !== teamPurposes.length || (teamModelPicked && (!teamModel || input.requesterSignIn !== 'carried')) || picked.some(binding => !(
+  // A brokered purpose needs the Home to act for the member in the Agent itself, which this Machine cannot.
+  if (!granted || granted.length !== teamPurposes.length || (teamModelPicked && (!teamModel || input.requesterSignIn !== 'carried' && !keyComesAlong)) || picked.some(binding => !(
     (input.startsSession && binding.source === 'connected' && binding.selection === 'profile')
     || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();

@@ -39,6 +39,8 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { createStoredReadSchema } from "@happier-dev/protocol/json/storedReadSchema";
 import { homeDomainActionTransportV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { TEAM_CREDENTIAL_ACTION_PATHS_V1 } from "@happier-dev/protocol/teams/credentials/actionsV1";
+import { readAcceptedSessionTeamCredentialProviderModelBindingInTx } from "@/app/teams/credentials/sessionBinding";
 import { deriveWorkflowSessionInputLocalIdV2 } from "@happier-dev/protocol/sessions/messages/sessionInputAdmission";
 import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -61,13 +63,15 @@ export type RestrictedMachineSessionPlacement = Readonly<{
 }>;
 
 export type RestrictedMachineSessionAdmission =
-    | Readonly<{ kind: "birth" | "session_key" }>
+    | Readonly<{ kind: "birth" | "session_key" | "team_model" }>
     | Readonly<{ kind: "envelope" | "selected_grants"; custodianAccountId: string; installationId: string;
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
     | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-call" } & RestrictedMachineSessionPlacement>;
 
 type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
+
+const TEAM_MODEL_OFFER_ROUTE = TEAM_CREDENTIAL_ACTION_PATHS_V1["teams.credentials.entitled.list"];
 
 /** Identify the installed Session transports for the signed proof adapter. Scope is checked after verification. */
 export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteRequest): RestrictedMachineSessionRoute | undefined {
@@ -81,6 +85,7 @@ export function readRestrictedMachineSessionRoute(request: AuthenticatedRouteReq
     if (path === "/v1/access-keys/:sessionId/:machineId" && request.method === "POST"
         || path === "/v1/access-keys/:sessionId/:machineId/machine-envelope" && request.method === "PUT") return "session_key";
     if (path === "/v1/sessions/:sessionId/machine-secret-grants" && request.method === "POST") return "selected_grants";
+    if (path === TEAM_MODEL_OFFER_ROUTE && request.method === "POST" && readRecord(request.body)?.sessionId !== undefined) return "team_model";
     return undefined;
 }
 
@@ -167,6 +172,19 @@ export async function admitRestrictedMachineActionRoute(
         if (stepRunId !== undefined && !await db.automationRun.findFirst({ select: { id: true }, where: { state: "running", claimedByMachineId: machineId,
             ...workflowRunIdentityWhere({ accountId: binding.accountId, runId: stepRunId }) } })) return false;
         return { kind: "birth" };
+    }
+
+    if (sessionRoute === "team_model") {
+        // Only the Team model the person recorded for this Session, and only while the Session is placed here.
+        const teamSessionId = body?.sessionId;
+        if (typeof teamSessionId !== "string" || request.url !== TEAM_MODEL_OFFER_ROUTE || body?.executionMachineId !== machineId
+            || body.cursor !== undefined || body.observeSource !== undefined) return false;
+        return await inReadSnapshot(async tx => {
+            if (!await readRunningRestrictedMachineSessionInTx(tx, { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start },
+                teamSessionId, { admittedWork: true })) return false;
+            const recorded = await readAcceptedSessionTeamCredentialProviderModelBindingInTx(tx, teamSessionId);
+            return !!recorded && recorded.resourceId !== null && recorded.resourceId === body.resourceId && recorded.teamId === body.teamId;
+        }) ? { kind: sessionRoute } : false;
     }
 
     const params = readRecord(request.params);

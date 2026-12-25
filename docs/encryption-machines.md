@@ -1105,6 +1105,16 @@ A Team credential goes the same way when the Team allows direct handover. The pe
 request records the pick at Home, which asks the Team's rule there and again at each read:
 a member who lost the credential gets it no more. A brokered pick hands nothing over.
 
+A direct Team model works with Restricted access too, where the person's sign-in never
+arrives. The Machine reads two things with the signed start: the pick Home recorded,
+in the Session's own detail (`acceptedTeamCredentialBinding`), and the Team's current
+offer for exactly that pick (`teams.credentials.entitled.list` with `sessionId`). Home
+admits the second only for the Session, Machine and installation of that start, signed
+over the exact request; a connection proof doesn't open it, and no other Team route
+does either (`admitRestrictedMachineActionRoute`,
+`apps/server/sources/app/api/utils/apiTokenRouteAdmission.ts`). A brokered Team model
+still needs Full access.
+
 The person's device opens the picked account and seals only what
 `projectConnectedAccountLendableMaterialV1` returns, the same owner that limits Team
 delivery. An `accessOnlyExport` mode gives its access token, expiry and declared

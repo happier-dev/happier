@@ -4046,7 +4046,9 @@ selection rather than treating a new caller intent as accepted. The attaching
 host consumes the snapshot before capturing native runtime inputs. An accepted
 Direct, brokered, or vendor-native inference binding satisfies native-auth
 preflight. The Session runner opens Direct material through its accepted
-model slot. Native Sessions retain their sign-in check. Broker open admits the
+model slot. On another person's Machine that material is the Session's own grant, and with
+Restricted access the offer is read on the signed start
+([encryption-machines.md](encryption-machines.md)). Native Sessions retain their sign-in check. Broker open admits the
 job against current resource, source and consumer authority, including Run custody. Each
 later request only checks that the admitted job is still active (see Brokered).
 

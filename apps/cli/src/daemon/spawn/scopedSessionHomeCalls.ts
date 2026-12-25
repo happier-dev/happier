@@ -1,8 +1,14 @@
+import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
+import axios from '@/api/client/credentialAxios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { addRestrictedSessionRuntimeCallProof } from '@/api/session/client/transport/restrictedSessionRuntimeCallProof';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 
 import { readScopedSessionRequester, type StoppedScopedSession } from '../sessionRegistry';
 import { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
@@ -30,4 +36,31 @@ export async function addScopedSessionHomeCallProof(home: ScopedSessionHome, ses
   if (!signed || !proof) return null;
   addRestrictedSessionRuntimeCallProof({ sessionId, serverUrl: home.serverHttpBaseUrl, token: home.token, proof });
   return signed;
+}
+
+/**
+ * The Team model of a Session that came without its person's sign-in, read with the start their Home signed: what the
+ * Home recorded for it, and the Team's current offer for exactly that one. Other Team reads aren't sent.
+ */
+export function createScopedSessionTeamModelReads(input: Readonly<{
+  authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>; token: string; sessionId: string;
+}>) {
+  const { authority, token, sessionId } = input;
+  const serverUrl = authority.projection.serverHttpBaseUrl;
+  const homeDomainAction: NonNullable<ActionExecutorDeps['homeDomainAction']> = async ({ actionId, input: asked, signal }) => {
+    const offer = actionId === 'teams.credentials.entitled.list' && asked && typeof asked === 'object'
+      ? TeamCredentialResourceReadInputV1Schema.safeParse({ ...asked, sessionId }) : undefined;
+    if (!offer?.success) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    const { path, body } = bindHomeDomainActionHttpRequestV1(actionId, offer.data);
+    const headers = await authority.authorizeRequest({ method: 'POST', path, body }, signal);
+    if (!headers) return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied' };
+    return (await axios.post<unknown>(`${serverUrl}${path}`, body, { headers, signal, maxRedirects: 0, validateStatus: () => true })).data;
+  };
+  return {
+    homeDomainAction,
+    readRecorded: async (signal?: AbortSignal) => (await runWithServerHttpBaseUrl(serverUrl, () => fetchRestrictedSessionAttachDetail({
+      token, sessionId, reason: 'session-control', signal,
+      resolveAuthorizationHeaders: () => authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` }, signal),
+    })))?.session.acceptedTeamCredentialBinding,
+  };
 }
