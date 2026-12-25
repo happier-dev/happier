@@ -1,6 +1,5 @@
 const EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID: typeof import('@happier-dev/protocol/actions/actionIds').EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID = 'sessions.external.transcript.readAfter';
 import type { z } from 'zod/mini';
-import { isWorkflowRunSummaryActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionApprovalRequestCreatedResult, ActionSpec } from '@happier-dev/protocol/actions';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -1087,6 +1086,8 @@ function createClient(
           : (await loadExternalActionApi()).ExternalActionTargetV1Schema.safeParse(effectiveTarget))
         : undefined;
       if (encryption && target && !target.success) {
+        // Loaded only here: this module carries every Action id, and most calls name a target.
+        const { isWorkflowRunSummaryActionIdV1 } = await import('@happier-dev/protocol/actions/actionIds');
         if (!isWorkflowRunSummaryActionIdV1(actionId) && !await executedAtHomeFromClearInput()) {
           throw new HappierTransportError('An encrypted Action requires an explicit target.', {
             code: 'target_required', requestId,
