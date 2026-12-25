@@ -30,7 +30,7 @@ it.skipIf(process.platform === 'win32')('flushes a CPU profile when Stack stops 
     const env = {
         ...harness.envBase,
         NODE_OPTIONS: '',
-        TSX_TSCONFIG_PATH: join(serverDir, 'tsconfig.json'),
+        TSX_TSCONFIG_PATH: join(serverDir, 'tsconfig.exec.json'),
         DOTENV_CONFIG_PATH: dotenvPath,
         HAPPIER_DB_PROVIDER: 'sqlite', HAPPY_DB_PROVIDER: 'sqlite',
         HAPPIER_SERVER_LIGHT_DATA_DIR: scratch, HAPPY_SERVER_LIGHT_DATA_DIR: scratch,
