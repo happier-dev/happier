@@ -192,7 +192,7 @@ it.each(['light', 'dark'] as const)('holds no phone caption line: a fitting capt
 // when its one layout event arrives before the frame knows that width.
 it.each([
     { fit: 'fits the title line', title: 'Projects', caption: 'Last 7 days', metaWidth: 0, wraps: false },
-    { fit: 'wraps', title: 'Plan limits', caption: 'every plan · longest window', metaWidth: 150, wraps: true },
+    { fit: 'wraps', title: 'Plan limits', caption: 'every plan · longest window', metaWidth: 180, wraps: true },
 ])('ends a cold phone frame at the height of the same frame resized from desktop when its caption $fit', async ({ title, caption: named, metaWidth, wraps }) => {
     const desktop = { width: 1440, height: 900 };
     const viewport = { ...desktop };
