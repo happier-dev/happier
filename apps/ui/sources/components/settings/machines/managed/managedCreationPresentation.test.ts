@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import {
+import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
+import { resolveManagedInstallationRecovery,
   canRetryManagedInstallation,
   currentManagedCreationOperation,
   describeManagedCreation,
@@ -176,6 +177,44 @@ describe('managed creation presentation', () => {
     // Until this device can read which machine it is.
     const { launch: _launch, ...sealed } = undeleted;
     expect(describeManagedCreation(sealed)).toMatchObject({ cause: t('managedMachines.creation.computerKeyUnavailable') });
+  });
+
+  describe('a machine the Home wanted to turn off and could not', () => {
+    const on = { ...machine, enrolledMachineId: 'guest', desired: 'start' as const,
+      observation: { observedAt: 1, availability: 'present' as const, power: 'running' as const, storage: 'retained' as const } };
+    it.each([['credential_unavailable', true], ['connected_service_credential_reconnect_required', true], ['computer_key_unavailable', false]] as const)(
+      'says on its page that it is still on after %s, and what to do', (startRefusal, reconnect) => {
+        const refused = { ...on, startRefusal };
+        const said = t('managedMachines.creation.unendedNamed', { name: machine.launch!.name, provider: 'E2B', reconnect });
+        for (const fact of [machine.launch!.name, 'E2B']) expect(said).toContain(fact);
+        const state = managedCreationState(refused, { provider: 'E2B' });
+        expect(describeManagedCreation(refused, { provider: 'E2B' })).toMatchObject({ tone: 'warning', cause: said, word: t('managedMachines.creation.stillOn') });
+        expect(isManagedCreationStateRowVisible(refused, state)).toBe(true);
+        // In the list it is one that needs somebody, whether its Happier answers or not.
+        for (const online of [true, false]) expect(resolveManagedMachineWorkStatus({ online, managedMachine: refused, machineId: 'guest' }))
+          .toMatchObject({ bucket: 'needs_you', tone: 'attention', word: t('managedMachines.creation.stillOn') });
+      });
+    it('goes on saying so after its owner pressed Stop, also while the Home tries again', () => {
+      const stop = { ...on, desired: 'stop' as const, startRefusal: 'credential_unavailable' };
+      const trying = { ...stop, submittedNativeEffect: { intent: 'stop', requestId: 'r', expectedIntentRevision: 1 } } as unknown as typeof stop;
+      for (const refused of [stop, trying]) {
+        expect(managedCreationState(refused, { provider: 'E2B' }).kind).toBe('stopRefused');
+        expect(resolveManagedMachineWorkStatus({ online: true, managedMachine: refused, machineId: 'guest', nativeState: refused === trying ? 'stopping' : null }))
+          .toMatchObject({ bucket: 'needs_you', word: t('managedMachines.creation.stillOn') });
+      }
+      // The first try after the press.
+      expect(managedCreationState({ ...trying, startRefusal: undefined }, { provider: 'E2B' }).kind).toBe('stopPending');
+    });
+    it('says the same of one that could not be deleted because its account is gone', () => {
+      const undeleted = { ...on, desired: 'delete' as const, cleanup: { disposition: 'unavailable' as const, reason: 'credential_unavailable' } };
+      expect(describeManagedCreation(undeleted, { provider: 'E2B' })).toMatchObject({
+        cause: t('managedMachines.creation.unendedNamed', { name: machine.launch!.name, provider: 'E2B', reconnect: true }) });
+    });
+    it('offers to start Happier there again as on any other that is on and silent', () => {
+      const silent = { providerAvailable: true, guestOnline: false };
+      expect(resolveManagedInstallationRecovery(on, null, silent)).toBe('restartDaemon');
+      expect(resolveManagedInstallationRecovery({ ...on, startRefusal: 'credential_unavailable' }, null, silent)).toBe('restartDaemon');
+    });
   });
 
   it('does not claim an unsubmitted allocation is waiting for active creation', () => {

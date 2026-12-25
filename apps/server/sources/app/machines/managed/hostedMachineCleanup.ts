@@ -222,12 +222,15 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
     return reported.machine.allocation === 'confirmed-absent';
 }
 
-type KeyRefusal = 'computer_key_unavailable' | 'connected_service_credential_reconnect_required';
-const isKeyRefusal = (code: string): code is KeyRefusal => code === 'computer_key_unavailable' || code === 'connected_service_credential_reconnect_required';
+/** Refusals that stay until the person gives Happier a key again; any other may pass by itself. */
+const KEY_REFUSALS = ['computer_key_unavailable', 'connected_service_credential_reconnect_required', 'credential_unavailable',
+    'automation_resource_consent_required', 'automation_rearm_required'] as const;
+type KeyRefusal = typeof KEY_REFUSALS[number];
+const isKeyRefusal = (code: string): code is KeyRefusal => KEY_REFUSALS.some(refusal => refusal === code);
 
-/** Says on the computer's page why the Home can't delete it. It stays there, with the Delete its owner asked for. */
+/** Says on the computer's page why the Home can't delete it. It stays there, with the Delete its owner asked for. The Home answers for one it provides. */
 async function recordUndeletableHostedMachine(row: StoredManagedMachine, intentRevision: number, reason: 'resource_absent_under_current_key' | KeyRefusal) {
-    if ((row.cleanup as { reason?: unknown } | null)?.reason === reason) return;
+    if (isHomeProvidedMachine(row) || (row.cleanup as { reason?: unknown } | null)?.reason === reason) return;
     await inTx(async tx => {
         const { count } = await tx.managedMachine.updateMany({ where: { id: row.id, archivedAt: null, intentRevision },
             data: { cleanup: { disposition: 'unavailable', reason } } });

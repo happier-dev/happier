@@ -212,6 +212,8 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
         && !(typeof facts.revokedAt === 'number' && facts.revokedAt > 0) && facts.machineId
         && managed.enrolledMachineId === facts.machineId;
     const nativeState = facts.nativeState;
+    const lifecycle = hasManagedOwner ? managedCreationState(managed, { operation: facts.managedOperation }) : null;
+    if (lifecycle?.kind === 'stopRefused') return workStatus('stop_refused', { bucket: 'needs_you', tone: 'attention' }, t('managedMachines.creation.stillOn'), 'blocked');
     if (!(typeof facts.revokedAt === 'number' && facts.revokedAt > 0)) {
         if (nativeState === 'stopping') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedPower.stopPending'));
         if (nativeState === 'starting') return workStatus('starting', { bucket: 'working', tone: 'neutral' },
@@ -219,12 +221,11 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
                 ? managed.launch?.name ?? getMachineDisplayName({ id: managed.enrolledMachineId ?? managed.id }) : '') }));
         if (nativeState === 'asleep') return workStatus('stopped', { bucket: 'idle', tone: 'neutral' }, t('managedPower.asleep'));
     }
-    if (!hasManagedOwner) return null;
+    if (!hasManagedOwner || !lifecycle) return null;
     // Native removal settles the resource even while a retained heartbeat describes its former daemon.
     if (isManagedMachineResourceAbsent(managed)) {
         return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
     }
-    const lifecycle = managedCreationState(managed, { operation: facts.managedOperation });
     if (lifecycle.kind === 'deleting') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedMachines.cleanup.running'));
     if (lifecycle.kind === 'cleanupUnknown' || lifecycle.kind === 'cleanupManual' || lifecycle.kind === 'cleanupPending' && managed.cleanup) return workStatus('cleanup_unknown',
         { bucket: 'needs_you', tone: 'attention' }, t(`managedMachines.cleanup.${lifecycle.kind === 'cleanupManual' ? 'manualCause' : 'unknownCause'}`), 'blocked');

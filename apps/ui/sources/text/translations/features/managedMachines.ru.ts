@@ -439,6 +439,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier не смог открыть сохранённые сведения об этом компьютере и не может его включить или выключить. Сделайте это у его провайдера.",
             computerKeyUnavailable: "У Happier больше нет ключа, с которым был создан этот компьютер, поэтому его нельзя включить, выключить или удалить отсюда. Удалите его у провайдера.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `У Happier больше нет ключа, с которым был создан компьютер ${name}, поэтому его нельзя включить, выключить или удалить отсюда. Удалите его в ${provider}.`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier не может выключить или удалить компьютер ${name}, поэтому за него, возможно, по-прежнему списываются деньги в ${provider}. ${reconnect ? `Снова подключите аккаунт провайдера в разделе «Учётные данные» или удалите компьютер в ${provider}.` : `Удалите его в ${provider}.`}`,
+            stillOn: "Всё ещё включён",
             cancelAndDelete: "Отменить и удалить",
             deleted: ({ name }: { name: string }) => `Удалено: ${name}.`,
             startedTooLateTitle: "Сессия уже началась",

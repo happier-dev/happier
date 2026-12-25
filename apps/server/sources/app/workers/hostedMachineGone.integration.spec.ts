@@ -29,6 +29,7 @@ import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
+import { projectManagedMachine } from '@/app/machines/managed/managedRows';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { publishSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
@@ -460,7 +461,8 @@ it('keeps a computer it cannot delete without a key, and deletes it once the acc
                 expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
         await used.look();
         await used.look();
-        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null, desired: 'delete' });
+        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null, desired: 'delete',
+            cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } });
         expect(used.e2b.sandboxes.size).toBe(1);
         await connectKey(used.account.id, 'provider-key', null);
         await used.look();
@@ -468,6 +470,73 @@ it('keeps a computer it cannot delete without a key, and deletes it once the acc
         expect(used.e2b.sandboxes.size).toBe(0);
     } finally { await used.worker.stop(); }
 }, 120_000);
+
+describe('an unused computer the Home cannot end because its account was disconnected', () => {
+    const refusal = async (used: Awaited<ReturnType<typeof createUsedComputer>>) => projectManagedMachine(await used.read()).startRefusal;
+
+    it.each(['the account is connected again', 'somebody uses it again', 'its owner deletes it'] as const)('says that it is still on until %s', async end => {
+        const used = await createUsedComputer(true);
+        try {
+            await loseKey('disconnected', used);
+            const { intentRevision } = await used.read();
+            await used.hearNothing();
+            const told = await used.read();
+            expect(told).toMatchObject({ desired: 'start', intentRevision, observation: { power: 'running' } });
+            expect(await refusal(used)).toBe('credential_unavailable');
+            await used.look();
+            expect({ ...await used.read(), updatedAt: null }).toEqual({ ...told, updatedAt: null });
+
+            if (end === 'the account is connected again') {
+                await connectKey(used.account.id, 'provider-key', null);
+                await used.look();
+                // It is off now, and nothing refused a Start.
+                expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+            } else if (end === 'somebody uses it again') {
+                await db.machine.update({ where: { id: used.machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy', managedActivityIdleSince: null } });
+                await used.look();
+                expect(await used.read()).toMatchObject({ desired: 'start', intentRevision });
+            } else {
+                await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete',
+                    requestId: randomUUID(), input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now', expectedRevision: intentRevision, reviewedDependencies: true } } });
+                await used.look();
+                expect(await used.read()).toMatchObject({ desired: 'delete', cleanup: { reason: 'credential_unavailable' } });
+            }
+            expect(await refusal(used)).toBeUndefined();
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('goes on saying so after its owner pressed Stop, until it is off', async () => {
+        const used = await createUsedComputer(true);
+        try {
+            await loseKey('disconnected', used);
+            await used.hearNothing();
+            await used.setPower('suspend');
+            await used.look();
+            const told = await used.read();
+            expect(told).toMatchObject({ desired: 'stop', observation: { power: 'running' } });
+            expect(await refusal(used)).toBe('credential_unavailable');
+            await used.look();
+            expect({ ...await used.read(), updatedAt: null }).toEqual({ ...told, updatedAt: null });
+            await connectKey(used.account.id, 'provider-key', null);
+            await used.look();
+            expect(await used.read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+            expect(await refusal(used)).toBeUndefined();
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it('says that it could not be deleted, once', async () => {
+        const used = await createUsedComputer(true);
+        try {
+            await loseKey('disconnected', used);
+            await db.managedMachine.update({ where: { id: used.managedId }, data: { retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' } } });
+            await used.hearNothing();
+            const told = await used.read();
+            expect(told).toMatchObject({ allocation: 'bound', desired: 'delete', cleanup: { disposition: 'unavailable', reason: 'credential_unavailable' } });
+            await used.look();
+            expect({ ...await used.read(), updatedAt: null }).toEqual({ ...told, updatedAt: null });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+});
 
 describe.each(['new key', 'new name'] as const)('after its Saved Secret got a %s', change => {
     it.each(['Start', 'Stop', 'Delete', 'waiting Run'] as const)('a computer still follows a %s', async effect => {

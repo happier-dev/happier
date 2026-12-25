@@ -439,6 +439,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier はこのコンピューターについて保存した情報を開けなかったため、起動も停止もできません。プロバイダー側で行ってください。",
             computerKeyUnavailable: "このコンピューターの作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。プロバイダー側で削除してください。",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `${name} の作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。${provider} で削除してください。`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier は ${name} を停止も削除もできないため、${provider} で料金がかかり続ける可能性があります。${reconnect ? `「認証情報」でプロバイダーアカウントを接続し直すか、${provider} でこのコンピューターを削除してください。` : `${provider} で削除してください。`}`,
+            stillOn: "まだ起動中",
             cancelAndDelete: "キャンセルして削除",
             deleted: ({ name }: { name: string }) => `${name} を削除しました。`,
             startedTooLateTitle: "セッションはすでに開始していました",

@@ -169,6 +169,19 @@ export function describeManagedComputerKeyUnavailable(machine: Partial<Pick<Mana
         : t('managedMachines.creation.computerKeyUnavailable');
 }
 
+/** Refusals that stay until the person acts. In the first two their provider account can be connected again. */
+const UNENDED_REASONS = new Set(['credential_unavailable', 'connected_service_credential_reconnect_required', 'computer_key_unavailable', 'computer_unreadable',
+    'automation_resource_consent_required', 'automation_rearm_required', 'resource_absent_under_current_key']);
+
+/** A machine the Home could not turn off or delete may still cost money, and says what ends that. Undefined for a passing fault. */
+function describeUnendedManagedMachine(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'launch'>>, code: string | undefined, provider: string | undefined): string | undefined {
+    if (code === undefined || !UNENDED_REASONS.has(code)) return undefined;
+    if (code === 'resource_absent_under_current_key') return t('managedMachines.creation.absentUnderCurrentKey');
+    return machine.launch && provider ? t('managedMachines.creation.unendedNamed', { name: machine.launch.name, provider,
+        reconnect: code === 'credential_unavailable' || code === 'connected_service_credential_reconnect_required' })
+        : describeManagedAcquisitionRefusal(code) ?? t('managedMachines.creation.computerKeyUnavailable');
+}
+
 /** Why the Home could not start this machine, or never got it ready: in the app's words, never as a code. */
 function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>, provider?: string): string | undefined {
     // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
@@ -233,7 +246,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
             : machine.cleanup.reason === 'computer_key_unavailable' ? { kind: 'cleanupUnknown', keyUnavailable: describeManagedComputerKeyUnavailable(machine, context.provider) }
             : machine.cleanup.reason === 'connected_service_credential_reconnect_required' ? { kind: 'cleanupUnknown', keyUnavailable: t('managedMachines.creation.signInEnded') }
-            : { kind: 'cleanupUnknown', ...(machine.cleanup.reason === 'resource_absent_under_current_key' ? { keyMayHaveChanged: true as const } : {}) };
+            : machine.cleanup.reason === 'resource_absent_under_current_key' ? { kind: 'cleanupUnknown', keyMayHaveChanged: true }
+            : { kind: 'cleanupUnknown', keyUnavailable: describeUnendedManagedMachine(machine, machine.cleanup.reason, context.provider) };
     if (machine.allocation === 'may-exist') {
         const operation = currentManagedCreationOperation(machine, context.operation, context);
         const acquire = operation?.observation === 'available' && !operation.isUnavailableProjection
@@ -270,6 +284,10 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     }
     if (machine.submittedNativeEffect?.intent === 'delete') return { kind: 'cleanupPending',
         cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) };
+    // On a machine that is on, the refusal is of its stop. The Home goes on trying meanwhile.
+    const stopRefusal = machine.observation?.power === 'running' && machine.desired !== 'delete'
+        ? describeUnendedManagedMachine(machine, machine.startRefusal, context.provider) : undefined;
+    if (stopRefusal) return { kind: 'stopRefused', cause: stopRefusal };
     const pendingIntent = resolveManagedMachinePendingPowerIntentV1(machine);
     if (pendingIntent === 'stop') return { kind: 'stopPending' };
     if (pendingIntent) {
@@ -374,7 +392,7 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
         || lifecycle.kind === 'credentialRefused') return null;
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
     const recovery: ManagedInstallationRecoveryKind | null = !machine.enrolledMachineId || isManagedMachineBootstrapIncomplete(machine)
-        ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && lifecycle.kind === 'resourceReady'
+        ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && (lifecycle.kind === 'resourceReady' || lifecycle.kind === 'stopRefused')
             // The Broker of a computer with included hours only turns it on and off.
             ? machine.homeStop ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
     // The Home keeps the provider's own record of a computer it runs: it installs there itself, and only starts Happier again when asked.

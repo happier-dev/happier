@@ -439,6 +439,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier 无法打开它为这台电脑保存的信息，因此不能开启或关闭它。请在其提供商处操作。",
             computerKeyUnavailable: "Happier 不再持有创建这台电脑时使用的密钥，因此无法开启、关闭或删除它。请在其提供商处删除。",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier 不再持有创建 ${name} 时使用的密钥，因此无法开启、关闭或删除它。请在 ${provider} 处删除。`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier 无法关闭或删除 ${name}，因此它可能会在 ${provider} 继续产生费用。${reconnect ? `请在“凭据”中重新连接提供商账户，或在 ${provider} 处删除这台电脑。` : `请在 ${provider} 处删除。`}`,
+            stillOn: "仍在运行",
             cancelAndDelete: "取消并删除",
             deleted: ({ name }: { name: string }) => `已删除 ${name}。`,
             startedTooLateTitle: "会话已经开始",

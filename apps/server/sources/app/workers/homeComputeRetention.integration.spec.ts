@@ -120,6 +120,20 @@ it('keeps the files of a stopped computer for 30 days, says so from the start, a
     expect(await shown()).toMatchObject({ allocation: 'confirmed-absent' });
 }, 60_000);
 
+it('never tells the person to look after an account when the operator took the provider away', async () => {
+    const { configure, web, press, signedIn, control, look, row, onError } = await openHome([entry('first')]);
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    configure([]);
+    process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = '{}';
+    onError.mockClear();
+    expect(await control(id, 'delete', { intent: 'delete', reviewedDependencies: true })).toMatchObject({ status: 200 });
+    await look(id);
+    expect(onError.mock.calls.map(([error]) => error?.code)).toContain('credential_unavailable');
+    expect(await row(id)).toMatchObject({ desired: 'delete', allocation: 'bound', cleanup: { disposition: 'pending' } });
+    expect(web.sandboxes.size).toBe(1);
+}, 60_000);
+
 it('keeps them as long at a provider that deletes a stopped computer earlier, at no cost to the person', async () => {
     const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
     const { web, press, lease, signedIn, clock, look, power, row, onError } = await openHomeWith([entry('first', { provider: boat })],

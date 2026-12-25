@@ -439,6 +439,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier konnte nicht öffnen, was es zu diesem Computer gespeichert hat, und kann ihn darum nicht ein- oder ausschalten. Erledige es bei seinem Anbieter.",
             computerKeyUnavailable: "Happier hat den Schlüssel nicht mehr, mit dem dieser Computer erstellt wurde, und kann ihn darum nicht ein- oder ausschalten und nicht löschen. Lösche ihn bei seinem Anbieter.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier hat den Schlüssel nicht mehr, mit dem ${name} erstellt wurde, und kann diesen Computer darum nicht ein- oder ausschalten und nicht löschen. Lösche ihn bei ${provider}.`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier kann ${name} weder ausschalten noch löschen, darum kostet dieser Computer bei ${provider} vielleicht weiter Geld. ${reconnect ? `Verbinde das Anbieterkonto unter „Zugangsdaten“ wieder oder lösche den Computer bei ${provider}.` : `Lösche ihn bei ${provider}.`}`,
+            stillOn: "Noch an",
             cancelAndDelete: "Abbrechen und löschen",
             deleted: ({ name }: { name: string }) => `${name} wurde gelöscht.`,
             startedTooLateTitle: "Die Session war schon gestartet",

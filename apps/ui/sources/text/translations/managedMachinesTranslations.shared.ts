@@ -454,6 +454,9 @@ export const managedMachinesEn = {
             computerUnreadable: "Happier couldn’t open what it saved about this computer, so it can’t turn it on or off. Do it at its provider.",
             computerKeyUnavailable: "Happier no longer has the key this computer was made with, so it can’t turn it on or off, or delete it. Delete it at its provider.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier no longer has the key ${name} was made with, so it can’t turn it on or off, or delete it. Delete it at ${provider}.`,
+            /** A machine the Home could not turn off or delete. `reconnect`: its account can be connected again. */
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier can’t turn off or delete ${name}, so it may go on costing money at ${provider}. ${reconnect ? `Connect the provider account again under Credentials, or delete the computer at ${provider}.` : `Delete it at ${provider}.`}`,
+            stillOn: "Still on",
             cancelAndDelete: "Cancel and delete",
             deleted: ({ name }: { name: string }) => `${name} was deleted.`,
             startedTooLateTitle: "The Session had already started",

@@ -541,6 +541,25 @@ async function withdrawHostedStartInTx(tx: Tx, row: Pick<StoredManagedMachine, '
     return changed.count === 1;
 }
 
+/**
+ * Says on the page of a computer that is still on why the Home can't turn it off, or takes that back (`null`). What the computer
+ * wants and its revision stay; `refusedStart` of one that is on speaks of its stop. Written once per reason.
+ */
+async function noteRefusedStopInTx(tx: Tx, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, errorCode: string | null): Promise<void> {
+    const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
+    if (!current || current.archivedAt !== null || current.desired === 'delete' || current.intentRevision !== row.intentRevision
+        || errorCode !== null && isManagedMachineObservedAsleep(current)) return;
+    const { refusedStart, ...admitted } = readManagedAdmissionState(current.admittedInput);
+    const said = refusedStart?.intentRevision === row.intentRevision ? refusedStart.errorCode : null;
+    // Another reason is why a Start was refused, and that stays.
+    if (said === errorCode || errorCode === null && !LASTING_HOSTED_STOP_REFUSAL_CODES.has(said!)) return;
+    const changed = await tx.managedMachine.updateMany({
+        where: { id: row.id, intentRevision: row.intentRevision, admittedInput: { equals: readManagedJsonEqualityOperand(current.admittedInput) } },
+        data: { admittedInput: { ...admitted, ...(errorCode === null ? {} : { refusedStart: { errorCode, intentRevision: row.intentRevision } }) } },
+    });
+    if (changed.count === 1) await invalidateManagedMachineInTx(tx, current);
+}
+
 /** What this computer's provider declares about stopping and keeping it. */
 async function readDeclaredHostedRetention(row: Parameters<typeof readHostedNativeTarget>[0]) {
     const provider = (await readHostedNativeTarget(row))?.provider;
@@ -1002,11 +1021,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     } else if (error instanceof ManagedMachineNativeRefusal && LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) {
                         // Trying again can't help until the person changes the key or deletes this computer.
                         await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))(), error.code);
+                        // Nobody else can end a computer with included hours.
+                        if (!isFundedHostedMachine(row)) await noteRefusedStopInTx(tx, row, error.code);
                     }
                 }).catch(input.onError);
                 throw error;
             }
             await inTx(async tx => {
+                await noteRefusedStopInTx(tx, row, null);
                 const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
                 if (!current || current.archivedAt !== null) return;
                 // Somebody pressed Start or a Run took it while it was being stopped: it is stopped now, and that start comes next.
@@ -1133,6 +1155,11 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const stopping = readManagedAdmissionState(row.admittedInput).submittedEffect;
                 if (row.desired !== 'stop' && stopping?.intent === 'stop' && stopping.expectedIntentRevision !== row.intentRevision) {
                     await inTx(tx => withdrawHomeManagedStopInTx(tx, row.id));
+                }
+                // Nothing wants to turn it off any more.
+                if (row.desired === 'start' && decision.kind !== 'stop' && decision.kind !== 'delete'
+                    && readManagedAdmissionState(row.admittedInput).refusedStart?.intentRevision === row.intentRevision) {
+                    await inTx(tx => noteRefusedStopInTx(tx, row, null));
                 }
                 if (decision.kind === 'delete') {
                     const current = deleteRowsById?.get(row.id);

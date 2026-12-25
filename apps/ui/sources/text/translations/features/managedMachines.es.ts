@@ -439,6 +439,8 @@ export const managedMachines: ManagedMachinesTranslations = {
             computerUnreadable: "Happier no pudo abrir lo que guardó sobre este equipo y no puede encenderlo ni apagarlo. Hazlo en su proveedor.",
             computerKeyUnavailable: "Happier ya no tiene la clave con la que se creó este equipo y no puede encenderlo, apagarlo ni eliminarlo. Elimínalo en su proveedor.",
             computerKeyUnavailableNamed: ({ name, provider }: { name: string; provider: string }) => `Happier ya no tiene la clave con la que se creó ${name} y no puede encenderlo, apagarlo ni eliminarlo. Elimínalo en ${provider}.`,
+            unendedNamed: ({ name, provider, reconnect }: { name: string; provider: string; reconnect: boolean }) => `Happier no puede apagar ni eliminar ${name}, así que puede seguir costando dinero en ${provider}. ${reconnect ? `Vuelve a conectar la cuenta del proveedor en «Credenciales» o elimina el equipo en ${provider}.` : `Elimínalo en ${provider}.`}`,
+            stillOn: "Sigue encendido",
             cancelAndDelete: "Cancelar y eliminar",
             deleted: ({ name }: { name: string }) => `${name} se eliminó.`,
             startedTooLateTitle: "La sesión ya había empezado",

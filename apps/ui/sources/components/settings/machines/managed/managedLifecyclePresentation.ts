@@ -28,6 +28,8 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'creationDisabled' }>
   /** `sandbox`: its computer runs it, so Happier never connects from inside it and there is nothing to wait for. */
   | Readonly<{ kind: 'resourceReady'; sandbox?: true }>
+  /** Nobody uses it, but the Home can't turn it off: it is still on. */
+  | Readonly<{ kind: 'stopRefused'; cause: string }>
   | Readonly<{ kind: 'observationUnavailable' }>
   | Readonly<{ kind: 'creationCanceledCleanup'; cost?: ManagedCost }>
   /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
@@ -203,6 +205,8 @@ export function describeManagedLifecycleState(
         { detail: state.sandbox ? t('status.ready') : t('managedMachines.creation.resourceReady') },
         ['checkNow'],
       );
+    case 'stopRefused':
+      return { ...present('warning', { cause: state.cause }, ['checkNow', 'openProvider']), word: t('managedMachines.creation.stillOn') };
     case 'observationUnavailable':
       return present(
         'warning',
