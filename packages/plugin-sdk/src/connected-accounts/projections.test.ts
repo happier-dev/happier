@@ -6,6 +6,7 @@ import ts from 'typescript';
 import { createSdkSourceProgram } from '../test-support/sourceProgram.js';
 
 const CONNECTED_ACCOUNTS_EXPORTS = [
+    'AgentConnectedAccountPurposeTeamResourceDefault',
     'AuthCallbackCreateResult',
     'AuthCallbackResult',
     'AuthCallbackService',
@@ -13,6 +14,7 @@ const CONNECTED_ACCOUNTS_EXPORTS = [
     'AuthLoopbackResult',
     'AuthOpenBrowserResult',
     'AuthPromptTextResult',
+    'CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT',
     'ConnectedAccountAuthDiagnostic',
     'ConnectedAccountAuthFailure',
     'ConnectedAccountPurposeDeclarations',
