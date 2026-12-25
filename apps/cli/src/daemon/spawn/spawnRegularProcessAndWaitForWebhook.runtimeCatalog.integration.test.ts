@@ -22,7 +22,6 @@ import type { TrackedSession } from '../types';
 import { createPersistedTakeoverAdmissionWaiter } from './persistedTakeoverAdmission';
 import { withTakeoverAdmissionCommitRevalidation } from './spawnCommitRevalidation';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { procfsFileHandle } from '@/testkit/process/procfsFileHandle';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { listSessionMarkers } from '../sessionRegistry';
@@ -303,7 +302,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     expect(params.spawnLifecycleCallbacks.cleanupPendingSessionAttach).toHaveBeenCalled();
   });
 
-  it('retains the original no-PID errno and final cwd through the terminal Action result', async () => {
+  it('retains the original no-PID errno through the terminal Action result and leaves the folder out', async () => {
     const child = createFakeChildProcess(0);
     Object.defineProperty(child, 'pid', { value: undefined });
     mocks.spawnHappyCLI.mockReturnValue(child);
@@ -316,10 +315,13 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
       errorDetail: { kind: 'spawn_failure', errno: 'EACCES', nativeErrno: -13, cwd: params.directory } });
     if (failure.type !== 'error') throw new Error('Expected native refusal');
     const response = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(failure));
-    expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
+    const result = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure({
       errorCode: response.errorCode!, errorMessage: response.error, errorDetail: response.errorDetail,
-    }))).toMatchObject({ type: 'error', launchError: { code: SPAWN_SESSION_ERROR_CODES.SPAWN_NO_PID,
-      spawnFailure: { reason: 'other', errno: 'EACCES', nativeErrno: -13, cwd: params.directory } } });
+    }));
+    expect(result).toMatchObject({ type: 'error', launchError: { code: SPAWN_SESSION_ERROR_CODES.SPAWN_NO_PID,
+      spawnFailure: { reason: 'other', errno: 'EACCES', nativeErrno: -13 } } });
+    // The folder stays on the computer; the Action's result doesn't name it.
+    expect(JSON.stringify(result)).not.toContain(params.directory);
   });
 
   it.each([false, true])('preserves the native refusal at the strict Action sink (cleanup failure: %s)', async cleanupFails => {
@@ -360,14 +362,12 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     let currentPhase = 'entrypoint';
     let childToCancel: ChildProcess | undefined;
     let normalChildToCancel: ChildProcess | undefined;
-    let releaseHeldRead: (() => void) | undefined;
     const enterPhase = (phase: string) => {
       signal.throwIfAborted();
       currentPhase = phase;
     };
     const cancelOwnedWork = () => {
       console.error('[captured-route-fixture] Test aborted', { agentId, backendMode, phase: currentPhase });
-      releaseHeldRead?.();
       for (const child of [childToCancel, normalChildToCancel]) {
         if (child?.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       }
@@ -640,9 +640,12 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                   await tick();
                   enterPhase('Stop safety guards');
                   expect(await readTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId: 'session-1' })).toBeNull();
-                  const retirement = SessionMetadataTuplePatchV1Schema.parse(retirementRequests.at(-1));
-                  if (retirement.mode !== 'owner_migration' || retirement.target.ownerMetadata.t !== 'plain') throw new Error('The real plain owner did not publish retirement');
-                  expect(retirement.target.ownerMetadata.v).toMatchObject({ runtime: { terminal: { controlServiceabilityV1: {
+                  // An older record is first split unchanged, then the retirement is written to the split record.
+                  const [split, retirement, ...later] = retirementRequests.map(request => SessionMetadataTuplePatchV1Schema.parse(request));
+                  expect(split?.mode).toBe('owner_migration');
+                  expect(later).toEqual([]);
+                  if (retirement?.mode !== 'owner' || retirement.ownerMetadata?.t !== 'plain') throw new Error('The real plain owner did not publish retirement');
+                  expect(retirement.ownerMetadata.v).toMatchObject({ runtime: { terminal: { controlServiceabilityV1: {
                     attachmentId: attachment.attachmentId, retired: true, state: 'unknown', reason: 'attachment_retired' } } } });
                   expect(child.exitCode).toBeNull();
                   expect(child.signalCode).toBeNull();
@@ -653,11 +656,15 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                   expect(observed.processStartTimeMs).toBeTypeOf('number');
                   expect(markerBeforeStop?.processStartTimeMs).toBe(observed.processStartTimeMs);
                   if (typeof observed.processStartTimeMs !== 'number') throw new Error('The accepted marker lacks its real OS generation');
+                  let duringExitProbe = () => {};
                   const stop = createStopSession({ trackedSessionsByKey,
-                    areTrackedRunnersExited: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-                      runners: trackedPids.map(pid => ({ pid })), timeoutMs: 0, pollIntervalMs: 0 }),
-                    waitForTrackedRunnersExit: ({ trackedPids }) => waitForTrackedRunnerProcessesExit({
-                      runners: trackedPids.map(pid => ({ pid })), timeoutMs: configuration.daemonSpawnExistingSessionWaitForExitMs,
+                    areTrackedRunnersExited: async ({ runners }) => {
+                      const exited = await waitForTrackedRunnerProcessesExit({ runners, timeoutMs: 0, pollIntervalMs: 0 });
+                      duringExitProbe();
+                      return exited;
+                    },
+                    waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({
+                      runners, timeoutMs: configuration.daemonSpawnExistingSessionWaitForExitMs,
                       pollIntervalMs: configuration.daemonSpawnExistingSessionWaitForExitPollIntervalMs, onExitObserved: onChildExited }),
                   });
                   trackedSessionsByKey.set(tracked.trackingKey, { ...observed, processStartTimeMs: observed.processStartTimeMs + 1 });
@@ -670,38 +677,19 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
                     expect(process.kill(pid, 0)).toBe(true);
                   }
                   trackedSessionsByKey.set(tracked.trackingKey, observed);
-                  // Hold only the genuine procfs read; a replacement tracked
-                  // object cannot inherit the earlier absent-presenter proof.
-                  const fsBoundary = await import('node:fs/promises');
-                  let readStarted = false;
-                  let releaseRead = () => {};
-                  const readGate = new Promise<void>(resolve => { releaseRead = resolve; });
-                  releaseHeldRead = releaseRead;
-                  const readSpy = vi.spyOn(fsBoundary, 'open').mockImplementation(async (...args) => {
-                    if (args[0] !== `/proc/${pid}/stat`) return await fs.open(...args);
-                    return procfsFileHandle(await fs.readFile(args[0]), async () => {
-                      if (readStarted) return;
-                      readStarted = true;
-                      await readGate;
-                    });
-                  });
-                  const replacedStop = stop('session-1');
-                  try {
-                    await vi.waitFor(() => expect(readStarted).toBe(true));
+                  // A replacement tracked object that arrives while Stop observes the
+                  // runner cannot inherit the earlier absent-presenter proof.
+                  let replaced = false;
+                  duringExitProbe = () => {
+                    replaced = true;
                     trackedSessionsByKey.set(tracked.trackingKey, { ...observed });
-                    releaseRead();
-                    expect(await replacedStop).toEqual({ status: 'incomplete', reason: requestedHost === 'plain'
-                      ? 'runner_signal_incomplete' : 'missing_attachment_identity' });
-                    expect(process.kill(pid, 0)).toBe(true);
-                  } finally {
-                    releaseRead();
-                    try { await replacedStop; }
-                    finally {
-                      readSpy.mockRestore();
-                      releaseHeldRead = undefined;
-                      trackedSessionsByKey.set(tracked.trackingKey, observed);
-                    }
-                  }
+                  };
+                  expect(await stop('session-1')).toEqual({ status: 'incomplete', reason: requestedHost === 'plain'
+                    ? 'runner_signal_incomplete' : 'missing_attachment_identity' });
+                  expect(replaced).toBe(true);
+                  expect(process.kill(pid, 0)).toBe(true);
+                  duringExitProbe = () => {};
+                  trackedSessionsByKey.set(tracked.trackingKey, observed);
                   enterPhase('positive Stop');
                   expect(await stop('session-1')).toEqual({ status: 'stopped' });
                   await exited;
@@ -1028,7 +1016,8 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     });
     const onTrackedSessionReported = vi.fn();
     const onTrackedSessionReady = vi.fn(async () => {
-      expect(params.spawnLifecycleCallbacks.registerConnectedServiceSpawnTarget).toHaveBeenCalledWith(4243);
+      expect(params.spawnLifecycleCallbacks.registerConnectedServiceSpawnTarget)
+        .toHaveBeenCalledWith(4243, sessionKeyForPid(params, 4243));
     });
     const writeSessionMarkerFn = vi.fn(async () => {});
 
