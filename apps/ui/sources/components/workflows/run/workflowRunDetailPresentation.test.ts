@@ -236,16 +236,18 @@ describe('managed workflow Run presentation', () => {
             { agent: t('newSession.wizardSection.agent') }) });
         expect(recovery.canRunWithAnotherAgent).toBe(true);
     });
-    it('shows the sentence recorded with a refused computer', () => {
+    it('shows the person why a computer was refused, without the words meant for the Agent', () => {
         const reason = { code: 'machine_reach_denied', message: OTHER_PERSON_MACHINE_REACH_ERROR_V1 };
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
             blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
             invocationPath: { blockId: 'refresh', scope: [] }, reason });
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
-        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
-            .toMatchObject({ kind: 'reported_failure', headline: reason.message });
-        expect(describeKnownWorkflowRunFailure(reason.code, reason.message)?.message).toBe(reason.message);
+        const step = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause;
+        const shown = step?.kind === 'reported_failure' ? step.headline : undefined;
+        expect(shown).toContain('belongs to the Session owner');
+        expect(shown).not.toMatch(/make the call|Ask them/);
+        expect(describeKnownWorkflowRunFailure(reason.code, reason.message)?.message).toBe(shown);
     });
 
     it.each([

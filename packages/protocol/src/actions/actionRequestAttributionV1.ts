@@ -107,11 +107,17 @@ export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | u
   return !principalAccountId || context?.presentUserApproval?.decidingAccountId !== principalAccountId;
 }
 
-const OTHER_PERSON_ACCOUNT_ERROR_V1 = 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, lists from services they connected, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough; their answer to a question you ask them is not, so say it in your reply instead of asking one.';
-const OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1 = 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person. Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own hosting account is used.';
-const OTHER_PERSON_COMMIT_NAME_ERROR_V1 = 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own name is used.';
+/** Later messages decide anew; without this an Agent repeats the refusal to the owner too. */
+const ASKED_ANEW_V1 = ' Each message is decided anew: when the Session owner asks, make the call again.';
+const OTHER_PERSON_ACCOUNT_CAUSE_V1 = 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, lists from services they connected, sharing, Teams or Machines, so it runs only when the Session owner asks for it.';
+const OTHER_PERSON_ACCOUNT_ERROR_V1 = `${OTHER_PERSON_ACCOUNT_CAUSE_V1} Ask the Session owner to send this request. An ordinary message in the Session is enough; their answer to a question you ask them is not, so say it in your reply instead of asking one.${ASKED_ANEW_V1}`;
+const OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1 = 'This signs in at a code hosting service, and Happier never uses the Session owner\u2019s hosting account for another person.';
+const OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1 = `${OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1} Reading changes, editing files and switching branches needs no account. Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own hosting account is used.${ASKED_ANEW_V1}`;
+const OTHER_PERSON_COMMIT_NAME_CAUSE_V1 = 'This writes a commit or stash, which carries a person\u2019s name, and Happier never uses the Session owner\u2019s name for another person. The changes stay in the files.';
+const OTHER_PERSON_COMMIT_NAME_ERROR_V1 = `${OTHER_PERSON_COMMIT_NAME_CAUSE_V1} Ask the Session owner to send this request as an ordinary message in the Session, or do it in a Session you started yourself, where your own name is used.${ASKED_ANEW_V1}`;
 
-const OTHER_PERSON_OWNER_APP_ERROR_V1 = 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent. Ask the Session owner to send this request. An ordinary message in the Session is enough.';
+const OTHER_PERSON_OWNER_APP_CAUSE_V1 = 'This acts in the Session owner\u2019s open Happier app, so it runs only for a message the Session owner sent.';
+const OTHER_PERSON_OWNER_APP_ERROR_V1 = `${OTHER_PERSON_OWNER_APP_CAUSE_V1} Ask the Session owner to send this request. An ordinary message in the Session is enough.${ASKED_ANEW_V1}`;
 
 /** Work that acts in the owner's open App runs only for the owner. */
 export const OWNER_APP_REFUSAL_V1 = { ok: false as const, errorCode: 'client_not_available', error: OTHER_PERSON_OWNER_APP_ERROR_V1 };
@@ -137,14 +143,22 @@ export function readHostingAccountRefusalV1(context: RequesterContext | undefine
   } : null;
 }
 
+const OTHER_PERSON_MACHINE_REACH_CAUSE_V1 = 'For everyone but the Session owner, Happier uses only the computer this Session runs on. Another computer, cloud computer or deployment here belongs to the Session owner.';
 /** Why another person's turn reaches no computer beside the Session's own. An Ask made for them is theirs to decide, so the owner has nothing to approve. */
-export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = 'Happier uses only the computer this Session runs on for you. Another computer, cloud computer or deployment here belongs to the Session owner. Ask them to send this request.';
+export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = `${OTHER_PERSON_MACHINE_REACH_CAUSE_V1} Ask them to send this request.${ASKED_ANEW_V1}`;
 
-/** Whether a failure says why another person's work stops here and whom to ask. Its code alone doesn't, so a view shows this sentence. */
-export function isOtherPersonRefusalErrorV1(error: unknown): error is string {
-  return error === OTHER_PERSON_ACCOUNT_ERROR_V1 || error === OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1
-    || error === OTHER_PERSON_COMMIT_NAME_ERROR_V1 || error === OTHER_PERSON_MACHINE_REACH_ERROR_V1
-    || error === OTHER_PERSON_OWNER_APP_ERROR_V1;
+const OTHER_PERSON_CAUSES_V1 = new Map<unknown, string>([
+  [OTHER_PERSON_ACCOUNT_ERROR_V1, OTHER_PERSON_ACCOUNT_CAUSE_V1],
+  [OTHER_PERSON_HOSTING_ACCOUNT_ERROR_V1, OTHER_PERSON_HOSTING_ACCOUNT_CAUSE_V1],
+  [OTHER_PERSON_COMMIT_NAME_ERROR_V1, OTHER_PERSON_COMMIT_NAME_CAUSE_V1],
+  [OTHER_PERSON_MACHINE_REACH_ERROR_V1, OTHER_PERSON_MACHINE_REACH_CAUSE_V1],
+  [OTHER_PERSON_OWNER_APP_ERROR_V1, OTHER_PERSON_OWNER_APP_CAUSE_V1],
+]);
+
+/** The refusal speaks to the Agent; this is what a view shows a person, usually the owner. Null: the failure is another one. */
+export function readOtherPersonRefusalForViewV1(error: unknown): string | null {
+  const cause = OTHER_PERSON_CAUSES_V1.get(error);
+  return cause ? `${cause} The Session owner can start this themselves.` : null;
 }
 
 /** A commit for another person would carry the executing Account's name, unless theirs comes with the Action (`nameRequesterCommitV1`). */

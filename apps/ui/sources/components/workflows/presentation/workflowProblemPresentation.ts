@@ -28,7 +28,7 @@ import { formatExactTurnAutomationError } from '@/components/automations/automat
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isOtherPersonRefusalErrorV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
@@ -539,7 +539,8 @@ export function resolveWorkflowRunProblemPresentation(
 
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: string): WorkflowProblemPresentation | null {
-    if (isOtherPersonRefusalErrorV1(recordedMessage)) return { ...present(null, GENERIC_RUN_FAILURE), message: recordedMessage };
+    const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
+    if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
     const workspaceProblem = describeWorkflowWorkspaceProblem(code);
     if (workspaceProblem) return workspaceProblem;
     if (code === 'plugin_action_execution_placement_unavailable') {
