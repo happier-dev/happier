@@ -14,6 +14,9 @@ import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSna
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createHappierMcpServer } from './createHappierMcpServer';
+import { createSessionDaemonAuthorityFixture } from './runtime/sessionDaemonAuthority.testkit';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { HappyMcpSessionClient } from './startHappyServer';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
@@ -29,6 +32,21 @@ function goalSessionRoles(metadata: ReturnType<typeof createTestMetadata>) {
       modelId: 'fixture-model', connectedServices: null }),
   });
 }
+
+/** A Goal set goes through the daemon, which carries who set it back to this Session over the Session's own RPC. */
+function openGoalDaemon(sessionId: string, rpcHandlerManager: RpcHandlerManager, token: string) {
+  return createSessionDaemonAuthorityFixture({ sessionId, agentStartPolicy: accountSettingsParse({}),
+    execute: async (operation, signal) => {
+      const { sessionGoalSet } = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId, mode: 'plain', ctx: null,
+        invokeBoundSessionRpc: async (method, input, rpcSignal) => await rpcHandlerManager.invokeLocal(method, input, { signal: rpcSignal }) });
+      return await createActionExecutor({ sessionGoalSet }).execute(operation.actionId, operation.input,
+        { surface: 'cli', authority: 'account_automation', defaultSessionId: sessionId, signal });
+    } });
+}
+
+/** The admitted turn from which the Agent calls. */
+const goalTurn = () => ({ turnId: 'goal-turn', inputId: 'goal-input', userMessageSeq: 1, userMessageSeqs: [1],
+  causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } } as const);
 
 describe('createHappierMcpServer goal parity', () => {
   afterEach(() => {
@@ -81,6 +99,7 @@ describe('createHappierMcpServer goal parity', () => {
         nativeEffectCompleted = true;
       } },
     });
+    const daemon = await openGoalDaemon(sessionId, rpcHandlerManager, 'goal-account');
     const hostTurn = new AbortController();
     const request = new AbortController();
     const runtime = createHappierMcpServer({ sessionId, rpcHandlerManager, updateMetadata() {},
@@ -91,6 +110,7 @@ describe('createHappierMcpServer goal parity', () => {
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
       getPermissionMode: () => 'default', getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
       getHostTurnAbortSignal: () => hostTurn.signal,
+      getActiveTurnAdmissionWitness: goalTurn,
       getActiveTurnPermissionWitness: () => ({ turnId: 'goal-turn', causalPermissionAuthority: {
         kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default',
       } }),
@@ -137,6 +157,7 @@ describe('createHappierMcpServer goal parity', () => {
       await rpcHandlerManager.waitForIdle();
       await client.close();
       await runtime.mcp.close();
+      await daemon.close();
     }
   });
 
@@ -209,6 +230,7 @@ describe('createHappierMcpServer goal parity', () => {
       },
     }));
     rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_GOAL_SET, setGoal);
+    const daemon = await openGoalDaemon(sessionId, rpcHandlerManager, 'claude-goal-account');
     const session: HappyMcpSessionClient = {
       sessionId,
       getServerBinding: () => ({ serverId: 'test-home', serverUrl: 'https://test-home.example.test' }),
@@ -221,6 +243,7 @@ describe('createHappierMcpServer goal parity', () => {
       getPermissionMode: () => 'default',
       getWorkDepth: () => 0,
       getHostTurnWorkDepth: (turnId: string) => turnId === 'goal-turn' ? 0 : undefined,
+      getActiveTurnAdmissionWitness: goalTurn,
       getActiveTurnPermissionWitness: () => ({
         turnId: 'goal-turn',
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
@@ -247,6 +270,7 @@ describe('createHappierMcpServer goal parity', () => {
       expect(setGoal).toHaveBeenNthCalledWith(2, expect.objectContaining({ objective: 'Ship generic goal parity' }), expect.anything());
     } finally {
       await runtime.mcp.close();
+      await daemon.close();
     }
   });
 });

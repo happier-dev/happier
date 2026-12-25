@@ -33,7 +33,8 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
   retainedAgent?: ReturnType<typeof createAgentSessionRunnerFactoryBinding>;
   /** Source runners must retain the same publication as their Agent binding. */
   runnerRuntimeRoot?: string;
-  execute(operation: ActionOperation): Promise<ActionExecuteResult>;
+  /** The signal ends when the calling Agent gives the Action up, as on the daemon's own route. */
+  execute(operation: ActionOperation, signal: AbortSignal): Promise<ActionExecuteResult>;
   /** A typed refusal from the remote daemon service before Action execution. */
   actionServiceFailure?: Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>;
   /** Explicit policy at the remote daemon boundary; absent never means defaults. */
@@ -64,9 +65,9 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
       sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1,
     } } } : { ok: false as const, error: { code: 'requester_agent_start_policy_unavailable', message: 'Fixture policy unavailable' } };
   };
-  const controlRoute = input.controlRoute && await openControlRoute({ ...input.controlRoute, readAgentStartPolicy, execute: async operation => {
+  const controlRoute = input.controlRoute && await openControlRoute({ ...input.controlRoute, readAgentStartPolicy, execute: async (operation, signal) => {
     actionRequestCount += 1;
-    return await input.execute(operation);
+    return await input.execute(operation, signal);
   } });
   const server = createServer(async (request, response) => {
     try {
@@ -105,7 +106,9 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
         response.end(JSON.stringify(AgentRuntimeDaemonServiceResponseV1Schema.parse(input.actionServiceFailure)));
         return;
       }
-      const outcome = await input.execute(parsed.operation);
+      const caller = new AbortController();
+      response.once('close', () => { if (!response.writableEnded) caller.abort(); });
+      const outcome = await input.execute(parsed.operation, caller.signal);
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ ok: true, result: { kind: 'action.execution', requestId: parsed.operation.requestId, outcome } }));
     } catch (error) {
@@ -162,7 +165,7 @@ export async function createSessionDaemonAuthorityFixture(input: Readonly<{
 async function openControlRoute({ ownAccountId, readAgentStartPolicy, execute }: Readonly<{
   ownAccountId: string;
   readAgentStartPolicy(): AgentRuntimeDaemonServiceResponseV1;
-  execute(operation: ActionOperation): Promise<ActionExecuteResult>;
+  execute(operation: ActionOperation, signal: AbortSignal): Promise<ActionExecuteResult>;
 }>) {
   const [{ createDaemonControlApp }, { authorizeRunnerAgentTurnAdmission }] = await Promise.all([
     import('@/daemon/controlServer'), import('@/daemon/agentRuntime/runnerAgentTurnAdmission')]);
@@ -172,7 +175,7 @@ async function openControlRoute({ ownAccountId, readAgentStartPolicy, execute }:
     requestShutdown() {}, onHappySessionWebhook() {}, controlToken: 'control-token',
     agentRuntimeDaemonServices: { dispatch: async ({ context, operation }, subject) => {
       if (operation.kind === 'action.execute') {
-        return { ok: true, result: { kind: 'action.execution', requestId: operation.requestId, outcome: await execute(operation) } };
+        return { ok: true, result: { kind: 'action.execution', requestId: operation.requestId, outcome: await execute(operation, subject.signal) } };
       }
       if (operation.kind === 'agent_start.policy.read') return readAgentStartPolicy();
       if (operation.kind !== 'turn.admission.authorize') throw new Error(`Unexpected daemon service: ${operation.kind}`);
