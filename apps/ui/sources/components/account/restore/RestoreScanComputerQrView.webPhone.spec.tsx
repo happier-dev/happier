@@ -867,19 +867,13 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await expectNoAdoption();
 
         const { Modal } = await import('@/modal');
-        const confirm = vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+        const confirm = vi.mocked(Modal.confirm).mockClear();
         http.features.mockImplementation(() => Response.json(features));
-        await screen.pressByTestIdAsync('restore-enrollment-retry');
-
-        await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-        expect(observed('/v2/auth/account/request')).toHaveLength(0);
-        expect(observed('/v1/auth/pairing/request')).toHaveLength(0);
-        await vi.waitFor(() => expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull());
         await screen.pressByTestIdAsync('restore-enrollment-retry');
 
         await vi.waitFor(() =>
             expect(observed('/v1/auth/pairing/request').map(({ body }) => body.pairId)).toEqual([activeInvite.pairId]));
-        expect(confirm).toHaveBeenCalledTimes(2);
+        expect(confirm).not.toHaveBeenCalled();
     });
 
     it('keeps the first-open paste form visible while a submitted pairing link awaits credentials', async () => {

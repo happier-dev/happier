@@ -225,13 +225,12 @@ describe('useServerSettingsGroupActions', () => {
         networkBoundary.mockRestore();
     });
 
-    it('uses the currently applied Home after the remove confirmation resolves', async () => {
+    it('removes the group without asking, and falls back to the currently applied Home', async () => {
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const activeServer = vi.spyOn(profiles, 'getActiveServerId').mockReturnValue('server-a');
         const { useServerSettingsGroupActions } = await import('./useServerSettingsGroupActions');
         const { Modal } = await import('@/modal');
-        const confirmation = createDeferred<boolean>();
-        vi.mocked(Modal.confirm).mockImplementationOnce(async () => await confirmation.promise);
+        vi.mocked(Modal.confirm).mockClear();
         const homeView = await seedHomeView({
             serverSelectionGroups: [{ id: 'grp', name: 'Group', serverIds: ['server-a'], presentation: 'grouped' }],
             serverSelectionActiveTargetKind: 'group',
@@ -255,11 +254,10 @@ describe('useServerSettingsGroupActions', () => {
         }));
         mountedHookCleanups.push(actions.__cleanup);
 
-        const removing = actions.onRemoveGroup({ id: 'grp', name: 'Group', serverIds: ['server-a'], presentation: 'grouped' });
         activeServer.mockReturnValue('server-b');
-        confirmation.resolve(true);
-        await removing;
+        await actions.onRemoveGroup({ id: 'grp', name: 'Group', serverIds: ['server-a'], presentation: 'grouped' });
 
+        expect(Modal.confirm).not.toHaveBeenCalled();
         expect(homeView.getCurrent()).toMatchObject({
             serverSelectionActiveTargetKind: 'server',
             serverSelectionActiveTargetId: 'server-b',
@@ -312,14 +310,11 @@ describe('useServerSettingsGroupActions', () => {
 
     it('removes the group from current state and leaves a concurrently changed target alone', async () => {
         const { useServerSettingsGroupActions } = await import('./useServerSettingsGroupActions');
-        const { Modal } = await import('@/modal');
         const homeView = await seedHomeView({
             serverSelectionGroups: [{ id: 'grp', name: 'Group', serverIds: ['server-a'], presentation: 'grouped' }],
             serverSelectionActiveTargetKind: 'group',
             serverSelectionActiveTargetId: 'grp',
         });
-        const confirm = createDeferred<boolean>();
-        vi.mocked(Modal.confirm).mockImplementationOnce(async () => await confirm.promise);
         const serverA = makeServerProfile('server-a', 'Server A', 'http://localhost:3013');
 
         const actions = await renderHook(() => useServerSettingsGroupActions({
@@ -340,7 +335,6 @@ describe('useServerSettingsGroupActions', () => {
         }));
         mountedHookCleanups.push(actions.__cleanup);
 
-        const pending = actions.onRemoveGroup({ id: 'grp', name: 'Group', serverIds: ['server-a'], presentation: 'grouped' });
         await homeView.applyConcurrentChange((current) => ({
             serverSelectionGroups: [
                 ...current.serverSelectionGroups,
@@ -349,8 +343,7 @@ describe('useServerSettingsGroupActions', () => {
             serverSelectionActiveTargetKind: 'group',
             serverSelectionActiveTargetId: 'other',
         }));
-        confirm.resolve(true);
-        await pending;
+        await actions.onRemoveGroup({ id: 'grp', name: 'Group', serverIds: ['server-a'], presentation: 'grouped' });
 
         expect(homeView.getCurrent()).toEqual({
             serverSelectionGroups: [{ id: 'other', name: 'Other', serverIds: ['server-a'], presentation: 'grouped' }],

@@ -16,7 +16,7 @@ import { buildLocalMachineSetupSystemTaskSpec } from '@/components/systemTasks/b
 import { readSystemTaskStartErrorMessage } from '@/components/systemTasks/systemTaskStartError';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 
-/** Explicit Add/select intent only; ordinary focus, group and notification navigation never call this. */
+/** Asked once, when a Home is added. Later, the person connects this computer from its settings page. */
 export async function offerThisComputerConnectionToHome(
     profile: ServerProfile,
     runner: SystemTaskRunner = getSystemTasksRunner(),
@@ -43,15 +43,16 @@ export async function offerThisComputerConnectionToHome(
             appAccountId: accountId, appAccountLabel: null,
         });
         if (connection?.status === 'aligned') return;
-        if (!await Modal.confirm(t('machine.thisComputer.connectHome.title', { home }),
-            t('machine.thisComputer.connectHome.body', { home }), {
-                confirmText: t('machine.thisComputer.connectHome.connect'),
-                cancelText: t('machine.thisComputer.connectHome.keep'),
-            })) return;
         // Other Homes get a pin and keep serving their accounts. Only replacing this exact Home's
-        // account moves an existing account, and uses the established named-account consent.
-        if (connection?.status === 'daemon_account_mismatch'
-            && !await confirmThisComputerAccountMove({ ...connection, homeLabel: home, daemonHomeLabel: home })) return;
+        // account moves an existing account: then the one question is the established one that names both.
+        const accepted = connection?.status === 'daemon_account_mismatch'
+            ? await confirmThisComputerAccountMove({ ...connection, homeLabel: home, daemonHomeLabel: home })
+            : await Modal.confirm(t('machine.thisComputer.connectHome.title', { home }),
+                t('machine.thisComputer.connectHome.body', { home }), {
+                    confirmText: t('machine.thisComputer.connectHome.connect'),
+                    cancelText: t('machine.thisComputer.connectHome.keep'),
+                });
+        if (!accepted) return;
         const currentProfile = getServerProfileById(serverId);
         const current = await resolveServerCredentialAccountScope(serverId);
         if (!currentProfile || currentProfile.serverUrl !== profile.serverUrl

@@ -30,7 +30,6 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { Text } from '@/components/ui/text/Text';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import type { WelcomeActionAdmission } from '@/components/onboarding/preAuth/WelcomeActionList';
-import { Modal } from '@/modal';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { maskEmailForNativeAuthPreview } from '@happier-dev/protocol/auth/nativeAuthOneTimeOperation';
@@ -1084,18 +1083,11 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         else if (passwordPending) clearPending();
     };
 
-    const setRemoveExpanded = async (next: boolean) => {
+    const setRemoveExpanded = (next: boolean) => {
         if (!next) {
             cancelForm();
             return;
         }
-        const requestedScopeKey = scopeKey;
-        const confirmed = await Modal.confirm(
-            t('settingsAccount.nativePassword.removePassword'),
-            t('settingsAccount.nativePassword.removePasswordConsequence'),
-            { cancelText: t('common.cancel'), confirmText: t('settingsAccount.nativePassword.removePassword'), destructive: true },
-        );
-        if (!confirmed || !mountedRef.current || scopeKeyRef.current !== requestedScopeKey) return;
         setProblemSurface('form');
         setProblem(null);
         setOutcome(null);
@@ -1165,6 +1157,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
         if (openForm !== 'change_password' && openForm !== 'remove_password') return null;
         const removing = openForm === 'remove_password';
         const collectsNewPassword = !removing && !enrollmentProvesMailboxFirst;
+        const removeConsequence = t('settingsAccount.nativePassword.removePasswordConsequence');
         return (
             <View style={styles.body} testID={`settings-account-${removing ? 'remove' : 'change'}-password-form`}>
                 <View style={styles.fields}>
@@ -1236,6 +1229,10 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                         </>
                     ) : null}
                 </View>
+                {/* A refused removal of the last sign-in method answers with this same sentence, as the error below. */}
+                {removing && passwordFormError !== removeConsequence ? (
+                    <View style={styles.notice}><Text style={styles.noticeText}>{removeConsequence}</Text></View>
+                ) : null}
                 {passwordFormError ? (
                     <FormError testID="settings-account-password-form-error" message={passwordFormError} />
                 ) : null}
@@ -1433,7 +1430,7 @@ export const AccountEmailPasswordSection = React.memo(function AccountEmailPassw
                 <ExpandableItem
                     testID="settings-account-password-remove-row"
                     expanded={removeExpanded}
-                    onExpandedChange={(next) => { void setRemoveExpanded(next); }}
+                    onExpandedChange={setRemoveExpanded}
                     header={({ headerProps }) => (
                         <Item
                             {...headerProps}

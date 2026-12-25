@@ -761,9 +761,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
     it('orders the surface: summary, primary actions with results, live operation, Protection facts, Advanced, Delete Home Data', async () => {
         const harness = createScriptedRunnerHarness();
         // This ordering case intentionally starts a real backup operation so the
-        // shared progress row is present. Accept the canonical plaintext backup
-        // disclosure instead of relying on the old pre-disclosure behavior.
-        confirmRef().mockResolvedValueOnce(true);
+        // shared progress row is present.
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, {
             runner: harness.runner,
             operations: {
@@ -821,25 +819,13 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(screen.findByTestId('settings.localRelayRuntime.stop')?.props.title).toBe('Stop Personal Home');
     });
 
-    it('does not start Back Up Now when the plaintext clone-authority disclosure is declined', async () => {
+    it('starts Back Up Now at the press, without a question', async () => {
         const harness = createScriptedRunnerHarness();
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
 
-        expect(confirmRef()).toHaveBeenCalledTimes(1);
-        expect(confirmRef().mock.calls[0]?.[1]).toContain('operate a clone');
-        expect(promptRef()).not.toHaveBeenCalled();
-        expect(harness.startedSpecs.filter((spec) => spec.kind === 'relay.runtime.personal_home.backup.v1')).toHaveLength(0);
-    });
-
-    it('starts the canonical backup task after the plaintext clone-authority disclosure is accepted', async () => {
-        const harness = createScriptedRunnerHarness();
-        confirmRef().mockResolvedValueOnce(true);
-        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
-
-        await screen.pressByTestIdAsync('settings.personalHomeRuntime.backup');
-
+        expect(confirmRef()).not.toHaveBeenCalled();
         const backupSpec = harness.specByKind('relay.runtime.personal_home.backup.v1');
         expect(backupSpec?.params).toEqual({
             target: { kind: 'local' },
@@ -868,7 +854,6 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
 
     it('keeps Export Backup separate and passes only the native picker destination to the same owner', async () => {
         const harness = createScriptedRunnerHarness();
-        confirmRef().mockResolvedValueOnce(true);
         const selectBackupExportDestination = vi.fn(async () => ' /tmp/chosen.tar ');
         const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, {
             runner: harness.runner,
@@ -878,7 +863,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.exportBackup');
 
         expect(selectBackupExportDestination).toHaveBeenCalledTimes(1);
-        expect(confirmRef()).toHaveBeenCalledTimes(1);
+        expect(confirmRef()).not.toHaveBeenCalled();
         expect(promptRef()).not.toHaveBeenCalled();
         const backupSpec = harness.specByKind('relay.runtime.personal_home.backup.v1');
         expect(backupSpec?.params.purpose).toEqual({ kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' });
@@ -893,24 +878,8 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         ]);
     });
 
-    it('does not select an export destination or start a backup when disclosure is declined', async () => {
-        const harness = createScriptedRunnerHarness();
-        const selectBackupExportDestination = vi.fn(async () => '/tmp/chosen.tar');
-        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, {
-            runner: harness.runner,
-            operations: { selectBackupExportDestination },
-        }));
-
-        await screen.pressByTestIdAsync('settings.personalHomeRuntime.exportBackup');
-
-        expect(confirmRef()).toHaveBeenCalledTimes(1);
-        expect(selectBackupExportDestination).not.toHaveBeenCalled();
-        expect(harness.startedSpecs.filter((spec) => spec.kind === 'relay.runtime.personal_home.backup.v1')).toHaveLength(0);
-    });
-
     it('surfaces native backup picker failures without starting an operation', async () => {
         const harness = createScriptedRunnerHarness();
-        confirmRef().mockResolvedValueOnce(true);
         const selectBackupExportDestination = vi.fn(async () => {
             throw new Error('The backup destination picker is unavailable.');
         });

@@ -14,7 +14,6 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
-import { offerThisComputerConnectionToHome } from '@/components/serverProfiles/offerThisComputerConnectionToHome';
 import { Typography } from '@/constants/Typography';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { listServerSelectionTargets } from '@/sync/domains/server/selection/serverSelectionResolver';
@@ -47,7 +46,6 @@ import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot'
 import {
     areServerProfileIdentifiersEquivalent,
     getActiveServerHomeCarrier,
-    getServerProfileById,
     listServerProfiles,
     resolveServerProfileScopeId,
 } from '@/sync/domains/server/serverProfiles';
@@ -568,7 +566,6 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
     const switchServer = React.useCallback(async (
         serverId: string,
         scope: 'tab' | 'device',
-        intent: 'direct' | 'group' = 'group',
     ) => {
         setPendingServerId(serverId);
         try {
@@ -578,10 +575,6 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                 setDetailsExpanded(false);
                 setPopoverStep('root');
                 props.onDismiss?.();
-                if (intent === 'direct') {
-                    const profile = getServerProfileById(serverId);
-                    if (profile) await offerThisComputerConnectionToHome(profile);
-                }
             }
             return result;
         } finally {

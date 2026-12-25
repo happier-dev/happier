@@ -270,17 +270,6 @@ async function runExternalOperation(run: () => Promise<void>): Promise<void> {
     }
 }
 
-async function createPersonalHomeBackupAfterConfirmation<T>(requiresAction: boolean, create: () => Promise<T>): Promise<T | null> {
-    // Signed-in controls delegate consent to the Account Action. Bootstrap drafts have no Account policy.
-    if (requiresAction) return await create();
-    const accepted = await Modal.confirm(
-        t('personalHome.settings.backupAction'),
-        t('personalHome.settings.backupDisclosureBody'),
-        { confirmText: t('personalHome.settings.backupAction') },
-    );
-    return accepted ? await create() : null;
-}
-
 type PersonalHomeRuntimeControlSectionProps = Readonly<{
     runner?: SystemTaskRunner;
     controller?: ReturnType<typeof useLocalRelayRuntimeControl>;
@@ -338,15 +327,12 @@ const PersonalHomeRuntimeControlSectionContent = React.memo(function PersonalHom
     }, [control.status, props.onStatusChange]);
 
     const backup = React.useCallback(async () => {
-        return await createPersonalHomeBackupAfterConfirmation(control.requiresAction, () => control.backupPersonalHome()) !== null;
+        return await control.backupPersonalHome() !== null;
     }, [control]);
 
     const exportBackup = React.useCallback(async () => {
-        await createPersonalHomeBackupAfterConfirmation(control.requiresAction, async () => {
-            const outputPath = (await props.operations?.selectBackupExportDestination?.())?.trim();
-            if (!outputPath) return null;
-            return await control.backupPersonalHome({ outputPath });
-        });
+        const outputPath = (await props.operations?.selectBackupExportDestination?.())?.trim();
+        if (outputPath) await control.backupPersonalHome({ outputPath });
     }, [control, props.operations]);
 
     const restore = React.useCallback(async () => {

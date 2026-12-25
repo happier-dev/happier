@@ -206,7 +206,11 @@ it('asks for the recovery key only once for consecutive mutations in the same mo
     await enterRecoveryKey();
     const promptsAfterChange = vi.mocked(Modal.show).mock.calls.filter(([config]) => 'onEntered' in (config.props ?? {})).length;
     expect(promptsAfterChange).toBe(1);
+    vi.mocked(Modal.confirm).mockClear();
     await screen!.pressByTestIdAsync('settings-account-password-remove');
+    // The row opens the form at once; the form says what removing the password changes.
+    expect(Modal.confirm).not.toHaveBeenCalled();
+    expect(screen!.getTextContent()).toContain(nativePasswordTranslations.en.removePasswordConsequence);
     await screen!.pressByTestIdAsync('settings-account-remove-password-submit');
     await vi.waitFor(() => expect(screen?.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
     await screen!.pressByTestIdAsync('actions.confirmation-review.decision-approve');

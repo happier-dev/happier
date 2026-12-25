@@ -75,7 +75,6 @@ import { readHomeTransportFailure } from '@/sync/http/client';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
 import { log } from '@/log';
-import { Modal } from '@/modal';
 import {
     probeServerFeaturesAtUrl, readKnownServerFeaturesSnapshot, readServerFeaturesCertificateFailure, type ServerFeaturesSnapshot,
 } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -1015,23 +1014,6 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 }
 
                 if (!await saveSelectedCertificate(target)) return;
-                if (retry) {
-                    const confirmed = await Modal.confirm(
-                        t('connect.restoreAccount'),
-                        formatHomeEnrollmentTargetLabel(link.invite.home),
-                        { confirmText: t('common.continue'), signal },
-                    );
-                    if (!isCurrentAttempt(attempt.id)) return;
-                    if (!confirmed) {
-                        retainContactRetry();
-                        publishTerminalResult('retryable_error');
-                        return;
-                    }
-                    if (Date.now() >= link.invite.expiresAtMs) {
-                        publishTerminalResult('expired');
-                        return;
-                    }
-                }
                 const keypair = await generateAuthKeyPair();
                 if (!isCurrentAttempt(attempt.id)) return;
                 const qrSecret = decodeBase64(link.invite.qrSecretBase64Url, 'base64url');

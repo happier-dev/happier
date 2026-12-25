@@ -6,7 +6,7 @@ import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystem
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
 installTokenStorageWebPlatformMocks();
-const modal = vi.hoisted(() => ({ confirm: vi.fn(async () => false), alert: vi.fn() }));
+const modal = vi.hoisted(() => ({ confirm: vi.fn(async (..._args: unknown[]) => false), alert: vi.fn() }));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: modal }).module;
@@ -30,7 +30,7 @@ describe('Add Home offers this computer a scoped connection', () => {
         { name: 'credentials changed during consent', connect: true, aligned: false, accountMismatch: false, replaceCredentials: true },
     ])('preserves existing focus and connection authority: $name', async ({ connect, aligned, accountMismatch, replaceCredentials }) => {
         modal.confirm.mockResolvedValue(connect);
-        if (accountMismatch) modal.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        if (accountMismatch) modal.confirm.mockResolvedValueOnce(false);
         const localStorage = installLocalStorageMock();
         const locks = installWebLockManagerMock();
         vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', `direct-home-${Date.now()}`);
@@ -79,9 +79,16 @@ describe('Add Home offers this computer a scoped connection', () => {
                 serviceInstalled: aligned || accountMismatch, daemonRunning: aligned || accountMismatch,
                 needsAuth: !(aligned || accountMismatch), machineId: aligned || accountMismatch ? 'machine-a' : null,
                 daemonServerUrl: added.serverUrl, daemonAccountId: accountMismatch ? 'account_old' : 'account_a',
+                daemonAccountLabel: accountMismatch ? 'Earlier Account' : null,
             } });
             await act(async () => { await connected; });
-            expect(modal.confirm).toHaveBeenCalledTimes(aligned ? 0 : accountMismatch ? 2 : 1);
+            expect(modal.confirm).toHaveBeenCalledTimes(aligned ? 0 : 1);
+            // Moving the computer to another Account is the same one question; it names both.
+            if (accountMismatch) {
+                const { resolveViewerAccountDisplayName } = await import('@/sync/domains/account/formatAccountDisplayName');
+                expect(modal.confirm.mock.calls[0]?.[1]).toContain('Earlier Account');
+                expect(modal.confirm.mock.calls[0]?.[1]).toContain(resolveViewerAccountDisplayName(null));
+            }
             expect(profiles.getActiveServerId()).toBe(existing.id);
             const setup = manual.bridge.start.mock.calls.find(([spec]) => spec.kind === 'setup.thisComputer.v1')?.[0];
             if (connect && !aligned && !accountMismatch && !replaceCredentials) {
@@ -91,6 +98,18 @@ describe('Add Home offers this computer a scoped connection', () => {
             } else {
                 expect(setup).toBeUndefined();
             }
+            if (connect) return;
+            // Kept as it is: switching to the added Home later does not ask again.
+            const started = manual.bridge.start.mock.calls.length;
+            const { useServerSettingsServerProfileActions } = await import('@/components/settings/server/hooks/useServerSettingsServerProfileActions');
+            const switcher = await renderHook(() => useServerSettingsServerProfileActions({
+                authStatusByServerId: { [added.id]: 'signedIn' }, selectionScope: 'device',
+                onSwitchServerById: async () => 'switched', onAfterSignedOutSwitch: vi.fn(), setRevision: vi.fn(),
+            }));
+            await act(async () => { await Promise.race([switcher.getCurrent().onSwitchServer(added), new Promise(resolve => setTimeout(resolve, 250))]); });
+            expect(manual.bridge.start.mock.calls.slice(started).filter(([spec]) => spec.kind === 'daemon.service.status.v1')).toEqual([]);
+            expect(modal.confirm).toHaveBeenCalledOnce();
+            await switcher.unmount();
         } finally {
             await hook.unmount();
             locks.restore();

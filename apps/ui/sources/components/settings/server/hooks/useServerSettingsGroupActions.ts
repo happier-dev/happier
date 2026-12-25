@@ -109,16 +109,9 @@ export function useServerSettingsGroupActions(params: Readonly<{
     }, [params]);
 
     const onRemoveGroup = React.useCallback(async (profile: ServerSelectionGroup) => {
-        const confirmed = await Modal.confirm(
-            t('server.removeServerGroup'),
-            t('server.removeServerGroupConfirm', { name: profile.name }),
-            { confirmText: t('common.remove'), destructive: true },
-        );
-        if (!confirmed) return;
         const activeServerId = getActiveServerId();
 
-        // The confirmation awaited above; only the removed group is dropped from the
-        // state present at commit, and the fallback target is derived from that
+        // Only the removed group is dropped from the state present at commit, and the fallback target is derived from that
         // current target rather than the captured one.
         await params.setHomeViewSelectionSettings((current) => {
             const groups = normalizeServerSelectionGroupsForSettings(current.serverSelectionGroups)

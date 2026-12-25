@@ -8,7 +8,7 @@ import { tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/s
 import { type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -104,7 +104,7 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
         await screen.unmount();
     });
 
-    it.each(['continue', 'cancel', 'expired'] as const)('leaves the forward QR write behind the original action after repair (%s)', async (answer) => {
+    it('sends the forward QR write after repair without asking again', async () => {
         const address = 'https://confirm-certificate-restore.example.test:8443';
         const protectedLoopback = 'http://127.0.0.1:49189';
         const invite = {
@@ -135,11 +135,7 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             <RestoreScanComputerQrView entryIntent="add_home" initialPairingLink={buildHomeQrInviteDeepLink({ invite })}
                 renderCertificateRepair={captureRepair} />
         </InjectedAuthProvider>);
-        const approval = createDeferred<boolean>();
         confirmSpy.mockClear();
-        confirmSpy.mockReturnValueOnce(approval.promise);
-        let resumed: Promise<void> | undefined;
-        let restoreClock: (() => void) | undefined;
         try {
             await vi.waitFor(() => expect(captureRepair).toHaveBeenCalled());
             const repair = captureRepair.mock.lastCall?.[0];
@@ -150,25 +146,11 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             expect(await selection.choose()).toBe('selected');
             const candidate = selection.takeCertificateAttempt();
             if (!candidate) throw new Error('Expected selected trial');
-            await act(async () => { resumed = repair.retryWithCertificate(candidate); });
-            await vi.waitFor(() => expect(confirmSpy).toHaveBeenCalledOnce());
             expect(writes).toEqual([]);
-
-            if (answer === 'expired') {
-                const clock = vi.spyOn(Date, 'now').mockReturnValue(invite.expiresAtMs);
-                restoreClock = () => clock.mockRestore();
-            }
-            await act(async () => { approval.resolve(answer !== 'cancel'); await resumed; });
-            expect(writes).toEqual(answer === 'continue'
-                ? ['/v2/auth/account/request', '/v1/auth/pairing/request'] : []);
-            if (answer === 'cancel') {
-                expect(screen.findByTestId('restore-enrollment-retry')).not.toBeNull();
-                expect(screen.getTextContent()).toContain(new URL(address).host);
-            }
+            await act(async () => { await repair.retryWithCertificate(candidate); });
+            expect(writes).toEqual(['/v2/auth/account/request', '/v1/auth/pairing/request']);
+            expect(confirmSpy).not.toHaveBeenCalled();
         } finally {
-            restoreClock?.();
-            approval.resolve(false);
-            await resumed;
             await screen.unmount();
         }
     });

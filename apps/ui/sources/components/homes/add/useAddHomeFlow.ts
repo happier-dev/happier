@@ -61,7 +61,8 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         setPane((current) => transitionAddHomePane(current, { kind: 'back' }));
     }, []);
     const onConnected = React.useCallback(async (profile: ServerProfile): Promise<AddHomeConnectedResult> => {
-        await offerThisComputerConnectionToHome(profile);
+        // Only a Home that is new here asks. Any other time, this computer connects from its settings page.
+        if (!usableHomesAtEntry?.includes(resolveServerProfileScopeId(profile))) await offerThisComputerConnectionToHome(profile);
         // Reconnecting a Home already usable at entry is a return to that Home.
         // A newly added Home still preserves the person's existing focus.
         if (shouldFocusConnectedHome(usableHomesAtEntry, resolveServerProfileScopeId(profile))) {
@@ -95,14 +96,10 @@ export function useAddHomeFlow(input: AddHomeAvailabilityInput & Readonly<{
         }
         setPane((current) => transitionAddHomePane(current, { kind: 'home_connected', profile }));
     }, [onConnected]);
-    const openConnectedHome = React.useCallback(async (profile: ServerProfile) => {
-        const switched = await selectClientHome({
-            serverId: profile.id,
-            scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
-        });
-        if (switched !== 'blocked') await offerThisComputerConnectionToHome(profile);
-        return switched;
-    }, []);
+    const openConnectedHome = React.useCallback(async (profile: ServerProfile) => await selectClientHome({
+        serverId: profile.id,
+        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
+    }), []);
     const showAllHomes = React.useCallback(async () => {
         await selectAllHomes({ scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()) });
     }, []);
