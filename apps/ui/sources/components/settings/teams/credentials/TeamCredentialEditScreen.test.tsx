@@ -546,7 +546,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         const { screen, firstPoolId } = await renderEditor({ approvalRequired: true });
         const poolRow = findDeclaredRow(screen, `team-credential-edit-broker:machine_pool:${firstPoolId}`);
         expect(poolRow?.props.disabled).toBe(false);
-        expect(poolRow?.props.detail).toContain('No broker available');
+        expect(poolRow?.props.detail).toContain('No machine available');
 
         await screen.pressByTestIdAsync(`team-credential-edit-broker:machine_pool:${firstPoolId}`);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-edit-save')?.props.disabled).toBe(false));
@@ -614,7 +614,7 @@ describe('TeamCredentialEditScreen broker placement', () => {
         const { screen } = await renderEditor({ placement: 'none' });
         const selector = brokerMachineSelector(screen);
         expect(selector.props.selection.selectedTarget).toBeNull();
-        expect(selector.props.unselectedTitle).toContain('Choose a broker location');
+        expect(selector.props.unselectedTitle).toContain('Choose a machine');
     });
 
     it('preserves its Pool draft across refresh and adopts the current Pool only on explicit reload', async () => {

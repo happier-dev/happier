@@ -585,7 +585,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     { value: 'team_visibility_required', label: 'Team visibility required', labelKey: 'teams.credentials.usePolicy.teamVisibilityRequired' },
   ];
   const credentialRouteOptions = [
-    { value: 'brokered', label: 'Brokered', labelKey: 'teams.credentials.delivery.brokered' },
+    { value: 'brokered', label: 'Through Happier', labelKey: 'teams.credentials.delivery.brokered' },
     { value: 'direct', label: 'Direct access', labelKey: 'teams.credentials.delivery.direct' },
     { value: 'vendor-native', label: 'Delivered by the machine’s cloud provider', labelKey: 'teams.credentials.delivery.vendorNative' },
   ];
@@ -658,7 +658,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalChoiceField('filter', 'Filter', [
         { value: 'all', label: 'All', labelKey: 'common.all' },
         { value: 'needs_attention', label: 'Needs attention', labelKey: 'teams.credentials.state.needsAttention' },
-        { value: 'brokered', label: 'Brokered', labelKey: 'teams.credentials.delivery.brokered' },
+        { value: 'brokered', label: 'Through Happier', labelKey: 'teams.credentials.delivery.brokered' },
         { value: 'direct', label: 'Direct', labelKey: 'teams.credentials.delivery.direct' },
         { value: 'external_api', label: 'External API', labelKey: 'teams.credentials.externalApi.title' },
       ]),

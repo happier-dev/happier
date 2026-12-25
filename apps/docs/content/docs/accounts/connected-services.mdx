@@ -246,7 +246,7 @@ account setting. If credentials expire or are rejected, sign in again explicitly
 Removing the saved account removes its managed native home after active sessions
 release it; it does not log out your original native Muse installation.
 
-In development builds, Muse Team sharing supports brokered delivery only.
+In development builds, Muse Team sharing works only through Happier.
 The credential stays on the sharer's Machine. Native delivery is unavailable
 because a rejected delivered token cannot be re-acquired through the existing
 Team delivery path. Signing in again does not enable native sharing.
@@ -1219,19 +1219,19 @@ When a session starts, the daemon decrypts the selected records locally and mate
 ## Sharing one with a Team
 
 A connected account, a connected-service pool or a provider connection can be shared with a
-Team, so everybody in it uses the credential without ever holding it. **Brokered** access keeps
-usable credential material on the exact Machine making the provider request; recipients do not
-receive it. **Direct** access deliberately delivers usable material to the recipient. Removing
-direct access stops later retrieval but cannot recall material already delivered or control
+Team, so everybody in it uses the credential without ever holding it. Use **Through Happier** keeps
+the credential on the Machine that makes the provider request; recipients do not
+receive it. **Direct access** deliberately delivers the credential to the recipient. Removing
+direct access stops later retrieval but cannot recall what was already delivered or control
 requests made outside Happier.
 
 A shared Saved Secret remains one shared resource rather than becoming a copied personal secret for
 each recipient. Happier rechecks the current Account, Team or Group grant at use time. A missing
-source, stale direct preparation, unavailable broker, lost membership, or encryption-readiness
+source, stale direct preparation, a machine it runs through that is offline, lost membership, or encryption-readiness
 problem stays visible as a typed unavailable state with its recovery action; Happier does not
 silently choose a personal credential or change delivery modes.
 
-For the whole workflow — audience, broker placement, limits, usage and activity — see
+For the whole workflow — audience, the machine it runs through, limits, usage and activity — see
 [Shared credentials for a Team](/accounts/team-credentials).
 
 ## Feature gates and overrides

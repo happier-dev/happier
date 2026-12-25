@@ -56,7 +56,7 @@ export async function executeTeamCredentialBrokerActionForPurposeBindings(input:
   // would execute with a different credential scope than the admitted Action.
   if (input.teamResourceSelections.length !== 1 || !selected || selected.selection.deliveryMode !== 'brokered' || !action) {
     throw new PluginError({ code: 'plugin_connected_account_team_resource_unavailable',
-      message: 'This Action credential scope cannot execute through its Team broker' });
+      message: 'This Action can’t use a Team credential that runs through another machine' });
   }
   return await executeTeamCredentialBrokerAction({ ...input, teamId: selected.teamId,
     selection: selected.selection, action, purpose: selected.purpose,

@@ -22,10 +22,10 @@ enabled, and an online Machine with your chosen Agent installed.
 ## Choose how to connect
 
 - **Sign in to Vercel** for personal models, credits for the selected Vercel team,
-  or brokered model sharing for your Happier Team. Open **Connected services**,
+  or models shared with your Happier Team. Open **Connected services**,
   connect Vercel and select the team. In **New session**, choose a model from
   that Connected Account. The Agent uses a local Session credential while the
-  broker sends requests under the selected Vercel team.
+  machine it runs through sends requests under the selected Vercel team.
 - **Use a Gateway API key** for a personal [DeepSec Review](/agents/deepsec),
   native Sandbox credential delivery, or direct Team sharing. Create a
   Gateway-only key in the
@@ -83,15 +83,15 @@ These account observations do not establish an actual charge for each Agent
 request. This integration does not record reported per-request charges for
 Vercel AI Gateway or native Claude Code, Codex and OpenCode requests. The separate
 OpenRouter request-cost support is limited to Chat Completions traffic through
-the external Team credential broker. Native and estimated costs are not relabelled
+a Team credential's external API. Native and estimated costs are not relabelled
 as charged Gateway spend.
 Native Claude subscription routing is a separate
 authentication flow and is not configured by this API-key connection.
 
 ## Team credentials in development
 
-A Team admin can offer brokered use of the signed-in Gateway source to members.
-Members receive model access through the Team's broker. For direct delivery or a
+A Team admin can offer members use of the signed-in Gateway source through Happier.
+The sign-in stays on the machine it runs through. For direct delivery or a
 Sandbox that requires a native credential, use a separate Gateway API key in
 Saved Secrets.
 
@@ -107,7 +107,7 @@ a confirmation or delivery chooser. An installed rule substitutes a placeholder 
 guest. This is not released availability or a completed real-tenant journey.
 
 It differs from the personal connection steps above. The vendor receives the
-Gateway key, requests bypass Happier's broker policy and limits, and existing
+Gateway key, requests bypass Happier's policy and limits, and existing
 rules may work while the controller is offline. Upstream key rotation/revocation
 is the hard stop; controller-offline policy removal is not guaranteed. See the
 Team guide for shared-user placeholder exposure and installation/removal states.

@@ -184,7 +184,7 @@ In 0.3 development builds, a Team administrator can share a Pool they manage wit
 
 A Team machine preset can use the shared Pool as its controller location. With **Members may create** enabled on the preset, a member chooses the preset in **New Session** and receives a fresh guest machine enrolled to their own Account. Happier chooses one eligible, connected controller from the Pool when creating the guest, subject to the preset's creation cap and retention rules. See [Team pools and presets](/accounts/teams#team-pools-and-presets-in-03-development).
 
-Each save replaces the whole definition together (details, enabled members, and tiers share one revision). If another device saved the Pool first, Happier reports the conflict and keeps your unsaved form so you can reload. Empty Pools are valid. Deleting a Pool leaves already selected exact machines unchanged and does not delete machines or stop running sessions. A shared credential that uses the Pool as its broker location loses that location and needs a new one before brokered use can continue.
+Each save replaces the whole definition together (details, enabled members, and tiers share one revision). If another device saved the Pool first, Happier reports the conflict and keeps your unsaved form so you can reload. Empty Pools are valid. Deleting a Pool leaves already selected exact machines unchanged and does not delete machines or stop running sessions. A shared credential that runs through the Pool needs another machine or Pool before its use can continue.
 
 Pool names, descriptions, membership, and priority settings are administration data that the Home can read, even when your Account uses end-to-end encryption. Do not put secrets in a Pool name or description. Machine and session content keeps its existing encryption behavior.
 
@@ -197,7 +197,7 @@ If a Pool is unavailable, refresh its Home and select the Pool again, or choose 
 <Callout type="warning">
   A **Machine Pool** chooses where work runs. A **Connected Service Pool** groups credential sources. They are separate features even where both appear near a session workflow: choosing a Machine Pool never grants connected-service access.
 
-  A [shared Team credential](/accounts/team-credentials) can use a personal Machine Pool as its broker location. For a new broker connection, the source-owning machines report whether that credential source is usable without returning credentials or settings; the Home selects one eligible exact machine, and the ordinary broker path continues there. Team publication retains the Pool's Account custodian and does not transfer machine ownership.
+  A [shared Team credential](/accounts/team-credentials) can run through a personal Machine Pool. For a new connection, the source-owning machines report whether that credential source is usable without returning credentials or settings; the Home selects one eligible exact machine, and the credential's requests run through it. Team publication retains the Pool's Account custodian and does not transfer machine ownership.
 </Callout>
 
 ## Machine roles
@@ -225,7 +225,7 @@ Each machine runs a set of roles. Choose them under **Security → Roles** on th
 - Work for a disabled role is refused by that machine, and Happier does not pick that machine for it. A machine with Sessions off is never the default for a new session.
 - Turning Sessions off lets running sessions finish while refusing new ones.
 - Turning Local tools off immediately stops the managed browser, simulator preview, and computer use on that machine, and deletes session or temporary browser profiles; they start again when you turn the role back on.
-- Turning Credential broker off immediately stops lending that machine's accounts and stops brokered requests to it.
+- Turning Credential broker off immediately stops lending that machine's accounts and stops shared credentials from running through it.
 - Turning Work intake off immediately stops channel intake (Channels, Discord, and Slack supervisors) on that machine without restarting the daemon; alerts and channel actions still work. Connecting an app in Channels on a machine without Work intake turns the role on.
 - Only the machine's owner or an administrator can change roles. Agents need your approval.
 - Plugins can add roles or attach their work to a built-in role (for example, Channels run under Work intake, Machine services under Deployments, and the CLIProxyAPI gateway under Credential broker).

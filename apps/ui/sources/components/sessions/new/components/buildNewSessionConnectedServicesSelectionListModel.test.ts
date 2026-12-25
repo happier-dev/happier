@@ -1010,7 +1010,7 @@ describe('buildNewSessionConnectedServicesSelectionListModel', () => {
             .toEqual([createConnectedServiceOptionId('service.plugin/mail', 'work'), createNativeServiceOptionId('service.plugin/mail'), 'route-source:ready']);
         // A short reason with the step the viewer can take, not the Home's long sentence.
         const team = last?.kind === 'static' ? last.options[0] : undefined;
-        expect(team?.subtitle).toBe('Broker offline ·\u00A0Ask the owner');
+        expect(team?.subtitle).toBe('Machine offline ·\u00A0Ask the owner');
         expect(model.optionAvailabilityById.get(createReauthServiceOptionId('service.plugin/mail', 'old')))
             .toEqual({ availability: 'unavailable', unavailableReason: presentConnectedAccountSignedOut().state });
         expect(model.optionAvailabilityById.get(createConnectedServiceOptionId('service.plugin/mail', 'work')))

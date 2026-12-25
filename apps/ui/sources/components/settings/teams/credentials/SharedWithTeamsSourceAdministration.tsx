@@ -85,7 +85,7 @@ function SourceBrokerPlacementEditor(props: Readonly<{
             <TeamCredentialBrokerPlacementSection
                 scope={props.scope}
                 testIDPrefix={`shared-with-teams:broker:${props.row.id}`}
-                title={`${t('teams.credentials.detail.brokerLabel')} · ${props.displayName}`}
+                title={`${props.displayName} · ${t('teams.credentials.detail.brokerLabel')}`}
                 brokerPresentation={props.row.brokerPresentation}
                 savedPlacement={props.row.brokerPlacement}
                 placement={draft}

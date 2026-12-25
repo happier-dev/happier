@@ -418,7 +418,7 @@ describe('SharedWithTeamsSourceAdministration', () => {
         // The editor opens under the row it edits and names that credential.
         const order = collectRenderedTestIds(screen.tree.toJSON());
         expect(order.indexOf('shared-with-teams:broker:resource-1:save')).toBeGreaterThan(order.indexOf('shared-with-teams:resource:resource-1'));
-        expect(JSON.stringify(screen.tree.toJSON())).toContain('teams.credentials.detail.brokerLabel · Claude Enterprise');
+        expect(JSON.stringify(screen.tree.toJSON())).toContain('Claude Enterprise · teams.credentials.detail.brokerLabel');
         await selectBrokerMachine(screen, 'machine-exact');
         await vi.waitFor(() => expect(screen.findByTestId('shared-with-teams:broker:resource-1:save')?.props.disabled)
             .toBe(false));

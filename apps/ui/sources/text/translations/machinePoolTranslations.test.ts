@@ -64,10 +64,9 @@ describe('machinePoolTranslations', () => {
         expect(machinePoolTranslations.en.openSettings).toMatch(/machine pool/i);
     });
 
-    it('warns that deleting a machine pool clears credential broker placement without affecting machines or running sessions', () => {
-        expect(machinePoolTranslations.en.deleteBody).toMatch(/credential resource/i);
-        expect(machinePoolTranslations.en.deleteBody).toMatch(/broker location/i);
-        expect(machinePoolTranslations.en.deleteBody).toMatch(/repair/i);
+    it('warns that deleting a machine pool leaves shared credentials without a machine to run through, without affecting machines or running sessions', () => {
+        expect(machinePoolTranslations.en.deleteBody).toMatch(/shared credentials that run through this pool/i);
+        expect(machinePoolTranslations.en.deleteBody).toMatch(/need another machine or pool/i);
         expect(machinePoolTranslations.en.deleteBody).toMatch(/does not delete machines/i);
         expect(machinePoolTranslations.en.deleteBody).toMatch(/running sessions/i);
     });

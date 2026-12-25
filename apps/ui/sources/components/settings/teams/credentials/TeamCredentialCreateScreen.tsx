@@ -33,6 +33,7 @@ import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage,
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
 import { TeamCredentialSharingTermsNote } from './TeamCredentialSharingTermsNote';
 import { useOpenedTeamCredentialBrokerPoolNames } from './teamCredentialPrivateLabels';
+import { onlyTeamCredentialBrokerPlacement } from './teamCredentialBrokerMachineSelection';
 import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
 import { submitTeamCredentialOffer } from './teamCredentialOfferSubmit';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
@@ -93,12 +94,15 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const {
         name,
         deliveryPolicy,
-        brokerPlacement: placement,
+        brokerPlacement: chosenPlacement,
         sessionUsePolicy: usePolicy,
         audience: { allMembers, groups: groupGrants, members: memberGrants },
         requestPolicy: policyDraft,
         pendingLimit: limitDraft,
     } = resourceDraft.draft;
+    // Where its use runs is asked only when there is a choice; once the person answers, their answer stands.
+    const [placementAnswered, setPlacementAnswered] = React.useState(false);
+    const placement = placementAnswered ? chosenPlacement : onlyTeamCredentialBrokerPlacement(sources.brokerPresentation);
     const ceiling = deliveryPolicy.preferredAllowedModes.includes('direct') ? 'direct_allowed' : 'brokered_only';
     const savedLimits = resourceDraft.draft.limits;
     const patchResourceDraft = React.useCallback((patch: Partial<typeof resourceDraft.draft>, _legacyResetsConsent = false) => {
@@ -180,14 +184,14 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const reconciledProviderCatalogKey = React.useRef<string | null>(null);
 
     React.useEffect(() => {
-        setCandidateId(null); resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT); setNameEdited(false); setPoolChanged(false);
+        setCandidateId(null); resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT); setNameEdited(false); setPlacementAnswered(false); setPoolChanged(false);
         setLimitSubjectName(null); setLimitSubjectMembershipId(null); setSubmitting(false); setNotice(null); setPickedNames(new Map()); requestId.current = randomUUID();
     }, [targetKey]);
     React.useEffect(() => {
         currentTargetKey.current = targetKey;
         return () => { if (currentTargetKey.current === targetKey) currentTargetKey.current = ''; };
     }, [targetKey]);
-    const retryPayloadKey = teamCredentialResourceDraftFingerprint(resourceDraft.draft);
+    const retryPayloadKey = teamCredentialResourceDraftFingerprint({ ...resourceDraft.draft, brokerPlacement: placement });
     React.useEffect(() => { requestId.current = randomUUID(); }, [retryPayloadKey]);
     React.useEffect(() => {
         if (requestPolicySupportResult?.status !== 'available') return;
@@ -228,7 +232,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     }, [nameEdited, resourceDraft]);
     const discardDraft = React.useCallback(() => {
         resourceDraft.reset(EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT);
-        setCandidateId(null); setNameEdited(false); setPickedNames(new Map());
+        setCandidateId(null); setNameEdited(false); setPlacementAnswered(false); setPickedNames(new Map());
         setExpanded(null); setNotice(null);
     }, [resourceDraft]);
     const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
@@ -400,7 +404,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             placement={placement}
             poolDisplayNames={brokerPoolDisplayNames}
             disabled={busy}
-            onChange={(next) => patchResourceDraft({ brokerPlacement: next }, true)}
+            onChange={(next) => { setPlacementAnswered(true); patchResourceDraft({ brokerPlacement: next }, true); }}
         /> : null}
         {managesResources ? <ItemGroup title={t('teams.credentials.audience.title')} description={t('teams.credentials.audience.limitsNote')}>
             <Item testID="team-credential-create-audience-everyone" title={t('teams.credentials.audience.everyone')} detail={allMembers === null ? t('teams.credentials.audience.everyoneOff') : deliveryModeLabel(allMembers)} disabled={busy} onPress={() => setExpanded(expanded === 'everyone' ? null : 'everyone')} showChevron={false} />

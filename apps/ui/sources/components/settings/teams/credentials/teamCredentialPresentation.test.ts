@@ -145,7 +145,7 @@ describe('teamCredentialPresentation', () => {
         const brokeredOnly = teamCredentialResourceFixture({
             groupGrants: [{ teamGroupId: 'group-1', allowedRoutes: ['brokered'] }],
         });
-        expect(resourceDeliverySummary(brokeredOnly)).toBe('Brokered');
+        expect(resourceDeliverySummary(brokeredOnly)).toBe('Through Happier');
 
         const mixed = teamCredentialResourceFixture({
             allMembersAllowedRoutes: ['brokered'],
@@ -241,7 +241,7 @@ describe('teamCredentialPresentation', () => {
         const label = resourceAccessibilityLabel(teamCredentialResourceFixture({
             allMembersAllowedRoutes: ['brokered'],
         }), 'Claude Enterprise', { audienceKnown: true });
-        expect(label).toBe('Claude Enterprise, Connected service pool, Brokered, Available');
+        expect(label).toBe('Claude Enterprise, Connected service pool, Through Happier, Available');
     });
 
     it('shows the Home-projected broker display identity without exposing its opaque Machine id', () => {

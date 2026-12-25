@@ -49,7 +49,7 @@ Please don't open a public GitHub issue for a vulnerability.
 - **Secrets the server can read are opt-in.** A hosted service can use a secret only if you stored it in a server-readable mode and consented to that service and purpose.
   - These secrets are encrypted at rest, and access is checked on every use.
   - Credentials are sent only to the provider's own address, and redirects are refused.
-- **Team credential sharing.** In brokered mode, the provider key stays on the owner's machine, and every request is checked against the member's permission.
+- **Team credential sharing.** When a credential is used through Happier, the provider key stays on the owner's machine, and every request is checked against the member's permission.
 - **Approvals.** Sensitive actions, such as reboots, deploys and destructive changes, ask for approval by default. You can change that in Settings.
 - **Tokens.** API tokens, invitations and share links are stored only as one-way digests.
 - **Public source.** The code that does all of this is public, so you can check it.

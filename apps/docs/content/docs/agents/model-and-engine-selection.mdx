@@ -138,8 +138,8 @@ In 0.3 development, you can also star a model from the picker in an existing Ses
 In 0.3 development source, with a session open, type a model name or "model" in Search (the command palette) to list favorites for that session's Agent (for example, **Use favorite model Opus 5.5**). Favorites do not appear while the search query is empty.
 
 - Each result's subtitle shows the saved effort level (when saved), whether the session already uses that exact model and source, and the saved Provider connection.
-- Starring a brokered model in an existing session saves its Connected Account source or its Team and shared credential reference. If the Team share is withdrawn or you leave the Team, the favorite stays visible with an unavailable reason.
-- A native favorite for the same model shows **Restart required** when switching away from a brokered source.
+- Starring a model used through Happier in an existing session saves its Connected Account source or its Team and shared credential reference. If the Team share is withdrawn or you leave the Team, the favorite stays visible with an unavailable reason.
+- A native favorite for the same model shows **Restart required** when switching away from a source used through Happier.
 - Choosing an available Team favorite marked **Current** confirms the model already in use; other changes apply through the session's normal model-change flow.
 
 ## Removing favorites
@@ -218,7 +218,7 @@ The unreleased child-session integration lets an attached delegate, plan, review
 
 ### Team model discovery in 0.3 development
 
-In unreleased 0.3 development, a brokered Team Connected account or Pool uses the credential owner's selected source on the broker machine for model discovery. Direct delivery instead uses the execution machine's accepted source context: after delivery, the running session publishes its Agent's model observation through the in-session model list. Browsing Direct declarations before launch does not deliver credentials or borrow the broker's observation.
+In unreleased 0.3 development, a Team Connected account or Pool used through Happier uses the credential owner's selected source on the machine it runs through for model discovery. Direct delivery instead uses the execution machine's accepted source context: after delivery, the running session publishes its Agent's model observation through the in-session model list. Browsing Direct declarations before launch does not deliver credentials or borrow that machine's observation.
 
 An observed model list replaces static declarations, including when a successful observation returns no models. Without an observation, the static fallback is labeled **Not checked**. Route readiness alone does not verify Account entitlement or a successful model request. Experimental Team Agent/model pairings show an **Experimental** badge and require no confirmation from either the credential owner or the recipient; hard incompatibility and ordinary access checks still apply. See [Shared credentials for a Team](/accounts/team-credentials#model-discovery-in-03-development) for delivery choices and limits.
 

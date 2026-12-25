@@ -827,6 +827,57 @@ describe('TeamCredentialCreateScreen', () => {
         });
     });
 
+    it('takes the only computer that is on, shows it, and lets it be changed', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const candidate = teamCredentialSourceCandidateFixture({});
+        harness.answer(serverId, SOURCES_PATH, { body: {
+            candidates: [candidate],
+            supportedKinds: ['connected_pool'],
+            brokerPresentation: {
+                selectedTarget: null,
+                eligibleTargets: [
+                    { machineId: 'machine-a', displayName: 'Old laptop', availability: 'offline' },
+                    { machineId: 'machine-broker', displayName: 'Office Mac', availability: 'available' },
+                ],
+                selectedPool: null,
+                eligiblePools: [],
+            },
+        } });
+        answerRequestPolicySupport(serverId, 'pool-model');
+
+        const screen = await renderCreate(serverId);
+        await waitForTestId(screen, 'team-credential-create-review-broker');
+        const reviewed = () => screen.findAllByTestId('team-credential-create-review-broker')[0]?.props.detail;
+        const chosen = () => screen.findByType('MachineAdministrationTargetSelector').props.selection.selectedTarget?.machineId ?? null;
+        await vi.waitFor(() => expect(chosen()).toBe('machine-broker'));
+        const taken = reviewed();
+        expect(taken).not.toBe('teams.credentials.detail.brokerNone');
+
+        await vi.waitFor(() => expect(harness.requestsFor(SOURCES_PATH)).toHaveLength(1));
+        await screen.pressByTestIdAsync('team-credential-create-source');
+        const picker = shownModals.find((modal) => modal.chrome?.testID === 'team-credential-source-picker:modal');
+        const step = picker?.props?.rootStep as { sections: { options: { id: string }[] }[] };
+        await act(async () => {
+            (picker?.props?.onSelect as (id: string) => void)(step.sections[0]!.options[0]!.id);
+        });
+        await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+
+        // Taking it back asks again instead of putting the same computer in once more.
+        act(() => screen.findByType('MachineAdministrationTargetSelector').props.selection.clearTarget());
+        expect(chosen()).toBeNull();
+        expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(true);
+
+        selectBrokerMachine(screen, 'machine-a');
+        expect(chosen()).toBe('machine-a');
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(CREATE_PATH)[0]!.input)
+            .toMatchObject({ brokerPlacement: { kind: 'machine', machineId: 'machine-a' } });
+    });
+
     it('resolves a named-member limit through the shared principal picker and submits the Account id', async () => {
         const serverId = await addHome();
         answerViewer(serverId, true);
