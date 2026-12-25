@@ -109,7 +109,8 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
     automation = createLiveWorkProducerGroup(() => [worker!.liveWorkProducer]);
     await worker.refreshAssignments();
     expect(assignmentRequests).toBeGreaterThan(0);
-    inventory = createManagedActivityInventory({ producers: [fixture.runtime.sessionLiveWorkProducer, automation] });
+    // Read the clock at each call: the fake clock below is installed after this line.
+    inventory = createManagedActivityInventory({ producers: [fixture.runtime.sessionLiveWorkProducer, automation], now: () => Date.now() });
     const initial = await inventory.read();
     expect(initial).toMatchObject({ coverage: 'complete', idleSince: expect.any(Number) });
     expect(initial.items).toHaveLength(8);
