@@ -210,7 +210,7 @@ function createProjectContextActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'projects.workspace.update', approval: {result: 'required'}, title: 'Update workspace label, pin or Project',
+    id: 'projects.workspace.update', approval: {result: 'required'}, title: 'Change this workspace',
     description: 'Update the label, personal pin, or Project grouping of an accepted Home-qualified workspace. projectKey groups it with that Project; "self" separates it into its own Project. Checkout roots, files and Sessions remain unchanged.',
     sideEffectClass: 'write', changesAccount: true, safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },

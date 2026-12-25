@@ -934,7 +934,7 @@ export const ca = {
     paths_list_recent: "Llista els camins recents",
     projects_context_update: "Actualitza el context del projecte",
     projects_visibility_set: "Amaga o mostra un projecte",
-    projects_workspace_update: 'Actualitza l’etiqueta, la fixació o el projecte de l’espai de treball',
+    projects_workspace_update: 'Canvia aquest espai de treball',
     projects_workspace_forget: "Elimina un projecte",
     projects_list: "Llista els projectes",
     prompts_invocations_list: "Llista les invocacions d'instruccions",

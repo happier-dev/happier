@@ -934,7 +934,7 @@ export const pl = {
     paths_list_recent: "Wyświetl ostatnie ścieżki",
     projects_context_update: "Zaktualizuj kontekst projektu",
     projects_visibility_set: "Ukryj lub pokaż projekt",
-    projects_workspace_update: 'Zmień etykietę, przypięcie lub projekt obszaru roboczego',
+    projects_workspace_update: 'Zmień ten obszar roboczy',
     projects_workspace_forget: "Usuń projekt",
     projects_list: "Wyświetl projekty",
     prompts_invocations_list: "Wyświetl wywołania promptów",

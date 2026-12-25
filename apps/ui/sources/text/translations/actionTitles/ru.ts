@@ -934,7 +934,7 @@ export const ru = {
     paths_list_recent: "Показать недавние пути",
     projects_context_update: "Обновить контекст проекта",
     projects_visibility_set: "Скрыть или показать проект",
-    projects_workspace_update: 'Изменить метку, закрепление или проект рабочего пространства',
+    projects_workspace_update: 'Изменить это рабочее пространство',
     projects_workspace_forget: "Убрать проект",
     projects_list: "Показать проекты",
     prompts_invocations_list: "Показать вызовы промптов",

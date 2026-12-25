@@ -934,7 +934,7 @@ export const de = {
     paths_list_recent: "Zuletzt verwendete Pfade auflisten",
     projects_context_update: "Projektkontext aktualisieren",
     projects_visibility_set: "Projekt aus- oder einblenden",
-    projects_workspace_update: 'Name, Anheftung oder Projekt des Arbeitsbereichs ändern',
+    projects_workspace_update: 'Diesen Arbeitsbereich ändern',
     projects_workspace_forget: "Projekt entfernen",
     projects_list: "Projekte auflisten",
     prompts_invocations_list: "Prompt-Aufrufe auflisten",

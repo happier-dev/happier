@@ -934,7 +934,7 @@ export const zhHant = {
     paths_list_recent: "列出最近路徑",
     projects_context_update: "更新專案上下文",
     projects_visibility_set: "隱藏或顯示專案",
-    projects_workspace_update: '更新工作區的名稱、釘選狀態或專案',
+    projects_workspace_update: '變更此工作區',
     projects_workspace_forget: "移除專案",
     projects_list: "列出專案",
     prompts_invocations_list: "列出提示詞呼叫",

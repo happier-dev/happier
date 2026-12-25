@@ -934,7 +934,7 @@ export const zhHans = {
     paths_list_recent: "列出最近使用的路径",
     projects_context_update: "更新项目上下文",
     projects_visibility_set: "隐藏或显示项目",
-    projects_workspace_update: '更新工作区的标签、固定状态或项目',
+    projects_workspace_update: '更改此工作区',
     projects_workspace_forget: "移除项目",
     projects_list: "列出项目",
     prompts_invocations_list: "列出提示词调用",

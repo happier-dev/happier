@@ -934,7 +934,7 @@ export const it = {
     paths_list_recent: "Elenca i percorsi recenti",
     projects_context_update: "Aggiorna il contesto del progetto",
     projects_visibility_set: "Nascondi o mostra un progetto",
-    projects_workspace_update: 'Aggiorna l’etichetta, il fissaggio o il progetto dell’area di lavoro',
+    projects_workspace_update: 'Modifica quest’area di lavoro',
     projects_workspace_forget: "Rimuovi un progetto",
     projects_list: "Elenca i progetti",
     prompts_invocations_list: "Elenca le invocazioni dei prompt",

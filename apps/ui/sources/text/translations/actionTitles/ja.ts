@@ -934,7 +934,7 @@ export const ja = {
     paths_list_recent: "最近使ったパスの一覧を表示",
     projects_context_update: "プロジェクトのコンテキストを更新",
     projects_visibility_set: "プロジェクトの表示を切り替え",
-    projects_workspace_update: 'ワークスペースのラベル、固定、プロジェクトを更新',
+    projects_workspace_update: 'このワークスペースを変更',
     projects_workspace_forget: "プロジェクトを削除",
     projects_list: "プロジェクトの一覧を表示",
     prompts_invocations_list: "プロンプト呼び出しの一覧を表示",

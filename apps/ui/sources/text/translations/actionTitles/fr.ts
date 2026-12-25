@@ -934,7 +934,7 @@ export const fr = {
     paths_list_recent: "Lister les chemins récents",
     projects_context_update: "Modifier le contexte du projet",
     projects_visibility_set: "Masquer ou afficher un projet",
-    projects_workspace_update: 'Modifier le nom, l’épinglage ou le projet de l’espace de travail',
+    projects_workspace_update: 'Modifier cet espace de travail',
     projects_workspace_forget: "Retirer un projet",
     projects_list: "Lister les projets",
     prompts_invocations_list: "Lister les appels de prompt",
