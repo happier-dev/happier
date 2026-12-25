@@ -60,6 +60,7 @@ describe('useAccountSignIns Home account-change filtering', () => {
         await discoverSignInChangeFeed(serverId, true);
         let blockerIds: string[] = ['machine-1'];
         let recordedSignInIds = ['sign-in-1'];
+        let lastSeenAt = 2_000;
         harness.answer(serverId, `POST ${LIST_PATH}`, {
             select: () => ({
                 body: {
@@ -69,7 +70,7 @@ describe('useAccountSignIns Home account-change filtering', () => {
                         method: 'key_challenge',
                         label: 'Browser',
                         createdAt: 1_000,
-                        lastSeenAt: 2_000,
+                        lastSeenAt,
                         machineId: null,
                         current: id === 'sign-in-1',
                     })),
@@ -88,13 +89,15 @@ describe('useAccountSignIns Home account-change filtering', () => {
             });
             expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
 
+            // "Last seen" moves without a change the Home publishes, so opening Devices again reads it once.
             await hook.unmount();
+            lastSeenAt = 5_000;
             hook = await renderHook(() => useAccountSignIns(scope));
             await waitForHomeGovernance(() => {
-                expect(hook.getCurrent().signIns?.map(row => row.id)).toEqual(['sign-in-1']);
+                expect(hook.getCurrent().signIns?.map(row => [row.id, row.lastSeenAt])).toEqual([['sign-in-1', 5_000]]);
             });
             await flushHookEffects();
-            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
 
             // Ephemeral usage ticks, composer draft saves, settings-only wakes, and non-machine/account domains
             // must NOT trigger account.signIns.list HTTP RPCs.
@@ -125,7 +128,7 @@ describe('useAccountSignIns Home account-change filtering', () => {
                 });
             });
             await flushHookEffects();
-            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
 
             // Real machine change refreshes upgrade blockers.
             blockerIds = [];
@@ -136,7 +139,7 @@ describe('useAccountSignIns Home account-change filtering', () => {
                 });
             });
             await waitForHomeGovernance(() => {
-                expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
+                expect(harness.requestsFor(LIST_PATH)).toHaveLength(3);
                 expect(hook.getCurrent().upgradeBlockingMachineIds).toEqual([]);
             });
 
@@ -152,7 +155,7 @@ describe('useAccountSignIns Home account-change filtering', () => {
             for (const [index, trigger] of realAccountWakes.entries()) {
                 await act(async () => trigger());
                 await waitForHomeGovernance(() => {
-                    expect(harness.requestsFor(LIST_PATH)).toHaveLength(3 + index);
+                    expect(harness.requestsFor(LIST_PATH)).toHaveLength(4 + index);
                     expect(hook.getCurrent().signIns?.map(row => row.id)).toEqual(['sign-in-1', 'new-sign-in']);
                 });
             }
@@ -189,22 +192,22 @@ describe('useAccountSignIns Home account-change filtering', () => {
             hook = await renderHook(() => useAccountSignIns(scope));
             await flushHookEffects();
             expect(ids()).toEqual(['current']);
-            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
             await hook.unmount();
 
             recordedSignInIds = ['current', 'other-browser'];
             await act(async () => { deliverSignInsChange(); });
             await flushHookEffects();
-            expect(harness.requestsFor(LIST_PATH)).toHaveLength(1);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
 
             hook = await renderHook(() => useAccountSignIns(scope));
             await waitForHomeGovernance(() => expect(ids()).toEqual(['current', 'other-browser']));
-            expect(harness.requestsFor(LIST_PATH)).toHaveLength(2);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(3);
 
             recordedSignInIds = ['current'];
             await act(async () => { deliverSignInsChange(); });
             await waitForHomeGovernance(() => expect(ids()).toEqual(['current']));
-            expect(harness.requestsFor(LIST_PATH)).toHaveLength(3);
+            expect(harness.requestsFor(LIST_PATH)).toHaveLength(4);
         } finally {
             await hook.unmount();
         }

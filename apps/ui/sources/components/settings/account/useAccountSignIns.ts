@@ -31,6 +31,7 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     const credentialKey = binding?.credentialKey;
     const [loadFailure, setLoadFailure] = React.useState<(AccountSignInsLoadFailure & { scopeKey: string }) | null>(null);
     const latestRead = React.useRef(0);
+    const openedScopeKey = React.useRef<string | null>(null);
 
     const load = React.useCallback(async (fresh: boolean, noticeIds = EMPTY_IDS) => {
         if (!scopeKey) return;
@@ -65,8 +66,12 @@ export function useAccountSignIns(scope: AccountSettingsScope | null, noticedSig
     const activeSnapshot = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const getNoticeIds = useEventCallback(() => noticedSignInIds);
     React.useEffect(() => {
-        if (ready) void load(false, getNoticeIds());
-    }, [getNoticeIds, load, ready]);
+        if (!ready) return;
+        // Devices shows when each was last seen, which no change announces: it reads once when opened, over the kept rows.
+        const opening = includeUpgradeBlockers && openedScopeKey.current !== scopeKey;
+        openedScopeKey.current = scopeKey;
+        void load(opening, getNoticeIds());
+    }, [getNoticeIds, includeUpgradeBlockers, load, ready, scopeKey]);
     React.useEffect(() => {
         if (ready && scopeKey && activeSnapshot && noticedSignInIds.length > 0) {
             refreshAccountSignInsForNotices(scopeKey, credentialKey, noticedSignInIds, refresh);
