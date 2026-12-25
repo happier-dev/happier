@@ -1,23 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FeaturesResponse } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    subscribeActiveServer: () => () => {},
-    getActiveServerSnapshot: () => ({
-        serverId: 'server-1',
-        serverUrl: 'https://api.example.test',
-        kind: 'custom',
-        generation: 1,
-    }),
-    getActiveServerHomeCarrier: () => null,
-}));
-
-const credentials: AuthCredentials = { token: 'token-1', secret: 'secret-1' };
+const credentials: AuthCredentials = { token: createAccountTokenForTests('friends-account') };
 const initialStorageState = storage.getState();
 
 function createFeaturesResponse(friendsEnabled: boolean): FeaturesResponse {
@@ -40,7 +32,9 @@ function createFeatureHttpResponse(body: unknown, status = 200): Response {
 }
 
 describe('syncFriends', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        await upsertAndActivateServer({ serverUrl: 'https://api.example.test', name: 'Friends Home' });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(credentials);
         storage.setState(initialStorageState, true);
         storage.getState().applySettingsLocal({
             experiments: true,
@@ -50,7 +44,7 @@ describe('syncFriends', () => {
     });
 
     afterEach(() => {
-        vi.unstubAllGlobals();
+        resetRuntimeFetch();
         vi.restoreAllMocks();
         resetServerFeaturesClientForTests();
     });
@@ -63,7 +57,7 @@ describe('syncFriends', () => {
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') {
                 return createFeatureHttpResponse({});
             }
-            if (url.pathname === '/v1/features') {
+            if (url.pathname.startsWith('/v1/features')) {
                 return createFeatureHttpResponse({}, 404);
             }
             if (url.pathname === '/v1/friends') {
@@ -71,7 +65,7 @@ describe('syncFriends', () => {
             }
             throw new Error(`unexpected request: ${url.pathname}`);
         });
-        vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
+        setRuntimeFetch(fetchSpy);
 
         const applyFriends = vi.fn();
         await fetchAndApplyFriends({ credentials, applyFriends });
@@ -89,7 +83,7 @@ describe('syncFriends', () => {
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') {
                 return createFeatureHttpResponse({});
             }
-            if (url.pathname === '/v1/features') {
+            if (url.pathname.startsWith('/v1/features')) {
                 return createFeatureHttpResponse(createFeaturesResponse(false));
             }
             if (url.pathname === '/v1/friends') {
@@ -97,7 +91,7 @@ describe('syncFriends', () => {
             }
             throw new Error(`unexpected request: ${url.pathname}`);
         });
-        vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
+        setRuntimeFetch(fetchSpy);
 
         const applyFriends = vi.fn();
         await fetchAndApplyFriends({ credentials, applyFriends });
@@ -115,7 +109,7 @@ describe('syncFriends', () => {
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') {
                 return createFeatureHttpResponse({});
             }
-            if (url.pathname === '/v1/features') {
+            if (url.pathname.startsWith('/v1/features')) {
                 return createFeatureHttpResponse(createFeaturesResponse(true));
             }
             if (url.pathname === '/v1/friends') {
@@ -123,7 +117,7 @@ describe('syncFriends', () => {
             }
             throw new Error(`unexpected request: ${url.pathname}`);
         });
-        vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
+        setRuntimeFetch(fetchSpy);
 
         const applyFriends = vi.fn();
         await fetchAndApplyFriends({ credentials, applyFriends });
@@ -136,9 +130,9 @@ describe('syncFriends', () => {
     it('rejects a transient feature probe failure so the sync owner retries it', async () => {
         const { fetchAndApplyFriends } = await import('./syncFriends');
 
-        vi.stubGlobal('fetch', vi.fn(async () => {
+        setRuntimeFetch(async () => {
             throw new TypeError('network unavailable');
-        }) as unknown as typeof fetch);
+        });
 
         const applyFriends = vi.fn();
         await expect(fetchAndApplyFriends({ credentials, applyFriends })).rejects.toMatchObject({
@@ -156,7 +150,7 @@ describe('syncFriends', () => {
             if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') {
                 return createFeatureHttpResponse({});
             }
-            if (url.pathname === '/v1/features') {
+            if (url.pathname.startsWith('/v1/features')) {
                 return createFeatureHttpResponse(createFeaturesResponse(true));
             }
             if (url.pathname === '/v1/friends') {
@@ -178,7 +172,7 @@ describe('syncFriends', () => {
             }
             throw new Error(`unexpected request: ${url.pathname}`);
         });
-        vi.stubGlobal('fetch', fetchSpy as unknown as typeof fetch);
+        setRuntimeFetch(fetchSpy);
 
         const applyFriends = vi.fn();
         await fetchAndApplyFriends({

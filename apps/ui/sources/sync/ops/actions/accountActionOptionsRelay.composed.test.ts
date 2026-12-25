@@ -21,10 +21,11 @@ const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/m
 afterAll(() => network.dispose());
 
 it.each([
-    { scenario: 'first valid cold receiver', firstDeclares: true, heldCurrent: false, selected: 'stale', initialReads: ['stale'] },
-    { scenario: 'stale first and current second receiver', firstDeclares: false, heldCurrent: false, selected: 'current', initialReads: ['stale', 'current'] },
-    { scenario: 'held current receiver before a cold first receiver', firstDeclares: false, heldCurrent: true, selected: 'current', initialReads: ['current'] },
-])('routes Account options for $scenario without unrelated declaration reads or activation probes', async ({ firstDeclares, heldCurrent, selected, initialReads }) => {
+    // Cold computers are asked together, so a slow first one doesn't hold up the answer; the first that offers it is used.
+    { scenario: 'first valid cold receiver', heldCurrent: false, selected: 'stale', initialReads: ['stale', 'current'] },
+    { scenario: 'stale first and current second receiver', heldCurrent: false, selected: 'current', initialReads: ['stale', 'current'] },
+    { scenario: 'held current receiver before a cold first receiver', heldCurrent: true, selected: 'current', initialReads: ['current'] },
+])('routes Account options for $scenario without unrelated declaration reads or activation probes', async ({ heldCurrent, selected, initialReads }) => {
     network.resetRequests();
     const home = await network.addHome('https://compiled-options.test', 'owner', { serverIdentityId: 'srv_compiled_options' });
     const account = await captureLazyActionAccountContext(home.id);
@@ -50,7 +51,7 @@ it.each([
     network.setRpcAckResponder(async request => {
         expect(request.method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
         return { ok: true, result: { protocolVersion: 1, projection: projection(selectedDeclares
-            && (request.targetId === 'current' || firstDeclares)) } };
+            && request.targetId === selected) } };
     });
     const dispatched: string[] = [];
     const execute = createUiAccountAction({ account, transport: async request => {
@@ -78,7 +79,7 @@ it.each([
         storage.setState({ machineListByServerId: { [home.id]: [] }, machines: {} });
         expect(await call()).toMatchObject({ ok: false, details: { diagnostic: { reason: 'own_reachable_machine_absent' } } });
         expect(dispatched).toEqual([selected, selected]);
-        expect(network.requests).toHaveLength(reads + (firstDeclares || heldCurrent ? 2 : 1));
+        expect(network.requests).toHaveLength(reads + (heldCurrent ? 2 : 1));
     } finally {
         account.dispose(); clearDaemonMergedProjectionCacheForTests(); storage.setState(initial, true);
     }

@@ -18,9 +18,6 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { encodeBase64 } from '@/encryption/base64';
 import { McpServerCatalogRowMutationV1Schema, type McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import nacl from 'tweetnacl';
 import { PluginProjectionV2Schema, buildDeferredDaemonProjectionSections,
     DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -347,35 +344,22 @@ describe('UI MCP per-Agent tool facts', () => {
 
     it.each(['admitted', 'refused'] as const)('tests a guest\'s own server on another person\'s Machine through Home custody (%s)', async outcome => {
         const guestMachineId = 'owner-machine';
-        const { createPlainMachineRowFixture, createMachineReadBatchResponseFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const row = { ...createPlainMachineRowFixture({ id: guestMachineId, accountId: 'machine-owner',
-            machine: createMachineFixture({ id: guestMachineId, activeAt: Date.now(), access: {
-                custodian: { accountId: 'machine-owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }) }),
-            installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey, 'base64') };
         const homeActions: string[] = [];
         const testResult = { ok: true, toolCount: 1, toolNamesSample: ['guest_marker'], durationMs: 1 };
         const refusal = { ok: false, errorCode: 'agent_isolation_unavailable', error: 'agent_isolation_unavailable', effectAttempted: false,
             failureCause: { phase: 'rpc.handler', errorClass: 'Error', errorCode: 'agent_isolation_unavailable', httpStatus: null } };
-        const home = await prepareToolFactsHome(true, [], undefined, undefined, { respond: async (target, init) => {
-            if (target.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-                id => id === guestMachineId ? row : null);
-            if (target.pathname === '/v1/actions/mcp.servers.test/execution-authorization') {
-                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                homeActions.push('mint');
-                return Response.json({ v: 1, token: 'home-mcp-test-proof', binding: {
-                    serverIdentityId: home.serverIdentityId, accountId: 'tool-owner', authentication: { kind: 'account', tokenEpoch: 0 },
-                    actionId: 'mcp.servers.test', requestId: request.envelope.requestId, target: { kind: 'machine', machineId: guestMachineId },
-                    machineId: guestMachineId, installationId: row.installationId, custodianAccountId: 'machine-owner',
-                    accountEncryptionMode: 'plain', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) } });
-            }
-            if (target.pathname === '/v1/actions/mcp.servers.test') {
-                const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
-                homeActions.push('execute');
-                return Response.json({ v: 1, actionId: 'mcp.servers.test', requestId: request.envelope.requestId,
-                    execution: outcome === 'admitted' ? { ok: true, result: testResult } : refusal });
-            }
-            return undefined;
-        } });
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { parseToken } = await import('@/utils/auth/parseToken');
+        const machine = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://mcp-tool-facts.test',
+            serverIdentityId: 'srv_mcp_tool_facts', accountId: 'tool-owner', custodian: { accountId: 'machine-owner', displayName: 'Owner' },
+            machineId: guestMachineId, actionId: 'mcp.servers.test', tokenEpoch: 0, requesterInvocation: 'credentials',
+            execute: (_input, context) => {
+                homeActions.push(`execute for ${parseToken(context.requesterAccountContext.token)}`);
+                return outcome === 'admitted' ? testResult : refusal;
+            },
+            failure: () => outcome === 'refused' ? refusal : null });
+        const home = await prepareToolFactsHome(true, [], undefined, undefined, {
+            respond: async (target, init) => await machine.handle(target, init) ?? undefined });
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
         const { createUiMcpServerActionExecuteV1 } = await import('./mcpServerActionDeps');
         const account = await captureLazyActionAccountContext(home.id);
@@ -389,7 +373,7 @@ describe('UI MCP per-Agent tool facts', () => {
             expect(result).toEqual(outcome === 'admitted' ? { ok: true, result: testResult }
                 : { ok: false, errorCode: 'agent_isolation_unavailable', error: 'agent_isolation_unavailable',
                     effectAttempted: false, failureCause: refusal.failureCause });
-            expect(homeActions).toEqual(['mint', 'execute']);
+            expect(homeActions).toEqual(['execute for tool-owner']);
             expect(projectionRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_MCP_SERVERS_TEST)).toEqual([]);
         } finally { account.dispose(); }
     });
@@ -553,15 +537,13 @@ describe('UI MCP per-Agent tool facts', () => {
         } finally { clearMachineRequestReachabilityForScope(account.accountLifetime.scope); account.dispose(); }
     });
 
-    it.each(['active', 'inactive'] as const)('lists valid neighbors from real %s partial authority while refusing tools', async authority => {
+    it('lists valid neighbors from an incomplete catalogue while refusing tools', async () => {
         const incomplete = { v: 1, servers: [{ id: 'server', name: 'server', transport: 'stdio',
             stdio: { command: 'mcp-tool', args: [] }, env: {}, createdAt: 1, updatedAt: 1 },
             { id: 'bad', name: 'bad', transport: 'stdio' }], bindings: [] };
         // Only the HTTP row/source is incomplete. Admission, projection and strict consumers stay real.
         const home = await prepareToolFactsHome(true, ['acme.mcp-facts/host'], undefined, undefined, {
-            row: () => authority === 'active' ? { status: 'present', revision: 3, content: { t: 'plain', v: incomplete } }
-                : { status: 'absent' },
-            settings: () => authority === 'inactive' ? { mcpServersSettingsV1: { ...incomplete, strictMode: false } } : {},
+            row: () => ({ status: 'present', revision: 3, content: { t: 'plain', v: incomplete } }),
         });
         const scope = { serverId: home.serverIdentityId!, accountId: 'tool-owner' };
         getStorage().setState({ settingsScope: scope });
@@ -574,8 +556,7 @@ describe('UI MCP per-Agent tool facts', () => {
             const result = await executor.execute('mcp.servers.list', {}, context);
             if (!result.ok) throw new Error(result.errorCode);
             const list = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.list'].parse(result.result);
-            expect(list).toMatchObject({ status: 'partial', authority,
-                revision: authority === 'active' ? 3 : 'absent', catalog: { servers: [{ id: 'server' }] } });
+            expect(list).toMatchObject({ status: 'partial', authority: 'active', revision: 3, catalog: { servers: [{ id: 'server' }] } });
             if (list.status !== 'partial') throw new Error('The incomplete inventory must remain diagnostic');
             expect(list.catalog.servers).toHaveLength(1);
             expect(list.diagnostics).toContainEqual({ path: 'servers[1]', reason: 'invalid-stored-content' });

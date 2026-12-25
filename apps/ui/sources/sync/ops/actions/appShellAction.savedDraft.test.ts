@@ -96,7 +96,7 @@ describe('saved New Session draft Action', () => {
                 persistedAttachments: [], composerAttachmentEntriesById: {}, scopeKey: 'agent-action',
                 canSubmitRef: { current: true }, isSubmitting: false,
                 applyAgentIntent: async intent => applyNewSessionDraftAgentIntent({ intent, entries: [entry],
-                    isSelectable: () => true, selectEngineSelection: engine.selectEngineSelection,
+                    getPreferredPlacement: () => 'machine', selectCloudPlacement: () => {}, selectEngineSelection: engine.selectEngineSelection,
                     selectBackendTarget: engine.selectBackendTarget,
                     setSessionMode: authoring.setAcpSessionModeId,
                     setConfigOption: (configId, value) => authoring.setSessionConfigOptionOverrides(current => buildAcpConfigOptionOverridesV1({
