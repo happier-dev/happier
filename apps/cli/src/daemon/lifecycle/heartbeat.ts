@@ -129,18 +129,24 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       getApiMachineForSessions,
     });
 
+  /** Finishes a Session the host reported as ended; its first attempt can fail, for example while the Home is away. */
+  const replayHostedEnd = async (tracked: TrackedSession, hosted: NonNullable<TrackedSession['hostedSession']>): Promise<void> => {
+    const { pid } = tracked;
+    const exit = hosted.readReportedExit();
+    if (!exit) return;
+    // The first observation can leave resource custody to retry. Join it,
+    // then replay the same Session's evidence while it still owns cleanup.
+    await hosted.observed;
+    if (isShuttingDown?.() !== true && tracked.pid === pid && isCurrentTrackedSession(trackedSessionsByKey, tracked)) {
+      await onChildExitedForPrune(pid, exit);
+    }
+  };
+
   const observeMissing = async (tracked: TrackedSession): Promise<void> => {
     const { pid, hostedSession: hosted } = tracked;
     if (hosted) {
-      const exit = hosted.readReportedExit();
       hosted.reportHostMissing();
-      if (!exit) return;
-      // The first observation can leave resource custody to retry. Join it,
-      // then replay the same Session's evidence while it still owns cleanup.
-      await hosted.observed;
-      if (isShuttingDown?.() !== true && tracked.pid === pid && isCurrentTrackedSession(trackedSessionsByKey, tracked)) {
-        await onChildExitedForPrune(pid, exit);
-      }
+      await replayHostedEnd(tracked, hosted);
       return;
     }
     await onChildExitedForPrune(pid, { reason: 'process-missing', code: null, signal: null });
@@ -292,6 +298,11 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
           } else {
             logger.infoFile('[DAEMON RUN] Pending Windows runner presence unresolved; retaining startup custody', { pid });
           }
+          continue;
+        }
+        // A Session in the shared host ends without its process, which the checks below would find healthy.
+        if (tracked.hostedSession?.hasReportedCommandEnd()) {
+          await replayHostedEnd(tracked, tracked.hostedSession);
           continue;
         }
         const childProcess = tracked.childProcess;

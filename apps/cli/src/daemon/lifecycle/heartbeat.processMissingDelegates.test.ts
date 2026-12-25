@@ -35,6 +35,7 @@ import { completeStartupCancellationCleanup } from '../spawn/startupLaunchCancel
 import { waitForVisibleConsoleSessionWebhook } from '../sessions/visibleConsoleSpawnWaiter';
 import { createOnChildExited } from '../sessions/onChildExited';
 import { createOnHappySessionWebhook } from '../sessions/onHappySessionWebhook';
+import { hostedSessionFixture } from '../testkit/hostedSession.testkit';
 import { serializeWindowsCommandLine } from '../platform/windows/windowsCommandLine';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import {
@@ -263,6 +264,42 @@ describe('startDaemonHeartbeatLoop process-missing delegation', () => {
       expect.objectContaining({ reason: 'process-missing' }),
     );
     expect(trackedSessionsByKey.has(legacyPidSessionTrackingKey(pid))).toBe(false);
+  });
+
+  it('finishes a Session that ended in a shared process while the Home was away, and leaves its neighbour alone', async () => {
+    const pid = 111117;
+    const child = { pid, exitCode: null, signalCode: null } as TrackedSession['childProcess'];
+    const reportedExit = { reason: 'process-exited' as const, code: 0, signal: null };
+    const reportHostMissing = vi.fn();
+    const hostedSession = (ended: boolean) => ({ ...hostedSessionFixture({ hasReportedCommandEnd: () => ended }),
+      reportHostMissing, readReportedExit: () => ended ? reportedExit : undefined });
+    const ended: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1), pid, happySessionId: 'sess-asleep',
+      startedBy: 'daemon', childProcess: child, stopRequestedAtMs: 1, hostedSession: hostedSession(true) };
+    const running: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(2), pid, happySessionId: 'sess-awake',
+      startedBy: 'daemon', childProcess: child, hostedSession: hostedSession(false) };
+    const trackedSessionsByKey = new Map([[ended.trackingKey, ended], [running.trackingKey, running]]);
+    let tick: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation((handler) => {
+      tick = async () => { await handler(); };
+      return createInactiveInterval();
+    });
+    vi.spyOn(process, 'kill').mockImplementation(() => true);
+    const onChildExited = vi.fn(async (_pid: number, exit: Readonly<{ trackingKey?: SessionTrackingKey }>) => {
+      trackedSessionsByKey.delete(exit.trackingKey ?? ended.trackingKey);
+    });
+    const { startDaemonHeartbeatLoop } = await import('./heartbeat');
+    startDaemonHeartbeatLoop({
+      trackedSessionsByKey, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+      getApiMachineForSessions: () => null, onChildExited,
+      fileState: { pid: process.pid, httpPort: 8765, startedAt: Date.now(), startedWithCliVersion: '1.0.0', daemonLogPath: '/tmp/daemon.log' },
+      currentCliVersion: '1.0.0',
+    });
+    await tick!();
+
+    expect(onChildExited).toHaveBeenCalledExactlyOnceWith(pid, reportedExit);
+    expect([...trackedSessionsByKey.values()]).toEqual([running]);
+    // The process lives on: saying it is gone would end the neighbour too.
+    expect(reportHostMissing).not.toHaveBeenCalled();
   });
 
   it('keeps a held child even when liveness probing fails, but prunes a reused PID exactly once', async () => {
