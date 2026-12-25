@@ -40,6 +40,12 @@ export function isOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller'
     && (run.authenticatedStarterPolicySurface !== undefined || run.automation !== undefined && run.automation.cause.kind !== 'manual');
 }
 
+/** The same call as if the step stood in a version another person saved: shows which question the person's own yes answers. */
+export function withoutOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller']): ActionExecutorContext['actionCaller'] {
+  if (caller?.kind === 'plugin' && caller.initiatingCaller) return { ...caller, initiatingCaller: withoutOwnWorkflowStepV1(caller.initiatingCaller) };
+  return caller?.kind === 'workflowRun' ? { ...caller, stepSavedByOwner: undefined } : caller;
+}
+
 /** A trusted present-person host invocation, never external or Session-supplied authority. */
 export function isPresentUserHostInvocation(
   ctx: Pick<ActionExecutorContext, 'surface' | 'authority' | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization'>

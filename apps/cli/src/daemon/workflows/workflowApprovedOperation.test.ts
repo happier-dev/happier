@@ -9,11 +9,12 @@ import { prepareWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createWorkflowApprovedOperationReader, prepareWorkflowApprovedOperationSnapshot, readTriggerApprovedOperationForRun } from './workflowApprovedOperation';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { prepareWorkflowApprovedOperation } from '@happier-dev/protocol/actions/executor/workflowRunActions';
@@ -25,6 +26,7 @@ import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/e
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -1137,6 +1139,66 @@ describe('Workflow approved operation private custody', () => {
     expect(effects).toEqual([]);
     const outcome = await executor.execute(actionId, input, context);
     expect(effects, JSON.stringify(outcome)).toEqual(covered ? [input] : []);
+  });
+
+  const reviewedStepRows = [
+    { step: 'a Session deletion', actionId: 'session.delete', input: { sessionId: 'finished-session' } },
+    { step: 'a cloud computer deletion', actionId: 'machines.managed.delete', input: { homeId: 'home', managedId: 'cloud-computer', when: 'now', expectedRevision: 1, intent: 'delete', reviewedDependencies: true } },
+    { step: 'a plugin Action', actionId: 'acme.ops/actions/release', input: { version: '2' } },
+  ] as const;
+  it.each(reviewedStepRows)('names the Run\'s review to the host of $step, though the person\'s own step asks nothing', async ({ actionId, input }) => {
+    const plugin = parseQualifiedPluginActionId(actionId);
+    const currentDefinition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'apply', actionId,
+      input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal', value }])) }] };
+    const base = snapshot();
+    const run = async (start: Readonly<{ savedBy?: string; person?: false; ask?: true }> = {}) => {
+      const written = WorkflowAcceptedSnapshotV1Schema.parse({ ...base, definition: currentDefinition, authoredDefinition: currentDefinition,
+        materializedLeaves: base.materializedLeaves.map(leaf => ({ ...leaf, actionId, actionInput: input,
+          actionContract: { ...leaf.actionContract, secretInputPaths: [] } })),
+        source: { kind: 'saved', definitionId: 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98', revision: { headerVersion: 1, bodyVersion: 1 },
+          savedBy: { kind: 'person', accountId: start.savedBy ?? accountId } },
+        origin: { kind: 'direct', actionPolicy: { surface: 'ui', authority: start.person === false ? 'account_automation' : 'present_user' },
+          ...(start.person === false ? {} : { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } }) } });
+      const h = await fixture(false, false, written);
+      await h.admit(input);
+      const reader = createWorkflowApprovedOperationReader({ nativeAccountId: accountId, storage: h.storage, resolveEncryption: async () => h.encryption });
+      const reviews: unknown[] = [];
+      const stopped: string[] = [];
+      // The Home and the computer are the boundary; the reader, the approval policy and the reviewed child are real.
+      const executor = createActionExecutor({
+        readApprovedOperation: request => request.runId ? reader({ ...request, runId: request.runId }) : Promise.resolve(null),
+        homeDomainAction: async request => {
+          reviews.push(readHostReviewedChildOperationV1(request.context, actionId, request.input)?.parent);
+          return stopped.length > 0 ? { success: true } : { ok: false, errorCode: 'session_active', error: 'session_active' };
+        },
+        sessionStop: async request => { stopped.push(request.sessionId); return { sessionId: request.sessionId, stopped: true }; },
+        managedMachineAction: async request => {
+          reviews.push(readHostReviewedChildOperationV1(request.context, actionId, request.input)?.parent);
+          return { kind: 'accepted', managedId: 'cloud-computer', intentRevision: 2 };
+        },
+        invokeContributedAction: async request => {
+          reviews.push(readHostReviewedChildOperationV1(request.context, actionId, request.input)?.parent);
+          return { ok: true, result: { released: true } };
+        },
+      });
+      const settings = normalizeActionsSettingsV1({ v: 1, actions: start.ask ? { [actionId]: { approvalRequiredSurfaces: ['agent'] } } : {} });
+      const context: ActionExecutorContext = { ...buildWorkflowActionContext({ runId, source: written.source, sourceKey: '$root',
+        authorization: written.authorization, ...(written.origin ? { origin: written.origin } : {}) }),
+        actionRequestId, runtimeAccountId: accountId, serverId: 'home', actionsSettings: settings };
+      const outcome = plugin ? await executor.execute('action.invoke', { action: plugin, input }, context)
+        : await executor.execute(ActionIdSchema.parse(actionId), input, context);
+      return { outcome, reviews };
+    };
+    const own = await run();
+    expect(own.reviews, JSON.stringify(own.outcome)).toContainEqual({ actionId: 'workflow.run.start', input: {} });
+    expect(own.reviews).not.toContain(undefined);
+    expect(own.outcome).toMatchObject({ ok: true });
+    if (plugin) return;
+    // An Ask the person set, a colleague's version and a Run an Agent started keep their question.
+    for (const start of [{ ask: true }, { savedBy: 'colleague' }, { person: false }] as const) {
+      const held = await run(start);
+      expect(held.reviews, JSON.stringify({ start, outcome: held.outcome })).toEqual([]);
+    }
   });
 
   it('does not spend copied trigger Save proof without its live selected private trigger', async () => {

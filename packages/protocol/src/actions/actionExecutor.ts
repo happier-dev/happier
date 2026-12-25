@@ -153,7 +153,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemp
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority } from './invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isOwnWorkflowStepV1, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority, withoutOwnWorkflowStepV1 } from './invocationAuthority.js';
 import { isPluginWebhookPersonOnlyActionIdV1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1, GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '../plans/githubStarV1.js';
 import { ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
@@ -5533,9 +5533,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const retainedWorkflowApprovedOperation = canReuseWorkflowStepApprovedOperation
       ? existingAdmission?.workflowApprovedOperation ?? null
       : undefined;
-    let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
-      ? { required: false, flow: 'deferred' as const, result: 'none' as const }
-      : resolveBaseApprovalRouting(ctx, readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation);
+    const resolveUnreadApprovalRouting = (executionContext: ActionExecutorContext): ActionApprovalRoutingDecision =>
+      existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
+        ? { required: false, flow: 'deferred' as const, result: 'none' as const }
+        : resolveBaseApprovalRouting(executionContext, readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation);
+    let baseApprovalRouting = resolveUnreadApprovalRouting(ctx);
     // Only where this host would ask: match the approved request its caller is running, or refuse. Never ask twice.
     if (baseApprovalRouting.required && ctx.deliveredApprovalArtifactId) {
       let record: unknown;
@@ -5561,11 +5563,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // the Action itself requires no review. The Run owner admits the carry.
     const carriesWorkflowConsent = workflowRunId !== undefined
       && (actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
-        // The Home and the computer run these only as the child that the Run's review names.
+        // A computer's setup needs the review also when the person chose never to be asked for it.
         || isMachineSetupNativeCodecActionIdV1(actionId));
+    // A person's own step asks nothing, but its host may still run it only as the child that the Run's review names.
+    const answeredByOwnStep = !baseApprovalRouting.required && isOwnWorkflowStepV1(ctx.actionCaller)
+      && resolveUnreadApprovalRouting({ ...ctx, actionCaller: withoutOwnWorkflowStepV1(ctx.actionCaller) }).required;
     const workflowApprovalReader = !baseApprovalRouting.deciderRequirement && !childrenPreparation.requiredByPolicy
       && !canReuseWorkflowStepApprovedOperation ? deps.readApprovedOperation : undefined;
-    if ((baseApprovalRouting.required || carriesWorkflowConsent) && workflowApprovalReader) {
+    if ((baseApprovalRouting.required || answeredByOwnStep || carriesWorkflowConsent) && workflowApprovalReader) {
       let approvedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = null;
       try {
         approvedOperation = await workflowApprovalReader({ ...(workflowRunId ? { runId: workflowRunId } : {}),
