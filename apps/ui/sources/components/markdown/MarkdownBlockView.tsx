@@ -326,8 +326,10 @@ function MarkdownOptionButton(props: {
 
     return (
         <Pressable
-            style={({ pressed }) => [
+            style={({ pressed, hovered }) => [
                 style.optionItem,
+                style.optionItemPressable,
+                hovered && style.optionItemHovered,
                 pressed && style.optionItemPressed,
             ]}
             onPress={handlePress}
@@ -744,6 +746,13 @@ const style = StyleSheet.create((theme) => ({
         borderWidth: 1,
         borderColor: theme.colors.border.default,
         position: 'relative',
+    },
+    // A choice stands on the page's own surface, like every other button with an edge; a grey fill reads as off.
+    optionItemPressable: {
+        backgroundColor: theme.colors.surface.base,
+    },
+    optionItemHovered: {
+        backgroundColor: theme.colors.surface.elevated,
     },
     optionItemPressed: {
         opacity: motionTokens.press.opacity,

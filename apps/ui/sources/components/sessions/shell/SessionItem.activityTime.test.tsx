@@ -289,6 +289,20 @@ describe('SessionItem activity time', () => {
         expect(session.getTextContent()).not.toContain(t('sessionWork.list.botPaused'));
     });
 
+    it('says a Bot whose computer put it to sleep is asleep, not stopped', async () => {
+        const rowText = async (bot: boolean) => {
+            const session = createSessionFixture({ id: bot ? 'asleep-bot-row' : 'asleep-plain-row', active: false,
+                metadata: { path: '/repo', host: 'host', ...(bot ? { bot: { kind: 'bot' } } : {}) } as Session['metadata'] });
+            const screen = await renderScreen(<ArchiveProgressSessionItem session={session}
+                rowViewModel={{ ...createSessionItemRowViewModel({ session, serverId: 'server_a' }),
+                    guardState: { kind: 'stopped', at: 1, rule: 'idle_sessions' } }}
+                serverId="server_a" pinned={false} selected={false} compact={false} />);
+            return screen.findByTestId('session-row-guard-stopped') ? screen.getTextContent() : null;
+        };
+        expect(await rowText(true)).toContain(t('machineGuard.session.asleep'));
+        expect(await rowText(false)).toContain(t('machineGuard.session.stopped'));
+    });
+
     it('shows the current question topic on a Lead row', async () => {
         const session = createSession('lead-question');
         const row = {

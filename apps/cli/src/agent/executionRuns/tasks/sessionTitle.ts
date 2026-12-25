@@ -29,7 +29,12 @@ export function isSessionTitleInputForAccount(input: PermissionModeQueuedPrompt,
 function readFirstMessageTitle(userText: string): string {
   const line = userText.split(/[\r\n]+/u).map(part => part.trim().replace(/\s+/gu, ' ')).find(Boolean) ?? '';
   // The title travels in Session metadata; a pasted one-line file must not.
-  return Array.from(line).slice(0, 120).join('').trimEnd();
+  const characters = Array.from(line);
+  if (characters.length <= 120) return line;
+  const cut = characters.slice(0, 119).join('');
+  // End at a whole word; a line without spaces (a path, many languages) is cut where the room ends.
+  const lastSpace = characters[119] === ' ' ? cut.length : cut.lastIndexOf(' ');
+  return `${(lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
 }
 
 /**

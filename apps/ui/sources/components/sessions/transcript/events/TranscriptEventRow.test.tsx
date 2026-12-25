@@ -192,7 +192,7 @@ describe('TranscriptEventRow', () => {
 
         it('tells a stopped lead that the worker needs the person and opens that worker', async () => {
             const screen = await render(needsYou);
-            expect(screen.getTextContent()).toContain(t('message.provenanceFrom', { source: t('message.provenanceSession') }));
+            expect(screen.getTextContent()).toContain(t('message.provenanceFromOtherSession'));
             expect(screen.getTextContent()).toContain(t('sessionWork.workerUpdate.state.needsYou'));
             expect(screen.getTextContent()).toContain(t('runs.openSession'));
             await screen.pressByTestIdAsync('open');
@@ -201,7 +201,7 @@ describe('TranscriptEventRow', () => {
 
         it('keeps an ordinary queued Follow as source identity alone', async () => {
             const screen = await render(finished);
-            expect(screen.getTextContent()).toContain(t('message.provenanceFrom', { source: t('message.provenanceSession') }));
+            expect(screen.getTextContent()).toContain(t('message.provenanceFromOtherSession'));
             expect(screen.getTextContent()).not.toContain(t('sessionWork.workerUpdate.state.needsYou'));
             expect(screen.getTextContent()).not.toContain(t('runs.openSession'));
         });

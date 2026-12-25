@@ -197,7 +197,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
                 onToggle={props.onToggleExpanded}
                 pressFeedback={props.chromeMode === 'activity_feed' ? 'fill' : 'dim'}
                 {...(props.hitReach === undefined ? {} : { hitReach: props.hitReach })}
-                leading={<Icon name="stack-simple" size={16} color={theme.colors.text.secondary} />}
+                leading={<Icon name="wrench" size={16} color={theme.colors.text.secondary} />}
                 title={(
                     <Text style={chromeStyles.title} numberOfLines={1}>
                         {title}

@@ -13899,6 +13899,7 @@ const machineDetailPageTranslations = { ca: translated({
                 stopsIn: ({ duration }) => `S’atura d’aquí a ${duration}`,
                 stopped: "Aturada",
                 stoppingIn: "S’atura d’aquí a",
+                asleep: "Adormit",
                 keepRunning: "Mantén en execució",
                 keepRunningFailed: "No s’ha pogut mantenir en execució. No ha canviat res.",
                 stoppedToFreeMemory: "Aturada per alliberar memòria · el teu proper missatge la desperta",

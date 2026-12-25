@@ -3,6 +3,7 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useSessionAudienceContext } from '@/hooks/teams/useSessionAudienceContext';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { SessionResponsibilitySection } from '@/components/sessions/responsibility/SessionResponsibilitySection';
@@ -38,7 +39,8 @@ import { showSessionShareSheet } from './showSessionShareSheet';
 const styles = StyleSheet.create((theme) => ({
     surface: { flex: 1, minHeight: 0, minWidth: 0 },
     // The pane's header band ends in its own air: the first row starts at the band's edge, as in every pane.
-    column: { flex: 1, minHeight: 0, minWidth: 0 },
+    // Opened wide, everything keeps the one content column its section titles stand in.
+    column: { flex: 1, minHeight: 0, minWidth: 0, width: '100%', alignSelf: 'center' },
     // Conversations own the scroller; presence, Responsible and Share stay in reach.
     body: { flex: 1, minHeight: 0, minWidth: 0 },
     responsible: { paddingVertical: theme.space.s2 },
@@ -249,6 +251,7 @@ type PaneProps = Readonly<{
 
 function SessionCollaborationPane(props: PaneProps & Readonly<{ namedAccess: boolean }>) {
     const { theme } = useUnistyles();
+    const maxWidth = useLayoutMaxWidth('reading');
     // The Team or group it is shared with, as the Session list already knows it. The whole roster is Share's own read.
     const audienceAddresses = React.useMemo(() => [props.target], [props.target]);
     const audience = useSessionAudienceContext(audienceAddresses).presentationsBySessionKey.get(sessionAddressKey(props.target)) ?? null;
@@ -258,7 +261,7 @@ function SessionCollaborationPane(props: PaneProps & Readonly<{ namedAccess: boo
             openRequest={props.followOpenRequest} onOpenRequestAccepted={props.acknowledgeFollowOpenRequest} />
     </>;
     return <View style={styles.surface}>
-        <View testID="session-collaboration-main-column" style={styles.column}>
+        <View testID="session-collaboration-main-column" style={[styles.column, { maxWidth }]}>
             <SessionPresenceSection serverId={props.scope.serverId} sessionId={props.sessionId} />
             <View style={styles.body}>
                 {props.namedAccess && props.conversationsEnabled

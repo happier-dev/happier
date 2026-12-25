@@ -10746,6 +10746,7 @@ localTailscale: {
         whichHomeDescription: "このセッションは複数の Home にあります。開く Home を選んでください。",
         whichHomeUnknownDescription: 'このセッションがどの Home にあるか Happier では判断できません。開く Home を選んでください。',
 	    invalidLinkDescription: "セッションリンクが見つからないか無効です。URL を確認してもう一度お試しください。",
+	    backToMyWork: "自分の作業に戻る",
 	    resumeSupportNoteChecking:
 	      "注: Happier はこのマシンでプロバイダーのセッションを再開できるか確認中です。",
 	    resumeSupportNoteUnverified:
@@ -18873,6 +18874,7 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `${source} から`,
     approvalResult: ({ action }: { action: string }) => `承認済み · ${action}`,
     provenanceSession: 'セッション',
+    provenanceFromOtherSession: "別のセッションから",
     managerChanged: "このセッションは別のセッションが管理するようになりました",
     managerRemoved: "このセッションは別のセッションの管理から外れました",
     provenanceAutomation: '自動化',
@@ -22646,8 +22648,8 @@ settingsSession: {
         undoHide: '元に戻す',
         openAmbiguousTitle: "保存済みのチェックアウトが複数一致します。",
         openAmbiguousBody: "開くものを選んでください。統合や削除は行われません。",
-        openMissingTitle: "このチェックアウトはここに保存されていません。",
-        openMissingBody: "削除されたか、別の Home のものかもしれません。プロジェクトから開き直してください。",
+        openMissingTitle: "このプロジェクトは開けません。",
+        openMissingBody: "あなたに共有されていないか、削除されています。リンクを送った人に確認するか、プロジェクトから別のものを選んでください。",
         rowsLoadingTitle: "プロジェクトを読み込んでいます",
         rowsUnavailableTitle: "プロジェクトを読み込めませんでした。",
         rowsUnavailableBody: "何も削除されていません。少ししてからもう一度お試しください。",

@@ -2042,6 +2042,8 @@ describe('SessionView (data ready gating)', () => {
         );
 
         expect(screen.getTextContent()).toContain('errors.sessionDeleted');
+        // The page is not a dead end.
+        expect(screen.findByTestId('session-invalid-link.back')).not.toBeNull();
     });
 
     it('keeps the header neutral while route hydration is pending', async () => {

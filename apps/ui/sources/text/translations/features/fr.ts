@@ -13932,6 +13932,7 @@ const machineDetailPageTranslations = { fr: translated({
                 stopsIn: ({ duration }) => `S’arrête dans ${duration}`,
                 stopped: "Arrêtée",
                 stoppingIn: "S’arrête dans",
+                asleep: "En veille",
                 keepRunning: "Laisser tourner",
                 keepRunningFailed: "Impossible de la laisser tourner. Rien n’a changé.",
                 stoppedToFreeMemory: "Arrêtée pour libérer de la mémoire · ton prochain message la réveille",

@@ -11179,6 +11179,7 @@ const enSession = {
     'This session is known on more than one Home. Choose the Home to open.',
   whichHomeUnknownDescription:
     "Happier can't tell which Home holds this session. Choose the Home to open it on.",
+  backToMyWork: 'Back to My work',
   invalidLinkDescription:
     'The session link is missing or invalid. Please check the URL and try again.',
   resumeSupportNoteChecking:
@@ -21012,6 +21013,7 @@ const enMessage = {
   provenanceFrom: ({ source }: { source: string }) => `From ${source}`,
   approvalResult: ({ action }: { action: string }) => `Approved · ${action}`,
   provenanceSession: 'Session',
+  provenanceFromOtherSession: 'From another session',
   managerChanged: 'This session is now managed by another session',
   managerRemoved: 'This session is no longer managed by another session',
   provenanceAutomation: 'Automation',
@@ -25144,8 +25146,8 @@ const enProjects = {
     undoHide: 'Undo',
     openAmbiguousTitle: "More than one saved checkout matches.",
     openAmbiguousBody: "Choose the one to open. Nothing is merged or removed.",
-    openMissingTitle: "This checkout isn’t saved here anymore.",
-    openMissingBody: "It may have been forgotten, or it belongs to another Home. Open it again from Projects.",
+    openMissingTitle: "You can’t open this Project.",
+    openMissingBody: "It isn’t shared with you, or it was removed. Ask the person who sent you here, or choose another one in Projects.",
     rowsLoadingTitle: "Loading your projects",
     rowsUnavailableTitle: "Your projects didn’t load.",
     rowsUnavailableBody: "Nothing was removed. Try again in a moment.",

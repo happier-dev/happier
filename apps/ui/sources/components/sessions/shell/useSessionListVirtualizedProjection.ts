@@ -15,6 +15,7 @@ import {
 import type { projectOlderSessionRows } from '@/sync/domains/session/listing/nestSessionListReports';
 import { resolveSessionListHeaderCollapseKey } from './resolveSessionListHeaderViewState';
 import { resolveSessionListRowViewModelAdjacency } from './sessionListRowViewModels';
+import { resolveSessionListTreeLevel } from './sessionListTreeLevel';
 import { SESSION_LIST_SUPPORTING_SECTIONS_NODE, type MixedWorkVirtualizedRows, type SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
 
 const NO_PINNED_BOARD_ROWS: readonly ColumnLeadingRow[] = Object.freeze([]);
@@ -139,7 +140,7 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
             const id = buildSessionListIndexNodeId(item);
             const replacements = placement.replacements.get(id);
             if (replacements) {
-                if (!hidden.has(id)) nodes.push(...replacements);
+                if (!hidden.has(id)) nodes.push(...replacements.map(node => atTreeLevel(node, item)));
                 if (dateRows) nodes.push(...dateRows);
                 return;
             }
@@ -180,7 +181,7 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
                 pinnedBoardsInserted = true;
             }
             const linked = placement.linked.get(id);
-            if (linked) nodes.push(...linked);
+            if (linked) nodes.push(...linked.map(node => atTreeLevel(node, item)));
             if (olderSessions) nodes.push({ id: `older-sessions:${olderSessions.groupKey}`, kind: 'older_sessions', olderSessions });
             if (dateRows) nodes.push(...dateRows);
         });
@@ -198,6 +199,19 @@ export function useSessionListVirtualizedProjection(input: Readonly<{
 
 function isAttentionItem(item: SessionListIndexItem): boolean {
     return item.type === 'header' ? item.headerKind === 'attention' : item.groupKind === 'attention';
+}
+
+const indentedSourceNodes = new WeakMap<SessionListVirtualizedNode, SessionListVirtualizedNode>();
+
+/** A source row under (or in place of) a list row stands as far in as that row, as one unchanged node. */
+function atTreeLevel(node: SessionListVirtualizedNode, item: SessionListIndexItem): SessionListVirtualizedNode {
+    const treeLevel = resolveSessionListTreeLevel(item);
+    if (treeLevel === 0) return node;
+    const known = indentedSourceNodes.get(node);
+    if (known?.treeLevel === treeLevel) return known;
+    const indented = { ...node, treeLevel };
+    indentedSourceNodes.set(node, indented);
+    return indented;
 }
 
 function prepareMixedWorkPlacement(

@@ -280,11 +280,12 @@ function MessageProvenanceAttributionLabel(props: Readonly<{
 const demandedProvenanceSenders = new WeakMap<object, Set<string>>();
 
 /**
- * The name of the Session that produced a message. An archived or never-opened sender is not held by
+ * The byline of a message another Session produced: its name, or no name where this person
+ * can't see it. An archived or never-opened sender is not held by
  * a cold view, so the exact by-id owner is asked once per distinct sender for this transcript: no
  * turns, no messages, and static/public transcripts never read.
  */
-function useSessionProvenanceName(sourceSessionId: string, serverId?: string | null): string {
+function useSessionProvenanceLabel(sourceSessionId: string, serverId?: string | null): string {
   const transcript = useOptionalSessionTranscriptSource();
   const source = useSessionDisplayNameSource(sourceSessionId, serverId);
   const held = source !== null;
@@ -303,7 +304,7 @@ function useSessionProvenanceName(sourceSessionId: string, serverId?: string | n
       if (result.kind === 'retryable_failure' || result.kind === 'awaiting_push') demanded.delete(key);
     }, () => { demanded.delete(key); });
   }, [held, homeServerId, sourceSessionId, transcript]);
-  return source ? getSessionName(source, serverId) : t('message.provenanceSession');
+  return source ? t('message.provenanceFrom', { source: getSessionName(source, serverId) }) : t('message.provenanceFromOtherSession');
 }
 
 function SessionMessageProvenanceAttribution(props: Readonly<{
@@ -313,11 +314,11 @@ function SessionMessageProvenanceAttribution(props: Readonly<{
 }>) {
   // Only Session-produced messages subscribe, and only to the fields that can
   // change the source title. The transcript Home qualifies the source identity.
-  const sourceName = useSessionProvenanceName(props.sourceSessionId, props.serverId);
+  const label = useSessionProvenanceLabel(props.sourceSessionId, props.serverId);
   return (
     <MessageProvenanceAttributionLabel
       testID={`transcript-provenance-attribution:${props.messageId}`}
-      label={t('message.provenanceFrom', { source: sourceName })}
+      label={label}
     />
   );
 }
@@ -419,11 +420,11 @@ type DiscussionMessageProvenanceProps = Readonly<{
 }>;
 
 /** "From <Discussion>", or "From <sender> · <Discussion>" when another Session delivered it. */
-function DiscussionProvenanceByline(props: Readonly<{ testID: string; senderName: string | null; discussion: string }>) {
-  return props.senderName === null
+function DiscussionProvenanceByline(props: Readonly<{ testID: string; senderLabel: string | null; discussion: string }>) {
+  return props.senderLabel === null
     ? <MessageProvenanceAttributionLabel testID={props.testID} label={t('message.provenanceFrom', { source: props.discussion })} />
     : <MessageProvenanceAttributionLabel testID={props.testID}
-      label={t('message.provenanceFrom', { source: props.senderName })} detail={props.discussion} />;
+      label={props.senderLabel} detail={props.discussion} />;
 }
 
 function useDiscussionProvenanceTitle(discussionId: string, serverId?: string | null): string {
@@ -438,15 +439,15 @@ function useDiscussionProvenanceTitle(discussionId: string, serverId?: string | 
 function AppDiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenanceProps) {
   const discussion = useDiscussionProvenanceTitle(props.discussionId, props.serverId);
   return (
-    <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`} senderName={null} discussion={discussion} />
+    <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`} senderLabel={null} discussion={discussion} />
   );
 }
 
 function AppSessionDiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenanceProps & Readonly<{ senderSessionId: string }>) {
-  const sender = useSessionProvenanceName(props.senderSessionId, props.serverId);
+  const sender = useSessionProvenanceLabel(props.senderSessionId, props.serverId);
   const discussion = useDiscussionProvenanceTitle(props.discussionId, props.serverId);
   return (
-    <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`} senderName={sender} discussion={discussion} />
+    <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`} senderLabel={sender} discussion={discussion} />
   );
 }
 
@@ -456,7 +457,7 @@ function DiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenan
   // Static/public transcripts never subscribe to private Account Discussions.
   if (source.kind !== 'app') {
     return <DiscussionProvenanceByline testID={`transcript-provenance-attribution:${props.messageId}`}
-      senderName={props.senderSessionId ? t('message.provenanceSession') : null} discussion={t('message.provenanceDiscussion')} />;
+      senderLabel={props.senderSessionId ? t('message.provenanceFromOtherSession') : null} discussion={t('message.provenanceDiscussion')} />;
   }
   return props.senderSessionId
     ? <AppSessionDiscussionMessageProvenanceAttribution {...props} senderSessionId={props.senderSessionId} />

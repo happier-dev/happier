@@ -2243,6 +2243,7 @@ export const english = {
             stopsIn: ({ duration }: { duration: string }) => `Stops in ${duration}`,
             stopped: 'Stopped',
             stoppingIn: 'Stopping in',
+            asleep: "Asleep",
             keepRunning: 'Keep running',
             keepRunningFailed: 'Couldn’t keep it running. Nothing changed.',
             stoppedToFreeMemory: 'Stopped to free memory · your next message wakes it',

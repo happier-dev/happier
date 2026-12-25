@@ -13943,6 +13943,7 @@ const machineDetailPageTranslations = { ru: translated({
                 stopsIn: ({ duration }) => `Остановится через ${duration}`,
                 stopped: "Остановлена",
                 stoppingIn: "Остановится через",
+                asleep: "Спит",
                 keepRunning: "Не останавливать",
                 keepRunningFailed: "Не удалось оставить работать. Ничего не изменилось.",
                 stoppedToFreeMemory: "Остановлена, чтобы освободить память · ваше следующее сообщение её разбудит",

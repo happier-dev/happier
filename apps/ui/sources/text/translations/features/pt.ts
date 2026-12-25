@@ -13893,6 +13893,7 @@ const machineDetailPageTranslations = { pt: translated({
                 stopsIn: ({ duration }) => `Para em ${duration}`,
                 stopped: "Parada",
                 stoppingIn: "Para em",
+                asleep: "Adormecido",
                 keepRunning: "Manter em execução",
                 keepRunningFailed: "Não foi possível manter em execução. Nada mudou.",
                 stoppedToFreeMemory: "Parada para liberar memória · sua próxima mensagem a desperta",

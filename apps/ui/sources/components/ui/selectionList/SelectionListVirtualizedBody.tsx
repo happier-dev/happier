@@ -34,7 +34,7 @@ import {
     SelectionListResultHintRow,
     selectionListDynamicRowStyles,
 } from './SelectionListDynamicSectionRows';
-import { chunkIntoColumnBlocks, SelectionListColumnRow } from './SelectionListColumnRow';
+import { chunkIntoColumnBlocks, SelectionListColumnRow, SelectionListTileSection } from './SelectionListColumnRow';
 import { resolveSelectionListOptionDomId } from './resolveSelectionListOptionDomId';
 import { resolveSelectionListSectionLayout, type SelectionListSectionGrid } from './selectionListGridGeometry';
 import { SelectionListVirtualizedOptionRow, SelectionListVirtualizedRowStateProvider } from './SelectionListVirtualizedRowState';
@@ -71,7 +71,7 @@ import type {
 } from './buildSelectionListOptionA11yProps';
 import { buildSelectionListSectionGroupA11yProps } from './buildSelectionListOptionA11yProps';
 import { useSelectionListVirtualizedFocusReveal, type SelectionListRegisterBlockCellLayout } from './useSelectionListVirtualizedFocusReveal';
-import { SelectionListOptionPresentationContext, SelectionListSectionGridContext } from './SelectionListOptionPresentationContext';
+import { SelectionListSectionGridContext } from './SelectionListOptionPresentationContext';
 
 const styles = StyleSheet.create(() => ({
     body: {
@@ -568,7 +568,7 @@ function renderVirtualizedListRow(
 
     // A tile section of a list of rows draws its options as tiles (`resolveSelectionListSectionLayout`).
     const inSection = (node: React.ReactElement): React.ReactElement => ctx.sectionGrid?.tileSectionIds.has(item.sectionId)
-        ? <SelectionListOptionPresentationContext.Provider value="tile">{node}</SelectionListOptionPresentationContext.Provider>
+        ? <SelectionListTileSection>{node}</SelectionListTileSection>
         : node;
     if (item.kind === 'option') {
         return inSection(renderVirtualizedOptionCell(item, ctx, undefined, placement?.rowIndex));

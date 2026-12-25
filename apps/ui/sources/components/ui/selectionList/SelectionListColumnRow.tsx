@@ -49,7 +49,11 @@ import {
 import { SelectionListA11yPatternContext } from './SelectionListA11yPatternContext';
 import { SelectionListOptionPresentationContext } from './SelectionListOptionPresentationContext';
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
+    // A tile has its own edge, so it stands on the line where the list's rows and headings start, not on the list's edge.
+    tileSection: {
+        paddingHorizontal: theme.space.s16,
+    },
     row: {
         flexDirection: 'row',
         alignItems: 'flex-start',
@@ -76,6 +80,15 @@ const stylesheet = StyleSheet.create(() => ({
 }));
 
 export const selectionListColumnRowStyles = stylesheet;
+
+/** One section of tiles inside a list of rows. (A list of tiles alone stands on its host's edge.) */
+export function SelectionListTileSection(props: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+    return (
+        <SelectionListOptionPresentationContext.Provider value="tile">
+            <View role="presentation" style={stylesheet.tileSection}>{props.children}</View>
+        </SelectionListOptionPresentationContext.Provider>
+    );
+}
 
 /**
  * The leading gap that separates one CARD block from the block above it.

@@ -216,6 +216,16 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(tuplePatches()).toHaveLength(1);
     });
 
+    it('ends a long first message at a whole word', async () => {
+        const guest = cases[0]!;
+        fetchSessionByIdCompatMock.mockResolvedValue(untitled(guest, { metadataVersion: 4, agentStateVersion: 2 }));
+        const { client } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+        ]);
+        await nameSessionAfterFirstMessage({ session: client, userText: `${'word '.repeat(23)}refunds and more`, startedAt: 10 });
+        expect(client.getMetadataSnapshot()).toMatchObject({ summary: { text: `${'word '.repeat(23).trimEnd()}…` } });
+    });
+
     it('keeps the name the person gave the Session themselves', async () => {
         const guest = cases[0]!;
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));

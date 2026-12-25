@@ -126,9 +126,9 @@ export function TranscriptFollowSourceNotice(props: Readonly<{
     const sourceSessionId = 'sourceSessionId' in original ? original.sourceSessionId : '';
     const source = useSessionDisplayNameSource(sourceSessionId, props.serverId);
     const name = 'sourceSessionId' in original
-        ? sessionDisplayTitle(source, props.serverId) ?? t('message.provenanceSession')
+        ? sessionDisplayTitle(source, props.serverId)
         : describeWorkKind(original.source.kind);
-    return <TranscriptEventRow event={{ type: 'message', message: t('message.provenanceFrom', { source: name }) }}
+    return <TranscriptEventRow event={{ type: 'message', message: name ? t('message.provenanceFrom', { source: name }) : t('message.provenanceFromOtherSession') }}
         noticeState={followInputNeedsYou(props.followInput)
             ? describeWorkerUpdateState({ workerKind: 'session', ownerState: 'needs_input', wake: 'needs_you' }) : undefined}
         noticeCount={props.count}

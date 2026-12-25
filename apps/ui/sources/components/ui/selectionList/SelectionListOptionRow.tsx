@@ -54,6 +54,7 @@ import {
   chunkIntoColumnBlocks,
   resolveSelectionListCardRowGapPx,
   SelectionListColumnRow,
+  SelectionListTileSection,
 } from './SelectionListColumnRow';
 import { resolveSelectionListSectionLayout, type SelectionListSectionGrid } from './selectionListGridGeometry';
 import {
@@ -1027,7 +1028,7 @@ export function PlanSuccessRows(
   // A tile section of a list of rows draws its options as tiles; the list's other sections keep their rows.
   const sectionTiles = props.sectionGrid?.tileSectionIds.has(props.plan.id) === true;
   const inSection = (rows: React.ReactElement): React.ReactElement => sectionTiles
-    ? <SelectionListOptionPresentationContext.Provider value="tile">{rows}</SelectionListOptionPresentationContext.Provider>
+    ? <SelectionListTileSection>{rows}</SelectionListTileSection>
     : rows;
   const renderOption = (
     option: SelectionListOption,

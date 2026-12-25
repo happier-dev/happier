@@ -65,7 +65,7 @@ describe('ToolCallsGroupView (real motion and row owners)', () => {
         const screen = await renderStatefulToolCallsGroupView({ status: 'completed',
             toolMessages: [createToolCallMessageFixture({ id: 'm1', createdAt: 1 })] });
         const iconNames = () => screen.findAllByType(Icon).map(node => node.props.name);
-        expect(iconNames()).toContain('stack-simple');
+        expect(iconNames()).toContain('wrench');
         const caretTurned = () => screen.findByType(DisclosureCaret).props.expanded;
         expect(caretTurned()).toBe(false);
         expect(screen.findByTestId('transcript-tool-calls-header')?.props.accessibilityState).toMatchObject({ expanded: false });

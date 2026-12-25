@@ -87,7 +87,7 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
         // Done is quiet: the group's check is drawn in the ink, never the success green.
         const { lightTheme } = await import('@/theme');
         expect(screen.findAllByProps({ name: 'check-circle' })[0]!.props.color).toBe(lightTheme.colors.text.secondary);
-        expect(screen.findAllByProps({ name: 'stack-simple' }).length).toBeGreaterThan(0);
+        expect(screen.findAllByProps({ name: 'wrench' }).length).toBeGreaterThan(0);
         expect(screen.findByType(DisclosureCaret).props.expanded).toBe(false);
     });
 

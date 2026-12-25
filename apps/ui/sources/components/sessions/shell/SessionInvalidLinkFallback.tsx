@@ -17,6 +17,7 @@ import { getServerProfileById, listServerProfiles, resolveServerProfileScopeId }
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import type { SessionRouteHydrationState } from '@/sync/domains/session/sessionRouteHydrationState';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { SessionBlockedSurfaceCard } from './SessionBlockedSurfaceCard';
 
@@ -92,14 +93,16 @@ function UnknownSessionHomeChooser(props: Readonly<{ sessionId: string }>) {
  * A page-sized error state with a way back. A link that names no Session is a broken link; a Session its Home no
  * longer shows this person (deleted, or access taken away while the page was open) says so, like the Session itself.
  */
-function SessionInvalidLinkMessage(props: Readonly<{ sessionGone?: boolean }>) {
+export function SessionInvalidLinkMessage(props: Readonly<{ sessionGone?: boolean }>) {
     const router = useRouter();
+    // The way back leads to the first page: on a phone that page is My work.
+    const phone = useDeviceType() === 'phone';
     return (
         <View testID="session-invalid-link" style={{ flex: 1 }}>
             <SurfaceStateCard kind="error" size="page"
                 title={t(props.sessionGone ? 'errors.sessionDeleted' : 'session.invalidLinkTitle')}
                 reason={t(props.sessionGone ? 'errors.sessionDeletedDescription' : 'session.invalidLinkDescription')}
-                action={{ label: t('common.back'), onPress: () => router.replace('/'), testID: 'session-invalid-link.back' }} />
+                action={{ label: t(phone ? 'session.backToMyWork' : 'common.back'), onPress: () => router.replace('/'), testID: 'session-invalid-link.back' }} />
         </View>
     );
 }

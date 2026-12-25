@@ -13854,6 +13854,7 @@ const machineDetailPageTranslations = { ja: translated({
                 stopsIn: ({ duration }) => `あと ${duration} で停止`,
                 stopped: "停止",
                 stoppingIn: "停止まで",
+                asleep: "スリープ中",
                 keepRunning: "実行を続ける",
                 keepRunningFailed: "実行を続けられませんでした。何も変更されていません。",
                 stoppedToFreeMemory: "メモリ解放のため停止 · 次のメッセージで再開します",

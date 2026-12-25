@@ -13794,6 +13794,7 @@ const machineDetailPageTranslations = { es: translated({
                 stopsIn: ({ duration }) => `Se detiene en ${duration}`,
                 stopped: "Detenida",
                 stoppingIn: "Se detiene en",
+                asleep: "Dormido",
                 keepRunning: "Mantener en ejecución",
                 keepRunningFailed: "No se pudo mantener en ejecución. No cambió nada.",
                 stoppedToFreeMemory: "Detenida para liberar memoria · tu próximo mensaje la despierta",

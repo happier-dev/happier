@@ -4,6 +4,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import type { ColumnLeadingRow } from '@/components/appShell/destinations/ColumnDestinationRows';
 import { buildSessionListIndexNodeId, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { PINNED_GROUP_KEY_V1 } from '@/sync/domains/session/listing/sessionListOrderingStateV1';
+import type { SessionListVirtualizedNode } from './sessionListVirtualizedNodes';
 import { useSessionListVirtualizedProjection } from './useSessionListVirtualizedProjection';
 
 const board: ColumnLeadingRow = {
@@ -93,10 +94,24 @@ describe('Session list pinned board placement', () => {
         expect(ids.indexOf('discussion')).toBeGreaterThan(ids.indexOf(buildSessionListIndexNodeId(items[0]!)));
         expect(ids.indexOf('review')).toBe(ids.indexOf(buildSessionListIndexNodeId(other)) - 1);
         expect(ids.indexOf('linked-discussion')).toBe(ids.indexOf(buildSessionListIndexNodeId(anchor)) + 1);
+        expect(hook.getCurrent().nodes.find(node => node.id === 'linked-discussion')?.treeLevel).toBeUndefined();
         expect(ids.indexOf('standalone-discussion')).toBe(ids.indexOf(buildSessionListIndexNodeId(items.at(-1)!)) + 1);
         expect(hook.getCurrent().nodes.filter(node => node.headerKind === 'date')).toHaveLength(1);
         expect(ids.at(-1)).toBe('review-continuation');
         expect(ids).not.toContain(buildSessionListIndexNodeId(folded));
         expect(hook.getCurrent().visibleEntityCount).toBe(9);
+    });
+
+    it('stands a Discussion as far in as the Session it belongs to, and keeps its node still', async () => {
+        const inProject = { type: 'session', serverId: 'home-a', sessionId: 'in-project', groupKind: 'project', groupKey: 'shop' } as const;
+        const entry = { node: { id: 'linked-discussion', kind: 'my_work_source' as const }, after: buildSessionListIndexNodeId(inProject), updatedAt: 1 };
+        const hook = await renderHook((props: { statuses: readonly SessionListVirtualizedNode[] }) => useSessionListVirtualizedProjection({
+            ...base, renderedListItems: [sessions, inProject], scopeListItems: [sessions, inProject],
+            mixedWork: { entries: [entry], statuses: props.statuses } }), { initialProps: { statuses: [] as readonly SessionListVirtualizedNode[] } });
+        const linked = () => hook.getCurrent().nodes.find(node => node.id === 'linked-discussion');
+        const first = linked();
+        expect(first?.treeLevel).toBe(1);
+        await hook.rerender({ statuses: [{ id: 'more', kind: 'my_work_source' }] });
+        expect(linked()).toBe(first);
     });
 });

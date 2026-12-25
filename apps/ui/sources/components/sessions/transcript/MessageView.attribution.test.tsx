@@ -541,6 +541,7 @@ describe('MessageView Account attribution', () => {
 
     it.each([
         [{ v: 1, kind: 'happierSession', sourceSessionId: 'session-source-a', via: 'mcp' }, 'message.provenanceFrom(source=Lead A)'],
+        [{ v: 1, kind: 'happierSession', sourceSessionId: 'session-not-shared-with-me', via: 'mcp' }, 'message.provenanceFromOtherSession'],
         [{ v: 1, kind: 'pluginSession', pluginId: 'happier.channels', contributionLocalId: 'inbound', surface: 'background',
             displayNameSnapshot: 'Telegram · Release planning', externalActor: { kind: 'human', displayNameSnapshot: 'Ada' },
             contentProvenance: 'original' }, 'message.pluginAttributionExternal(sender=Ada,pluginId=Telegram · Release planning)'],
@@ -701,7 +702,7 @@ describe('MessageView Account attribution', () => {
             const home = await upsertServerProfile({ serverUrl: 'https://unreadable-sender-home.example.test' });
             const screen = await renderDeliveries(home.id, [deliveredBy('unreadable-1', 'unreadable-sender')]);
             expect(screen.findHostByTestId('transcript-provenance-attribution:unreadable-1')?.props.accessibilityLabel)
-                .toBe('message.provenanceFrom(source=message.provenanceSession) · message.provenanceDiscussion');
+                .toBe('message.provenanceFromOtherSession · message.provenanceDiscussion');
             expect(screen.getTextContent()).not.toContain('unreadable-sender');
         });
 

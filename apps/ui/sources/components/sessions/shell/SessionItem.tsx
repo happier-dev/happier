@@ -1831,7 +1831,7 @@ const SessionItemContent = React.memo(
                 ) : null}
                 {showTrailingActivityTime || showTrailingGuardWord ? (
                     <WordCrossFade wordKey={showTrailingGuardWord && guardState ? guardState.kind : 'time'}>
-                        {showTrailingGuardWord && guardState ? <SessionRowGuardWord guardState={guardState} />
+                        {showTrailingGuardWord && guardState ? <SessionRowGuardWord guardState={guardState} bot={Boolean(resolvedSessionMetadata?.bot)} />
                             : activityAt !== null ? <SessionRowActivityTime activityAt={activityAt}
                                 selected={rowSurfaceState === 'selected'} style={styles.activityTime} /> : null}
                     </WordCrossFade>
@@ -2279,8 +2279,8 @@ const SessionItemFollowEditorHost = React.memo(function SessionItemFollowEditorH
     return followEditor.editor;
 });
 
-/** The row's guard word (lab `rg` G3-2): amber "Stops in 4:52" while Keep running is still possible; a quiet moon after. */
-function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState }>) {
+/** The row's guard word (lab `rg` G3-2): amber "Stops in 4:52" while Keep running is still possible; a quiet moon after, which is how a Bot sleeps until its next message. */
+function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState; bot: boolean }>) {
     const { theme } = useUnistyles();
     if (props.guardState.kind === 'stopping') {
         return (
@@ -2292,7 +2292,7 @@ function SessionRowGuardWord(props: Readonly<{ guardState: SessionListGuardState
     return (
         <View testID="session-row-guard-stopped" style={styles.trailingMetaRow}>
             <IconsBesideLabel><Icon name="moon" size={11} color={theme.colors.text.tertiary} /></IconsBesideLabel>
-            <Text style={styles.activityTime} numberOfLines={1}>{t('machineGuard.session.stopped')}</Text>
+            <Text style={styles.activityTime} numberOfLines={1}>{t(props.bot ? 'machineGuard.session.asleep' : 'machineGuard.session.stopped')}</Text>
         </View>
     );
 }

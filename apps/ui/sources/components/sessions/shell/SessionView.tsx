@@ -125,7 +125,7 @@ import { useSessionRunnerRuntimeStatusRetention } from "@/components/sessions/se
 import { normalizeSessionId } from "@/sync/domains/session/normalizeSessionId";
 import type { OpenApprovalArtifactForSession, OpenApprovalAttentionArtifactForSession } from "@/sync/domains/artifacts/approvalArtifacts";
 import { resolveServerIdForSessionIdFromLocalCache } from "@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache";
-import { SessionInvalidLinkFallback } from "./SessionInvalidLinkFallback";
+import { SessionInvalidLinkFallback, SessionInvalidLinkMessage } from "./SessionInvalidLinkFallback";
 import { narrowTranscriptInteractionForPresentation, readEmbeddedSessionPresentation, resolveEmbeddedComposerControls, type SessionViewEmbeddedPresentation, type SessionViewPresentation } from "./embedded/embeddedSessionPresentation";
 import { EmbeddedSessionPartClaimsScope, EmbeddedSessionPartsProvider, EmbeddedSessionStandardLayout, EmbeddedSessionStatePublication, type EmbeddedSessionPartsState, type EmbeddedSessionPartsValue } from "./embedded/EmbeddedSessionParts";
 import { EmbeddedSessionUnavailable } from "./embedded/EmbeddedSessionUnavailable";
@@ -2057,11 +2057,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
             // An embedded mount cannot tell a deleted Session from one it may not see, and must not
             // reveal which: one neutral state for missing, out-of-scope and inaccessible alike.
             return surface(embedded ? <EmbeddedSessionUnavailable /> : (
-                <View testID="session-root-unavailable" style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-                    <Icon name="trash" size={48} color={theme.colors.text.secondary} />
-                    <Text style={{ color: theme.colors.text.primary, ...Typography.variant('title'), marginTop: theme.space.s16,  }}>{t('errors.sessionDeleted')}</Text>
-                    <Text style={{ color: theme.colors.text.secondary, fontSize: 15, marginTop: theme.space.s8, textAlign: 'center', paddingHorizontal: theme.space.s32 }}>{t('errors.sessionDeletedDescription')}</Text>
-                </View>
+                <View testID="session-root-unavailable" style={{ flex: 1 }}><SessionInvalidLinkMessage sessionGone /></View>
             ), 'unavailable');
         }
         return null;

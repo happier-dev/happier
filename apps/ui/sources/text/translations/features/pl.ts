@@ -13934,6 +13934,7 @@ const machineDetailPageTranslations = { pl: translated({
                 stopsIn: ({ duration }) => `Zatrzyma się za ${duration}`,
                 stopped: "Zatrzymana",
                 stoppingIn: "Zatrzyma się za",
+                asleep: "Śpi",
                 keepRunning: "Pozostaw uruchomione",
                 keepRunningFailed: "Nie udało się pozostawić uruchomionej. Nic się nie zmieniło.",
                 stoppedToFreeMemory: "Zatrzymana, by zwolnić pamięć · twoja następna wiadomość ją wybudzi",

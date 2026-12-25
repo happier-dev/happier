@@ -13814,6 +13814,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 stopsIn: ({ duration }) => `${duration}後停止`,
                 stopped: "已停止",
                 stoppingIn: "停止倒數",
+                asleep: "休眠中",
                 keepRunning: "保持執行",
                 keepRunningFailed: "無法保持執行。未做任何變更。",
                 stoppedToFreeMemory: "已停止以釋放記憶體 · 你的下一則訊息會喚醒它",

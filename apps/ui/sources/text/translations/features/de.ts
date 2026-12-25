@@ -13908,6 +13908,7 @@ const machineDetailPageTranslations = { de: translated({
                 stopsIn: ({ duration }) => `Wird in ${duration} beendet`,
                 stopped: "Beendet",
                 stoppingIn: "Wird beendet in",
+                asleep: "Schläft",
                 keepRunning: "Weiterlaufen lassen",
                 keepRunningFailed: "Weiterlaufen lassen hat nicht geklappt. Nichts wurde geändert.",
                 stoppedToFreeMemory: "Beendet, um Speicher freizugeben · deine nächste Nachricht weckt sie",

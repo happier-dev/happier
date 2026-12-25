@@ -1,6 +1,6 @@
 import { usePresentationWindowWidthAtLeast } from '@/utils/platform/useWindowWidth';
 import { VIEWPORT_CLASS_MIN_EDGE_BREAKPOINTS_PX } from '@/utils/platform/viewportClass';
-import { resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
+import { resolveHappierCollectionTreeChildIndentPx, resolveHappierListMultiSelectionKeyboardIntent } from '@happier-dev/plugin-ui/presentation';
 import type { SessionRowCustomLayout } from '@happier-dev/protocol/account/settings/accountSettings';
 import {
     normalizeSessionAddress,
@@ -925,14 +925,6 @@ export function useSessionListViewStateFromPaneState(
         },
         memorySearchContext,
     );
-    const transcriptSearchHomeLabel = React.useMemo(() => {
-        const serverId = memorySearchContext.serverId.trim();
-        if (!serverId) return undefined;
-        // The Home facet's canonical label ("This Home", or the Home's name): never its raw address or id.
-        const homeLabel = filterController.homeOptions.find((home) => home.serverId === serverId)?.label
-            ?? resolveHomeDisplayLabel(null, serverId);
-        return `${t('sessionsList.searchMatchTranscript')} · ${homeLabel}`;
-    }, [filterController.homeOptions, memorySearchContext.serverId]);
     // A hit that arrived under an earlier corpus is never promoted by identity alone:
     // accessible-by-ID is not membership, so admission is re-checked against the
     // current structural corpus every render.
@@ -957,6 +949,15 @@ export function useSessionListViewStateFromPaneState(
         searchCorpus,
         searchQuery,
     ]);
+    const hasTranscriptMatches = activeMemoryMatchedSessionTargets.length > 0;
+    const transcriptSearchHomeLabel = React.useMemo(() => {
+        const serverId = memorySearchContext.serverId.trim();
+        if (!serverId || !hasTranscriptMatches) return undefined;
+        // The Home facet's canonical label ("This Home", or the Home's name): never its raw address or id.
+        const homeLabel = filterController.homeOptions.find((home) => home.serverId === serverId)?.label
+            ?? resolveHomeDisplayLabel(null, serverId);
+        return `${t('sessionsList.searchMatchTranscript')} · ${homeLabel}`;
+    }, [filterController.homeOptions, hasTranscriptMatches, memorySearchContext.serverId]);
     const activeMemoryMatchedSessionKeys = React.useMemo(() => {
         if (activeMemoryMatchedSessionTargets.length === 0) return EMPTY_MEMORY_MATCHED_SESSION_KEYS;
         return new Set(activeMemoryMatchedSessionTargets.map((target) => target.sessionKey));
@@ -2684,7 +2685,9 @@ export function useSessionListViewStateFromPaneState(
     ]);
 
     const renderVirtualizedItem = React.useCallback((params: { item: SessionListVirtualizedNode; index: number }) => {
-        if (params.item.kind === 'my_work_source') return params.item.sourceRow ?? null;
+        if (params.item.kind === 'my_work_source') return params.item.treeLevel && params.item.sourceRow
+            ? <View style={{ paddingLeft: params.item.treeLevel * resolveHappierCollectionTreeChildIndentPx() }}>{params.item.sourceRow}</View>
+            : params.item.sourceRow ?? null;
         if (params.item.kind === 'supporting_sections') return null;
         const boardRow = params.item.pinnedBoardRow;
         if (boardRow) return <View style={sessionListStyles.columnRowInset}><ColumnRow {...boardRow} href={boardRow.href ?? null} /></View>;

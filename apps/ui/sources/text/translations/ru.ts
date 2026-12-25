@@ -10976,6 +10976,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         whichHomeDescription: "Эта сессия найдена в нескольких Home. Выберите Home, который нужно открыть.",
         whichHomeUnknownDescription: 'Happier не может определить, в каком Home находится эта сессия. Выберите Home, в котором её открыть.',
 	    invalidLinkDescription: "Ссылка на сессию отсутствует или недействительна. Проверьте URL и попробуйте снова.",
+	    backToMyWork: "Назад к «Моей работе»",
 	    resumeSupportNoteChecking:
 	      "Примечание: Happier всё ещё проверяет, может ли эта машина возобновить сессию провайдера.",
 	    resumeSupportNoteUnverified:
@@ -18503,6 +18504,7 @@ settingsSession: {
     provenanceFrom: ({ source }: { source: string }) => `От ${source}`,
     approvalResult: ({ action }: { action: string }) => `Одобрено · ${action}`,
     provenanceSession: 'Сессия',
+    provenanceFromOtherSession: "Из другой сессии",
     managerChanged: "Этой сессией теперь управляет другая сессия",
     managerRemoved: "Этой сессией больше не управляет другая сессия",
     provenanceAutomation: 'Автоматизация',
@@ -22677,8 +22679,8 @@ settingsSession: {
         undoHide: 'Отменить',
         openAmbiguousTitle: "Подходит несколько сохранённых checkout.",
         openAmbiguousBody: "Выберите, какой открыть. Ничего не объединяется и не удаляется.",
-        openMissingTitle: "Этот checkout здесь больше не сохранён.",
-        openMissingBody: "Возможно, его забыли или он относится к другому Home. Откройте его снова из Проектов.",
+        openMissingTitle: "Этот проект нельзя открыть.",
+        openMissingBody: "Вам не открыли к нему доступ, или его удалили. Спросите того, кто вас сюда направил, или выберите другой в разделе «Проекты».",
         rowsLoadingTitle: "Загрузка проектов",
         rowsUnavailableTitle: "Не удалось загрузить проекты.",
         rowsUnavailableBody: "Ничего не удалено. Попробуйте ещё раз через минуту.",

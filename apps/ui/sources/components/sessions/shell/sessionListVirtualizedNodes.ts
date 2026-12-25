@@ -17,6 +17,8 @@ export type SessionListVirtualizedNode = Readonly<{
     isGroupTail?: boolean;
     /** A row another row of its section follows (not a header): it draws the one list-row rule under it. */
     followed?: boolean;
+    /** Tree steps a source row takes from the Session it stands under. */
+    treeLevel?: number;
 }>;
 
 /** Admitted source rows carry just the placement facts the Session list needs. */

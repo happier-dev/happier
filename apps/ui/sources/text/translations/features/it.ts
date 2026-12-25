@@ -13907,6 +13907,7 @@ const machineDetailPageTranslations = { it: translated({
                 stopsIn: ({ duration }) => `Si ferma tra ${duration}`,
                 stopped: "Fermata",
                 stoppingIn: "Si ferma tra",
+                asleep: "Dorme",
                 keepRunning: "Lascia in esecuzione",
                 keepRunningFailed: "Non è stato possibile lasciarla in esecuzione. Non è cambiato nulla.",
                 stoppedToFreeMemory: "Fermata per liberare memoria · il tuo prossimo messaggio la risveglia",
