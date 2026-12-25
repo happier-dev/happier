@@ -51,6 +51,12 @@ const PREDECESSOR_OWNED_CREDENTIAL_PROVIDER_ID = 'realtime_elevenlabs';
 const QUALIFIED_ELEVENLABS_PROVIDER_ID = 'happier.voice.elevenlabs/realtime-elevenlabs';
 const QUALIFIED_OPENAI_COMPAT_STT_PROVIDER_ID = 'happier.voice.openai-compat/stt';
 const QUALIFIED_OPENAI_COMPAT_TTS_PROVIDER_ID = 'happier.voice.openai-compat/tts';
+const PREDECESSOR_SPEECH_CONFIGS = [
+    ['stt', 'openaiCompat', QUALIFIED_OPENAI_COMPAT_STT_PROVIDER_ID],
+    ['tts', 'openaiCompat', QUALIFIED_OPENAI_COMPAT_TTS_PROVIDER_ID],
+    ['stt', 'googleGemini', 'happier.voice.google/gemini-stt'],
+    ['tts', 'googleCloud', 'happier.voice.google/google-cloud-tts'],
+] as const;
 
 type PredecessorInlineCredentialProviderId =
     | typeof PREDECESSOR_OWNED_CREDENTIAL_PROVIDER_ID
@@ -406,19 +412,18 @@ function predecessorSpeechAdapterIds(
     return ['local_direct', 'local_conversation'];
 }
 
-function readPredecessorOpenAiCompatSpeechConfig(
+function readPredecessorSpeechConfig(
     rawPredecessor: Readonly<Record<string, unknown>>,
     role: 'stt' | 'tts',
+    field: 'openaiCompat' | 'googleGemini' | 'googleCloud',
 ): Readonly<Record<string, unknown>> | null {
     const adapters = isRecord(rawPredecessor.adapters) ? rawPredecessor.adapters : null;
     if (!adapters) return null;
     for (const adapterId of predecessorSpeechAdapterIds(rawPredecessor)) {
         const adapter = isRecord(adapters[adapterId]) ? adapters[adapterId] : null;
         const roleSettings = adapter && isRecord(adapter[role]) ? adapter[role] : null;
-        const openAiCompat = roleSettings && isRecord(roleSettings.openaiCompat)
-            ? roleSettings.openaiCompat
-            : null;
-        if (openAiCompat) return openAiCompat;
+        const config = roleSettings?.[field];
+        if (isRecord(config)) return config;
     }
     return null;
 }
@@ -500,17 +505,13 @@ function predecessorInlineCredentialMatchesCanonical(params: Readonly<{
  * The canonical provider envelope continues to own every newer field, so this
  * merges the bounded old shape into that envelope rather than replacing it.
  */
-function mergePredecessorOpenAiCompatSpeechConfigs(
+function mergePredecessorSpeechConfigs(
     providers: Record<string, VoiceProviderSettingsEnvelopeV1>,
     rawPredecessor: Readonly<Record<string, unknown>>,
 ): Record<string, VoiceProviderSettingsEnvelopeV1> {
     const mergedProviders = { ...providers };
-    const roles = [
-        ['stt', QUALIFIED_OPENAI_COMPAT_STT_PROVIDER_ID],
-        ['tts', QUALIFIED_OPENAI_COMPAT_TTS_PROVIDER_ID],
-    ] as const;
-    for (const [role, providerId] of roles) {
-        const rawConfig = readPredecessorOpenAiCompatSpeechConfig(rawPredecessor, role);
+    for (const [role, field, providerId] of PREDECESSOR_SPEECH_CONFIGS) {
+        const rawConfig = readPredecessorSpeechConfig(rawPredecessor, role, field);
         if (!rawConfig) continue;
         const releasedConfig = migrateLegacySpeechProviderConfig(providerId, rawConfig);
         if (!releasedConfig) continue;
@@ -537,6 +538,7 @@ function mergePredecessorVoiceWrite(
     predecessorBindings: readonly PredecessorVoiceCredentialBindingV1[],
     rawPredecessor: Readonly<Record<string, unknown>>,
     account: Readonly<Record<string, unknown>>,
+    canonicalRoot: unknown,
 ): VoiceSettingsPersistenceV1 {
     const providers = { ...canonical.providers };
     const rawAdapters = isRecord(rawPredecessor.adapters) ? rawPredecessor.adapters : {};
@@ -560,10 +562,11 @@ function mergePredecessorVoiceWrite(
         ? predecessor.providerId
         : canonical.providerId;
     const selectedProviderOwnsWelcome = providerId !== null
-        && hasOwn(rawAdapters, providerId)
-        && (providerId === 'realtime_elevenlabs' || providerId === 'local_conversation');
-    const selectedProviderOwnsExecutionMachine = providerId === 'local_conversation'
-        && hasOwn(rawAdapters, providerId);
+        && Object.keys(rawAdapters).some((id) => normalizeVoiceProviderSettingsId(id) === providerId)
+        && (providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID || providerId === 'local_conversation');
+    // A root that so far holds only a moved credential has no computer choice of its own.
+    const predecessorOwnsExecutionMachine = (providerId === 'local_conversation' && hasOwn(rawAdapters, providerId))
+        || !isRecord(canonicalRoot) || !hasOwn(canonicalRoot, 'executionMachine');
     const predecessorBindingsToMerge = predecessorBindings.filter((binding) => {
         if (!isPredecessorInlineCredentialProviderId(binding.providerId)) return false;
         if (!readValidPredecessorInlineCredential({
@@ -577,7 +580,7 @@ function mergePredecessorVoiceWrite(
             providerId: binding.providerId,
         });
     });
-    const providersWithReleasedSpeech = mergePredecessorOpenAiCompatSpeechConfigs(
+    const providersWithReleasedSpeech = mergePredecessorSpeechConfigs(
         providers,
         rawPredecessor,
     );
@@ -588,7 +591,7 @@ function mergePredecessorVoiceWrite(
             ? predecessor.assistantLanguage
             : canonical.assistantLanguage,
         welcome: selectedProviderOwnsWelcome ? predecessor.welcome : canonical.welcome,
-        executionMachine: selectedProviderOwnsExecutionMachine
+        executionMachine: predecessorOwnsExecutionMachine
             ? predecessor.executionMachine
             : canonical.executionMachine,
         ui: hasOwn(rawPredecessor, 'ui') ? predecessor.ui : canonical.ui,
@@ -681,6 +684,8 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
             ));
             return mergePredecessorCredentialOwningProviderConfig({
                 ...parsedCanonical,
+                // Credential migration removes the adapters that held this choice.
+                executionMachine: rawCanonical.executionMachine,
                 // Raw persisted bindings are explicit user choices. Parsed
                 // bindings are compatibility-migration products (for example
                 // inline predecessor secrets) and fill only identities that
@@ -709,6 +714,7 @@ function readCanonicalVoiceFromProjection(params: Readonly<{
         parsePredecessorVoiceCredentialBindings(params.parsed.voice),
         rawPredecessor,
         params.raw,
+        projectedRootPresent ? projectedRoot : rawRoot,
     );
 }
 

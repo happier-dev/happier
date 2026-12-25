@@ -10,6 +10,7 @@ import { settingsParse } from './settings';
 import {
     normalizeVoiceSettingsLocalDelta,
     normalizeVoiceSettingsServerDelta,
+    projectVoiceSettingsServerDelta,
 } from './voiceSettingsPersistence';
 import {
     PREDECESSOR_VOICE_IDENTITY_VECTORS,
@@ -911,6 +912,64 @@ describe('0.2 `voice` data through the read path', () => {
         expect(restored.voice.providers['happier.agent.codex/realtime-codex']).toEqual({ schemaVersion: 2, config: {
             globalConnectedServices: REALTIME_CODEX_GLOBAL_CONNECTED_SERVICES,
         } });
+    });
+
+    const releasedVoiceChoices = {
+        realtime_elevenlabs: {
+            billingMode: 'byo',
+            byo: { agentId: 'agent-1', apiKey: { _isSecretValue: true, value: 'legacy-key' } },
+            welcome: { enabled: true, mode: 'on_first_turn', templateId: 'hello' },
+        },
+        local_conversation: {
+            stt: { provider: 'google_gemini', googleGemini: { apiKey: null, model: 'gemini-2.0-flash', language: 'de' } },
+            tts: { provider: 'google_cloud', googleCloud: { apiKey: null, androidCertSha1: null, voiceName: 'de-DE-Wavenet-B', languageCode: 'de-DE', format: 'wav', speakingRate: 1.5, pitch: 2 } },
+            agent: { machineTargetMode: 'fixed', machineTargetId: 'machine-1' },
+        },
+    };
+    const expectReleasedVoiceChoices = (voice: ReturnType<typeof settingsParse>['voice']) => {
+        expect(voice.welcome).toEqual({ enabled: true, mode: 'on_first_turn', templateId: 'hello' });
+        expect(voice.providers['happier.voice.google/gemini-stt']?.config).toEqual({ model: 'gemini-2.0-flash', language: 'de' });
+        expect(voice.providers['happier.voice.google/google-cloud-tts']?.config).toEqual({
+            voiceName: 'de-DE-Wavenet-B', languageCode: 'de-DE', format: 'wav', speakingRate: 1.5, pitch: 2,
+        });
+    };
+
+    it('keeps the greeting, Google speech choices and fixed computer of a released document', () => {
+        const { voice } = settingsParse({ voice: { providerId: 'realtime_elevenlabs', adapters: releasedVoiceChoices } });
+        expectReleasedVoiceChoices(voice);
+        expect(voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-1' });
+    });
+
+    it('keeps the fixed computer beside a root that holds only a moved credential', () => {
+        const { voice } = settingsParse({ voice: { providerId: 'realtime_elevenlabs', adapters: releasedVoiceChoices }, voiceSettingsV1: { credentialBindings: [] } });
+        expect(voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-1' });
+    });
+
+    it.each([
+        ['with an own chat service still to be connected', { backend: 'openai_compat', openaiCompat: { chatBaseUrl: 'https://voice.example.test/v1', chatApiKey: null, chatModel: 'm', commitModel: 'm' } }],
+        ['without one', {}],
+    ])('keeps a later 0.3 choice beside the stored 0.2 document %s', (_name, chat) => {
+        const local = releasedVoiceChoices.local_conversation;
+        const stored = { voice: { providerId: 'realtime_elevenlabs', adapters: { ...releasedVoiceChoices, local_conversation: { ...local, agent: { ...local.agent, ...chat } } } },
+            voiceSettingsV1: { credentialBindings: [] } };
+        const current = settingsParse(stored);
+        const { voice } = current;
+        const gemini = 'happier.voice.google/gemini-stt';
+        const edited = { ...voice, welcome: { enabled: false, mode: 'immediate' as const, templateId: null }, executionMachine: { mode: 'auto' as const, machineId: null },
+            providers: { ...voice.providers, [gemini]: { ...voice.providers[gemini]!, config: { model: 'gemini-2.5-pro', language: 'fr' } } } };
+        const { delta, removedPersistedKeys } = projectVoiceSettingsServerDelta(normalizeVoiceSettingsLocalDelta({ voice: edited }, current), stored);
+        const written = Object.fromEntries(Object.entries({ ...stored, ...delta }).filter(([key]) => !(removedPersistedKeys as readonly string[]).includes(key)));
+        const reread = settingsParse(written).voice;
+        expect(reread.welcome).toEqual(edited.welcome);
+        expect(reread.executionMachine).toEqual(edited.executionMachine);
+        expect(reread.providers[gemini]?.config).toEqual({ model: 'gemini-2.5-pro', language: 'fr' });
+    });
+
+    it('takes the ElevenLabs greeting and Google speech choices from a 0.2 write beside the canonical root', () => {
+        const { voice } = settingsParse(predecessorVoiceWrite(canonicalAccount(), {
+            providerId: 'realtime_elevenlabs', adapters: releasedVoiceChoices,
+        }));
+        expectReleasedVoiceChoices(voice);
     });
 
     it('lets a 0.2 write select a built-in or off and edit its adapters through provider-owned migrations', () => {

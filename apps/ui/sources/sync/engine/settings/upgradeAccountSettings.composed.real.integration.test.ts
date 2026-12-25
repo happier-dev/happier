@@ -40,6 +40,7 @@ import { getSavedSecretCatalogSnapshot } from '@/sync/store/settings/savedSecret
 import { parseToken } from '@/utils/auth/parseToken';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { InvalidateSync } from '@/utils/sessions/sync';
+import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { settingsDefaults, settingsParse } from '@/sync/domains/settings/settings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import releasedSettings from './releasedAccountSettings.v0.2.28.fixture.json';
@@ -139,6 +140,7 @@ function withStoredSecrets(account: TestAccount, value: unknown): unknown {
     return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, withStoredSecrets(account, entry)]));
 }
 const codex = 'agent:happier.agent.codex/codex';
+const { allowCrossMachine: _crossMachine, ...spawnPolicy } = releasedSettings.sessionAgentSpawnPolicyV1;
 /** The upgrade takes these out of Settings; what stands here is what 0.3 Settings hold instead. The rest went into rows. */
 const movedByUpgrade: Readonly<Record<string, Json>> = {
     secrets: {}, profiles: {}, secretBindingsByProfileId: {}, profileEnabledById: {}, promptStacksV1: {}, inferenceOpenAIKey: {}, voice: {},
@@ -147,7 +149,7 @@ const movedByUpgrade: Readonly<Record<string, Json>> = {
     notificationsSettingsV1: { notificationsSettingsV1: { readyIncludeMessageText: true } },
     sessionExtendedTerminalHost: {}, sessionExtendedTerminalHostByMachineId: {},
     sessionTerminalHostByMachineId: { sessionTerminalHostByMachineId: { ...releasedSettings.sessionTerminalHostByMachineId, laptop: 'herdr_core' } },
-    sessionAgentSpawnPolicyV1: { sessionAgentSpawnPolicyV1: { allowCustomDirectory: false, allowModelOverride: false, allowEnvironmentVariables: false, permissionCeiling: 'default' } },
+    sessionAgentSpawnPolicyV1: { sessionAgentSpawnPolicyV1: spawnPolicy },
 };
 const addedByUpgrade = ['mcpServersStrictMode', 'attentionDeliveryPolicyV1', 'voiceSettingsV1'];
 /** 0.3 reads these from the same Settings under another name or spelling. */
@@ -181,6 +183,8 @@ const noLongerUsed: readonly string[] = [
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
     'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'newSessionDefaultCheckoutModeV1', 'piNativeTerminalEnabled',
     'sessionListAgentActivityCountEnabled', 'sessionListGroupGitWorktreesV1'].sort();
+const listLeaves = (value: unknown, path = ''): Array<readonly [string, unknown]> => value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.entries(value).flatMap(([key, entry]) => listLeaves(entry, path ? `${path}.${key}` : key)) : [[path, value]];
 /** Limits its server, but not in a way any version can read. */
 const unreadableRule = { id: 'broken-rule', serverId: 'ruled-mcp', target: 7 };
 const unopenable = { _isSecretValue: true, encryptedValue: { t: 'enc-v1', c: Buffer.from(new Uint8Array(60).fill(7)).toString('base64') } };
@@ -481,6 +485,25 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         expect(resolveTerminalHost({ settings: app, machineId: null })).toBe(host);
     }, timeout);
 
+    const spoken = { conversationMode: 'direct_session', transcriptDelivery: 'composer', stt: { provider: 'openai_compat', openaiCompat: { baseUrl: 'https://stt.example.test/v1', model: 'spoken' } } };
+    it.each([
+        ['without a Voice key', () => spoken, null],
+        ['beside a Voice key and a chat credential that move', (key: (value: string) => unknown) => ({ ...spoken,
+            stt: { ...spoken.stt, openaiCompat: { ...spoken.stt.openaiCompat, apiKey: key('stt-secret') } },
+            agent: { backend: 'openai_compat', openaiCompat: { chatBaseUrl: 'https://chat.example.test/v1', chatModel: 'chat', commitModel: 'commit', chatApiKey: key('chat-secret') } } }), 2],
+    ] as const)('keeps spoken words in the composer %s', async (_name, conversation, moved) => {
+        const account = await createAccount(mode);
+        const { app, current, secrets, failure, named } = await openOnSecondDevice({ analyticsOptOut: true,
+            voice: { providerId: 'local_conversation', adapters: { local_conversation: conversation(value => storedSecret(account, value)) } } }, account);
+        expect({ failure, named, rows: secrets.rows }).toEqual({ failure: null, named: [], rows: moved ?? 0 });
+        expect(readLocalConversationVoiceSettings(app.voice)).toMatchObject({ conversationMode: 'direct_session', transcriptDelivery: 'composer',
+            stt: { provider: 'happier.voice.openai-compat/stt' } });
+        if (moved) {
+            expect(current).not.toHaveProperty('voice.adapters.local_conversation.agent.openaiCompat.chatApiKey');
+            expect(current).not.toHaveProperty('voice.adapters.local_conversation.stt.openaiCompat.apiKey');
+        }
+    }, timeout);
+
     // Every Account setting of 0.2.28 with another value than its default, as that release's own schemas accept it.
     // Left out: `themeProfiles`, which the theme library moves (syncSettings.themeProfiles.test.ts).
     it('uses every other choice of a 0.2.28 Account as before', async () => {
@@ -529,9 +552,46 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         expect.soft(current.voice).toEqual({ ...releasedSettings.voice, adapters: { ...releasedSettings.voice.adapters,
             realtime_elevenlabs: { ...releasedSettings.voice.adapters.realtime_elevenlabs, byo: voiceAgent } } });
         expect.soft(app.voice).toEqual(settingsParse(released).voice);
+        // Compared with what 0.2 stored, not with 0.3's own reading of it.
+        const { realtime_elevenlabs: eleven, local_conversation: conversation, local_direct: direct } = releasedSettings.voice.adapters;
+        const { style: _style, useSpeakerBoost: _boost, ...voiceSettings } = eleven.tts.voiceSettings;
+        const { apiKey: _sttKey, ...stt } = conversation.stt.openaiCompat;
+        const { apiKey: _ttsKey, voice: voiceName, ...tts } = conversation.tts.openaiCompat;
+        const { apiKey: _geminiKey, ...gemini } = conversation.stt.googleGemini;
+        const { apiKey: _cloudKey, androidCertSha1: _cert, ...cloud } = conversation.tts.googleCloud;
+        const { shareFilePaths: _paths, shareToolArgs: _args, ...privacy } = releasedSettings.voice.privacy;
+        expect.soft(app.voice).toMatchObject({
+            providerId: 'happier.voice.elevenlabs/realtime-elevenlabs', assistantLanguage: releasedSettings.voice.assistantLanguage,
+            ui: releasedSettings.voice.ui, privacy, welcome: eleven.welcome,
+            executionMachine: { mode: conversation.agent.machineTargetMode, machineId: conversation.agent.machineTargetId },
+            providers: {
+                'happier.voice.elevenlabs/realtime-elevenlabs': { config: { billingMode: eleven.billingMode, agentId: eleven.byo.agentId, tts: { ...eleven.tts, voiceSettings } } },
+                'happier.voice.openai-compat/stt': { config: stt }, 'happier.voice.openai-compat/tts': { config: { ...tts, voiceName } },
+                'happier.voice.google/gemini-stt': { config: gemini }, 'happier.voice.google/google-cloud-tts': { config: cloud },
+                local_conversation: { config: { agent: { permissionIntent: 'read-only' }, stt: { provider: 'happier.voice.openai-compat/stt' }, tts: { provider: 'happier.voice.openai-compat/tts' } } },
+            },
+        });
+        const elsewhere = Object.entries({ local_conversation: conversation, local_direct: direct }).flatMap(([provider, stored]) => {
+            const held = new Map(listLeaves(app.voice.providers[provider]!.config));
+            return listLeaves(stored).filter(([path, value]) => !sameStrictJsonValue(held.get(path), value)
+                && !/^(stt|tts)\.(openaiCompat|googleGemini|googleCloud|provider)/.test(path)).map(([path]) => `${provider}.${path}`);
+        });
+        expect.soft(elsewhere.map(path => path.replace('local_conversation.agent.', '')).sort()).toEqual([
+            // Read above under their 0.3 names.
+            'machineTargetId', 'machineTargetMode', 'permissionPolicy',
+            // The own chat service waits for its address to become a Provider; "chosen" is none.
+            'backend', 'openaiCompat.chatApiKey', 'openaiCompat.chatBaseUrl', 'openaiCompat.chatModel', 'openaiCompat.commitModel', 'openaiCompat.maxTokens', 'openaiCompat.temperature',
+            // The greeting of the selected voice service counts; this one belongs to the other.
+            'welcome.enabled', 'welcome.mode', 'welcome.templateId',
+            // Without a place in 0.3, as are voiceSettings.style and useSpeakerBoost of ElevenLabs.
+            'autoTargetMachineId', 'maxWarmRoots', 'rootSessionPolicy', 'transcript.epoch',
+        ].sort());
         const policy = readChoices(released);
         expect.soft([readChoices(app), readChoices(cli)]).toEqual([policy, policy]);
-        expect.soft(policy).toMatchObject({ foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true, push: { enabled: false } });
+        const off = { enabled: false };
+        expect.soft(policy).toMatchObject({ foregroundBehavior: 'silent', mutePhoneWhenComputerFocused: true,
+            events: { ready: off, permission_request: off, user_action_request: off, connected_service_account_switch: off, connected_service_quota_blocked: off, connected_service_quota_recovered: off },
+            push: { enabled: false, previewBehavior: 'include_preview', events: { permission_request: { enabled: false, previewBehavior: 'status_only' }, user_action_request: { enabled: false, previewBehavior: 'status_only' } } } });
         expect.soft(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ machineDriveReach: { kind: 'own_machine' } });
         expect.soft(current.promptStacksV1).toEqual({ v: 1, surfaces: { coding: releasedSettings.promptStacksV1.surfaces.coding, voice: releasedSettings.promptStacksV1.surfaces.voice } });
     }, timeout);
