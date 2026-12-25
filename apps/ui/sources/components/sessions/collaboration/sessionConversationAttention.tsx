@@ -5,6 +5,7 @@ import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
 import { readSessionListRowForServerId, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSessionOthersHere } from '@/sync/domains/session/humanPresence/useSessionHumanPresence';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { RailBadgeSignalRenderer } from '@/components/navigation/shell/appRail/AppRailBadge';
 
@@ -54,8 +55,9 @@ export function useSessionConversationMentioned(target: SessionAddress | null): 
 }
 
 /**
- * The Collaboration rail tab's dot: unread mentions only, with no count — plain unread
- * conversations stay quiet. Mounted by the rail as a leaf so only this dot subscribes.
+ * The Collaboration rail tab's dot, with no count: an unread mention, else (quieter) somebody else
+ * being here now. Plain unread conversations stay quiet. Mounted by the rail as a leaf so only this
+ * dot subscribes.
  */
 export const SessionCollaborationRailBadge = React.memo(function SessionCollaborationRailBadge(props: Readonly<{
     target: SessionAddress;
@@ -66,15 +68,16 @@ export const SessionCollaborationRailBadge = React.memo(function SessionCollabor
 }>) {
     const { theme } = useUnistyles();
     const mentioned = useSessionConversationMentioned(props.target);
-    if (props.renderSignal) return <>{props.renderSignal(mentioned ? { kind: 'dot', tone: 'neutral' } : null)}</>;
-    if (!mentioned) return null;
+    const othersHere = useSessionOthersHere(props.target);
+    if (props.renderSignal) return <>{props.renderSignal(mentioned || othersHere ? { kind: 'dot', tone: 'neutral' } : null)}</>;
+    if (!mentioned && !othersHere) return null;
+    const mentionInk = mentioned ? { backgroundColor: theme.colors.text.link } : null;
     return (
         <TabBadge
             variant="dot"
             testID={props.testID ?? 'session-action-rail:collaboration:badge'}
-            style={props.placement === 'inline'
-                ? { position: 'relative', top: 0, right: 0, backgroundColor: theme.colors.text.link }
-                : { backgroundColor: theme.colors.text.link }}
+            inline={props.placement === 'inline'}
+            style={mentionInk}
         />
     );
 });
