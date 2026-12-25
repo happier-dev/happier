@@ -19,6 +19,8 @@ export function terminalLinkProblemMessage(params: Readonly<{
     navigate: ImperativeRouter['replace'];
     onRetry?: () => void;
     onScan?: () => void;
+    /** Repairs this device's key for the link's Home, when that is what's missing. */
+    onRepairKey?: () => void;
     onHome: () => void;
 }>): TerminalConnectSurfaceState {
     const goHome = {
@@ -48,6 +50,20 @@ export function terminalLinkProblemMessage(params: Readonly<{
         };
     }
 
+    // This device can't hand over the Account's keys; no other code changes that.
+    if (params.linkState === 'refused' && (params.code === 'encryption_inconsistent'
+        || (params.code === 'recipient_key_unavailable' && params.reason === 'encryption_inconsistent'))) {
+        return {
+            kind: 'message',
+            title: t('modals.failedToConnectTerminal'),
+            description: params.onRepairKey ? t('status.encryptedRepairNeeded') : t('settingsAccount.restoreRequiredBody'),
+            tone: 'critical',
+            action: params.onRepairKey
+                ? { testID: 'terminal-connect-next', label: t('connect.signInShowQr'), onPress: params.onRepairKey } : goHome,
+            secondaryAction: params.onRepairKey ? goHome : undefined,
+        };
+    }
+
     const linkState = params.linkState === 'refused' && params.code === 'iroh_transport_unavailable'
         ? 'unavailable' : params.linkState;
     const retry = linkState === 'unavailable' ? params.onRetry : undefined;
@@ -70,10 +86,7 @@ export function terminalLinkProblemMessage(params: Readonly<{
             case 'refused':
                 return {
                     title: t('modals.failedToConnectTerminal'),
-                    description: params.code === 'encryption_inconsistent'
-                        || (params.code === 'recipient_key_unavailable' && params.reason === 'encryption_inconsistent')
-                        ? t('connect.pairingApproverRelinkRequiredBody')
-                        : params.code === 'plain_pairing_disabled' ? t('modals.terminalPlainPairingDisabled') : undefined,
+                    description: params.code === 'plain_pairing_disabled' ? t('modals.terminalPlainPairingDisabled') : undefined,
                 };
             case 'invalid':
                 return { title: t('terminal.invalidConnectionLink'), description: t('terminal.incompleteLinkBody') };

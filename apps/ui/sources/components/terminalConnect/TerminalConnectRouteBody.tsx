@@ -10,6 +10,9 @@ import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { t } from '@/text';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
 import { resolveHomeDisplayNameForServerIdentity, resolveLinkedHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
+import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { TerminalConnectSurface } from './TerminalConnectSurface';
 import { terminalLinkProblemMessage } from './terminalLinkProblem';
 
@@ -37,6 +40,9 @@ export function TerminalConnectRouteBody(props: Readonly<{
     });
     const admission = connection.presentation;
     const details = connection.approvalDetails;
+    const { binding } = useServerCredentialAccountScopeBinding(admission?.kind === 'ready' && admission.request.serverIdentityId
+        ? resolveServerProfileScopeIdForIdentifier(admission.request.serverIdentityId) : null);
+    const onRepairKey = useAccountContentRelink(router, binding);
     const approvalProblem = connection.problem ?? (details.kind === 'error' ? details.problem : null);
     const problem = declined === 'already_completed' ? { kind: 'used' as const }
         : declined ? { kind: 'declined' as const, code: declined } : approvalProblem ?? admission;
@@ -53,6 +59,7 @@ export function TerminalConnectRouteBody(props: Readonly<{
                 clearTerminalConnectPresentation();
                 props.onScan?.();
             } : undefined,
+            onRepairKey,
             onHome: goHome,
             onRetry: approvalProblem ? connection.retryApprovalDetails : connection.retryPresentation,
         });

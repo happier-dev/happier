@@ -24,6 +24,9 @@ import type { IrohNativeLifecycleModule } from '@/sync/runtime/nativeIrohTunnels
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { Modal, ModalProvider } from '@/modal';
+import tweetnacl from 'tweetnacl';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { encodeBase64 } from '@/encryption/base64';
 
 installTokenStorageWebPlatformMocks();
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
@@ -873,6 +876,48 @@ it.each(['unpublished', 'different-home'] as const)(
         serverId: descriptor.homeServerIdentityId,
     })).toEqual(credentials);
     await hook.unmount();
+});
+
+it('leads from a refused approval to the key repair of the Home in the link', async () => {
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    const profiles = await import('@/sync/domains/server/serverProfiles');
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    await upsertAndActivateServer({ serverUrl: 'https://focused-other.example.test', source: 'manual', scope: 'device' });
+    const address = 'https://key-repair.example.test';
+    const descriptor = { v: 1 as const, homeServerIdentityId: 'srv_key_repair', canonicalServerUrl: address,
+        revision: 1, endpoints: [{ kind: 'https' as const, url: address }] };
+    await profiles.adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+    // This device was added before Accounts had a content root, so it can't hand a computer the Account's keys.
+    const keys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5));
+    expect(await TokenStorage.setCredentialsForServerUrl(address, { serverId: descriptor.homeServerIdentityId }, {
+        token: createAccountTokenForTests('key-repair-account'),
+        encryption: { publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) },
+    })).toBe(true);
+    runtimeFetchSpy.mockImplementation(async (input) => String(input).endsWith('/v1/account/encryption/currentness')
+        ? Response.json({ ...createPlainAccountEncryptionCurrentnessFixture(), mode: 'e2ee',
+            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(keys.publicKey) })
+        : new Response('', { status: 404 }));
+    const { TerminalConnectRouteBody } = await import('@/components/terminalConnect/TerminalConnectRouteBody');
+    const request = { ...terminalRequest(address, descriptor.homeServerIdentityId), homeConnectionDescriptor: descriptor };
+    const question: AdmittedTerminalConnect = { kind: 'ready', request, admittedRequest: {}, serverUrl: address };
+    const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: 'focused-account-token' }}>
+        <TerminalConnectRouteBody request={request} initialPresentation={question} />
+    </InjectedAuthProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('terminal-connect-approve');
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-next')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('status.encryptedRepairNeeded');
+        await screen.pressByTestIdAsync('terminal-connect-next');
+        expect(pushSpy).toHaveBeenCalledExactlyOnceWith({ pathname: '/restore/show-qr', params: {
+            serverId: profiles.resolveServerProfileScopeIdForIdentifier(descriptor.homeServerIdentityId), repairAccountId: 'key-repair-account',
+        } });
+        expect(replaceSpy).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
 });
 
 it('reads the target Account mode for approval preview without using focused Account key material', async () => {
