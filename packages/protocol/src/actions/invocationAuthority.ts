@@ -40,10 +40,10 @@ export function isOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller'
     && (run.authenticatedStarterPolicySurface !== undefined || run.automation !== undefined && run.automation.cause.kind !== 'manual');
 }
 
-/** The same call as if the step stood in a version another person saved: shows which question the person's own yes answers. */
-export function withoutOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller']): ActionExecutorContext['actionCaller'] {
-  if (caller?.kind === 'plugin' && caller.initiatingCaller) return { ...caller, initiatingCaller: withoutOwnWorkflowStepV1(caller.initiatingCaller) };
-  return caller?.kind === 'workflowRun' ? { ...caller, stepSavedByOwner: undefined } : caller;
+/** The same call without any answer given beforehand: the person's own step, an approval profile or a yes for the Session. */
+export function withoutStandingAnswersV1(ctx: ActionExecutorContext): ActionExecutorContext {
+  return { ...ctx, bypassApprovals: undefined, approvalProfileId: undefined, approvalProfile: undefined, sessionApprovalConsents: undefined,
+    ...(ctx.actionCaller?.kind === 'workflowRun' ? { actionCaller: { ...ctx.actionCaller, stepSavedByOwner: undefined } } : {}) };
 }
 
 /** A trusted present-person host invocation, never external or Session-supplied authority. */

@@ -1144,6 +1144,7 @@ describe('Workflow approved operation private custody', () => {
   const reviewedStepRows = [
     { step: 'a Session deletion', actionId: 'session.delete', input: { sessionId: 'finished-session' } },
     { step: 'a cloud computer deletion', actionId: 'machines.managed.delete', input: { homeId: 'home', managedId: 'cloud-computer', when: 'now', expectedRevision: 1, intent: 'delete', reviewedDependencies: true } },
+    { step: 'a computer restart', actionId: 'machines.reboot', input: { serverId: 'home', machineId: 'machine', expectedInstallationId: 'installation' } },
     { step: 'a plugin Action', actionId: 'acme.ops/actions/release', input: { version: '2' } },
   ] as const;
   it.each(reviewedStepRows)('names the Run\'s review to the host of $step, though the person\'s own step asks nothing', async ({ actionId, input }) => {
@@ -1151,7 +1152,7 @@ describe('Workflow approved operation private custody', () => {
     const currentDefinition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'apply', actionId,
       input: Object.fromEntries(Object.entries(input).map(([key, value]) => [key, { kind: 'literal', value }])) }] };
     const base = snapshot();
-    const run = async (start: Readonly<{ savedBy?: string; person?: false; ask?: true }> = {}) => {
+    const run = async (start: Readonly<{ savedBy?: string; person?: false; ask?: true; neverAsk?: true }> = {}) => {
       const written = WorkflowAcceptedSnapshotV1Schema.parse({ ...base, definition: currentDefinition, authoredDefinition: currentDefinition,
         materializedLeaves: base.materializedLeaves.map(leaf => ({ ...leaf, actionId, actionInput: input,
           actionContract: { ...leaf.actionContract, secretInputPaths: [] } })),
@@ -1176,12 +1177,17 @@ describe('Workflow approved operation private custody', () => {
           reviews.push(readHostReviewedChildOperationV1(request.context, actionId, request.input)?.parent);
           return { kind: 'accepted', managedId: 'cloud-computer', intentRevision: 2 };
         },
+        machineReboot: async request => {
+          reviews.push(readHostReviewedChildOperationV1(request.context, actionId, request.input)?.parent);
+          return { kind: 'accepted', operation: { operationId: 'restart-operation-1' }, bootedAt: 1 };
+        },
         invokeContributedAction: async request => {
           reviews.push(readHostReviewedChildOperationV1(request.context, actionId, request.input)?.parent);
           return { ok: true, result: { released: true } };
         },
       });
-      const settings = normalizeActionsSettingsV1({ v: 1, actions: start.ask ? { [actionId]: { approvalRequiredSurfaces: ['agent'] } } : {} });
+      const settings = normalizeActionsSettingsV1({ v: 1, actions: start.ask ? { [actionId]: { approvalRequiredSurfaces: ['agent'] } } : {},
+        ...(start.neverAsk ? { approvalWaivedSurfaces: { [actionId]: ['agent'] } } : {}) });
       const context: ActionExecutorContext = { ...buildWorkflowActionContext({ runId, source: written.source, sourceKey: '$root',
         authorization: written.authorization, ...(written.origin ? { origin: written.origin } : {}) }),
         actionRequestId, runtimeAccountId: accountId, serverId: 'home', actionsSettings: settings };
@@ -1189,10 +1195,12 @@ describe('Workflow approved operation private custody', () => {
         : await executor.execute(ActionIdSchema.parse(actionId), input, context);
       return { outcome, reviews };
     };
-    const own = await run();
-    expect(own.reviews, JSON.stringify(own.outcome)).toContainEqual({ actionId: 'workflow.run.start', input: {} });
-    expect(own.reviews).not.toContain(undefined);
-    expect(own.outcome).toMatchObject({ ok: true });
+    for (const start of [{}, { neverAsk: true }] as const) {
+      const own = await run(start);
+      expect(own.reviews, JSON.stringify({ start, outcome: own.outcome })).toContainEqual({ actionId: 'workflow.run.start', input: {} });
+      expect(own.reviews, JSON.stringify(start)).not.toContain(undefined);
+      expect(own.outcome, JSON.stringify(own.outcome)).toMatchObject({ ok: true });
+    }
     if (plugin) return;
     // An Ask the person set, a colleague's version and a Run an Agent started keep their question.
     for (const start of [{ ask: true }, { savedBy: 'colleague' }, { person: false }] as const) {

@@ -52,7 +52,7 @@ import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
-import { isMachineSetupNativeCodecActionIdV1, isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1, type SessionAgentReadinessActionIdV1 } from '../machines/managed/actionIdsV1.js';
+import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1, type SessionAgentReadinessActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
@@ -153,7 +153,7 @@ import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemp
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1, readLaunchProfileRevisionV1, readNestedSessionStartKindV1, readSessionStartOperandV1, readStartLaunchProfileIdV1, type ApprovedLaunchProfileV1 } from '../profiles/launchProfileRevisionV1.js';
 import { hasPendingDeploymentBindingSelectionV1 } from '../deployments/deploymentBindingSelectionNarrowing.js';
 import { withoutClientActionInput } from './clientActionInput.js';
-import { isHomeAdmittedPresentUserHostInvocation, isOwnWorkflowStepV1, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority, withoutOwnWorkflowStepV1 } from './invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1, resolveHostStampedAuthority, withoutStandingAnswersV1 } from './invocationAuthority.js';
 import { isPluginWebhookPersonOnlyActionIdV1 } from '../plugins/webhooks/endpointActionIdsV1.js';
 import { GITHUB_STAR_ACTION_ID_V1, GITHUB_STAR_CONTRIBUTION_IDS_V1, GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '../plans/githubStarV1.js';
 import { ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
@@ -5486,7 +5486,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const tokenCreateMachineAccess = tokenCreateSignIn && !('ok' in tokenCreateSignIn)
       ? tokenCreateSignIn.currentSignInMachineAccess : undefined;
     const resolveBaseApprovalRouting = (executionContext: ActionExecutorContext,
-      approvedOperation?: Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>, 'parent' | 'steps'> | null) => {
+      approvedOperation?: Pick<NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>, 'parent' | 'steps'> | null,
+      savedAnswers?: ActionsSettingsV1) => {
       const context = actionPolicyContext(actionId, childReviewRequired
         ? { ...executionContext, bypassApprovals: false } : admittedReviewedChild
         ? { ...executionContext, bypassApprovals: true } : executionContext);
@@ -5500,7 +5501,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         approvalReplay: options?.approvalReplay === true || !!ctx.approvedActionReplay?.artifactId,
         deciderRequirement: creatorDeciderRequirement,
         ...(childrenPreparation.deciderRequirement === 'person' || typedArtifactWrite.personReviewRequired ? { requiresPreparedPersonDecision: true } : {}),
-        settings: approvalSettings ?? readInvocationSettings(context),
+        settings: savedAnswers ?? approvalSettings ?? readInvocationSettings(context),
         ...(tokenCreateMachineAccess === undefined ? {} : { tokenCreateMachineAccess }),
         ...(admittedRequesterPolicy ? { externalRequesterPolicy: admittedRequesterPolicy } : {}),
         ...(actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1 ? {
@@ -5543,11 +5544,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const retainedWorkflowApprovedOperation = canReuseWorkflowStepApprovedOperation
       ? existingAdmission?.workflowApprovedOperation ?? null
       : undefined;
-    const resolveUnreadApprovalRouting = (executionContext: ActionExecutorContext): ActionApprovalRoutingDecision =>
-      existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
-        ? { required: false, flow: 'deferred' as const, result: 'none' as const }
-        : resolveBaseApprovalRouting(executionContext, readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation);
-    let baseApprovalRouting = resolveUnreadApprovalRouting(ctx);
+    const reviewedBefore = readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation;
+    let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
+      ? { required: false, flow: 'deferred' as const, result: 'none' as const }
+      : resolveBaseApprovalRouting(ctx, reviewedBefore);
     // Only where this host would ask: match the approved request its caller is running, or refuse. Never ask twice.
     if (baseApprovalRouting.required && ctx.deliveredApprovalArtifactId) {
       let record: unknown;
@@ -5573,14 +5573,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // the Action itself requires no review. The Run owner admits the carry.
     const carriesWorkflowConsent = workflowRunId !== undefined
       && (actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
-        // A computer's setup needs the review also when the person chose never to be asked for it.
-        || isMachineSetupNativeCodecActionIdV1(actionId));
-    // A person's own step asks nothing, but its host may still run it only as the child that the Run's review names.
-    const answeredByOwnStep = !baseApprovalRouting.required && isOwnWorkflowStepV1(ctx.actionCaller)
-      && resolveUnreadApprovalRouting({ ...ctx, actionCaller: withoutOwnWorkflowStepV1(ctx.actionCaller) }).required;
+        // The person's own step or their "Never ask" answers the question, but the host may still run the step only as
+        // the child that the Run's review names. Steps that ask nobody by themselves are spared the read.
+        || !baseApprovalRouting.required && resolveBaseApprovalRouting(withoutStandingAnswersV1(ctx), reviewedBefore, { v: 1, actions: {} }).required);
     const workflowApprovalReader = !baseApprovalRouting.deciderRequirement && !childrenPreparation.requiredByPolicy
       && !canReuseWorkflowStepApprovedOperation ? deps.readApprovedOperation : undefined;
-    if ((baseApprovalRouting.required || answeredByOwnStep || carriesWorkflowConsent) && workflowApprovalReader) {
+    if ((baseApprovalRouting.required || carriesWorkflowConsent) && workflowApprovalReader) {
       let approvedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = null;
       try {
         approvedOperation = await workflowApprovalReader({ ...(workflowRunId ? { runId: workflowRunId } : {}),
