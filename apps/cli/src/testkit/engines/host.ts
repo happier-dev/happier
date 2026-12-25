@@ -504,8 +504,10 @@ export async function startRun(
       },
       shown: () => JSON.stringify([written, host.getPublic(runId)]),
       shownChoice() {
-        const { modelId, reasoningEffort } = host.getPublic(runId)?.requestedConfiguration ?? {};
-        return { model: modelId ?? null, effort: reasoningEffort ?? null };
+        // As the App names them: the model the Run was launched with before the one asked for, and the effort it was started with.
+        const { resolvedSelection, requestedConfiguration } = host.getPublic(runId) ?? {};
+        return { model: resolvedSelection?.modelSelection?.modelId ?? resolvedSelection?.modelId ?? requestedConfiguration?.modelId ?? null,
+          effort: requestedConfiguration?.reasoningEffort ?? null };
       },
       outcome: () => vi.waitFor(() => {
         const { run, turn } = readTurn();
@@ -525,8 +527,9 @@ export async function startRun(
 type NativeCall = (...input: unknown[]) => unknown;
 
 /** The same engine, whose conversations throw when the host closes them. */
-export const withFailingClose = (engine: SimulatedEngine) => withConversationCall(engine, 'dispose', close => async (...input) => {
+export const withFailingClose = (engine: SimulatedEngine, onFailed: () => void) => withConversationCall(engine, 'dispose', close => async (...input) => {
   await close(...input);
+  onFailed();
   throw new Error('The engine could not clean up');
 });
 

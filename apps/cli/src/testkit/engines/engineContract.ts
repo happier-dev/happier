@@ -28,6 +28,7 @@ afterEach(async () => {
 
 const COMPLETED = { status: 'completed', reason: '' };
 const TOOL = { name: 'Bash', input: { command: 'ls' } };
+const OTHER_TOOL = { name: 'Write', input: { filePath: 'other.txt', command: 'rm other.txt' } };
 
 /** The scenarios in which a message has to reach the running turn. */
 const ADDS = ['adds a message', 'never stops the work for a message sent without a choice', 'takes "Steer now"'];
@@ -154,21 +155,26 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
         : { status: 'failed', reason: expect.stringMatching(/^\w+ was refused\. The Agent stopped there without an answer\.$/u) });
     });
 
-    scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool }, conversation) => {
+    scenario('asks only once for a tool the person allows for the whole conversation, and again for another tool', async ({ vendor, grantableTool }, conversation) => {
       const tool = grantableTool ?? TOOL;
       const [first] = await Promise.all([vendor.askForTool(tool), conversation.answer('approved_for_session')]);
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
-      if (first === 'allowed from now on') return;
-      expect(first).toBe('allowed');
-      // The vendor was not told, so the host has to remember the answer.
       const { asked } = conversation;
-      await conversation.send('Use the same tool again');
+      await conversation.send('Use the same tool again, then another one');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
-      const again = vendor.askForTool(tool);
-      await vi.waitFor(async () => expect(await Promise.race([again, conversation.asked > asked ? 'asked again' : 'no answer yet'])).not.toBe('no answer yet'));
-      expect(conversation.asked).toBe(asked);
-      expect(await again).toBe('allowed');
+      if (first !== 'allowed from now on') {
+        // The vendor was not told, so the host has to remember the answer.
+        expect(first).toBe('allowed');
+        const again = vendor.askForTool(tool);
+        await vi.waitFor(async () => expect(await Promise.race([again, conversation.asked > asked ? 'asked again' : 'no answer yet'])).not.toBe('no answer yet'));
+        expect(conversation.asked).toBe(asked);
+        expect(await again).toBe('allowed');
+      }
+      const other = vendor.askForTool(OTHER_TOOL);
+      await vi.waitFor(() => expect(conversation.openAsks, 'the other tool waits for the person').toBe(1));
+      await conversation.answer('approved');
+      expect(await other).toBe('allowed');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
     }, engine => engine.grantableTool === null && 'this Agent offers no lasting answer');
@@ -313,11 +319,13 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
     }
 
     check('keeps the reason of a failed turn when closing the engine fails too', async engine => {
-      const conversation = await start(withFailingClose(engine), 'First message');
+      let failedCloses = 0;
+      const conversation = await start(withFailingClose(engine, () => { failedCloses++; }), 'First message');
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
       await engine.vendor.hitUsageLimit();
       expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/limit/i) });
       await conversation.dispose().catch(() => undefined);
+      await vi.waitFor(() => expect(failedCloses, 'the close that had to fail').toBeGreaterThan(0), { timeout: 5_000 });
     });
 
     scenario('never sends a message twice when its answer is lost', async ({ vendor }, conversation) => {

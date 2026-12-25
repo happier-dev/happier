@@ -75,8 +75,8 @@ afterEach(() => {
 // Each PowerShell start costs Windows a quarter of a second; the first conversation of a process also sets and checks its folders.
 it.each([
   { surface: 'Session', start: openSession, folders: [], reads: 0 },
-  // The registry's folder is protected with the Home folder above it; the Run's last state is read back after it has ended.
-  { surface: 'background Run', start: startRun, folders: ['home', 'daemon-execution-runs', 'tmp'], reads: 2 },
+  // The registry's folder is protected with the Home folder above it; the Run's last state is read back once, after it has ended.
+  { surface: 'background Run', start: startRun, folders: ['home', 'daemon-execution-runs', 'tmp'], reads: 1 },
 ])('a $surface with one message starts a Windows program only for its folders and for what it reads back', async ({ start, folders, reads }) => {
   await withCodexEngine(async engine => {
     const converse = async () => {
