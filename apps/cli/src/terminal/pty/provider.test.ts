@@ -1,6 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { EventEmitter } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -166,23 +168,22 @@ describe('createNodePtyProvider', () => {
       children.push(child);
       return child;
     });
-    // Only the native module loader, executable filesystem check and OS spawn are replaced.
+    const root = mkdtempSync(join(tmpdir(), 'happier-session-relay-'));
+    const runtimeOf = (name: string) => join(root, name, 'node');
+    for (const name of ['alpha', 'beta']) {
+      mkdirSync(join(root, name));
+      writeFileSync(runtimeOf(name), '', { mode: 0o755 });
+    }
+    // Only the native module loader and OS spawn are replaced.
     vi.doMock('node:module', () => ({ createRequire: () => () => { throw new Error('native PTY unavailable'); } }));
-    vi.doMock('node:fs', async importOriginal => {
-      const original = await importOriginal<typeof import('node:fs')>();
-      return { ...original, accessSync: (path: Parameters<typeof original.accessSync>[0], mode?: number) => {
-        if (String(path).startsWith('/session-')) return;
-        return original.accessSync(path, mode);
-      } };
-    });
     vi.doMock('node:child_process', async importOriginal => ({
       ...await importOriginal<typeof import('node:child_process')>(), spawn: spawnRelay,
     }));
     const { createNodePtyProvider } = await import('./provider');
     const { runAddedHostedSession } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const providers = await Promise.all(['alpha', 'beta'].map(name => runAddedHostedSession({
-      environment: { NODE_ENV: 'test', HAPPIER_JS_RUNTIME_PATH: `/session-${name}/node`, SESSION_VALUE: name },
-      workingDirectory: `/session-${name}`,
+      environment: { NODE_ENV: 'test', HAPPIER_JS_RUNTIME_PATH: runtimeOf(name), SESSION_VALUE: name },
+      workingDirectory: join(root, name),
       end: () => {},
     }, async () => {
       await Promise.resolve();
@@ -191,9 +192,10 @@ describe('createNodePtyProvider', () => {
 
     for (const provider of providers) provider.spawn({ file: 'cmd.exe', args: [], options: {} });
 
-    expect(spawnRelay.mock.calls.map(call => call[0])).toEqual(['/session-alpha/node', '/session-beta/node']);
+    expect(spawnRelay.mock.calls.map(call => call[0])).toEqual([runtimeOf('alpha'), runtimeOf('beta')]);
     expect(spawnRelay.mock.calls.map(call => call[2].env?.SESSION_VALUE)).toEqual(['alpha', 'beta']);
     for (const child of children) child.emit('exit', 0);
+    rmSync(root, { recursive: true, force: true });
   });
 
   it.each(['linux', 'darwin', 'win32'] as const)('keeps %s native bindings unloaded until spawn demand', async platform => {
