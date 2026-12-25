@@ -22,7 +22,7 @@ import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sess
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_SERVICES_BINDINGS_KEY, parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { createApprovalProfileComposerChip } from '@/components/approvals/createApprovalProfileComposerChip';
-import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
+import { useLockedPresetReference } from '@/hooks/projects/useProjectCrewReferences';
 import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -1948,8 +1948,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const managedProjectRead = managedSessionDefaults.projectRead.data;
     const startAsProjectPresetId = launchProjectContext && managedProjectRead
         ? resolveManagedSessionDefaults({ ...managedProjectRead.context, agentTargetKey: '' }).startAsPresetId.value ?? null : null;
-    const lockedStartAsPreset = useLockedReference(accountSettingsScope,
-        startAsProjectPresetId && hasCompleteData && !profileMap.has(startAsProjectPresetId) ? startAsProjectPresetId : null);
+    const lockedStartAsPreset = useLockedPresetReference(accountSettingsScope,
+        Boolean(startAsProjectPresetId && hasCompleteData && !profileMap.has(startAsProjectPresetId)));
     const startAsProject = React.useMemo(() => {
         if (!launchProjectContext || !managedProjectRead) return null;
         const presetId = startAsProjectPresetId;

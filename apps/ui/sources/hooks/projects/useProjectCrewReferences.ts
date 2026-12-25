@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { CrewArtifactHeaderV1Schema } from '@happier-dev/protocol/sessions';
 
 import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
@@ -21,10 +22,18 @@ type CrewReference =
 
 const EMPTY: ReadonlyMap<string, CrewReference> = new Map();
 const NO_IDS: readonly string[] = [];
+const ANY_LOCKED_PRESET: readonly string[] = [LAUNCH_PROFILE_ARTIFACT_KIND_V1];
+type AccountContext = Awaited<ReturnType<typeof captureLazyActionAccountContext>>;
 
 function unavailable(error: unknown): CrewReference {
     const code = readActionErrorCodeV1(error) ?? 'artifact_access_unavailable';
     return code === 'artifact_access_forbidden' ? { kind: 'notShared' } : { kind: 'unavailable', code };
+}
+
+async function readFirstLockedPreset(account: AccountContext, signal: AbortSignal): ReturnType<AccountContext['readArtifactHeaders']> {
+    const { items } = await account.workflowArtifacts.list({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, limit: 500, signal });
+    const locked = items.find(item => 'availability' in item);
+    return locked ? await account.readArtifactHeaders([locked.artifactId], { signal }) : [];
 }
 
 /** One exact-Home batch opens only the headers for the references the page displays. */
@@ -45,7 +54,7 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
                 try {
                     const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
                     try {
-                        const rows = await account.readArtifactHeaders(orderedIds, { signal });
+                        const rows = orderedIds[0] === ANY_LOCKED_PRESET[0] ? await readFirstLockedPreset(account, signal) : await account.readArtifactHeaders(orderedIds, { signal });
                         if (!isCurrent()) return;
                         const values = new Map<string, CrewReference>();
                         orderedIds.forEach((id, index) => {
@@ -74,7 +83,7 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
             invalidateServer: () => {},
             invalidateTarget: () => {},
             matchesWake: event => !event.changeKinds || (event.changeKinds.includes('artifact')
-                && (!event.entityIds || event.entityIds.some(id => orderedIds.includes(id)))),
+                && (!event.entityIds || orderedIds[0] === ANY_LOCKED_PRESET[0] || event.entityIds.some(id => orderedIds.includes(id)))),
             prepareWake: () => true,
         });
         return { loader, target };
@@ -83,8 +92,17 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
     return snapshot?.key === key ? snapshot.values : EMPTY;
 }
 
-/** A Preset, Role or Crew missing from this Account's own lists: the words for it while its key is on its way, else null. */
+/** A Role or Crew missing from this Account's own lists: the words for it while its key is on its way, else null. */
 export function useLockedReference(scope: ServerAccountScope | null, artifactId: string | null): LockedArtifactPresentation | null {
     const reference = useProjectCrewReferences(artifactId === null ? null : scope, artifactId === null ? NO_IDS : [artifactId]).get(artifactId ?? '');
+    return reference?.kind === 'locked' ? reference : null;
+}
+
+/**
+ * The words for a Preset that is missing while a key is on its way, else null. A Preset is referred to by a name its own
+ * encrypted content holds, so any Preset still locked for this Account may be the missing one.
+ */
+export function useLockedPresetReference(scope: ServerAccountScope | null, missing: boolean): LockedArtifactPresentation | null {
+    const reference = useProjectCrewReferences(missing ? scope : null, missing ? ANY_LOCKED_PRESET : NO_IDS).get(LAUNCH_PROFILE_ARTIFACT_KIND_V1);
     return reference?.kind === 'locked' ? reference : null;
 }

@@ -28,7 +28,7 @@ import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useLockedReference, useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
+import { useLockedPresetReference, useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
@@ -125,7 +125,7 @@ export const ProjectSessionStartDefaultsSection = React.memo(function ProjectSes
     const crews = useCrewCollection(crewsApi, crewCatalogDemanded && execution.ready);
     const markId = useCrewMarkIds(useRoleCatalog(props.accountScope?.serverId).entries);
     const presetMissing = !readBuiltInSessionPreset(presetId) && presets.hasCompleteData && !presets.profiles.some(row => row.id === presetId);
-    const lockedPreset = useLockedReference(props.accountScope, presetMissing ? presetId : null);
+    const lockedPreset = useLockedPresetReference(props.accountScope, presetMissing);
     const presetLabel = (id: string) => readBuiltInSessionPreset(id)?.name ?? presets.profiles.find(row => row.id === id)?.name
         ?? (id === presetId && lockedPreset ? lockedPreset.title : presets.hasCompleteData ? t('projects.sessionDefaults.notShared')
             : presets.status === 'loading' ? t('common.loading') : t('projects.sessionDefaults.referenceUnavailable'));

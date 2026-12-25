@@ -12,7 +12,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { t } from '@/text';
 import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
-import { useProjectCrewReferences } from './useProjectCrewReferences';
+import { useLockedPresetReference, useProjectCrewReferences } from './useProjectCrewReferences';
 
 afterEach(standardCleanup);
 vi.mock('socket.io-client', async importOriginal =>
@@ -61,5 +61,28 @@ describe('useProjectCrewReferences', () => {
         await vi.waitFor(() => expect(hook.getCurrent().get('crew-locked')).toMatchObject({ kind: 'locked',
             title: t('artifacts.browser.locked.title'), hint: t('artifacts.browser.locked.hint') }));
         expect(JSON.stringify([...hook.getCurrent().values()])).not.toContain('Hidden crew');
+    });
+
+    it('says a Preset missing by its own name may be the locked one, whose name nobody can read yet', async () => {
+        const account = await createSecretSettingsTestHarness();
+        onTestFinished(() => account.dispose());
+        const locked = { id: 'artifact-of-the-preset', kind: 'other', kindHint: 'launch-profile.v1', ownerAccountId: 'manager', access: 'view',
+            encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 0, updatedAt: 0,
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        let shared = true;
+        const restoreFetch = pushRuntimeFetchOverlay(next => async (input, init) => {
+            const { pathname } = new URL(String(input));
+            if (pathname === '/v1/artifacts') return Response.json({ items: shared ? [locked] : [], hasUnclassified: false,
+                coverage: { status: 'complete', unclassifiedCount: 0 } });
+            if (pathname !== '/v1/artifacts/read') return await next(input, init);
+            return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId => ({ artifactId, ok: true, recipientCensus: null, artifact: locked }));
+        });
+        onTestFinished(restoreFetch);
+        const hook = await renderHook(() => useLockedPresetReference(account.scope, true));
+        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ title: t('artifacts.browser.locked.title'), hint: t('artifacts.browser.locked.hint') }));
+        // No locked Preset at all: the missing one isn't shared, and nothing says to wait for it.
+        shared = false;
+        const other = await renderHook(() => useProjectCrewReferences(account.scope, ['launch-profile.v1']));
+        await vi.waitFor(() => expect(other.getCurrent().get('launch-profile.v1')).toMatchObject({ kind: 'unavailable' }));
     });
 });
