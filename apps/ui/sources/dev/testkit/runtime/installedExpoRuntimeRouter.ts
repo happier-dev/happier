@@ -1,3 +1,4 @@
+import { createRequire, Module } from 'node:module';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { vi } from 'vitest';
@@ -11,18 +12,23 @@ import { usePathname } from 'expo-router/build/hooks/usePathname';
 import { useIsFocused, useRoute } from 'expo-router/build/react-navigation/core/index';
 import { renderScreen } from '../render/renderScreen';
 
-// The native URL opener is an OS boundary. Route parsing, reduction and browser history stay real.
-const linking = vi.hoisted(() => ({ openedUrls: [] as string[] }));
-vi.mock('expo-linking', async importOriginal => ({
-    ...await importOriginal<typeof import('expo-linking')>(),
-    openURL: async (url: string) => { linking.openedUrls.push(url); },
-}));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('../mocks/reactNative');
     return createReactNativeWebMock();
 });
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
     await vi.importActual('expo-router/build/react-navigation/native/index'));
+
+// Expo's router loads these two on first use through Node's own loader, past Vitest's mocks: the DOM-component flag, whose
+// entry only a bundler resolves by platform, and the URL opener, an OS boundary. Route parsing, reduction and history stay real.
+const openedUrls: string[] = [];
+const nodeRequire = createRequire(import.meta.url);
+function provideToNodeLoader(specifier: string, exports: object): void {
+    const filename = nodeRequire.resolve(specifier);
+    nodeRequire.cache[filename] = Object.assign(new Module(filename), { filename, loaded: true, exports });
+}
+provideToNodeLoader('expo/dom', { IS_DOM: false });
+provideToNodeLoader('expo-linking', { ...nodeRequire('expo-linking'), openURL: async (url: string) => { openedUrls.push(url); } });
 
 type RuntimeHref = string | HrefObject;
 type NavigationMethod = 'push' | 'navigate' | 'replace';
@@ -34,7 +40,7 @@ type RouteObservation = Readonly<{
 
 /** Mount the installed router's real URL, route tree and navigation owner. */
 export async function mountInstalledExpoRuntimeRouter(initialHref = '/') {
-    linking.openedUrls.length = 0;
+    openedUrls.length = 0;
     let observation: RouteObservation | undefined;
     function RouteProbe() {
         const route = useRoute();
@@ -63,6 +69,6 @@ export async function mountInstalledExpoRuntimeRouter(initialHref = '/') {
         },
         get href() { return `${window.location.pathname}${window.location.search}${window.location.hash}`; },
         get canGoBack() { return router.canGoBack(); },
-        openedUrls: linking.openedUrls,
+        openedUrls,
     };
 }

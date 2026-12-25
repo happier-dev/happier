@@ -24,7 +24,8 @@ describe('admitted dynamic destinations through installed Expo dispatch', () => 
         const href = '/session/42?returnTo=%2Fsettings%3Fx%3Da%26b&literal=%252F#anchor';
         await sdk.navigate('push', admitInternalRouteHref(href));
         await vi.waitFor(() => { expect(sdk.href).toBe(href); });
-        expect(sdk.route.params).toMatchObject({ id: '42', returnTo: '/settings?x=a&b', literal: '%2F' });
+        // The address keeps the literal escape; Expo's own param reader decodes the value once more.
+        expect(sdk.route.params).toMatchObject({ id: '42', returnTo: '/settings?x=a&b', literal: '/' });
     });
 
     it('keeps pathname parameters with their values until Expo serializes them once', async () => {
@@ -33,6 +34,6 @@ describe('admitted dynamic destinations through installed Expo dispatch', () => 
             id: 'part/42', returnTo: 'https://home.test/settings?x=a&b', literal: '%2F',
         } }));
         await vi.waitFor(() => { expect(sdk.href).toBe('/session/part%2F42?returnTo=https%3A%2F%2Fhome.test%2Fsettings%3Fx%3Da%26b&literal=%252F'); });
-        expect(sdk.route.params).toMatchObject({ id: 'part/42', returnTo: 'https://home.test/settings?x=a&b', literal: '%2F' });
+        expect(sdk.route.params).toMatchObject({ id: 'part/42', returnTo: 'https://home.test/settings?x=a&b', literal: '/' });
     });
 });

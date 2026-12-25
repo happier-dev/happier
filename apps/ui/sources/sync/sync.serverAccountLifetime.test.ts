@@ -820,7 +820,11 @@ describe('Sync Server/Account lifetime reset boundary', () => {
     });
 
     it('returns route-local currentness unavailability without writing private Run detail into the cache', async () => {
+        const { invalidateAccountEncryptionModeCache } = await import('@/sync/api/account/apiAccountEncryptionMode');
         answer(`${runPath()}/${eventRunDetail.id}`, eventRunDetail);
+        // The Home answered its Account mode when it was opened; without that answer this route has to ask.
+        invalidateAccountEncryptionModeCache({ serverId: connection!.home.id });
+        requests.length = 0;
         replies.set('GET /v1/account/encryption/currentness', () => new Response('{}', { status: 503 }));
         await expect(sync.getAutomationRunDetailInspection(eventRunDetail.automationId, eventRunDetail.id)).resolves.toEqual({
             detail: eventRunDetail,

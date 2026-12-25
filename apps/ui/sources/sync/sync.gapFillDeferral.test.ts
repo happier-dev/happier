@@ -211,7 +211,8 @@ describe('sync gap-fill deferral during user older pagination', () => {
         expect(syncForTest.deferredMessagesFetchSessionIds.has(SESSION_ID)).toBe(false);
 
         resolveOlderPage();
-        await expect(olderLoad).resolves.toEqual({ loaded: 0, hasMore: true, status: 'not_ready' });
+        // Retirement ends the request itself, so the read reports a failure, never the end of the history.
+        await expect(olderLoad).resolves.toEqual({ loaded: 0, hasMore: true, status: 'retryable_error' });
 
         expect(storage.getState().sessions[SESSION_ID]).toBeUndefined();
         expect(storage.getState().sessionMessages[SESSION_ID]).toBeUndefined();

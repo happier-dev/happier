@@ -234,7 +234,8 @@ describe('sync resumeSync background interruption', () => {
             // IndexedDB/transport phases need real event-loop turns, not backoff time.
             await replacementStarted.promise;
             expect(changesReads).toBe(2);
-            expect(profileReads).toBe(1);
+            // Retry starts the failing read once more at once instead of waiting out its backoff.
+            expect(profileReads).toBe(2);
             expect(network.httpRequests.slice(requestsAtRetry).some(({ url }) => new URL(url).pathname === '/v2/sessions')).toBe(false);
             await retired;
             expect(loadChangesCursor({ serverScope: home.id, accountId: home.accountId })).not.toBe('9');
@@ -281,7 +282,8 @@ describe('sync resumeSync background interruption', () => {
             await vi.advanceTimersByTimeAsync(0);
             await replacementStarted.promise;
             expect(changesReads).toBe(2);
-            expect(machineReads).toBe(1);
+            // Retry starts the failing read once more at once instead of waiting out its backoff.
+            expect(machineReads).toBe(2);
             await retired;
             expect(loadChangesCursor({ serverScope: home.id, accountId: home.accountId })).not.toBe('9');
             expect(network.httpRequests.slice(requestsAtRetry).some(({ url }) => new URL(url).pathname === '/v1/artifacts')).toBe(false);

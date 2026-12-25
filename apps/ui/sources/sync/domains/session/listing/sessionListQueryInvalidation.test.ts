@@ -198,16 +198,18 @@ describe('filtered-list Account-change invalidation', () => {
                 publishHomeAccountChangeWake('home-a', {
                     t: 'account-change', changeKinds: ['account'], entityIds: [service.entityId],
                 }, 'socket');
+                // A Team's sign-in source changes the shown Connected Accounts, never the person's saved Secrets.
                 expect(publishPage(cursor * 2, service).invalidate).toMatchObject({
-                    savedSecretResources: true, sessions: false,
+                    profile: true, savedSecretResources: false, sessions: false,
                 });
             }
             expect(fetchPage).toHaveBeenCalledTimes(0);
 
-            for (const [index, entityId] of [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1].entries()) {
-                publishPage(7 + index, { kind: 'account', entityId, hint: null });
-                await vi.waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(index + 1));
-            }
+            // A Team row alone reads no list: Sessions the person gains or loses arrive as their own Session rows.
+            publishPage(7, { kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null });
+            publishPage(8, { kind: 'account', entityId: HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null });
+            await vi.waitFor(() => expect(fetchPage).toHaveBeenCalled());
+            expect(fetchPage).toHaveBeenCalledTimes(1);
         } finally {
             dispose();
             controller.dispose();
