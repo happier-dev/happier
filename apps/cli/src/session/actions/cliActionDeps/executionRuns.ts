@@ -15,6 +15,7 @@ import { resolveTokenStartContext } from '../tokenStartContext';
 import { isCrewRowRunActionV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewRunRequestV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isOriginalAccountActionCustody, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCliActionBoundSessionId } from '../resolveCliActionCallerSession';
@@ -279,6 +280,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       ...executionRunAuthorityCeiling(opts), localActionContext: { ...admitted, bypassApprovals: true },
       ...(opts?.signal ? { signal: opts.signal } : {}) };
   };
+
+  /** Without that process, only a message from the guest opens their Session again. */
+  const refuseWithoutTransport = (code: string, sessionId: string, opts?: ExecutionRunActionTransportOptions) =>
+    code === 'encryption_material_unavailable' && isAdmittedForSessionHere(sessionId, opts)
+      ? { ok: false as const, code: 'requester_session_custody_unavailable', message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
+        failureCause: { ...refuseActionOnSessionWithoutRequesterSignInV1().failureCause, errorCode: 'requester_session_custody_unavailable' } }
+      : { ok: false as const, code };
 
   /** A guest's Review key goes to their Session process beside this one call, never in it. */
   const withRequesterReviewRunKey = async <T>(sessionId: string, opts: ExecutionRunActionTransportOptions | undefined, run: () => Promise<T>): Promise<T> => {
@@ -674,8 +682,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             request: withoutInheritedProfile(withAccountsBroughtAlong(sessionId, request, opts), opts) }));
         }
         return {
-          ok: false,
-          code: transport.code,
+          ...refuseWithoutTransport(transport.code, sessionId, opts),
           ...(transport.candidates ? { candidates: transport.candidates } : {}),
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated'),
         };
@@ -999,7 +1006,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           const { executeExecutionRunAction } = await import("@/session/services/executionRuns");
           return await withRequesterReviewRunKey(sessionId, opts, () => executeExecutionRunAction({ ...ownProcess, request: withoutNamedReview(request) }));
         }
-        return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
+        return { ...refuseWithoutTransport(transport.code, sessionId, opts), ...(transport.candidates ? { candidates: transport.candidates } : {}) };
       }
       const signed = await sendRunWithItsContent('execution.run.action', readExecutionRunTransportMachineId(transport), transport.sessionId, request, opts);
       if (signed) return signed.result;

@@ -78,6 +78,7 @@ import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { readAgentIsolationSnapshot } from '@/daemon/agentIsolation/agentIsolationPolicy';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { execFileSync } from 'node:child_process';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
@@ -921,9 +922,11 @@ async function serveOwnProcess(fixture: Home, guest: Awaited<ReturnType<typeof a
   onTestFinished(() => peer.forEach(spy => spy.mockRestore()));
   const birth = await captureProcessBirthWitness(process.pid);
   enableLocalSessionRpcCalls();
-  fixture.cleanups.push(await registerLocalSessionRpcTarget({ sessionId, credentialToken: guest.credentials.token, rpcCalls: false, admittedStarts: true,
+  const end = await registerLocalSessionRpcTarget({ sessionId, credentialToken: guest.credentials.token, rpcCalls: false, admittedStarts: true,
     cancelRequest: () => {}, readTrustedCaller: async () => birth,
-    handleRequest: async (request, context) => await calls().handleRequest(request, undefined, 'local_session_channel', context) }));
+    handleRequest: async (request, context) => await calls().handleRequest(request, undefined, 'local_session_channel', context) });
+  fixture.cleanups.push(end);
+  return end;
 }
 
 it("starts an encrypted guest's Run in their own Session on the account they name, and in nobody else's", async () => {
@@ -992,7 +995,7 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   const { home, serverId, features } = fixture;
   const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
   fixture.cleanups.push(() => runtime.dispose());
-  await serveOwnProcess(fixture, guest, sessionId, () => sessionCalls!);
+  const endOwnProcess = await serveOwnProcess(fixture, guest, sessionId, () => sessionCalls!);
   const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap, rpc => {
     const filesystem = createFilesystemEffectAdmission({ readAgentIsolation: keepsNobodyApart, resolveHomeServerIdentityId: async () => home.serverId,
       resolveHostIdentity: async () => ({ machineId: home.machineId, installationId: home.installationId, custodianAccountId: home.accountId }),
@@ -1041,6 +1044,17 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   const next = await act('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
   expect(next, JSON.stringify({ next, started })).toMatchObject({ ok: true, result: { runId: 'review-run-2' } });
   expect(started[1]).toMatchObject({ runId: 'review-run-1', actionId: 'review.new_round', asks: guest.accountId, key: { discussionId: record.id } });
+
+  // The Session has stopped: both say what the person can do, and start nothing.
+  await endOwnProcess();
+  const again = await act('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
+  const another = await act('review.start', { instructions: 'Check it', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId }],
+    source: { kind: 'workingTree' } });
+  const stopped = { errorCode: 'requester_session_custody_unavailable', error: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
+    failureCause: { phase: 'execution_authorization', nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } };
+  expect(again, JSON.stringify(again)).toMatchObject({ ok: false, ...stopped });
+  expect(another, JSON.stringify(another)).toMatchObject({ result: { results: [{ ok: false, ...stopped }] } });
+  expect(started).toHaveLength(2);
 }, 180_000);
 
 it("runs no command for an encrypted guest who can only use the computer", async () => {

@@ -9,6 +9,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessRes
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
@@ -360,6 +361,19 @@ it("saves an encrypted guest's Review from somebody else's computer where the gu
     await finish(sessionId, next.runId);
     expect((await comments(reviewId)).flatMap(comment => comment.appearances ?? []))
       .toEqual(expect.arrayContaining([expect.objectContaining({ roundOrdinal: 2, runId: next.runId })]));
+
+    // In a stopped Session a new round says what to do. The guest's next message opens the Session, and the round starts.
+    await act('session.stop', { sessionId });
+    await waitFor(async () => !(await fetchSessionV2(shared.fixture.server.baseUrl, guest.auth.token, sessionId)).active,
+      { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
+    const another = async () => await execute('review.new_round', { runId: next.runId, sessionId, continuedReviewId: reviewId });
+    const refused = await another();
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'requester_session_custody_unavailable',
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    await act('session.message.send', { sessionId, message: 'Go on.', reply: 'none' });
+    let third: Awaited<ReturnType<typeof another>> = refused;
+    await waitFor(async () => (third = await another()).ok, { timeoutMs: 90_000, intervalMs: 2_000, context: 'the third round starts' });
+    await finish(sessionId, ReviewNativeNewRoundResultV1Schema.parse(third.ok ? third.result : null).runId);
     return reviewId;
   });
 
