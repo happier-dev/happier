@@ -8,9 +8,10 @@ import { readTailscaleLocalApiContainment } from '@happier-dev/cli-common/tailsc
 import type { MachineAgentIsolationOwnStatusV1, MachineAgentIsolationStatusV1,
   MachineAgentIsolationProbeFailureV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AgentIsolationEffectDependencies } from './agentIsolationProvisioner';
 import { readSharedAgentWorkspaceRoots } from './effectIntent';
-import { isUnqualifiedSharedAgentIsolationStatus, type HostAgentIsolationLaunchContext } from './agentIsolationLaunchPolicy';
+import { isHostAgentIsolationPolicyUnread, isUnqualifiedSharedAgentIsolationStatus, type HostAgentIsolationLaunchContext } from './agentIsolationLaunchPolicy';
 import type { SessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
@@ -20,8 +21,8 @@ import { isAgentIsolationMemberCliCurrent, resolveAgentIsolationSharedLaunchCli,
 import { readAgentIsolationNativeIdentity, type AgentIsolationMemberNativeIdentity } from './agentIsolationNativeIdentity';
 import { buildCgroupProcessLaunchSpec, prepareCgroupProcessLaunchScope } from '@/daemon/platform/linux/linuxProcessLaunchScope';
 
-/** Explicit launch preparation may qualify a successor's unknown shared-user
- * fact. Reads never call this port, and classified failures remain terminal. */
+/** Every launch may qualify a new daemon's unknown readiness, with one user for everybody or one per
+ * person. This only checks: it sets nobody up, and a checked refusal stays a refusal. */
 export function createAgentIsolationNativeReadinessQualification(input: Readonly<{
   read: HostAgentIsolationLaunchContext['read'];
   effects: AgentIsolationEffectDependencies;
@@ -30,14 +31,25 @@ export function createAgentIsolationNativeReadinessQualification(input: Readonly
     signal?.throwIfAborted();
     const snapshot = input.read();
     const effects = input.effects;
-    if (requesterIdentity?.kind !== 'isolated' || !snapshot
-      || resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: effects.platform }) !== 'sharedAgent') return;
+    if (!requesterIdentity || requesterIdentity.kind === 'unknown' || !snapshot
+      || resolveMachineAgentExecutionPlacementV1({ policy: snapshot, platform: effects.platform }) === 'daemon') return;
     const qualified = await observeUnqualifiedAgentIsolationNativeReadiness({ snapshot, effects, signal });
-    if (!qualified) return;
-    signal?.throwIfAborted();
+    // Another start that shared this check may have published it, or an Apply taken over since.
+    if (!qualified || !isUnqualifiedSharedAgentIsolationStatus(input.read()?.status)) return;
     await effects.publishStatus(qualified);
   };
 }
+
+/** Whether the check at daemon start can take place yet: it needs the read policy and the folder list. */
+export function canObserveAgentIsolationNativeReadiness(
+  snapshot: Pick<NonNullable<ReturnType<HostAgentIsolationLaunchContext['read']>>, 'enabled' | 'status'>,
+  effects: Pick<AgentIsolationEffectDependencies, 'readRoots'>): boolean {
+  if (isHostAgentIsolationPolicyUnread(snapshot)) return false;
+  return !snapshot.enabled || !isUnqualifiedSharedAgentIsolationStatus(snapshot.status) || effects.readRoots() !== null;
+}
+
+/** Starts that need the answer at the same moment share one native check. */
+const runningChecks = new WeakMap<AgentIsolationEffectDependencies, Promise<MachineAgentIsolationStatusV1>>();
 
 /** Startup restores only the incumbent native proof. It never changes policy,
  * provisions a member, reapplies setup, or retires a predecessor Session. */
@@ -48,16 +60,22 @@ export async function observeUnqualifiedAgentIsolationNativeReadiness(input: Rea
 }>): Promise<MachineAgentIsolationStatusV1 | undefined> {
   const { snapshot, effects, signal } = input;
   if (!snapshot?.enabled || !isUnqualifiedSharedAgentIsolationStatus(snapshot.status) || !effects.nativeReadiness) return;
+  const { nativeReadiness } = effects;
   const roots = readSharedAgentWorkspaceRoots(effects);
   if (!roots) return;
   signal?.throwIfAborted();
-  if (effects.sharedCliRuntime && !await isAgentIsolationMemberCliCurrent(effects.sharedCliRuntime)) {
-    signal?.throwIfAborted();
-    return { kind: 'unavailable', code: 'payload_not_accessible' };
+  let check = runningChecks.get(effects);
+  if (!check) {
+    check = (async (): Promise<MachineAgentIsolationStatusV1> => {
+      if (effects.sharedCliRuntime && !await isAgentIsolationMemberCliCurrent(effects.sharedCliRuntime))
+        return { kind: 'unavailable', code: 'payload_not_accessible' };
+      return await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
+        roots: roots.map(root => root.path), privateRoots: nativeReadiness.privateRoots, system: nativeReadiness.system });
+    })().finally(() => runningChecks.delete(effects));
+    runningChecks.set(effects, check);
   }
-  return observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
-    roots: roots.map(root => root.path), privateRoots: effects.nativeReadiness.privateRoots,
-    system: effects.nativeReadiness.system, signal });
+  // A start that is cancelled leaves the check to the others.
+  return await raceWithAbort(check, signal);
 }
 
 export type AgentIsolationReadinessSystem = Readonly<{ run: typeof execFileWithDeadline }>;
@@ -252,7 +270,7 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     identity = { uid, home, groups: [gid, workspaceGid] };
   } catch { input.signal?.throwIfAborted(); return unavailable('agent_user_missing'); }
   let transport: SessionMcpLocalTransport | undefined;
-  const scratch: { path: string; directory: FileHandle }[] = [];
+  const scratch: { root: string; path: string; directory: FileHandle }[] = [];
   let authenticated = false, anonymousDenied = false;
   const server = createServer((request, response) => {
     if (!transport?.authenticate(request.headers.authorization)) {
@@ -274,21 +292,27 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
     const privateFile = join(dirname(context.socketPath), 'daemon-private');
     await writeFile(privateFile, randomBytes(32), { mode: 0o600, flag: 'wx' });
     phase = 'workspace_not_ready';
-    const orderedScratch = await Promise.all(input.roots.map(async (root) => {
-      const path = await mkdtemp(join(root, '.happier-isolation-probe-'));
-      const entry = { path, directory: await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) };
+    const orderedScratch = (await Promise.all(input.roots.map(async (root) => {
+      const path = await mkdtemp(join(root, '.happier-isolation-probe-')).catch(error => {
+        // A deleted folder has nothing to check. A launch in it is refused until it exists again.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        throw error;
+      });
+      if (path === null) return null;
+      const entry = { root, path, directory: await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW) };
       scratch.push(entry);
       await chmod(path, 0o2770);
       await writeFile(join(path, 'daemon'), 'daemon', { mode: 0o660, flag: 'wx' });
       return entry;
-    }));
+    }))).filter(entry => entry !== null);
+    const cwd = orderedScratch[0]?.root ?? '/srv/happier';
     phase = 'launch_probe_failed';
     const runtimeHome = join(identity.home, 'runtime', `readiness-${randomUUID()}`);
     const challenge = randomBytes(64);
     const launch = createUnixAgentIdentityLaunch({ managedHappierBinaryPath: input.installedCli,
       executable: '/bin/sh', args: ['-c', nativeProbe, 'happier-isolation-readiness', String(identity.uid), identity.home,
         input.installedCli, privateFile, context.socketPath, runtimeHome, String(input.privateRoots.length),
-        ...input.privateRoots, ...orderedScratch.map(entry => entry.path)], cwd: input.roots[0] ?? '/srv/happier', runtimeHome,
+        ...input.privateRoots, ...orderedScratch.map(entry => entry.path)], cwd, runtimeHome,
       environment: { PATH: '/usr/bin:/bin', LC_ALL: 'C', READINESS_HEADERS: join(runtimeHome, 'files/headers'),
         READINESS_CHALLENGE: join(runtimeHome, 'files/challenge'), READINESS_ALLOWED_GROUPS: identity.groups.join(' '),
         READINESS_EXPECTED_USER: 'happier-agent' },
@@ -296,7 +320,7 @@ export async function observeAgentIsolationNativeReadiness(input: Readonly<{
       selectedMaterials: [{ relativePath: 'files/headers', contentBase64: Buffer.from(`Authorization: Bearer ${context.bearerToken}\n`).toString('base64') },
         { relativePath: 'files/challenge', contentBase64: challenge.toString('base64') }], sessionMcpContext: context });
     selected = { username: 'happier-agent', uid: identity.uid, gid: identity.groups[0]!, home: identity.home,
-      cwd: input.roots[0] ?? '/srv/happier' };
+      cwd };
     const result = await run(launch.command, launch.args, { encoding: null, env: launch.env, inputBytes: launch.stdinPreamble,
       signal: input.signal, terminateOnAbort: terminateProcessTree });
     if (!Buffer.from(result.stdout).equals(challenge)) return probeUnavailable({ check: 'output', exitCode: 0, identity: selected });

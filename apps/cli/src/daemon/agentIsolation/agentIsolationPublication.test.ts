@@ -1,5 +1,5 @@
 import './agentIsolationTailscaleOs.testkit';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { MachineAgentIsolationPreviewResultV1Schema, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateStateRequestSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -84,14 +84,14 @@ it.skipIf(process.platform !== 'linux')('settles admitted Off on final physical 
     await client.updateDaemonState(state => state!);
     expect(stateWrites).toBe(writesAfterApply + 1);
     expect(sessionReads).toBe(0);
-    // A late retirement notification cannot overwrite the next enabled policy.
+    // Turned on while a Session ran: its end lets the check take place. Nothing is called ready without it.
     machine.metadata = { ...machine.metadata!, agentIsolation: { enabled: true } };
     await production.publishStatus({ kind: 'applying', phase: 'runtime_replacement' });
     const enabledWrites = stateWrites;
     sessionChanges.notifyChanged();
     await client.updateDaemonState(state => state!);
-    expect(client.getAgentIsolationSnapshot()).toMatchObject({ enabled: true, status: { kind: 'applying', phase: 'runtime_replacement' } });
-    expect(stateWrites).toBe(enabledWrites);
+    await vi.waitFor(() => expect(client.getAgentIsolationSnapshot()).toMatchObject({ enabled: true, status: { kind: 'unavailable' } }));
+    expect(stateWrites).toBe(enabledWrites + 1);
     expect(native.mutations).toEqual([]);
   } finally { await client.shutdown(); }
 });

@@ -5132,6 +5132,15 @@ Native Session launch consumes the incumbent materialization
 lease and live Session MCP context through the host-issued native qualifier and
 private runner transport; the public Exec request cannot supply either authority.
 
+A successor daemon starts with unknown readiness: a predecessor's proof never
+counts. `agentIsolationReadiness.ts` owns the check. Daemon startup runs it once
+the policy and the folder list are known, and every isolated launch asks for it
+while readiness is still unknown; concurrent launches share one check. A finished
+refusal stays until a reviewed change. A Preview that could not finish changes no
+published status while isolation is on. Folders that no longer exist are left out
+of the check, and a launch in one is refused. Folders below a member's own
+workspace are never part of the shared Agent user's plan or check.
+
 In 0.3 development, Separate users publishes the current installed CLI payload,
 including companion files, to a root-owned, read-only runtime on Linux. The
 reviewed Apply and existing member setup use the same publisher. Readiness,

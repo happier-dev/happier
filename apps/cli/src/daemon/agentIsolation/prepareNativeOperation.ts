@@ -106,7 +106,10 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
   if (!input.preparedIdentity && snapshot && isHostAgentIsolationPolicyUnread(snapshot)) {
     refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
   }
-  if (!input.preparedIdentity && input.allowMemberPreparation !== false && machine.qualifyNativeReadiness) {
+  // Checking sets nobody up, so it also runs when this operation may not prepare a member.
+  // A member's own binding is checked below, independently of the shared user.
+  if (!input.preparedIdentity && machine.qualifyNativeReadiness
+    && resolveHostRequesterAgentPlacementForHost({ identity: selected, snapshot }) === 'sharedAgent') {
     await machine.qualifyNativeReadiness({ requesterIdentity: selected, signal: input.signal });
     snapshot = machine.read();
   }

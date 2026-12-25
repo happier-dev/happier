@@ -1,5 +1,5 @@
 import { tailscaleOs } from './agentIsolationTailscaleOs.testkit';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -14,9 +14,10 @@ import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/d
 import { createAgentIsolationEffectsBoundary } from './agentIsolationEffects.testkit';
 
 it.skipIf(process.platform !== 'linux').each([
-  'workspace_census', 'workspace_paths', 'daemon_identity', 'session_inventory', 'known_empty_census', 'member_folder',
+  'workspace_census', 'workspace_paths', 'daemon_identity', 'session_inventory', 'known_empty_census', 'deleted_folder', 'member_folder',
 ] as const)('publishes the preparation prerequisite without applying changes: %s', async requiredFact => {
   const directory = await mkdtemp(join(tmpdir(), 'isolation-prerequisite-'));
+  await writeFile(join(directory, 'Q94-BROWSER-NAV-r95'), '');
   const machine: Machine = { id: 'preparation-refusal', encryptionMode: 'plain', metadataVersion: 1, daemonStateVersion: 1,
     metadata: { host: 'fixture', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/happier',
       happyHomeDir: '/home/happier/.happier' }, daemonState: { status: 'running', runtimeId: 'daemon' } };
@@ -33,9 +34,10 @@ it.skipIf(process.platform !== 'linux').each([
   const native = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
     installedCli: '/opt/happier/cli/current/happier',
     readRoots: () => requiredFact === 'workspace_census' ? null : requiredFact === 'workspace_paths'
-      ? [{ rootId: 'existing', path: directory }, { rootId: 'missing', path: join(directory, 'Q94-BROWSER-NAV-r95') }]
-      : requiredFact === 'member_folder' ? [{ rootId: 'existing', path: directory },
-        { rootId: 'members-own', path: `${MACHINE_MEMBER_WORKSPACES_ROOT_V1}/${'a'.repeat(64)}/copy` }] : [],
+      ? [{ rootId: 'existing', path: directory }, { rootId: 'no-folder', path: join(directory, 'Q94-BROWSER-NAV-r95') }]
+      : requiredFact === 'deleted_folder' ? [{ rootId: 'existing', path: directory }, { rootId: 'deleted', path: join(directory, 'deleted') }]
+        : requiredFact === 'member_folder' ? [{ rootId: 'existing', path: directory },
+          { rootId: 'members-own', path: `${MACHINE_MEMBER_WORKSPACES_ROOT_V1}/${'a'.repeat(64)}/copy` }] : [],
     readSessionsToReplace: () => requiredFact === 'session_inventory' ? NaN : 0,
     publishStatus: status => client.publishAgentIsolationStatus(status) });
   // The member's folder exists. The shared Agent user still gets no access to it.
@@ -58,9 +60,9 @@ it.skipIf(process.platform !== 'linux').each([
   try {
     const preview = MachineAgentIsolationPreviewResultV1Schema.parse(await handlers.get('machines.agentIsolation.preview')!(
       { machineId: machine.id, enabled: true, memberProvisioning: 'linuxUsersV1' }, context));
-    if (requiredFact === 'known_empty_census' || requiredFact === 'member_folder') {
+    if (requiredFact === 'known_empty_census' || requiredFact === 'deleted_folder' || requiredFact === 'member_folder') {
       if (preview.kind !== 'ready') throw new Error('Expected a reviewed plan');
-      expect(preview.plan.roots.map(root => root.rootId)).toEqual(requiredFact === 'member_folder' ? ['existing'] : []);
+      expect(preview.plan.roots.map(root => root.rootId)).toEqual(requiredFact === 'known_empty_census' ? [] : ['existing']);
       expect(publications).toBe(0);
     } else {
       expect(preview).toMatchObject({ kind: 'unavailable', status: { prerequisite: {
@@ -71,8 +73,8 @@ it.skipIf(process.platform !== 'linux').each([
       expect(client.getAgentIsolationSnapshot().status).toEqual(preview.status);
       expect(publications).toBe(1);
       if (requiredFact === 'workspace_paths') {
-        expect(preview).toMatchObject({ workspaceFailure: { workspaceId: 'missing',
-          path: join(directory, 'Q94-BROWSER-NAV-r95'), code: 'ENOENT' } });
+        expect(preview).toMatchObject({ workspaceFailure: { workspaceId: 'no-folder',
+          path: join(directory, 'Q94-BROWSER-NAV-r95'), code: 'workspace_not_directory' } });
         // Recovery detail belongs to the admitted preview, never the shared Machine status.
         expect(JSON.stringify(client.getAgentIsolationSnapshot())).not.toContain('Q94-BROWSER-NAV-r95');
       }

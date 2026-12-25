@@ -1,7 +1,10 @@
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
+import { appendFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { request as httpRequest } from 'node:http';
 
@@ -30,11 +33,21 @@ import { ApiClient } from './api';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createDaemonAgentIsolationEffects } from '@/daemon/agentIsolation/createDaemonAgentIsolationEffects';
+import { createAgentIsolationNativeReadinessQualification } from '@/daemon/agentIsolation/agentIsolationReadiness';
+import { createAgentIsolationSessionContext } from '@/daemon/agentIsolation/agentIsolationSessionContext';
+import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { createRunnerDaemonPluginServicesHost } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
+import { withTempDir } from '@/testkit/fs/tempDir';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createDaemonMachineRpcRouteAttachmentCache } from '@/daemon/machineRpcRouteAttachments';
 import { verifyMachineRpcAdmissionCurrent } from './machine/machineRpcAuthorization';
 import type { RpcHandlerManager } from './rpc/RpcHandlerManager';
+import type { RpcHandlerMap } from './rpc/types';
+import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
+import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { MACHINE_ROLE_RPC_NAMESPACES } from '@/daemon/roles/machineRoleRpcNamespaces';
 import { activateSessionsRoleForMachineClient } from '@/daemon/testkit/sessionsRole.testkit';
 import { startPeerMediationLoopback } from '@/daemon/peer/mediation/rpc/startLoopback';
@@ -464,6 +477,137 @@ describe('ApiMachineClient connect ordering', () => {
       expect(states).toHaveLength(settled);
       expect(probes).toBe(enabled && !missing ? 1 : 0);
     } finally { releaseNativeProbe.resolve(); await client.shutdown(); get.mockRestore(); post.mockRestore(); }
+  });
+
+  it.skipIf(process.platform !== 'linux').each(([undefined, 'linuxUsersV1'] as const).flatMap(memberProvisioning =>
+    (['list arrives late', 'list never arrives by itself', 'one folder is gone', 'check refuses',
+      'review fails before the check', 'review fails after the check'] as const)
+      .map(situation => ({ memberProvisioning, situation }))))(
+    'starts an Agent server at the first try after a restart: $situation ($memberProvisioning)', async ({ memberProvisioning, situation }) => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
+    await withTempDir('isolation-after-restart-', async directory => {
+      const metadata = { host: 'worker', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/happier',
+        happyHomeDir: '/home/happier/.happier', agentIsolation: { enabled: true, ...(memberProvisioning ? { memberProvisioning } : {}) } };
+      const socket = createApiSessionSocketStub({ emitWithAck: (event, payload) => {
+        if (event === 'machine-update-state') {
+          const write = payload as { daemonState: string; expectedVersion: number }; // Socket boundary.
+          return { result: 'success', version: write.expectedVersion + 1, daemonState: write.daemonState };
+        }
+        return { result: 'success', revision: 1, version: 1 };
+      } });
+      bindApiSessionSocketSequenceMock(ioMock, [socket]);
+      // The predecessor daemon had proved isolation. Its proof never counts for this one.
+      const client = new ApiMachineClient('test-token', { id: 'machine-1', encryptionMode: 'plain', metadata, metadataVersion: 4,
+        daemonState: { status: 'running', pid: process.pid, startedAt: 1, runtimeId: 'predecessor',
+          agentIsolation: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } }, daemonStateVersion: 3 },
+      { runtimeId: 'successor' });
+      let probes = 0;
+      const run: AgentIsolationReadinessSystem['run'] = async (command, args, options) => {
+        if (command === 'getent') return { stdout: args.includes('group') ? args.at(-1) === 'happier-agent' ? 'happier-agent:x:988:\n'
+          : 'happier-workspace:x:1001:happier,happier-agent\n'
+          : 'happier-agent:x:999:988::/var/lib/happier-agent:/usr/sbin/nologin\n', stderr: '' };
+        probes++;
+        if (situation === 'check refuses') throw Object.assign(new Error('Agent user can use sudo'), { code: 81 });
+        const frame = await readAgentLaunchFrame(Readable.from([options!.inputBytes!], { objectMode: false }));
+        const authorization = Buffer.from(frame.selectedMaterials.find(file => file.relativePath === 'files/headers')!.contentBase64,
+          'base64').toString('utf8').trim().slice('Authorization: '.length);
+        for (const header of [authorization, undefined]) await new Promise<void>((resolve, reject) => {
+          const request = httpRequest({ socketPath: frame.args[7]!, path: '/readiness',
+            ...(header ? { headers: { authorization: header } } : {}) }, response => {
+            response.resume(); response.once('end', resolve);
+          });
+          request.once('error', reject); request.end();
+        });
+        for (const path of frame.args.slice(10)) {
+          await appendFile(join(path, 'daemon'), 'agent');
+          await writeFile(join(path, 'agent'), 'agent');
+        }
+        return { stdout: Buffer.from(frame.selectedMaterials.find(file => file.relativePath === 'files/challenge')!.contentBase64, 'base64'), stderr: '' };
+      };
+      const list = [{ rootId: 'present', path: directory },
+        ...(situation === 'one folder is gone' ? [{ rootId: 'gone', path: join(directory, 'gone') }] : [])];
+      const isLate = situation.startsWith('list') || situation === 'review fails before the check';
+      let roots: typeof list | null = isLate ? null : list;
+      const rootListeners = new Set<() => void>();
+      const effects = { ...createDaemonAgentIsolationEffects({ getMachineClient: () => client,
+        adminAccess: { target: () => null, observer: createMachineAdminAccessObserver({ onChanged: async () => {} }) },
+        readRoots: () => roots, subscribeRoots: listener => { rootListeners.add(listener); return () => { rootListeners.delete(listener); }; },
+        trackedSessions: new Map(), protectedRoots: [], privateRoots: [] }), nativeReadiness: { privateRoots: [], system: { run } } };
+      client.registerMachineAgentIsolationRoutes(effects);
+      const read = () => ({ ...client.getAgentIsolationSnapshot(), workspaceRoots: (roots ?? []).map(root => root.path) });
+      const machine: HostAgentIsolationLaunchContext = { read,
+        qualifyNativeReadiness: createAgentIsolationNativeReadinessQualification({ read, effects }) };
+      const requester = { serverId: 'home', accountId: 'member', machineId: 'machine-1', installationId: 'installation' };
+      // What a Workflow Run holds: its person, and no Session material.
+      const agentIsolation = createAgentIsolationSessionContext({ machine, managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: true }, hostHomeServerIdentityId: 'home',
+        readMaterial: () => undefined });
+      const services = createUnavailablePluginServices();
+      const host = createRunnerDaemonPluginServicesHost({ createInvocation: async () => ({
+        services, agentIsolation, resourceDescriptors: {},
+        subscriptionCapabilities: { settingsWatch: false, eventSubscriptions: [], resourceWatches: [], notificationPreferencesWatch: false },
+        dispose() {}, authorizeOperation: () => true, executeCurrentGlobalAction: async () => null,
+        currentGlobalMcp: services.mcp, currentGlobalExternalSessions: services.sessions.external,
+      }) });
+      const authority = { sessionId: 'session-1',
+        runner: { pid: 123, processStartTimeMs: 1, processCommandHash: '4'.repeat(64), snapshotIdentity: 'snapshot-1' },
+        retainedAgent: createAgentSessionRunnerFactoryBinding({
+          v: 1, pluginId: 'fixture.plugin', pluginVersion: '1.0.0', agentId: 'fixture.agent', localAgentId: 'agent',
+          sourceCustody: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'localPath' },
+          locator: { module: './agent.js', export: 'createRuntime', runtimeApiVersion: 1 },
+          normalizedModulePath: '/plugins/fixture/agent.js', loadMode: 'immutable-js' }) };
+      const start = () => host.authorizeManagedAgentServiceSupervision({ ...authority, invocationId: 'run' });
+      const native = createAgentIsolationEffectsBoundary({ installationId: 'installation', installedCli: '/opt/happier/cli/current/happier',
+        readRoots: () => roots, readSessionsToReplace: () => 0, publishStatus: status => client.publishAgentIsolationStatus(status) });
+      const reviewHandlers: RpcHandlerMap = new Map();
+      registerDaemonMachineAgentIsolationRpcHandlers({ registerHandler: (method, handler) => { reviewHandlers.set(method, handler); } }, {
+        target: () => ({ serverId: 'home', machineId: 'machine-1', installationId: 'installation', custodianAccountId: 'owner' }),
+        read: () => client.getAgentIsolationSnapshot(), effects: { ...native.effects, nativeReadiness: effects.nativeReadiness },
+        captureMetadataPort: () => ({ read: async () => client.getMachineMetadataSnapshot(),
+          compareAndSwap: async () => { throw new Error('A review must not change metadata'); } }) });
+      // Happier's own setup review runs again at every wake.
+      const review = () => reviewHandlers.get('machines.agentIsolation.preview')!({ machineId: 'machine-1', enabled: true,
+        ...(memberProvisioning ? { memberProvisioning } : {}) }, { signal: new AbortController().signal, callerAuthority: 'present_user',
+        transportRequestId: 'review', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine-1',
+          installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true });
+      registerRequiredMachineControlHandlers(Reflect.get(client, 'rpcHandlerManager') as RpcHandlerManager);
+      try {
+        await host.dispatch({ ...authority, operation: { kind: 'plugin_services.prepare_v1', requestId: 'prepare', invocationId: 'run' } });
+        client.connect();
+        await vi.waitFor(() => { acknowledgeSocketRegistrations(socket); expect(client.isMachineControlRegistrationReady()).toBe(true); });
+        await client.waitForStartupAgentIsolation();
+        if (situation.startsWith('list')) {
+          // Nothing could be checked yet, so nothing starts and nothing is called ready.
+          await expect(start()).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'provisioning_unavailable' } });
+          expect(probes).toBe(0);
+          roots = list;
+          if (situation === 'list arrives late') {
+            for (const listener of rootListeners) listener();
+            await vi.waitFor(() => expect(client.getAgentIsolationSnapshot().status.kind).toBe('effective'));
+          }
+        }
+        if (situation.startsWith('review')) {
+          // The review can't read the folders just now. That isn't a refusal of the computer.
+          if (!isLate) roots = [...list, { rootId: 'unreadable', path: join(directory, 'file', 'folder') }];
+          await writeFile(join(directory, 'file'), '');
+          await expect(review()).resolves.toMatchObject({ kind: 'unavailable', status: { prerequisite: {
+            requiredFact: isLate ? 'workspace_census' : 'workspace_paths' } } });
+          expect(probes).toBe(isLate ? 0 : 1);
+          roots = list;
+        }
+        const starts = await Promise.allSettled([start(), start()]);
+        if (situation === 'check refuses') {
+          for (const result of starts) expect(result).toMatchObject({ status: 'rejected',
+            reason: { code: 'agent_isolation_unavailable', details: { reason: 'local_admin_api_accessible' } } });
+        } else {
+          expect(starts).toEqual([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+          expect(client.getAgentIsolationSnapshot().status.kind).toBe('effective');
+        }
+        // One real check answers both starts. A refusal isn't asked again.
+        expect(probes).toBe(1);
+      } finally { await host.dispose(); await client.shutdown(); }
+      expect(rootListeners.size).toBe(0);
+    });
   });
 
   it('drops a retained busy/idle decision from the Machine document at startup publication', async () => {

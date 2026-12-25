@@ -73,13 +73,17 @@ export function createAgentIsolationSessionContext(input: Readonly<{
     sessionRequesterHomeServerIdentityId: input.sessionRequesterHomeServerIdentityId,
     sessionCustodianAccountId: input.sessionCustodianAccountId, hostHomeServerIdentityId: input.hostHomeServerIdentityId });
   const home = input.sessionRequesterHomeServerIdentityId ?? input.hostHomeServerIdentityId;
-  return {
+  const qualify = input.machine?.qualifyNativeReadiness;
+  const context: HostAgentIsolationLaunchContext = {
     get managedHappierBinaryPath() {
       return selectManagedHappierBinaryPath(input.machine, input.readMaterial()?.memberIdentity, input.managedHappierBinaryPath);
     },
     ...(input.resolveRequesterIdentity ? { resolveRequesterIdentity: input.resolveRequesterIdentity } : {}),
     requesterIdentity,
-    ...(input.machine?.qualifyNativeReadiness ? { qualifyNativeReadiness: input.machine.qualifyNativeReadiness } : {}),
+    // A Session with its prepared member lease is already proved and needs no check of the shared user.
+    ...(qualify ? { qualifyNativeReadiness: async request => {
+      if (context.read()?.status.kind !== 'effective') await qualify(request);
+    } } : {}),
     read: () => {
       const snapshot = input.machine?.read();
       if (!snapshot?.enabled || requesterIdentity.kind !== 'isolated') return snapshot;
@@ -176,6 +180,7 @@ export function createAgentIsolationSessionContext(input: Readonly<{
       } };
     } } : {}),
   };
+  return context;
 }
 
 /** Whole-operation IO/PTY/MCP uses the same selected native/material owner,

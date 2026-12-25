@@ -1,3 +1,4 @@
+import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { createNativeFilesystemMemberFixture, resetNativeFilesystemMemberBoundary } from '@/api/machine/filesystemMemberReceiver.testkit';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -20,8 +21,9 @@ import { join } from 'node:path';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
-it.skipIf(process.platform !== 'linux').each(['machines.agentIsolation.status', 'machines.agentIsolation.preview', 'machines.agentIsolation.set'] as const)(
-  'returns the qualified member result through the declared %s Action output', async actionId => {
+it.skipIf(process.platform !== 'linux').each([['machines.agentIsolation.status', 'effective'], ['machines.agentIsolation.preview', 'effective'],
+  ['machines.agentIsolation.set', 'effective'], ['machines.agentIsolation.status', 'refused']] as const)(
+  'returns the member result Agents start by through the declared %s Action output (machine %s)', async (actionId, machineCheck) => {
     resetNativeFilesystemMemberBoundary();
     onTestFinished(resetNativeFilesystemMemberBoundary);
     const native = await createNativeFilesystemMemberFixture({ accountId: 'requester' });
@@ -30,7 +32,8 @@ it.skipIf(process.platform !== 'linux').each(['machines.agentIsolation.status', 
     const target = { serverId: native.serverId, machineId: native.machineId,
       installationId: native.installation.installationId, custodianAccountId: 'requester' };
     const policy = { enabled: true, memberProvisioning: 'linuxUsersV1' as const };
-    const status = { kind: 'effective' as const, platform: 'linux' as const, agentUser: 'happier-agent' as const };
+    const status = machineCheck === 'refused' ? { kind: 'unavailable' as const, code: 'workspace_not_ready' as const }
+      : { kind: 'effective' as const, platform: 'linux' as const, agentUser: 'happier-agent' as const };
     const setup = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
       installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => 0,
       publishStatus: async () => {}, backend: {
@@ -81,6 +84,11 @@ it.skipIf(process.platform !== 'linux').each(['machines.agentIsolation.status', 
           // Approval policy is waived for this output-contract test; the real
           // Machine receiver still consumes the admitted Manage boundary above.
           bypassApprovals: true });
+    if (machineCheck === 'refused') {
+      // Every start here is refused, so the person's own ready user must not read as ready.
+      expect(result).toMatchObject({ ok: true, result: { protection: 'unavailable', status } });
+      return;
+    }
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: { kind: 'effective', platform: 'linux' } } });
     if (!result.ok) throw new Error(result.errorCode);
     expect(getActionSpec(actionId).outputSchema!.safeParse(result.result).success).toBe(true);

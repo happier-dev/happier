@@ -966,6 +966,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         };
         await assertCurrent();
         const identity = await resolveHostRequesterExecutionIdentityForLaunch({ context: invocation.agentIsolation, signal });
+        await invocation.agentIsolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal });
         await assertCurrent();
         assertHostRequesterExecutionAdmissionForHost({ identity: identity ?? { kind: 'unknown', reason: 'requester_authority_unavailable' },
             snapshot: invocation.agentIsolation?.read(), agentLaunchKind: kind });

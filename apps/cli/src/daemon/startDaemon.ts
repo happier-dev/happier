@@ -2077,6 +2077,7 @@ export async function startDaemon(
     };
     const isolationEffects = createDaemonAgentIsolationEffects({ getMachineClient: () => apiMachineForSessions,
       adminAccess: machineAdminAccessRoutes, readRoots: readIsolationRoots,
+      subscribeRoots: subscribeActiveProjectAccountRowsSnapshot,
       trackedSessions: trackedSessionsByKey, sessionChanges: sessionActivity,
       protectedRoots: [configuration.happyHomeDir, '/opt/happier', '/var/lib/happier-agent'],
       privateRoots: [configuration.happyHomeDir],

@@ -398,13 +398,15 @@ it.skipIf(process.platform !== 'linux').each([
     status = { kind: 'unavailable', code: 'provisioning_unavailable' };
     trackedSessions.set(legacyPidSessionTrackingKey(54321), { trackingKey: legacyPidSessionTrackingKey(54321), pid: 54321, startedBy: 'daemon', happySessionId: 'retained-live-session' });
     const beforeSuccessorLaunch = probes;
-    await expect(prepareRequesterNativeOperation({ requesterIdentity: resolveHostRequesterAgentExecutionIdentity(ownerIdentity),
-      signal: context.signal, allowMemberPreparation: false,
-      readMaterial: () => ({ materializationKey: 'background-folder', environment: {}, selectedMaterials: [] }) },
-    { machine: machineContext, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation',
-      reloadController: pluginReloadController })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
-    expect(probes - beforeSuccessorLaunch).toBe(0);
-    const successorLaunch = await restrictedLaunch();
+    const [, successorLaunch] = await Promise.all([
+      // Forbidding a member's setup doesn't forbid the check. Both starts share it.
+      prepareRequesterNativeOperation({ requesterIdentity: resolveHostRequesterAgentExecutionIdentity(ownerIdentity),
+        signal: context.signal, allowMemberPreparation: false,
+        readMaterial: () => ({ materializationKey: 'background-folder', environment: {}, selectedMaterials: [] }) },
+      { machine: machineContext, homeServerIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+        reloadController: pluginReloadController }),
+      restrictedLaunch(),
+    ]);
     expect(successorLaunch.command).toBe('sudo');
     await successorLaunch.release();
     expect(status).toMatchObject({ kind: 'effective', platform: 'linux', agentUser: 'happier-agent' });

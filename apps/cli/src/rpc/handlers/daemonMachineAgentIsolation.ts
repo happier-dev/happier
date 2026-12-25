@@ -158,7 +158,9 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           await effects.publishStatus(status);
           return { ...preview, status: await qualifyMemberStatus(status, desiredPolicy) };
         }
-        if (preview.kind === 'unavailable') await effects.publishStatus(projectMachineAgentIsolationUnavailableStatusV1(preview));
+        // A review that couldn't finish checked nothing: where isolation is on, it changes no answer Agents start by.
+        if (preview.kind === 'unavailable' && !options.read().enabled)
+          await effects.publishStatus(projectMachineAgentIsolationUnavailableStatusV1(preview));
         return preview.kind === 'ready'
           ? { ...preview, status: await qualifyMemberStatus(preview.status, desiredPolicy) } : preview;
       }

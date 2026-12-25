@@ -66,7 +66,7 @@ import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/d
 import { registerDaemonCommittedServiceHealthDeliveryRpcHandler } from '@/notifications/activity/committedServiceHealthDelivery';
 import type { AgentIsolationEffectDependencies } from '@/daemon/agentIsolation/agentIsolationProvisioner';
 import { readAgentIsolationMemberLaunchIdentity } from '@/daemon/agentIsolation/memberBindings';
-import { observeAgentIsolationMemberLaunchReadiness, observeUnqualifiedAgentIsolationNativeReadiness, readAgentIsolationTailscaleReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
+import { canObserveAgentIsolationNativeReadiness, observeAgentIsolationMemberLaunchReadiness, observeUnqualifiedAgentIsolationNativeReadiness, readAgentIsolationTailscaleReadiness } from '@/daemon/agentIsolation/agentIsolationReadiness';
 import { readMachineAgentIsolationPolicyV1, type MachineAgentIsolationOwnStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { createAgentIsolationMemberOperations, type AgentIsolationMemberOperations } from '@/daemon/agentIsolation/createAgentIsolationMemberOperations';
 import type { HostAgentIsolationLaunchContext, HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -273,7 +273,7 @@ import { createFilesystemEffectRpcOwner, createFilesystemEffectTransferAdapter,
 import type { OpenWorktreeCheckout } from '@/plugins/runtime/invocation/services/worktreeCheckout';
 import { openLocalWorktreeCheckout } from '@/rpc/handlers/fileSystem/worktreeCheckout';
 import type { NativeTransferSessionOwner } from '@happier-dev/transfers/node';
-import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, isUnqualifiedSharedAgentIsolationStatus, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveServerRoutedTransferMaxBytes } from '@/transfers/policy/serverRoutedTransferPolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
 import { PROJECT_DEFINITION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
@@ -1250,6 +1250,7 @@ export class ApiMachineClient {
     private readonly actionOperationRuntime: HostActionOperationRuntime;
     private agentIsolationMemberOperations: AgentIsolationMemberOperations | null = null;
     private agentIsolationEffects: AgentIsolationEffectDependencies | null = null;
+    private stopAgentIsolationRootsSubscription: (() => void) | undefined;
     private startupAgentIsolation: {
         settlement: DeferredPromise<boolean>;
         controller: AbortController;
@@ -4242,9 +4243,14 @@ export class ApiMachineClient {
         const socket = this.socket;
         const generation = this.activeTransportGeneration;
         if (!startup || startup.started || !effects || !socket?.connected || this.machineControlRunningGeneration !== generation) return;
-        startup.started = true;
         const signal = startup.controller.signal;
         const snapshot = this.getAgentIsolationSnapshot();
+        if (!canObserveAgentIsolationNativeReadiness(snapshot, effects)) {
+            // Nobody waits for a policy or folder list that may never come. Its arrival runs the check.
+            startup.settlement.resolve(true);
+            return;
+        }
+        startup.started = true;
         void observeUnqualifiedAgentIsolationNativeReadiness({ snapshot, effects, signal }).then(async status => {
             if (!status || signal.aborted) return;
             await this.publishAgentIsolationStatus(status, () => {
@@ -4257,6 +4263,7 @@ export class ApiMachineClient {
                     && isDeepStrictEqual(current.status, snapshot.status);
             });
         }).catch(() => {
+            startup.started = false;
             if (!signal.aborted) logger.warn('[API MACHINE] Startup Agent isolation qualification unavailable');
         }).finally(() => startup.settlement.resolve(!signal.aborted));
     }
@@ -4274,6 +4281,8 @@ export class ApiMachineClient {
 
     registerMachineAgentIsolationRoutes(effects: AgentIsolationEffectDependencies): void {
         this.agentIsolationEffects = effects;
+        this.stopAgentIsolationRootsSubscription?.();
+        this.stopAgentIsolationRootsSubscription = effects.subscribeRoots?.(() => this.qualifyStartupAgentIsolation());
         this.agentIsolationMemberOperations = createAgentIsolationMemberOperations({
             effects, activeServerDir: configuration.activeServerDir, serverId: this.machineRuntimeServerId,
             operations: this.actionOperationRuntime,
@@ -4308,8 +4317,8 @@ export class ApiMachineClient {
                 if (policy.status !== 'ready') return unavailable('metadata_unavailable');
                 if (!policy.policy.enabled) return { protection: 'setup_pending', status: { kind: 'disabled' } };
                 const snapshot = this.getAgentIsolationSnapshot();
-                if (snapshot.status.kind === 'unavailable'
-                    && (snapshot.status.code === 'metadata_unavailable' || snapshot.status.code === 'unsupported_platform'))
+                // A finished refusal stops every Agent start, also of a person whose own user is ready.
+                if (snapshot.status.kind === 'unavailable' && !isUnqualifiedSharedAgentIsolationStatus(snapshot.status))
                     return { protection: 'unavailable', status: snapshot.status };
                 if (snapshot.status.kind === 'applying') return { protection: 'setup_pending', status: snapshot.status };
                 const shared = (): Exclude<MachineAgentIsolationOwnStatusV1, { protection: 'trusted_administrator' }> =>
@@ -7672,6 +7681,7 @@ export class ApiMachineClient {
         // retention and active local observers.
         retirePluginAccountCollectionWatchScope(resolveAccountSettingsScopeKeyForToken(this.token));
         this.projectionSchedulingClosed = true;
+        this.stopAgentIsolationRootsSubscription?.();
         this.localServiceStartObservationCleanup?.();
         this.localServiceStartObservationCleanup = null;
         this.scheduledObservation?.dispose();
@@ -7930,6 +7940,7 @@ export class ApiMachineClient {
 
     private notifyMachineMetadataChanged(change: MachineMetadataChange): void {
         this.machineServicesBinding?.notifyMetadataChanged(change);
+        this.qualifyStartupAgentIsolation();
         try {
             this.lifecycleDependencies.onMachineMetadataChanged?.(change);
         } catch {

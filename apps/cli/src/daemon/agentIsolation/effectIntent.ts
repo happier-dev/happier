@@ -109,7 +109,7 @@ async function readWorkspaceAccess(effects: AgentIsolationEffectDependencies,
     try { return await realpath(path); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return path; throw error; }
   }));
-  const roots = await Promise.all(admitted.map(async root => {
+  const roots = (await Promise.all(admitted.map(async root => {
     if (!root.rootId || !root.path) throw new Error('workspace_path_invalid');
     try {
       if (!isAbsolute(root.path)) throw new WorkspaceAccessError({
@@ -121,8 +121,12 @@ async function readWorkspaceAccess(effects: AgentIsolationEffectDependencies,
       if (!(await lstat(path)).isDirectory()) throw new WorkspaceAccessError({
         workspaceId: root.rootId, path: root.path, code: 'workspace_not_directory' });
       return { rootId: root.rootId, path };
-    } catch (error) { throw workspaceAccessError(root, error); }
-  }));
+    } catch (error) {
+      // One deleted folder doesn't stop Agents in the others. A launch in it is still refused.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw workspaceAccessError(root, error);
+    }
+  }))).filter(root => root !== null);
   roots.sort((left, right) => left.rootId.localeCompare(right.rootId) || left.path.localeCompare(right.path));
   const uniqueAncestors = new Map<string, (typeof roots)[number]>();
   for (const root of roots) {

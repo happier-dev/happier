@@ -33,6 +33,8 @@ export type AgentIsolationEffectDependencies = Readonly<{
   /** Former code root whose named-UID ancestor grants retire at provisioning. */
   legacyPluginCodeRoot?: string;
   readRoots(): readonly Readonly<{ rootId: string; path: string }>[] | null;
+  /** Called when the folder list `readRoots` reads changes, so a check that needed it can take place. */
+  subscribeRoots?(listener: () => void): () => void;
   readSessionsToReplace(): number;
   readMemberBindingScope?(): AgentIsolationMemberBindingScope | null;
   protectedRoots?: readonly string[];
