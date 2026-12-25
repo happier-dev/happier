@@ -771,7 +771,6 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                                         id={member.accountId}
                                         size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                         imageUrl={member.account.avatarUrl}
-                                        monogram={person.named ? person.name : null}
                                     />
                                 )}
                                 // A person row opens the person, like every other roster. Changes to this
@@ -861,8 +860,6 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                                             id={membership.accountId}
                                             size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                             imageUrl={membership.account.avatarUrl}
-                                            // Initials only for a named Account, like the roster above.
-                                            monogram={person.named ? person.name : null}
                                         />
                                     )}
                                     disabled={!canAddToRoster}

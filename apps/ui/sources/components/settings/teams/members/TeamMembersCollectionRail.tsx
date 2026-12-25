@@ -52,7 +52,7 @@ const MemberRailRow = React.memo(function MemberRailRow(props: Readonly<{
     subtitle={membership.status === 'suspended'
       ? `${t('teams.status.suspended')} · ${teamMemberRowSubtitle(membership, person)}`
       : teamMemberRowSubtitle(membership, person)}
-    icon={<HappierCollectionListMark rowRole="catalogRow"><Avatar id={membership.accountId} size={MEMBER_RAIL_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} monogram={person.named ? person.name : null} supporter={membership.account.supporter === true} /></HappierCollectionListMark>}
+    icon={<HappierCollectionListMark rowRole="catalogRow"><Avatar id={membership.accountId} size={MEMBER_RAIL_AVATAR_SIZE} imageUrl={membership.account.avatarUrl} supporter={membership.account.supporter === true} /></HappierCollectionListMark>}
     density="compact"
     showChevron={false}
     style={collectionListStyles.row}

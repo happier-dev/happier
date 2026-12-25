@@ -29,7 +29,7 @@ export const TeamMemberRow = React.memo(function TeamMemberRow(props: Readonly<{
     const subtitle = teamMemberRowSubtitle(membership, person, t('teams.members.joined', {
         when: formatCalendarDate(membership.joinedAt, props.language),
     }));
-    const avatar = <Avatar id={membership.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={membership.account.avatarUrl} monogram={person.named ? person.name : null} supporter={membership.account.supporter === true} />;
+    const avatar = <Avatar id={membership.accountId} size={PAGE_LIST_METRICS.rowIdentityMarkPx} imageUrl={membership.account.avatarUrl} supporter={membership.account.supporter === true} />;
     const accessory = membership.status === 'suspended' || leaveContext ? <>
         {membership.status === 'suspended' ? <StatusPill testID={`team-members-status:${membership.id}`}
             variant="warning" label={t('teams.status.suspended')} labelVariant="phrase" /> : null}

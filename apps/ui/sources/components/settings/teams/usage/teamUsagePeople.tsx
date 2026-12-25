@@ -23,8 +23,7 @@ export function useTeamPeople({ roster, viewerAccountId }: TeamUsagePeople) {
         return role === 'owner' || role === 'admin' ? teamRoleLabel(role) : null;
       },
       avatar: (accountId: string, size: number) => {
-        const { membership, display } = person(accountId);
-        return <Avatar id={accountId} size={size} imageUrl={membership?.account.avatarUrl} monogram={display.named ? display.name : null} />;
+        return <Avatar id={accountId} size={size} imageUrl={person(accountId).membership?.account.avatarUrl} />;
       },
     };
   }, [roster, viewerAccountId]);

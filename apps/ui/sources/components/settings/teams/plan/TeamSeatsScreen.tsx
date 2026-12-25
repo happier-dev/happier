@@ -161,7 +161,6 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                     imageUrl={
                       subject.kind === 'request' ? subject.avatarUrl : null
                     }
-                    monogram={subject.name}
                     supporter={supporterRings && request.profile?.supporter === true}
                   />
                 }
@@ -212,7 +211,6 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                   id={membership.accountId}
                   size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                   imageUrl={membership.account.avatarUrl}
-                  monogram={who.named ? who.name : null}
                   supporter={supporterRings && membership.account.supporter === true}
                 />
               }
@@ -286,7 +284,6 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
                       id={membership.accountId}
                       size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                       imageUrl={membership.account.avatarUrl}
-                      monogram={who.named ? who.name : null}
                       supporter={supporterRings && membership.account.supporter === true}
                     />
                   }

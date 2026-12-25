@@ -9,7 +9,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import { presentHomeInvitePeople, teamInvitePeopleAction } from '@/components/settings/home/governance/HomeInvitePeopleDialog';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { TeamHeaderAvatar } from './TeamHeaderAvatar';
-import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { createTeamAddress, type TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { AvatarStack } from '@/components/ui/avatar/AvatarStack';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -278,7 +277,6 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
                   id={item.accountId}
                   size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                   imageUrl={subject.avatarUrl}
-                  monogram={subject.name}
                 />
               }
               title={t('teams.billing.attentionTitle', { name: subject.name })}
@@ -524,8 +522,6 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
                         id={membership.accountId}
                         size={MEMBER_PREVIEW_AVATAR_SIZE}
                         imageUrl={membership.account.avatarUrl}
-                        // Initials only for a named Account, like every other person mark.
-                        monogram={formatAccountDisplayName(membership.account)}
                       />
                     ),
                   }))}

@@ -332,7 +332,6 @@ export function TeamSeatReviewSheet(
           id={subject.accountId}
           size={28}
           imageUrl={subject.avatarUrl}
-          monogram={subject.name}
         />
         <View style={styles.whoText}>
           <Text variant="label" emphasis="medium" style={styles.name} testID="team-seat-review-name">

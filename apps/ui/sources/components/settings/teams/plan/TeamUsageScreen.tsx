@@ -191,7 +191,6 @@ function MemberUsageTable(
       });
       return {
         name: name.name,
-        monogram: name.named ? name.name : null,
         avatarUrl: membership?.account.avatarUrl ?? null,
       };
     };
@@ -214,7 +213,6 @@ function MemberUsageTable(
           id={member.accountId}
           size={AVATAR}
           imageUrl={who.avatarUrl}
-          monogram={who.monogram}
         />,
       );
       rows.push([
@@ -235,7 +233,6 @@ function MemberUsageTable(
           id={membership.accountId}
           size={AVATAR}
           imageUrl={who.avatarUrl}
-          monogram={who.monogram}
         />,
       );
       rows.push([

@@ -272,7 +272,6 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                                 id={candidate.accountId}
                                 size={PAGE_LIST_METRICS.rowIdentityMarkPx}
                                 imageUrl={candidate.profile.avatarUrl}
-                                monogram={resolveAccountDisplayName({ profile: candidate.profile, accountId: candidate.accountId }).name}
                             />
                         )}
                         onPress={() => {
