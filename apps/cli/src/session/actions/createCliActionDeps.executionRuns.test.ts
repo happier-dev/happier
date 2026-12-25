@@ -647,6 +647,29 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
     if (launch === 'error') expect(result).toMatchObject({ message: expect.stringContaining('launch refused') });
   });
 
+  it.each([
+    { name: 'a person starts one', stopped: true, authority: 'present_user' as const, actionId: 'review.new_round', launch: 'success', starts: 1, asks: 1 },
+    { name: 'an Agent does after a person stopped the Session', stopped: true, authority: 'account_automation' as const, actionId: 'review.new_round', launch: 'success', starts: 0, asks: 0 },
+    { name: 'the start is refused', stopped: false, authority: 'present_user' as const, actionId: 'review.follow_up', launch: 'error', starts: 1, asks: 0 },
+  ])('Review round in a Session without a host: $name', async ({ stopped, authority, actionId, launch, starts, asks }) => {
+    fetchSessionById.mockImplementation(async () => createSessionRecordFixture({
+      id: 'session-1', active: false, machineId: 'machine-1', encryptionMode: 'plain',
+      metadata: JSON.stringify({ ...await createTestMetadata({ machineId: 'machine-1', path: '/repo' }),
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'native-1',
+        ...(stopped ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 100 } } : {}) }),
+    }));
+    callMachineRpc.mockResolvedValue(launch === 'success' ? { type: 'success', sessionId: 'session-1' }
+      : { type: 'error', errorCode: 'spawn_failed', errorMessage: 'launch refused' });
+    callSessionRpc.mockResolvedValue({ ok: true, runId: 'run-1' });
+    const credentials = { token: ownerToken, encryption: null };
+    const deps = createCliActionDeps({ token: ownerToken, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null });
+    const result = await deps.executionRunAction!('session-1', { runId: 'run-1', actionId, input: {} }, { authority });
+    expect(callMachineRpc.mock.calls.filter(([call]) => call.method.includes('spawn-happy-session'))).toHaveLength(starts);
+    expect(callSessionRpc.mock.calls.filter(([call]) => call.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION))).toHaveLength(asks);
+    expect(result).toMatchObject({ ok: asks === 1 });
+    if (launch === 'error') expect(result).toMatchObject({ message: expect.stringContaining('launch refused') });
+  });
+
   it('carries admitted depth and write ceiling in the exact-daemon private context, not Run input', async () => {
     const invoke = vi.fn(async () => ({ runId: 'run-1' }));
     const credentials = { token: ownerToken, encryption: null };

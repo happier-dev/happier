@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -70,4 +71,30 @@ it.each([true, false])('pairs the cold Session Machine with a Review Start recei
     expect(result).toMatchObject(accepted ? receipt : refused);
     expect(onStartMachine.mock.calls).toEqual(accepted ? [['review-machine']] : []);
     expect(rpc.mock.calls[0]?.[0].payload).not.toHaveProperty('onStartMachine');
+});
+
+it.each(['review.new_round', 'review.follow_up', 'review.triage'] as const)('starts a stopped Session for %s only when it starts a Run', async actionId => {
+    const serverId = await homes.addHome({ name: 'Stopped Review', serverUrl: 'https://stopped-review.test', accountId: 'alice', currentAccount: true });
+    const session = createSessionFixture({ id: 'stopped-review-session', active: false,
+        metadata: { ...createSessionFixture().metadata!, machineId: 'review-machine', path: '/accepted/checkout' } });
+    homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
+    let hosted = false;
+    rpc.mockImplementation(async () => {
+        if (!hosted) throw createRpcCallError({ error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        return { ok: true, result: { runId: 'round-2' } };
+    });
+    const startSession = vi.fn(async () => { hosted = true; return null; });
+    const act = () => createUiExecutionRunActionDeps(undefined, undefined, startSession)
+        .executionRunAction!(session.id, { runId: 'round-1', actionId, input: {} }, { serverId });
+    if (actionId === 'review.triage') {
+        expect(await act()).toMatchObject({ ok: false });
+        expect(startSession).not.toHaveBeenCalled();
+        return;
+    }
+    expect(await act()).toMatchObject({ ok: true, result: { runId: 'round-2' } });
+    expect(startSession).toHaveBeenCalledOnce();
+    // A Session that can't be started says why, instead of an unavailable target.
+    hosted = false;
+    startSession.mockResolvedValueOnce({ ok: false, errorCode: 'machine_offline', error: 'machine_offline' } as never);
+    expect(await act()).toMatchObject({ ok: false, errorCode: 'machine_offline' });
 });

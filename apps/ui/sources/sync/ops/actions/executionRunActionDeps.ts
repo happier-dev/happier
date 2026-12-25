@@ -140,6 +140,13 @@ export function createUiExecutionRunActionDeps(
 ): UiExecutionRunActionDeps {
     const withRunRequestSignal = <T>(opts: ExecutionRunOptions, run: (opts: NonNullable<ExecutionRunOptions>) => Promise<T>) =>
         withActionAccountRequestSignal(account, opts?.signal, signal => run({ ...opts, signal }));
+    /** Resuming a Run or starting a Review's next one starts the named Session when its process is gone, as a message does. */
+    const inStartedSession = async <T extends object>(sessionId: string | null, opts: NonNullable<ExecutionRunOptions>, call: () => Promise<T>) => {
+        const result = await call();
+        if (!sessionId || !startSession || !('ok' in result) || result.ok !== false
+            || !isSessionRunHostAbsentFailure('errorCode' in result ? normalizeId(result.errorCode) ?? undefined : undefined)) return result;
+        return await startSession(sessionId, opts) ?? await call();
+    };
     const readOptions = (opts: NonNullable<ExecutionRunOptions>) => ({ serverId: opts.serverId,
         ...(opts.signal ? { signal: opts.signal } : {}),
         ...(account ? { account, scope: account.accountLifetime.scope, context: { ...opts,
@@ -277,14 +284,8 @@ export function createUiExecutionRunActionDeps(
                 ...(opts?.signal ? { signal: opts.signal } : {}) })),
         executionRunEnsure: (sessionId, request, options) => withRunRequestSignal(options, async opts => sessionId === null || opts.surface === 'voice'
             ? await requesterRunAction('execution.run.ensure', { ...request, sessionId }, opts)
-            : await (async () => {
-                const ensure = () => sessionExecutionRunEnsure(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
-                    ...(opts?.signal ? { signal: opts.signal } : {}) });
-                const result = await ensure();
-                if (result.ok || request.resume !== true || !startSession || !isSessionRunHostAbsentFailure(result.errorCode)) return result;
-                // The Session's process ended with the Run, or the Session was stopped. Resume starts it, as a message does.
-                return await startSession(sessionId, opts) ?? await ensure();
-            })()),
+            : await inStartedSession(request.resume === true ? sessionId : null, opts, () => sessionExecutionRunEnsure(sessionId, request, {
+                serverId: opts?.serverId, ...(scope ? { scope } : {}), ...(opts?.signal ? { signal: opts.signal } : {}) }))),
         executionRunAction: (sessionId, original, options) => withRunRequestSignal(options, async opts => {
             const newRound = original.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
             if (original.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID || (sessionId === null && isReviewRunStartActionIdV1(original.actionId))
@@ -296,8 +297,9 @@ export function createUiExecutionRunActionDeps(
             const request = newRound ? { ...original, input: roundInput } : original;
             return sessionId === null
                 ? await callDetachedExecutionRunRpc(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, request, opts)
-                : await sessionExecutionRunAction(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
-                        ...(opts?.signal ? { signal: opts.signal } : {}) });
+                : await inStartedSession(isReviewRunStartActionIdV1(original.actionId) ? sessionId : null, opts,
+                    () => sessionExecutionRunAction(sessionId, request, { serverId: opts?.serverId, ...(scope ? { scope } : {}),
+                        ...(opts?.signal ? { signal: opts.signal } : {}) }));
         }),
         executionRunPermissionRespond: async (request, context) => {
             const machineId = resolveExactExecutionRunMachineId(null, {

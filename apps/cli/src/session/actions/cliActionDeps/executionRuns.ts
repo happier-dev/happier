@@ -300,6 +300,21 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       requesterAccountId: requester.authorization.binding.accountId, reviewRunKey: requester.reviewRunKey }, run);
   };
 
+  /** The Session's process ended with the Run, or the Session was stopped. Resuming a Run or starting a Review's next one starts it, as a message does. */
+  const startRunSession = async (transport: Parameters<typeof resumeInactiveSessionTransport>[0]['transport'],
+    actionId: 'execution.run.ensure' | 'execution.run.action', opts?: ExecutionRunActionTransportOptions) => {
+    const resumed = await resumeInactiveSessionTransport({
+      transport,
+      localId: `${actionId}:${randomUUID()}`,
+      effectActionId: 'execution.run.start',
+      ...(opts?.authority ? { executionAuthority: opts.authority } : {}),
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+      waitForReady: true,
+    });
+    return resumed.ok ? null : { ok: false as const, code: resumed.code, message: resumed.message,
+      ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
+  };
+
   /** Only a signed request can carry a Discussion's key or the person's account to somebody else's computer. Null: this request needs none. */
   const sendRunWithItsContent = async (actionId: 'execution.run.start' | 'execution.run.action', machineId: string | null,
     sessionId: string | null, request: object, opts?: ExecutionRunActionTransportOptions) => {
@@ -829,19 +844,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return { ok: false, code: transport.code, ...(transport.candidates ? { details: transport.candidates } : {}) };
       }
       if (request.resume === true) {
-        // The Session's process ended with the Run, or the Session was stopped. Resume starts it, as a message does.
-        const resumed = await resumeInactiveSessionTransport({
-          transport,
-          localId: `execution.run.ensure:${randomUUID()}`,
-          effectActionId: 'execution.run.start',
-          ...(opts?.authority ? { executionAuthority: opts.authority } : {}),
-          ...(opts?.signal ? { signal: opts.signal } : {}),
-          waitForReady: true,
-        });
-        if (!resumed.ok) {
-          return { ok: false, code: resumed.code, message: resumed.message,
-            ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
-        }
+        const refused = await startRunSession(transport, 'execution.run.ensure', opts);
+        if (refused) return refused;
       }
       const { ensureExecutionRun } = await import("@/session/services/executionRuns");
       return await ensureExecutionRun({
@@ -1013,6 +1017,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           return await withRequesterReviewRunKey(sessionId, opts, () => executeExecutionRunAction({ ...ownProcess, request: withoutNamedReview(request) }));
         }
         return { ...refuseWithoutTransport(transport.code, sessionId, opts), ...(transport.candidates ? { candidates: transport.candidates } : {}) };
+      }
+      if (isReviewRunStartActionIdV1(request.actionId)) {
+        const refused = await startRunSession(transport, 'execution.run.action', opts);
+        if (refused) return refused;
       }
       const signed = await sendRunWithItsContent('execution.run.action', readExecutionRunTransportMachineId(transport), transport.sessionId, request, opts);
       if (signed) return signed.result;
