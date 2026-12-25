@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest';
 import { PLUGIN_UI_HOST_RUNTIME_EXTERNAL_SPECIFIERS } from '@happier-dev/protocol/plugins/ui';
 import { isPluginUiHostRuntimeExternalSpecifierV1 } from '@happier-dev/protocol/plugins/ui/hostModuleAdmission';
 
-const forbiddenPrivateImportPattern = /^(?:apps\/ui|@\/components|@\/sync|@\/theme|@happier-dev\/protocol)(?:\/|$)/u;
+/** The App and its `@/` aliases. Protocol is allowed: the package carries it as a bundled dependency. */
+const forbiddenPrivateImportPattern = /^(?:apps\/ui|@)(?:\/|$)/u;
 
 /**
  * Read the module specifiers a file actually imports.
@@ -26,18 +27,9 @@ function importedSpecifiers(source: string): string[] {
   ].map((match) => match[1]);
 }
 
-/** Only these exact neutral bindings may cross an admitted presentation leaf. */
-function importsOnlyNeutralPresentationContract(source: string, contract: 'field' | 'picker' | 'boardPreview' | 'dropPreview' | 'markdownReview' | 'conditionModel' | 'conditionEditor' | 'conditionJson' | 'themeSurface' | 'themeBinding' | 'pageHeader' | 'icon' = 'field'): boolean {
-  if ((contract === 'conditionModel' || contract === 'conditionEditor')
-    && !importsOnlyNeutralPresentationContract(source, 'conditionJson')) return false;
-  const specifier = contract === 'dropPreview' || contract === 'conditionJson' ? '@happier-dev/plugin-sdk'
-    : contract === 'markdownReview' ? '@happier-dev/plugin-sdk/reviews'
-      : contract === 'boardPreview' || contract === 'conditionModel' || contract === 'conditionEditor'
-        || contract === 'themeSurface'
-        ? '@happier-dev/plugin-sdk/ui'
-        : contract === 'themeBinding' || contract === 'pageHeader' ? '@happier-dev/plugin-sdk/ui/theme-surfaces'
-          : contract === 'icon' ? '@happier-dev/plugin-sdk/ui/icon-tokens' : '@happier-dev/plugin-sdk/actions/input-hints';
-  const syntax = ts.createSourceFile('actionInputFields.ts', source, ts.ScriptTarget.Latest, true);
+/** Whether `source` takes exactly these bindings from `specifier`, by one plain import; `true` marks a type-only binding. */
+function importsExactlyBindings(source: string, specifier: string, allowedBindings: Readonly<Record<string, boolean>>): boolean {
+  const syntax = ts.createSourceFile('presentation.ts', source, ts.ScriptTarget.Latest, true);
   const imports = syntax.statements.filter((statement): statement is ts.ImportDeclaration =>
     ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)
       && statement.moduleSpecifier.text === specifier,
@@ -53,6 +45,32 @@ function importsOnlyNeutralPresentationContract(source: string, contract: 'field
       typeOnly: clause.isTypeOnly || element.isTypeOnly,
     }));
   });
+  return bindings.length === Object.keys(allowedBindings).length
+    && new Set(bindings.map(binding => binding.name)).size === bindings.length
+    && bindings.every(binding => Object.hasOwn(allowedBindings, binding.name)
+      && allowedBindings[binding.name] === binding.typeOnly);
+}
+
+/** Protocol and SDK leaves that hold only data, types and pure functions, each admitted at one file. */
+const NEUTRAL_PRESENTATION_LEAVES: Readonly<Record<string, Readonly<{ specifier: string; bindings: Readonly<Record<string, boolean>> }>>> = {
+  'account/AccountByline.tsx': { specifier: '@happier-dev/protocol/account/accountDisplayProfileV1',
+    bindings: { AccountActorLabelClassificationV1: true } },
+  'form/inputPicker.tsx': { specifier: '@happier-dev/protocol/json/strictJsonValue', bindings: { sameStrictJsonValue: false } },
+  'form/StructuredInputField.tsx': { specifier: '@happier-dev/plugin-sdk/database/value-draft',
+    bindings: { DatabaseValueV1Schema: false, readDatabaseValueDraft: false, toDatabaseValueDraft: false, DatabaseValueDraft: true } },
+};
+
+/** Only these exact neutral bindings may cross an admitted presentation leaf. */
+function importsOnlyNeutralPresentationContract(source: string, contract: 'field' | 'picker' | 'boardPreview' | 'dropPreview' | 'markdownReview' | 'conditionModel' | 'conditionEditor' | 'conditionJson' | 'themeSurface' | 'themeBinding' | 'pageHeader' | 'icon' = 'field'): boolean {
+  if ((contract === 'conditionModel' || contract === 'conditionEditor')
+    && !importsOnlyNeutralPresentationContract(source, 'conditionJson')) return false;
+  const specifier = contract === 'dropPreview' || contract === 'conditionJson' ? '@happier-dev/plugin-sdk'
+    : contract === 'markdownReview' ? '@happier-dev/plugin-sdk/reviews'
+      : contract === 'boardPreview' || contract === 'conditionModel' || contract === 'conditionEditor'
+        || contract === 'themeSurface'
+        ? '@happier-dev/plugin-sdk/ui'
+        : contract === 'themeBinding' || contract === 'pageHeader' ? '@happier-dev/plugin-sdk/ui/theme-surfaces'
+          : contract === 'icon' ? '@happier-dev/plugin-sdk/ui/icon-tokens' : '@happier-dev/plugin-sdk/actions/input-hints';
   const allowedBindings: Readonly<Record<string, boolean>> = contract === 'field'
     ? { InputFieldHint: true, readInputPath: false, writeInputPath: false }
     : contract === 'picker'
@@ -68,10 +86,7 @@ function importsOnlyNeutralPresentationContract(source: string, contract: 'field
       : contract === 'icon' ? { PLUGIN_UI_ICON_TOKENS_V1: false, PluginUiIconTokenV1: true }
       : contract === 'boardPreview' ? { WorkBoardPreviewLayoutV1: true }
       : contract === 'markdownReview' ? { ReviewFinding: true } : { EntityDropPreviewV1: true };
-  return bindings.length === Object.keys(allowedBindings).length
-    && new Set(bindings.map(binding => binding.name)).size === bindings.length
-    && bindings.every(binding => Object.hasOwn(allowedBindings, binding.name)
-      && allowedBindings[binding.name] === binding.typeOnly);
+  return importsExactlyBindings(source, specifier, allowedBindings);
 }
 
 function collectSourceFiles(directory: string): string[] {
@@ -149,8 +164,11 @@ describe('author package boundary', () => {
         && importsOnlyNeutralPresentationContract(source, 'themeBinding')
         || filePath === join(presentationRoot, 'layout', 'PageHeader.tsx')
         && importsOnlyNeutralPresentationContract(source, 'pageHeader');
+      const neutralLeaf = NEUTRAL_PRESENTATION_LEAVES[relative(presentationRoot, filePath)];
       return importedSpecifiers(source)
         .filter((specifier) => !allowedPresentationSpecifier(specifier))
+        .filter((specifier) => !(neutralLeaf?.specifier === specifier
+          && importsExactlyBindings(source, specifier, neutralLeaf.bindings)))
         .filter((specifier) => !(isCanonicalThemeContract && specifier === '@happier-dev/plugin-sdk/ui'))
         .filter((specifier) => !(isCanonicalThemeSurfaceLeafContract && specifier === '@happier-dev/plugin-sdk/ui/theme-surfaces'))
         .filter((specifier) => !(isTypeOnlyEnvironmentContract && specifier === '@happier-dev/plugin-sdk/ui'))
@@ -288,10 +306,11 @@ describe('author package boundary', () => {
     expect([...documented].sort()).toEqual([...files].sort());
   });
 
-  it('depends on plugin-sdk rather than the private Protocol runtime', () => {
+  it('carries the Protocol it imports, so a public author can resolve it', () => {
     const packageRoot = join(new URL('.', import.meta.url).pathname, '..');
     const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8')) as {
       description?: string;
+      bundledDependencies?: readonly string[];
       dependencies?: Record<string, string>;
       devDependencies?: Record<string, string>;
       exports?: Record<string, unknown>;
@@ -307,7 +326,9 @@ describe('author package boundary', () => {
 
     expect(packageJson.description).toMatch(/author|plugin UI/i);
     expect(packageJson.dependencies).toHaveProperty('@happier-dev/plugin-sdk');
-    expect(packageJson.dependencies).not.toHaveProperty('@happier-dev/protocol');
+    // Protocol isn't published: both entries together put it inside the package, code and declarations.
+    expect(packageJson.dependencies).toHaveProperty('@happier-dev/protocol');
+    expect(packageJson.bundledDependencies).toContain('@happier-dev/protocol');
     expect(packageJson.exports).toHaveProperty('./data');
     expect(packageJson.exports).toHaveProperty('./presentation');
     expect(packageJson.exports).toHaveProperty('./environment');
@@ -367,6 +388,15 @@ describe('author package boundary', () => {
       exports: Record<string, Readonly<{ 'happier-source': string; types: string; default: string }>>;
     };
 
+    // Consumers read these without loading React/Native or anything else.
+    const importFreeLeaves: Readonly<Record<string, string>> = {
+      // The website's intro draws the Loading mark's pass on the small loader's rhythm.
+      './presentation/spinnerStyles': 'feedback/spinnerStyles',
+      // The App and the design lab share these metrics.
+      './presentation/typeScale': 'text/typeScale',
+      './presentation/viewportClass': 'layout/viewportClass',
+      './presentation/webFocusableElements': 'interaction/webFocusableElements',
+    };
     for (const specifier of Object.keys(packageJson.exports)) {
       if (specifier === './ansi') {
         expect(packageJson.exports[specifier]).toEqual({
@@ -397,26 +427,17 @@ describe('author package boundary', () => {
           default: './dist/presentation/data/formatBytes.js',
         });
         const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
-        expect(importedSpecifiers(source)).toEqual([]);
+        // Its one import is the shared number formatter, which itself needs nothing.
+        expect(importedSpecifiers(source)).toEqual(['./numberFormatter.js']);
+        expect(importedSpecifiers(readFileSync(join(packageRoot, 'src/presentation/data/numberFormatter.ts'), 'utf8'))).toEqual([]);
         continue;
       }
-      if (specifier === './presentation/spinnerStyles') {
-        // The website's intro draws the Loading mark's pass on the small loader's rhythm without React/Native.
+      const importFreeLeaf = importFreeLeaves[specifier];
+      if (importFreeLeaf) {
         expect(packageJson.exports[specifier]).toEqual({
-          'happier-source': './src/presentation/feedback/spinnerStyles.ts',
-          types: './dist/presentation/feedback/spinnerStyles.d.ts',
-          default: './dist/presentation/feedback/spinnerStyles.js',
-        });
-        const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
-        expect(importedSpecifiers(source)).toEqual([]);
-        continue;
-      }
-      if (specifier === './presentation/typeScale') {
-        // UI and design-lab consumers share these metrics without importing React/Native.
-        expect(packageJson.exports[specifier]).toEqual({
-          'happier-source': './src/presentation/text/typeScale.ts',
-          types: './dist/presentation/text/typeScale.d.ts',
-          default: './dist/presentation/text/typeScale.js',
+          'happier-source': `./src/presentation/${importFreeLeaf}.ts`,
+          types: `./dist/presentation/${importFreeLeaf}.d.ts`,
+          default: `./dist/presentation/${importFreeLeaf}.js`,
         });
         const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
         expect(importedSpecifiers(source)).toEqual([]);
@@ -429,7 +450,7 @@ describe('author package boundary', () => {
           types: './dist/presentation/controlMetrics.d.ts',
           default: './dist/presentation/controlMetrics.js',
         });
-        const leaves = ['form/switchMetrics.ts', 'form/segmentedMetrics.ts', 'interaction/buttonMetrics.ts', 'form/fieldBoxMetrics.ts', 'form/sliderMetrics.ts'];
+        const leaves = ['form/switchMetrics.ts', 'form/segmentedMetrics.ts', 'interaction/buttonMetrics.ts', 'form/fieldBoxMetrics.ts', 'form/sliderMetrics.ts', 'interaction/focusRingMetrics.ts'];
         const runtimeImports = (path: string) => {
           const syntax = ts.createSourceFile(path, readFileSync(join(packageRoot, path), 'utf8'), ts.ScriptTarget.Latest, true);
           return syntax.statements
@@ -476,31 +497,59 @@ describe('author package boundary', () => {
           ? statement.exportClause.elements.map(element => element.name.text) : '*', typeOnly: statement.isTypeOnly }
         : null);
       expect(exports).toEqual([
-        // Host interaction retention shares Collection's renderer outside the author barrel.
-        ...(specifier === '.' ? [{ from: './components/Collection.js', names: ['HostCollection', 'HostCollectionProps'], typeOnly: false }] : []),
+        // The App's own tables and its Session tree share Collection's renderer outside the author barrel.
+        ...(specifier === '.' ? [{ from: './components/Collection.js', names: ['CollectionCellText', 'HostCollection', 'HostCollectionProps'], typeOnly: false },
+          { from: './presentation/collection/collectionModel.js', names: ['resolveHappierCollectionTreeShown'], typeOnly: false }] : []),
         // This host leaf must evaluate before the public presentation graph's import cycle.
         ...(specifier === './presentation' ? [
           { from: './layout/widgetGroupLayout.js', names: ['orderWidgetGroupCellsForStack'], typeOnly: false },
+          { from: './work/workflowMapPresentation.js', names: ['resolveHappierWorkflowMapNodePresentation'], typeOnly: false },
           { from: './themeSurfaceBinding.js', names: ['HappierThemeSurfaceScope', 'useHappierThemeSurfaceOverridesEnabled', 'useThemeSurfaceBinder', 'useThemeSurfaceBinding', 'useThemeSurfaceInspectionBinding', 'resolveThemeSurfaceState', 'resolveThemeSurfaceAddress', 'ThemeSurfaceStateFacts'], typeOnly: false },
           { from: './themeSurface.js', names: ['resolveHappierThemeSurfaceStyle'], typeOnly: false },
           { from: './themeSurfaceInspection.js', names: ['beginThemeSurfaceInspection', 'createThemeSurfaceInspectionBinding'], typeOnly: false },
+          { from: './interaction/webFocusableElements.js', names: ['findFirstWebFocusableElement'], typeOnly: false },
+          { from: './interaction/textEntryTarget.js', names: ['isHappierTextEntryTarget', 'readHappierTextEntryKind'], typeOnly: false },
+          { from: './form/fieldReadOnly.js', names: ['HAPPIER_READ_ONLY_WEB_CURSOR_STYLE', 'useHappierFieldReadOnly'], typeOnly: false },
+          { from: './interaction/approvalFactsReveal.js', names: ['resolveHappierFactsRevealOffset', 'useHappierApprovalFactsReveal'], typeOnly: false },
+          { from: './layout/nodeOutlet.js', names: ['createHappierNodeOutlet', 'HappierNodeOutletView', 'HappierNodeOutlet'], typeOnly: false },
+          { from: './text/hostFontScale.js', names: ['resolveHappierIconBesideLabelPx', 'resolveHappierRowTextGrowth', 'useHappierHostFontScale'], typeOnly: false },
+          { from: './collection/treeConnector.js', names: ['resolveHappierTreeConnector'], typeOnly: false },
         ] : []),
         { from: './index.public.js', names: '*', typeOnly: false },
         ...(specifier === './presentation' ? [
+          { from: './usage/charts/UsageWorkFlow.js', names: ['UsageWorkFlow', 'UsageWorkFlowLabels'], typeOnly: false },
+          { from: './usage/charts/usageWorkFlowLayout.js', names: ['UsageWorkFlowCell', 'UsageWorkFlowEntry', 'UsageWorkFlowModel'], typeOnly: true },
+          { from: './capabilities/StoreListingCard.js', names: ['HappierStoreListingCard', 'HappierStoreListingCardProps'], typeOnly: false },
+          { from: '../components/WorkflowWaitCard.js', names: ['WorkflowWaitCard', 'WorkflowWaitSummary', 'projectWorkflowWaitV1', 'WorkflowWaitCardProps', 'WorkflowWaitSummaryProps', 'WorkflowWaitPresentation'], typeOnly: false },
+          { from: './status/ComposerStatusBadge.js', names: ['HAPPIER_COMPOSER_STATUS_DISMISSIBLE_MIN_WIDTH'], typeOnly: false },
+          { from: './data/StackedSeriesChart.js', names: ['HAPPIER_SERIES_ANNOTATION_GAP_PX', 'HappierSeriesTrailingReadingContext'], typeOnly: false },
+          { from: './data/dataModel.js', names: ['resolveHappierSeriesGeometry', 'buildHappierSeriesPath', 'createHappierPeriodReading', 'createHappierSeriesCategoryPoint'], typeOnly: false },
+          { from: './data/gridGeometry.js', names: ['resolveHappierDataGridContentHeightPx', 'resolveHappierDataGridGeometry', 'HappierDataGridGeometry'], typeOnly: false },
+          { from: './data/ValuesToggle.js', names: ['HappierDataValuesMenuContext', 'HappierDataValuesToggle', 'HappierDataValuesMenuEntry'], typeOnly: false },
           { from: './layout/PageHeader.js', names: ['HappierPageHeaderInlineTitleContext'], typeOnly: false },
           { from: './layout/PageSection.js', names: ['HappierPageSectionDefaultSurfaceContext'], typeOnly: false },
+          { from: './form/FieldBox.js', names: ['HappierFieldBoxHeightScope', 'useHappierFieldBoxScopeHeight'], typeOnly: false },
+          { from: './form/SelectionTiles.js', names: ['HappierSelectionTileMarkSizeContext'], typeOnly: false },
           { from: './interaction/textActionEdge.js', names: ['HappierTextActionEdgeContext'], typeOnly: false },
           { from: './media/gestureMapping.js', names: ['fillViewTransform'], typeOnly: false },
           { from: './layout/PageCountLine.js', names: ['formatHappierPageCount', 'HappierPageCountLine', 'HappierPageCountLineTextRender', 'HappierPageCountPart', 'HappierPageCountTone'], typeOnly: false },
           { from: './collection/CollectionList.js', names: ['HappierListRowFollowedContext', 'HappierListRowPrecedesSelectedContext', 'HappierListRowRule', 'resolveHappierCollectionRowTextStartPx', 'resolveHappierListRowRuleShown'], typeOnly: false },
-          { from: './collection/searchDisclosure.js', names: ['CollectionFoldedSearchContext', 'useHappierSearchDisclosure', 'HappierSearchDisclosure'], typeOnly: false },
+          { from: './collection/columnScrollHead.js', names: ['HAPPIER_COLUMN_HEAD_LIST_HEADER_STYLE', 'HappierColumnLeadContext', 'HappierColumnScrollHeadContext', 'renderHappierColumnHeadListHeader', 'useClaimHappierColumnOffer', 'useHappierColumnOfferClaims', 'useHappierColumnScrollHead', 'HappierColumnOffer', 'HappierColumnScrollHeadParts'], typeOnly: false },
+          { from: './collection/searchDisclosure.js', names: ['CollectionFoldedSearchContext', 'useHappierSearchDisclosure', 'happierSearchBlurLeftContainer', 'HappierSearchDisclosure'], typeOnly: false },
           { from: './state/InfoState.js', names: ['HappierSurfaceStateFit'], typeOnly: false },
+          { from: './interaction/pressFeedback.js', names: ['happierDiscretePressStyle'], typeOnly: false },
+          { from: './interaction/pressFeedback.js', names: ['HAPPIER_PAINT_FADE_DURATION_CSS', 'happierHoverPaintTransitionStyle', 'happierInteractionTransitionStyle'], typeOnly: false },
+          { from: './interaction/iconButtonChrome.js', names: ['resolveHappierIconButtonFrame'], typeOnly: false },
           { from: './navigation/tabSelection.js', names: ['useHappierTabSelection'], typeOnly: false },
           { from: './layout/Surface.js', names: ['HappierMaterialPlaneTransfer', 'useContainingHappierMaterialPlane'], typeOnly: false },
           { from: './collection/semantics.js', names: ['resolveHappierRovingTabStop'], typeOnly: false },
+          { from: './navigation/barFit.js', names: ['resolveHappierBarEdgeMaskOptions'], typeOnly: false },
+          { from: './layout/scrollEdgeMask.js', names: ['DEFAULT_SCROLL_EDGE_MASK_SIZE'], typeOnly: false },
+          { from: './layout/pageBarFrame.js', names: ['HappierPageBarFrameProvider', 'useHappierPageBarFrame', 'HappierPageBarFrame'], typeOnly: false },
           { from: './content/CollapsibleBody.js', names: ['HappierCollapsibleBody', 'HappierCollapsibleBodyActionProps'], typeOnly: false },
           { from: './automations/AutomationsSection.js', names: ['HappierAutomationsSection', 'HappierAutomationsSectionBindings'], typeOnly: false },
           { from: './automations/AutomationSubjectPicker.js', names: ['HappierAutomationSubjectPicker', 'HappierAutomationSubjectPickerRow'], typeOnly: false },
+          { from: './collection/MediaGrid.js', names: ['HAPPIER_MEDIA_GRID_METRICS', 'HappierMediaFolderTile', 'HappierMediaGridFootLine', 'HappierMediaGridHeading', 'HappierMediaGridRow', 'HappierMediaTile', 'HappierMediaTileSkeleton', 'buildHappierMediaGridLines', 'resolveHappierMediaGridGeometry', 'HappierMediaGridLine', 'HappierMediaGridSection'], typeOnly: false },
         ] : []),
       ]);
     }
