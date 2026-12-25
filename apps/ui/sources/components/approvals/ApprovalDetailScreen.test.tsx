@@ -3259,7 +3259,8 @@ describe('ApprovalDetailScreen', () => {
   });
 
   it.each(['approve', 'reject'] as const)('sends a guest %s decision as the approving Account to another Account’s Machine', async decision => {
-    currentArtifact = await createApiTargetActionApprovalArtifact();
+    const artifact = await createApiTargetActionApprovalArtifact();
+    currentArtifact = artifact;
     await prepareApprovalFixture();
     // The Home HTTP boundary mints the guest's decision root and the remote
     // boundary opens its real requester carrier; neither substitutes owner credentials.
@@ -3278,7 +3279,7 @@ describe('ApprovalDetailScreen', () => {
       },
     });
     await account.publishMachines(account.serverId, [normalizePlainMachineRow(boundary.machine)]);
-    const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(currentArtifact.body));
+    const request = TargetActionApprovalRequestV1Schema.parse(JSON.parse(artifact.body));
     const settled = TargetActionApprovalRequestV1Schema.parse({ ...request,
       status: decision === 'approve' ? 'executed' : 'rejected', updatedAtMs: 3,
       decision: { kind: decision, decidedAtMs: 2 },
