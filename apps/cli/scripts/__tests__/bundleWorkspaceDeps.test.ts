@@ -20,11 +20,8 @@ import {
   FIXTURE_PNPM_WORKSPACE_YAML,
 } from './testkit/packageLayoutSandbox';
 import { writeSandboxTextFile } from './testkit/cliBinPreflightSandbox';
-import { installWorkspaceAdmissionProcessFixture } from '../../../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
-import { writeFakeBin } from '../../../../apps/stack/scripts/testkit/core/fake_bin_harness.mjs';
-import { defaultWorkspaceBuildBoundary, ensureWorkspacePackagesBuiltByName as ensurePackages } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
+import { ensureWorkspacePackagesBuiltByName as ensurePackages } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { withWorkspaceBundleLock } from '../../../../scripts/workspaces/workspaceBundleLock.mjs';
-import { resolveWorkspacePackageBuildLockPath } from '../../../../scripts/workspaces/workspacePackageBuildLock.mjs';
 import { bundleWorkspacePackageDependencies } from '../../../../scripts/workspaces/bundleWorkspacePackageDependencies.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -38,14 +35,12 @@ const useFixtureWorkspaceOutputs = async (_repoRoot: string, names: readonly str
 });
 
 describe('bundleWorkspaceDeps', () => {
-  it.skipIf(process.platform !== 'linux')('prepares packages unreserved before owning the runtime copy lease', async ({ onTestFailed, onTestFinished }) => {
+  it.skipIf(process.platform !== 'linux')('builds packages before taking the copy lock and reads the selection after waiting for it', async ({ onTestFailed }) => {
     const sandbox = createPackageLayoutSandbox('cli-bundle-joint-order-');
     const cancellation = new AbortController();
     onTestFailed(() => cancellation.abort());
     let publication: Promise<void> | undefined;
     try {
-      const { launcher, brokerStatus, setMemoryObservation, env: fixtureEnv } =
-        await installWorkspaceAdmissionProcessFixture({ after: onTestFinished }, sandbox.repoRoot);
       const repoRoot = join(sandbox.repoRoot, 'native-owner');
       const happyCliDir = join(repoRoot, 'apps/cli');
       mkdirSync(happyCliDir, { recursive: true });
@@ -72,43 +67,30 @@ describe('bundleWorkspaceDeps', () => {
         specifier.startsWith('.') ? `from ${JSON.stringify(pathToFileURL(resolve(dirname(sourceScript), specifier)).href)}` : match));
       const compiler = join(sandbox.repoRoot, 'compiler.mjs');
       const compilationRecord = join(sandbox.repoRoot, 'compilation-record.jsonl');
+      const mayCompile = join(sandbox.repoRoot, 'may-compile');
       const helperEntry = pathToFileURL(join(sourceRoot, 'packages/cli-common/src/workspaces/index.ts')).href;
-      writeFileSync(compiler, `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+      writeFileSync(compiler, `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { setTimeout as delay } from 'node:timers/promises';
 appendFileSync(${JSON.stringify(compilationRecord)}, JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).name) + '\\n');
+while (!existsSync(${JSON.stringify(mayCompile)})) await delay(10);
 const output = process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR;
 mkdirSync(join(output, 'workspaces'), { recursive: true });
 writeFileSync(join(output, 'index.js'), 'export const ready = true;\\n');
 writeFileSync(join(output, 'index.d.ts'), 'export declare const ready: true;\\n');
 writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * from ${JSON.stringify(helperEntry)};\n`)});
 `);
-      const totalMemoryKiB = 70 * 1024 * 1024;
-      await setMemoryObservation({ availableMemoryKiB: 1, totalMemoryKiB });
-      writeFakeBin({ root: repoRoot, binDirName: 'node_modules/.bin', name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
-      const env = { ...fixtureEnv, npm_execpath: compiler, CI: '' };
+      const env = { ...process.env, npm_execpath: compiler, CI: '', HSTACK_RUNNING: 'here' };
       const adapter = await import(pathToFileURL(fixtureScript).href);
       const ensure = (root: string, names: string[], options: Parameters<typeof ensurePackages>[2]) => ensurePackages(root, names, {
-        ...options, signal: cancellation.signal, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: launcher },
+        ...options, signal: cancellation.signal,
       });
       const copyLock = join(repoRoot, '.project/tmp/cli-shared-deps.lock');
       const packageDir = join(repoRoot, 'packages/cli-common');
-      const packageJson = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
-      const waitForQueue = async () => {
-        for (;;) {
-          cancellation.signal.throwIfAborted();
-          const status = await brokerStatus();
-          if (status.waitingCount > 0) return status;
-          await Promise.race([delay(10, undefined, { signal: cancellation.signal }), publication?.then(() => { throw new Error('publication terminated before queue observation'); })]);
-        }
-      };
-      await withWorkspaceBundleLock(async () => {
-        publication = adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, ensureWorkspacePackagesBuiltByName: ensure });
-        const queued = await waitForQueue();
-        expect(existsSync(copyLock)).toBe(false);
-        expect(queued.activeCount).toBe(0);
-      }, { lockPath: resolveWorkspacePackageBuildLockPath(packageDir, packageJson) });
-      await waitForQueue();
+      publication = adapter.bundleWorkspaceDeps({ repoRoot, happyCliDir, env, ensureWorkspacePackagesBuiltByName: ensure });
+      while (!existsSync(compilationRecord)) {
+        await Promise.race([delay(10, undefined, { signal: cancellation.signal }), publication.then(() => { throw new Error('published without compiling'); })]);
+      }
       expect(existsSync(copyLock)).toBe(false);
-      await setMemoryObservation({ availableMemoryKiB: totalMemoryKiB, totalMemoryKiB });
+      writeFileSync(mayCompile, '');
       await publication;
       expect(readFileSync(join(happyCliDir, 'node_modules/@happier-dev/protocol/dist/index.js'), 'utf8')).toContain('ready = true');
       expect(existsSync(copyLock)).toBe(false);
@@ -126,16 +108,13 @@ writeFileSync(join(output, 'workspaces/index.js'), ${JSON.stringify(`export * fr
       writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/extra', packageName: '@happier-dev/extra',
         files: { 'dist/index.js': 'export const selectedAfterWait = true;\n' } });
       const copyWaitObserved = join(sandbox.repoRoot, 'copy-wait-observed');
-      // This ordinary waiter is a separate physical worker, not the charged
-      // Vitest process. Keep native admission/leases real in that worker.
+      // The waiter is its own process, so the lock is really another owner's.
       const copyWorker = `
 import { writeFileSync } from 'node:fs';
-import { defaultWorkspaceBuildBoundary, ensureWorkspacePackagesBuiltByName } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs')).href)};
+import { ensureWorkspacePackagesBuiltByName } from ${JSON.stringify(pathToFileURL(join(sourceRoot, 'scripts/workspaces/ensureWorkspacePackagesBuilt.mjs')).href)};
 import { bundleWorkspaceDeps } from ${JSON.stringify(pathToFileURL(fixtureScript).href)};
 await bundleWorkspaceDeps({ repoRoot: ${JSON.stringify(repoRoot)}, happyCliDir: ${JSON.stringify(happyCliDir)}, env: process.env,
-  ensureWorkspacePackagesBuiltByName: (root, names, options) => ensureWorkspacePackagesBuiltByName(root, names, {
-    ...options, workspaceBuildBoundary: { ...defaultWorkspaceBuildBoundary, workerLauncherPath: ${JSON.stringify(launcher)} },
-  }),
+  ensureWorkspacePackagesBuiltByName,
   onWait: () => writeFileSync(${JSON.stringify(copyWaitObserved)}, 'waiting'),
 });
 `;
