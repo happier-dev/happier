@@ -1094,6 +1094,7 @@ describe('MachinePathBrowserModal', () => {
             serverId: targetHome.id, accountId: 'target-account', signal: expect.any(AbortSignal),
         }));
         expect(screen.findByTestId('path-browser-search-incomplete')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('externalSessions.browseContentStopped');
         expect(screen.findByTestId(getPathBrowserRowTestId('/repo/src/needle.ts'))).toBeTruthy();
         vi.useRealTimers();
     });

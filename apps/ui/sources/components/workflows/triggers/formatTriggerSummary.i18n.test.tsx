@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -58,5 +59,13 @@ describe('formatTriggerSummary attention labels', () => {
             filter,
         });
         expect(summary).toBe('Wenn die Session dich braucht · Stellt eine Frage oder Ist blockiert');
+    });
+
+    it('says in words that it follows a deploy whose outcome is unknown', () => {
+        const trigger = { kind: 'action' as const, phase: 'after' as const, actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1],
+            filter: { v: 1 as const, all: [{ field: '/outcome', op: 'eq' as const, value: 'outcome_unknown' }] } };
+        expect(formatTriggerSummary(trigger)).toBe('After a deploy ends without a known outcome');
+        expect(formatTriggerSummary({ ...trigger, subject: { kind: 'environment', serverId: 'home', environmentId: 'env' } },
+            { subjectTitle: () => 'Production' })).toBe('After a deploy in Production ends without a known outcome');
     });
 });

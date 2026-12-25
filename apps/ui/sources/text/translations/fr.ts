@@ -2432,6 +2432,7 @@ export const fr: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "Cet emplacement dans la page du module n’est pas disponible.",
         plugin_surface_open_sub_path_unsupported: "Cette destination du module ne peut pas s’ouvrir à un emplacement précis.",
         plugin_surface_open_window_unsupported: "Cette destination du module ne peut pas s’ouvrir dans une fenêtre séparée.",
+        plugin_surface_open_temporary_unsupported: "Cette destination du module ne peut pas s’ouvrir temporairement.",
         plugin_surface_open_unavailable: "La destination du module n’a pas pu s’ouvrir.",
     },
         originReason: {
@@ -19556,6 +19557,7 @@ settingsSession: {
             state_draft: "brouillon",
             state_merged: "fusionnée",
             state_closed: "fermée",
+            state_unknown: "état inconnu",
             noPrsTitle: "Aucune PR liée par une preuve exacte pour l'instant",
             noPrsReason: "Work associe les demandes de fusion du HEAD actuel du dépôt aux points de contrôle des sessions.",
             linkedPrs: "PR liées",
@@ -23049,6 +23051,7 @@ settingsSession: {
         voice: "Des voix et des modèles vocaux",
         composer: "Des commandes en plus dans le compositeur",
         pluginUi: "Ses propres panneaux dans l’app",
+        modelPacks: "Des modèles qui s’exécutent sur ta machine",
         pluginBrowser: "Des pages qu’il peut ouvrir et utiliser",
       },
     },

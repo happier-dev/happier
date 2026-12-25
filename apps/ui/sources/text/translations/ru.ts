@@ -2438,6 +2438,7 @@ export const ru: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "Это место на странице плагина недоступно.",
         plugin_surface_open_sub_path_unsupported: "Этот раздел плагина нельзя открыть в указанном месте.",
         plugin_surface_open_window_unsupported: "Этот раздел плагина нельзя открыть в отдельном окне.",
+        plugin_surface_open_temporary_unsupported: "Этот раздел плагина нельзя открыть временно.",
         plugin_surface_open_unavailable: "Не удалось открыть раздел плагина.",
     },
         originReason: {
@@ -19619,6 +19620,7 @@ settingsSession: {
             state_draft: "черновик",
             state_merged: "слит",
             state_closed: "закрыт",
+            state_unknown: "состояние неизвестно",
             noPrsTitle: "Пока нет PR, связанных точными данными",
             noPrsReason: "Work сопоставляет пул-реквесты для текущего HEAD репозитория с контрольными точками сессий.",
             linkedPrs: "Связанные PR",
@@ -23115,6 +23117,7 @@ settingsSession: {
         voice: "Голоса и речевые модели",
         composer: "Дополнительные элементы в редакторе сообщений",
         pluginUi: "Собственные панели в приложении",
+        modelPacks: "Модели, которые работают на вашей машине",
         pluginBrowser: "Страницы, которые он может открывать и использовать",
       },
     },

@@ -16,6 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import { layout } from '@/components/ui/layout/layout';
 import { Modal } from '@/modal';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
+import { presentSocketStatus } from '@/sync/api/session/socketStatusPresentation';
 import { listServerProfiles, resolveServerProfileScopeIdForIdentifier, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -397,7 +398,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
           ) : null}
           <Item
             title={t('systemStatus.ui.socket')}
-            detail={t(`status.${socket.status}`)}
+            detail={t(`status.${presentSocketStatus(socket.status)}`)}
             subtitle={
               socket.lastError
                 ? <Text style={{ color: theme.colors.text.secondary }}>{t('systemStatus.ui.socketLastError', { error: sanitizeDoctorDiagnosticErrorMessage(socket.lastError) })}</Text>

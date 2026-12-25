@@ -11,7 +11,7 @@ export type UsageWorkFlowNames = Readonly<{
   outcome: (state: UsageWorkPullRequestState | null) => Omit<UsageWorkFlowEntry, 'id'>;
 }>;
 
-const OUTCOMES: readonly (UsageWorkPullRequestState | null)[] = ['merged', 'open', 'draft', 'closed', null];
+const OUTCOMES: readonly (UsageWorkPullRequestState | null)[] = ['merged', 'open', 'draft', 'closed', 'unknown', null];
 const OTHER = 'other';
 const NONE = 'none';
 const named = (id: string) => `id:${id}`;

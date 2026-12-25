@@ -25,6 +25,11 @@ describe('Agent → project → outcome', () => {
     expect(total(model.cells.filter(cell => cell.project === other.id))).toBe(94 + 93 + 92 + 91 + 90 + 89);
   });
 
+  it('keeps usage linked to a pull request whose state its host does not say', () => {
+    const model = projectUsageWorkFlowModel(summary([sum('claude', 'p', 'merged', 5), sum('claude', 'p', 'unknown', 4)], ['p']), names);
+    expect(model.outcomes.map(row => row.id)).toEqual(['merged', 'unknown']);
+  });
+
   it('keeps a folded amount a least when one of its parts is not known, and unknown when none is', () => {
     const model = projectUsageWorkFlowModel(summary([sum('claude', 'p', 'open', 5), sum('claude', 'p', null, 4, 2), sum('codex', null, null, null, 1)], ['p', null]), names);
     expect(model.cells.map(({ value, partial }) => [value, partial])).toEqual([[5, false], [4, true], [null, true]]);

@@ -2419,6 +2419,7 @@ export const it: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "Questa posizione nella pagina del plugin non è disponibile.",
         plugin_surface_open_sub_path_unsupported: "Non è possibile aprire questa destinazione del plugin in una posizione specifica.",
         plugin_surface_open_window_unsupported: "Non è possibile aprire questa destinazione del plugin in una finestra separata.",
+        plugin_surface_open_temporary_unsupported: "Non è possibile aprire temporaneamente questa destinazione del plugin.",
         plugin_surface_open_unavailable: "Impossibile aprire la destinazione del plugin.",
     },
         originReason: {
@@ -20051,6 +20052,7 @@ settingsSession: {
             state_draft: "bozza",
             state_merged: "unita",
             state_closed: "chiusa",
+            state_unknown: "stato sconosciuto",
             noPrsTitle: "Nessuna PR collegata da prove esatte",
             noPrsReason: "Work associa le pull request dell’HEAD attuale del repository ai checkpoint delle sessioni.",
             linkedPrs: "PR collegate",
@@ -23172,6 +23174,7 @@ settingsSession: {
         voice: "Voci e modelli vocali",
         composer: "Controlli in più nel compositore",
         pluginUi: "I suoi pannelli nell’app",
+        modelPacks: "Modelli che girano sulla tua macchina",
         pluginBrowser: "Pagine che può aprire e usare",
       },
     },

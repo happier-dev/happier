@@ -1429,6 +1429,7 @@ const enPluginSurfaces = {
     plugin_surface_open_sub_path_invalid: "This location within the plugin page isn’t available.",
     plugin_surface_open_sub_path_unsupported: "This plugin destination can’t open at a specific location.",
     plugin_surface_open_window_unsupported: "This plugin destination can’t open in a separate window.",
+    plugin_surface_open_temporary_unsupported: "This plugin destination can’t open temporarily.",
     plugin_surface_open_unavailable: "The plugin destination couldn’t open.",
   },
   originReason: {
@@ -22149,6 +22150,7 @@ const enUsage = {
       state_draft: "draft",
       state_merged: "merged",
       state_closed: "closed",
+      state_unknown: "state unknown",
       noPrsTitle: "No PR is linked by exact evidence yet",
       noPrsReason: "Work matches pull requests for the current checkout head to session checkpoints.",
       linkedPrs: "Linked PRs",
@@ -25616,6 +25618,7 @@ const enSettingsPlugins = {
       voice: "Voices and speech models",
       composer: "Extra controls in the composer",
       pluginUi: "Its own panels in the app",
+      modelPacks: "Models that run on your machine",
       pluginBrowser: "Pages it can open and work in",
     },
   },

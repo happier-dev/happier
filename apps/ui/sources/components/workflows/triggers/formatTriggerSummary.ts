@@ -499,7 +499,8 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
                 const detail = levelField && level !== null ? formatSessionLevel(levelField, level) : attentionLabel;
                 return detail ? `${base} · ${detail}` : base;
             }
-            const events = trigger.events.map(event => t(`automations.pluralEditor.lifecycleEvent.${event}`));
+            const events = trigger.events.map(event => event === 'parentTurnStarted'
+                ? t('workflows.triggers.kind.turnStarts') : t(`automations.pluralEditor.lifecycleEvent.${event}`));
             const label = t(`automations.pluralEditor.lifecyclePolicy.${policy.kind}`);
             const { sourceName } = context.sessionLifecycle;
             return [

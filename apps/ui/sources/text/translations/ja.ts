@@ -2583,6 +2583,7 @@ export const ja: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "プラグインページ内のこの場所は利用できません。",
         plugin_surface_open_sub_path_unsupported: "このプラグインの移動先を指定の場所で開くことはできません。",
         plugin_surface_open_window_unsupported: "このプラグインの移動先を別ウィンドウで開くことはできません。",
+        plugin_surface_open_temporary_unsupported: "このプラグインの移動先を一時的に開くことはできません。",
         plugin_surface_open_unavailable: "プラグインの移動先を開けませんでした。",
     },
         originReason: {
@@ -19960,6 +19961,7 @@ settingsSession: {
             state_draft: "下書き",
             state_merged: "マージ済み",
             state_closed: "クローズ",
+            state_unknown: "状態不明",
             noPrsTitle: "正確な根拠でリンクされた PR はまだありません",
             noPrsReason: "Work では、現在チェックアウトしている HEAD のプルリクエストをセッションのチェックポイントと照合します。",
             linkedPrs: "リンク済み PR",
@@ -23085,6 +23087,7 @@ settingsSession: {
         voice: "音声と音声モデル",
         composer: "コンポーザーの追加コントロール",
         pluginUi: "アプリ内の専用パネル",
+        modelPacks: "自分のマシンで動くモデル",
         pluginBrowser: "開いて操作できるページ",
       },
     },

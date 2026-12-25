@@ -16,7 +16,7 @@ import { UsageWorkUnpriced, UsageWorkUnread, usageWorkLinksNotice } from './Usag
 
 const capitalized = (words: string) => `${words.charAt(0).toLocaleUpperCase()}${words.slice(1)}`;
 /** Steps of the page's accent ramp behind the merged accent. */
-const LINKED_OUTCOME_STEP: Readonly<Record<Exclude<UsageWorkPullRequestState, 'merged'>, number>> = { open: 1, draft: 2, closed: 3 };
+const LINKED_OUTCOME_STEP: Readonly<Record<Exclude<UsageWorkPullRequestState, 'merged' | 'unknown'>, number>> = { open: 1, draft: 2, closed: 3 };
 
 /** The Project ledger's sums from Agent to Project to outcome (lab `d2work` A): the same records, drawn instead of listed. */
 export function UsageWorkFlowBody(props: UsageBodyProps) {
@@ -40,7 +40,7 @@ export function UsageWorkFlowBody(props: UsageBodyProps) {
       project: key => ({ label: projectLabel(key), color: ink }),
       otherProjects: { label: t('usage.modelMix.other'), color: other },
       outcome: state => state === null ? { label: unlinked, color: other }
-        : { label: capitalized(t(`usage.board.work.state_${state}`)), color: state === 'merged' ? usageSignatureAccent(theme) : usageSeriesColor(theme, LINKED_OUTCOME_STEP[state]) },
+        : { label: capitalized(t(`usage.board.work.state_${state}`)), color: state === 'unknown' ? other : state === 'merged' ? usageSignatureAccent(theme) : usageSeriesColor(theme, LINKED_OUTCOME_STEP[state]) },
     };
     return projectUsageWorkFlowModel(summary, names);
   }, [host.agent, projectLabel, summary, theme, unlinked]);

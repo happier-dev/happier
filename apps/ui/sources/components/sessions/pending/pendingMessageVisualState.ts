@@ -331,6 +331,9 @@ const sessionInputFailureLabelKeys = {
     permission_mode_not_granted: 'session.pendingMessages.admissionRejected.permissionModeNotGranted',
     session_model_transition_apply_failed: 'session.modelTransitionFailure.title',
     team_credential_binding_not_current: 'session.startFailure.cause.team_credential_binding_not_current',
+    session_team_credential_binding_rejected: 'session.startFailure.cause.teamCredential',
+    // Only a machine's automatic follow-up carries this; a later turn already took its place.
+    session_input_recovery_stale: 'session.pendingMessages.discarded.label',
     attachment_unavailable: 'files.transfers.failureReasons.sourceUnavailable',
     session_attachment_upload_checkpoint_stale: 'attachments.alerts.uploadGoneBody',
     session_input_archived: 'session.pendingMessages.admissionRejected.archived',

@@ -8,7 +8,7 @@ import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/pr
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { projectPluginUiOpenSurfaceFailureCauseV1, PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
@@ -993,5 +993,11 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage(failure, 'fallback')).toBe(t('errors.heartbeatPluginWebhooksDisabled'));
         expect(resolveActionExecutionFailureMessage({ ...failure, failureCause: { ...failureCause, phase: 'artifact.read' } }, 'fallback'))
             .toBe(t('artifacts.notFound'));
+    });
+
+    it('says that a plugin page cannot open temporarily, not a text key', () => {
+        const failureCause = projectPluginUiOpenSurfaceFailureCauseV1('plugin_surface_open_temporary_unsupported');
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'unsupported_method', error: 'x', failureCause }, 'fallback'))
+            .toBe('This plugin destination can’t open temporarily.');
     });
 });

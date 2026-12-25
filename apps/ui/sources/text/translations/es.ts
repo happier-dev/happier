@@ -2603,6 +2603,7 @@ export const es: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "Esta ubicación dentro de la página del complemento no está disponible.",
         plugin_surface_open_sub_path_unsupported: "Este destino del complemento no se puede abrir en una ubicación concreta.",
         plugin_surface_open_window_unsupported: "Este destino del complemento no se puede abrir en una ventana aparte.",
+        plugin_surface_open_temporary_unsupported: "Este destino del complemento no se puede abrir temporalmente.",
         plugin_surface_open_unavailable: "No se pudo abrir el destino del complemento.",
     },
         originReason: {
@@ -19674,6 +19675,7 @@ settingsSession: {
             state_draft: "borrador",
             state_merged: "fusionado",
             state_closed: "cerrado",
+            state_unknown: "estado desconocido",
             noPrsTitle: "Aún no hay PR vinculados con evidencia exacta",
             noPrsReason: "Work vincula las solicitudes de incorporación del HEAD actual del repositorio con los puntos de control de las sesiones.",
             linkedPrs: "PR vinculados",
@@ -23167,6 +23169,7 @@ settingsSession: {
         voice: "Voces y modelos de voz",
         composer: "Controles extra en el compositor",
         pluginUi: "Sus propios paneles en la app",
+        modelPacks: "Modelos que se ejecutan en tu máquina",
         pluginBrowser: "Páginas que puede abrir y usar",
       },
     },

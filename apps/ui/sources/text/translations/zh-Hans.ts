@@ -2417,6 +2417,7 @@ export const zhHans: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "插件页面中的此位置不可用。",
         plugin_surface_open_sub_path_unsupported: "无法在指定位置打开此插件目标。",
         plugin_surface_open_window_unsupported: "无法在单独的窗口中打开此插件目标。",
+        plugin_surface_open_temporary_unsupported: "无法临时打开此插件目标。",
         plugin_surface_open_unavailable: "无法打开插件目标。",
     },
         originReason: {
@@ -19326,6 +19327,7 @@ settingsSession: {
             state_draft: "草稿",
             state_merged: "已合并",
             state_closed: "已关闭",
+            state_unknown: "状态未知",
             noPrsTitle: "尚无通过确切证据关联的 PR",
             noPrsReason: "Work 会将当前检出 HEAD 对应的拉取请求与会话检查点进行匹配。",
             linkedPrs: "已关联的 PR",
@@ -22796,6 +22798,7 @@ settingsSession: {
         voice: "语音和语音模型",
         composer: "编辑器中的额外控件",
         pluginUi: "应用中自己的面板",
+        modelPacks: "在你的机器上运行的模型",
         pluginBrowser: "它可以打开并操作的页面",
       },
     },

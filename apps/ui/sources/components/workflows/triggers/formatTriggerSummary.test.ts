@@ -62,6 +62,12 @@ describe('formatTriggerSummary', () => {
         expect(formatTriggerSetSentence([trigger, trigger], { ...context, form: 'clause' }))
             .toBe('workflows.triggers.summary.deploy.failedIn(environment=happier-web)');
     });
+
+    it('names a turn start among the followed events with the words its own trigger uses', () => {
+        expect(formatTriggerSummary({ kind: 'sessionLifecycle', events: ['parentTurnStarted'], policy: { kind: 'everyMatch' } },
+            { sessionLifecycle: { sourceName: 'Backend Session' } }))
+            .toBe('workflows.triggers.kind.turnStarts · automations.pluralEditor.lifecyclePolicy.everyMatch · Backend Session');
+    });
     it('summarizes a consent-only Action trigger without reading undisclosed matching details', () => {
         const consent = AutomationActionConsentTriggerSchema.parse({ kind: 'action',
             consentFor: { automationId: 'check', triggerId: 'shared-check' }, consentedWorkflowRevision: 1 });

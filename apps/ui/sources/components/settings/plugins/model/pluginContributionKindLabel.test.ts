@@ -60,7 +60,7 @@ describe('what a listing adds', () => {
 
     it('gives every listed family one line of what it brings, never the family word again', () => {
         const families = ['agents', 'skills', 'machineProvisioners', 'providers', 'scmHostingProviders', 'scmBackends',
-            'languageServers', 'roles', 'workflows', 'inputTypes', 'mcp', 'connectedAccountDescriptors', 'voiceProviders',
+            'languageServers', 'roles', 'workflows', 'inputTypes', 'mcp', 'connectedAccountDescriptors', 'voiceProviders', 'modelPacks',
             'composerControls', 'ui', 'browserTargets'];
         const rows = pluginListingAdds(families);
         expect(rows).toHaveLength(families.length);

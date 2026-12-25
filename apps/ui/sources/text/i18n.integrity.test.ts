@@ -1137,3 +1137,12 @@ it('resolves literal translation call-site keys to English leaves', () => {
     }
     expect([...missing].sort()).toEqual([]);
 });
+
+it('leaves no unfilled {{name}} in a sentence a person reads', () => {
+    // The message template setting documents these names; the person types them.
+    const typed = new Set(['MESSAGES', 'SELECTED_COUNT', 'SOURCE_SESSION_NAME']);
+    const unfilled = Object.entries({ en, ru, pl, es, fr, it: itLocale, pt, ca, de, zhHans, zhHant, ja }).flatMap(([code, locale]) =>
+        flattenTranslationLeaves(locale).flatMap(({ key, value }) => typeof value !== 'string' ? []
+            : [...value.matchAll(/\{\{(\w+)\}\}/g)].filter(match => !typed.has(match[1]!)).map(match => `${code}:${key}:${match[1]}`)));
+    expect(unfilled).toEqual([]);
+});

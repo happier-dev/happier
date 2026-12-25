@@ -2502,6 +2502,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     plugin_surface_open_sub_path_invalid: "外掛頁面中的此位置無法使用。",
     plugin_surface_open_sub_path_unsupported: "無法在指定位置開啟此外掛目標。",
     plugin_surface_open_window_unsupported: "無法在個別視窗中開啟此外掛目標。",
+    plugin_surface_open_temporary_unsupported: "無法暫時開啟此外掛目標。",
     plugin_surface_open_unavailable: "無法開啟外掛目標。",
   },
     originReason: {
@@ -17521,6 +17522,7 @@ settingsSession: {
         voice: "語音和語音模型",
         composer: "編輯器中的額外控制項",
         pluginUi: "應用程式中自己的面板",
+        modelPacks: "在你的機器上執行的模型",
         pluginBrowser: "它可以開啟並操作的頁面",
       },
     },

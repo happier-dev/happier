@@ -1314,7 +1314,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                         : deepSearchError ? <SurfaceStateCard testID="path-browser-search-error" size="line" kind="unavailable"
                             title={deepSearchError} action={{ label: t('common.retry'), onPress: async () => { await invokeBrowserCommand('retrySearch'); } }} />
                         : deepSearch.hasMore ? <SurfaceStateCard testID="path-browser-search-incomplete" size="line" kind="empty"
-                            title={t('universalSearch.browseContentStopped')} /> : null
+                            title={t('externalSessions.browseContentStopped')} /> : null
                 ) : null}
                 {typedFolderError !== null ? <SurfaceStateCard testID="path-browser-typed-error" size="line" kind="unavailable"
                     title={typedFolderError === 'ENOENT' || typedFolderError === 'ENOTDIR' ? t('selectionList.pathNotFound')
@@ -1333,7 +1333,7 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
                     loadingLabel={t('common.loading')}
                     loadingLabelCentered={t('common.loading')}
                     inlineRetryLabel={t('common.retry')}
-                    emptyLabel={deepSearchEnabled && deepSearch.hasMore ? t('universalSearch.browseContentStopped') : t('newSession.pathPicker.emptySuggested')}
+                    emptyLabel={deepSearchEnabled && deepSearch.hasMore ? t('externalSessions.browseContentStopped') : t('newSession.pathPicker.emptySuggested')}
                     emptyTestID={deepSearchEnabled && deepSearch.hasMore ? 'path-browser-search-incomplete' : undefined}
                     style={browserStyle}
                     contentContainerStyle={browserContentContainerStyle}

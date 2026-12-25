@@ -2437,6 +2437,7 @@ export const pl: TranslationStructure = {
         plugin_surface_open_sub_path_invalid: "Ta część strony wtyczki jest niedostępna.",
         plugin_surface_open_sub_path_unsupported: "Tego miejsca we wtyczce nie można otworzyć w określonym położeniu.",
         plugin_surface_open_window_unsupported: "Tego miejsca we wtyczce nie można otworzyć w osobnym oknie.",
+        plugin_surface_open_temporary_unsupported: "Tego miejsca we wtyczce nie można otworzyć tymczasowo.",
         plugin_surface_open_unavailable: "Nie udało się otworzyć miejsca we wtyczce.",
     },
         originReason: {
@@ -20020,6 +20021,7 @@ settingsSession: {
         state_draft: "szkic",
         state_merged: "scalony",
         state_closed: "zamknięty",
+        state_unknown: "stan nieznany",
         noPrsTitle: "Żaden PR nie jest jeszcze powiązany dokładnymi dowodami",
         noPrsReason: "Work dopasowuje pull requesty dla bieżącego HEAD repozytorium do punktów kontrolnych sesji.",
         linkedPrs: "Powiązane PR",
@@ -22985,6 +22987,7 @@ settingsSession: {
                 voice: "Głosy i modele mowy",
                 composer: "Dodatkowe przyciski w kompozytorze",
                 pluginUi: "Własne panele w aplikacji",
+                modelPacks: "Modele działające na twojej maszynie",
                 pluginBrowser: "Strony, które może otwierać i obsługiwać",
             },
           },

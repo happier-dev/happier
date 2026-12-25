@@ -684,6 +684,8 @@ describe('session input failure copy owner', () => {
         expect(getSessionInputFailureLabelKey(
             Object.assign(new Error('session_input_target_update_required'), { code: 'session_input_target_update_required' }),
         )).toBe('session.pendingMessages.admissionRejected.targetUpdateRequired');
+        expect(getSessionInputFailureLabelKey(createSessionInputFailureError('session_team_credential_binding_rejected')))
+            .toBe('session.startFailure.cause.teamCredential');
         expect(getSessionInputFailureLabelKey(createSessionInputFailureError('model_not_granted')))
             .toBe('session.pendingMessages.admissionRejected.modelNotGranted');
         expect(getSessionInputFailureLabelKey(createSessionInputFailureError('permission_mode_not_granted')))

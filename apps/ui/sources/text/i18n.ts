@@ -36,12 +36,19 @@ type TranslationValueAtPath<T, Key extends string> = Key extends `${infer Head}.
 type HostTranslationKey = TranslationKeyFromStructure<TranslationsEn>;
 export type TranslationKey = HostTranslationKey | BundledPluginTranslationKey;
 
+type TranslationValueParams<Value> = Value extends (...args: infer Args) => string
+    ? Args extends []
+        ? never
+        : (params: Args[0]) => void
+    : never;
+
+/** For a union of keys: the params all of its functions together need. Plain texts need none. */
 type HostTranslationParams<K extends HostTranslationKey> =
-    TranslationValueAtPath<Translations, K> extends (...args: infer Args) => string
-        ? Args extends []
-            ? never
-            : Args[0]
-        : never;
+    [TranslationValueParams<TranslationValueAtPath<Translations, K>>] extends [never]
+        ? never
+        : TranslationValueParams<TranslationValueAtPath<Translations, K>> extends (params: infer Params) => void
+            ? Params
+            : never;
 
 export type TranslationParams<K extends TranslationKey> =
     [Extract<K, HostTranslationKey>] extends [never]

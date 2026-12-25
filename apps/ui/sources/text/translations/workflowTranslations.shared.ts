@@ -130,7 +130,7 @@ const biCopy = {
     hostedResultNeedsRearm: 'Review and renew Cloud access for this scheduled View.',
     hostedSqlUnavailable: 'This Home can’t run database schedules yet. Ask the person who runs it to set how many database queries may run at once, then save again.',
     hostedScheduleStartPast: 'Home returned a schedule start in the past. Check the date and time on this device and Home, then try again.',
-    hostedAlertRearmReview: 'Keep the existing scheduled alert. Compare periods by {{seasonality}}.',
+    hostedAlertRearmReview: ({ seasonality }: { seasonality: string }) => `Keep the existing scheduled alert. Compare periods by ${seasonality}.`,
     hostedDigestRearmReview: 'Keep the existing scheduled digest.',
     hostedBrokerDatabaseLogin: 'Broker database connection string',
     hostedBrokerDatabaseLoginBody: 'Enter the connection string for this View’s database. Leave it blank if your operator already enrolled it.',

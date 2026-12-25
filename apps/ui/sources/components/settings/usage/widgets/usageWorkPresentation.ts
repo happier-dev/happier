@@ -329,7 +329,8 @@ export function readUsageWorkOutcomesPresentation(slice: UsageQueryResultSlice):
     sessions: [...sessions].map(([id, identity]) => sessionIdentity(id, identity)), machineIds: [...machineIds] };
 }
 
-export type UsageWorkPullRequestState = 'merged' | 'open' | 'draft' | 'closed';
+/** `unknown`: linked, but its host names a state the App does not know. */
+export type UsageWorkPullRequestState = 'merged' | 'open' | 'draft' | 'closed' | 'unknown';
 /** Native state only: a closed PR is "closed", never "abandoned". */
 export function readUsageWorkPullRequestState(pullRequest: ScmPullRequestSummary): UsageWorkPullRequestState {
   if (pullRequest.state === 'open') return pullRequest.isDraft ? 'draft' : 'open';
