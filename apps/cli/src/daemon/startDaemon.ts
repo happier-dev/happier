@@ -363,7 +363,7 @@ import {
 import { createRequesterTeamCredentialDirectMaterialClient } from './connectedServices/directMaterial/teamCredentialDirectMaterialClient';
 import { createTeamCredentialNativeHomeCredentialReconciler } from './connectedServices/stateSharing/reconcileTeamCredentialNativeHomeCredentials';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
-import { projectMachineRequesterDisplayIdentities } from '@/api/machine/machineRequesterDisplayIdentities';
+import { projectMachineRequesterDisplayIdentities, readAccountIdsWithFullMachineAccess } from '@/api/machine/machineRequesterDisplayIdentities';
 import { createProviderCatalogAdmissionError, readProviderSettingsForCli } from '@/providers/settings/read';
 import { prepareProviderConnectionsCatalogForCli } from '@/providers/settings/hydrate';
 import type { ProviderBrokerApplicationBindingV1, ProviderBrokerRelayApplicationBindingV1 } from '@happier-dev/protocol';
@@ -2922,6 +2922,7 @@ export async function startDaemon(
       isSessionAgentKept,
       sessionRunnerStatus,
       restartStaleSessionRunnersAfterDaemonStart,
+      endRunnersWithoutTheirSignIn,
       hasPendingRunnerRestarts: readPendingRunnerRestarts,
       onChildExited,
       onTrackedSessionHealthy,
@@ -5251,6 +5252,16 @@ export async function startDaemon(
         cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop =
           machineSyncRuntime.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop;
         recoverWaitingSessionStart = machineSyncRuntime.recoverWaitingSessionStart;
+        // Without a change the connection was away, and what it missed may be about this computer.
+        machineSyncRuntime.apiMachine?.onManagedMachinePolicyInvalidated(change => {
+          if (!change || change.kind !== 'currentness' && change.machineIds?.includes(machineId)) void endRunnersWithoutTheirSignIn(async () => {
+            const target = machineResourceTarget();
+            const readAccess = externalActionAccountId ? createDaemonAccountServerActions().machineAccessAction : undefined;
+            return target && readAccess ? readAccountIdsWithFullMachineAccess(await readAccess({ actionId: 'machines.access.grants.list',
+              input: { serverId: target.serverId, machineId: target.machineId, includeAccessClass: true },
+              context: { surface: 'cli', serverId: target.serverId }, signal: homeTransportCancellation.signal }), target) : new Set();
+          });
+        });
         let didCompleteMachineSyncStartup = false;
         let machineSyncStartupInFlight: Promise<void> | null = null;
         const completeMachineSyncStartup = async (): Promise<void> => {

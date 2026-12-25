@@ -46,7 +46,8 @@ const connectorSubject = z.strictObject({ ...recipient, kind: z.literal('connect
  * qualified connected-service account, one Team credential resource revision
  * the member receives by direct delivery, or what the start itself brought, each
  * once per Session: secret values (`startEnvironment`), the files of chosen Skills
- * (`startSkills`) and the person's own Project (`startProject`). A second Session gets its own subject.
+ * (`startSkills`) and the person's own Project (`startProject`). `requesterSignIn` is the person's own sign-in for that
+ * Machine, brought again after theirs there ended. A second Session gets its own subject.
  */
 const sessionCredential = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('savedSecret'), resourceId: id, resourceRevision: revision }),
@@ -57,6 +58,7 @@ const sessionCredential = z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('startEnvironment') }),
     z.strictObject({ kind: z.literal('startSkills') }),
     z.strictObject({ kind: z.literal('startProject') }),
+    z.strictObject({ kind: z.literal('requesterSignIn') }),
 ]);
 const sessionSubject = z.strictObject({ ...recipient, kind: z.literal('session'), sessionId: id,
     credential: sessionCredential });
@@ -105,7 +107,7 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
                 subject.credential.service.pluginId, subject.credential.service.localId, subject.credential.accountId]);
             case 'teamCredential': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind,
                 subject.credential.teamId, subject.credential.resourceId, subject.credential.resourceRevision]);
-            case 'startEnvironment': case 'startSkills': case 'startProject': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
+            case 'startEnvironment': case 'startSkills': case 'startProject': case 'requesterSignIn': return JSON.stringify([...recipientKey, subject.sessionId, subject.credential.kind]);
         }
     }
 }

@@ -43,7 +43,7 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { ManagedWakeTargetV1Schema, type ManagedWakeTargetV1 } from '../../machines/managed/managedIntentV1.js';
 import type { AccessibleMachineAccessV1 } from '../../machines/machineAccessV1.js';
 import { SessionOwnerMetadataEnvelopeV1Schema } from '../metadata/sessionMetadataSchemasV1.js';
-import { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
+import { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 import { ExternalActionPrivateRequesterCallerV1Schema, ExternalActionRequesterInvocationBaseV1Schema } from './externalActionRequesterInvocationBaseV1.js';
 import { PrivateMountedSelectedActionInputV1Schema } from '../../plugins/ui/selectedActionInput.js';
 import { isSessionPresetMadeByHomeV1 } from '../../auth/apiTokenGrantSchemaV1.js';
@@ -52,7 +52,6 @@ import { SelectedProviderConnectionV1Schema } from '../../providers/connections/
 import { CallerInputConstraintsV1Schema } from '../../auth/callerInputConstraintsV1.js';
 import { AgentPermissionIntentV1Schema, parseAgentPermissionIntentV1Alias } from '../../runtime/permissionIntentV1.js';
 import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Kem, type XWingDraft11Recipient } from '../../crypto/xWingBoxV1.js';
-import { readXWingDraft11PublicKeyBase64 } from '../../crypto/xWingDraft11.js';
 import { RestrictedSessionStartValuesV1Schema, type RestrictedSessionStartValuesV1 } from './restrictedSessionStartValuesV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { WorkspaceSyncPrepareBetweenRequestV1Schema, SessionHandoffWorkspaceCaptureRequestV3Schema, type WorkspaceSyncPrepareBetweenRequestV1 } from '../control/handoff/workspaceSyncSchemas.js';
@@ -92,19 +91,7 @@ import { OpenedActionTriggerV1Schema } from '../../automations/automationActionT
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { WorkflowRunSavedSourceV1Schema, type WorkflowRunSavedSourceV1 } from '../../workflows/workflowRunSourcesV1.js';
 import { readsWorkspaceSyncRequestRowsV1, WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '../../workspaces/workspaceSyncRequestRowsV1.js';
-export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
-
-/**
- * What a person's device sends to a Machine: their sign-in, never an Account key. A Machine of their own uses the
- * keys its daemon already holds; any other Machine works without them. The schema refuses every other field, so no
- * caller can put a content root, predecessor key pair or recovery secret in a box.
- * `accountXWingPublicKey` is public: a receiver seals the requester's own records (an Ask) to it, and only after the
- * Home's signed proof names it.
- */
-export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => z.strictObject({
-    token: z.string().check(z.minLength(1)),
-    accountXWingPublicKey: z.optional(z.string().check(z.refine(value => readXWingDraft11PublicKeyBase64(value) !== null))),
-}));
+export { SessionRequesterBootstrapCredentialsV1Schema, SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
 /** A request in the person's own name, and its Account key proof. */
 export type ProvenRequesterRequestV1 = Readonly<{ request: unknown; proof?: RequesterAccountKeyProofV1 }>;

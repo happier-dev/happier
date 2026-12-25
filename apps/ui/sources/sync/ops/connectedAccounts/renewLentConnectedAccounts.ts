@@ -10,6 +10,7 @@ import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevi
 import type { SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { prepareRequesterAccountCredentials } from '@/sync/ops/actions/requesterSessionSpawnPreparation';
 import { resolveScopedSessionCryptoContext } from '@/sync/runtime/orchestration/serverScopedRpc/resolveScopedSessionDataKey';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 
@@ -60,7 +61,9 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
     const { machineId, installationId } = target;
     const project = lent.subjects.some(({ credential }) => credential.kind === 'startProject')
         ? await readProjectNow(account, session, { machineId, computer: createSavedSecretComputerInContext(account, lent.custodianAccountId, signal) }, signal) : undefined;
-    if (accounts.length === 0 && !project) return;
+    // The sign-in this Session began with ended there while the person's access was Restricted. Only its own key seals the new one.
+    const bringsSignIn = sealed && lent.subjects.some(({ credential }) => credential.kind === 'requesterSignIn');
+    if (accounts.length === 0 && !project && !bringsSignIn) return;
     const readEncryptedSessionRecipient = async () => {
         const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
             accountEncryptionMode: 'e2ee', accountId, custodianAccountId: lent.custodianAccountId, serverIdentityId: homeId, machineId, installationId } });
@@ -86,6 +89,8 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
         if (result.ok) grants.push(await seal({ kind: 'connectedService', ...lentAccount }, result.content));
     }
     if (project) grants.push(await seal({ kind: 'startProject' }, { kind: 'startProject', project }));
+    if (bringsSignIn && encrypted) grants.push(await seal({ kind: 'requesterSignIn' }, { kind: 'requesterSignIn',
+        credentials: await prepareRequesterAccountCredentials(account, { machineId, ownMachine: false }, signal) }));
     if (grants.length === 0) return;
     account.assertCurrent();
     await account.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
@@ -94,7 +99,8 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
 
 /**
  * A Session on another person's Machine has this person's AI accounts only for as long as their sign-ins last, and their
- * Project as it was. Before its next start this device reads what the first one brought again and seals it for the Session anew.
+ * Project as it was. Before its next start this device reads what the first one brought again and seals it for the Session anew,
+ * also their Happier sign-in when the one from the start has ended there.
  * The start itself says what is missing, so a renewal that fails doesn't hold it up.
  */
 export async function renewLentConnectedAccountsInContext(account: LazyActionAccountContext, session: StoppedSession, signal?: AbortSignal): Promise<void> {

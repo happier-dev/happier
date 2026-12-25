@@ -410,6 +410,80 @@ it("answers an encrypted guest after their Session's process ended on somebody e
   });
 }, 900_000);
 
+it("lets an encrypted guest go on with a background Agent in a Session from before their access was Restricted for a while", async () => {
+  const shared = await shareComputer('echo-user-text');
+  const { fixture, owner, guest, agent, machine } = shared;
+  const setAccess = (accessClass: 'full' | 'restricted') => accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
+    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  const keepsSignIn = async (sessionId: string) => (await readdir(join(machine.homeDir, 'requester-session-credentials'), { recursive: true }).catch(() => []))
+    .some(name => name.endsWith(`session-${encodeURIComponent(sessionId)}.json`));
+  type Calls = Readonly<{ act: ReturnType<typeof guestCalls>['act']; start: ReturnType<typeof guestCalls>['start'];
+    say(sessionId: string): Promise<void>; agentDelegates(sessionId: string, task: string): Promise<unknown> }>;
+  // The guest opens their App anew each time, because this process holds one App.
+  const asGuest = <T>(work: (calls: Calls) => Promise<T>) => guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    return await work({ act, start,
+      // The Agent itself calls Happier's tool, asked by a message of the guest.
+      agentDelegates: async (sessionId, task) => {
+        const requestId = randomUUID();
+        await act('session.message.send', { sessionId, reply: 'none', message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({ requestId,
+          actionId: 'subagents.delegate.start', input: { sessionId, backendTargetKeys: ['agent:claude'], instructions: task } })}` });
+        let answer: Awaited<ReturnType<typeof readFakeClaudeLogEvents>>[number] | undefined;
+        await waitFor(async () => (answer = (await readFakeClaudeLogEvents(agent.logPath))
+          .find(event => event.type === 'session_mcp_action_result' && event.requestId === requestId)) !== undefined,
+          { timeoutMs: 120_000, intervalMs: 1_000, context: 'the Agent has the answer to its call' });
+        return answer?.result;
+      },
+      say: async sessionId => {
+        const text = `guest-says-${randomUUID()}`;
+        await act('session.message.send', { sessionId, message: text, reply: 'none' });
+        const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
+        await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer),
+          { timeoutMs: 90_000, intervalMs: 1_000, context: `the answer to ${text}` });
+      } });
+  });
+  const isActive = async (sessionId: string) => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active;
+
+  const [running, stopped, untouched] = await asGuest(async ({ start, say, agentDelegates }) => {
+    const sessions = [await start(), await start(), await start()] as const;
+    for (const sessionId of sessions) await say(sessionId);
+    const delegated = await agentDelegates(sessions[0], `guest-task-${randomUUID()}`);
+    expect(delegated, JSON.stringify(delegated)).toMatchObject({ ok: true });
+    return sessions;
+  });
+  for (const sessionId of [running, stopped, untouched]) expect(await keepsSignIn(sessionId)).toBe(true);
+
+  await setAccess('restricted');
+  await waitFor(async () => !(await keepsSignIn(running)) && !(await keepsSignIn(stopped)) && !(await keepsSignIn(untouched)),
+    { timeoutMs: 90_000, intervalMs: 1_000, context: 'the sign-ins left the computer' });
+  await asGuest(async ({ act, say, agentDelegates }) => {
+    for (const sessionId of [running, stopped]) {
+      await say(sessionId);
+      expect(await keepsSignIn(sessionId)).toBe(false);
+    }
+    expect(await agentDelegates(running, 'Nothing starts.')).toMatchObject({ ok: false });
+    await act('session.stop', { sessionId: stopped });
+    await waitFor(async () => !(await isActive(stopped)), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
+    expect(await isActive(running)).toBe(true);
+  });
+
+  await setAccess('full');
+  await asGuest(async ({ say, agentDelegates }) => {
+    for (const sessionId of [stopped, running]) {
+      // The one that still runs without the sign-in ends once nothing is at work in it.
+      await waitFor(async () => !(await isActive(sessionId)), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session without its sign-in ended' });
+      await say(sessionId);
+      const task = `guest-task-${randomUUID()}`;
+      const started = await agentDelegates(sessionId, task);
+      expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+      await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(task));
+      expect(await keepsSignIn(sessionId)).toBe(true);
+    }
+    // Without a message of the guest nothing comes back.
+    expect(await keepsSignIn(untouched)).toBe(false);
+  });
+}, 900_000);
+
 it("copies an encrypted guest's Session on somebody else's computer, and the new Agent knows what was said", async () => {
   const shared = await shareComputer('echo-user-text');
   const heard = (...texts: string[]) => waitForFakeClaudeUserText(shared.agent.logPath, seen => texts.every(text => seen.includes(text)));

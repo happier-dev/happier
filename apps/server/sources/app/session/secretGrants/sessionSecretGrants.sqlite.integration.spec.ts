@@ -25,6 +25,7 @@ import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture"
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
+import { ensureOtherComputerSignInInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
 import { revokeMachineInTx } from "@/app/machines/machineMutations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -449,6 +450,52 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         await inTx(tx => deleteLeftMachineSessionSecretGrantsInTx(tx, { sessionId: target.sessionId, machineId: "machine-next" }));
         expect(await lent()).toBeNull();
         expect(await renew([renewed])).toEqual(refused);
+    });
+
+    it("lets the person bring the sign-in again that their encrypted Session began with, and only there with Full access", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "full");
+        const { homeId } = await pairInstallation(f);
+        const target = f.target(f.sessionA.id);
+        const signInId = await inTx(tx => ensureOtherComputerSignInInTx(tx, f.account.id, target.machineId));
+        await db.accountSignIn.update({ where: { id: signInId }, data: { createdAt: new Date(1) } });
+        const place = { homeId, accountId: f.account.id, ...target };
+        await db.session.update({ where: { id: target.sessionId }, data: { encryptionMode: "e2ee", runtimeMachineTarget: place } });
+        const brought: MachineSessionSecretGrantV1 = { v: 1, kind: "session", ...target, credential: { kind: "requesterSignIn" }, sealedContent: "sealed-sign-in" };
+        const lent = async (accountId = f.account.id) => (await inTx(tx => readSessionLentAccountsInTx(tx, { accountId, sessionId: target.sessionId })))?.subjects;
+        const bring = (grants = [brought], accountId = f.account.id, presentUserIssuer = true) => inTx(tx =>
+            accessSessionSecretGrantsInTx(tx, { accountId, presentUserIssuer }, { operation: "set", ...target, grants }));
+        const read = () => f.access(f.signed({ operation: "read", ...target }));
+        // The one from the start is still there.
+        expect(await lent()).toBeUndefined();
+        expect(await bring()).toMatchObject({ ok: false });
+
+        await shareMachine(f, "restricted");
+        expect(await inTx(tx => revokeAccountSignInInTx(tx, f.account.id, signInId))).toBe(true);
+        expect(await lent()).toBeUndefined();
+        expect(await bring()).toMatchObject({ ok: false });
+
+        await shareMachine(f, "full");
+        const { sealedContent: _sealed, ...subject } = brought;
+        expect(await lent()).toEqual([subject]);
+        expect(await lent(f.custodian.id)).toBeUndefined();
+        expect(await bring([brought], f.custodian.id)).toMatchObject({ ok: false });
+        // Neither an Agent nor a program brings it, and nothing travels beside it that the Session never had.
+        expect(await bring([brought], f.account.id, false)).toMatchObject({ ok: false });
+        expect(await bring([brought, f.savedSecretGrant(target.sessionId)])).toMatchObject({ ok: false });
+        // Where the Session ran before, and a Session that isn't encrypted, get none.
+        await db.session.update({ where: { id: target.sessionId }, data: { runtimeMachineTarget: { ...place, installationId: "installation-next" } } });
+        expect(await bring()).toMatchObject({ ok: false });
+        await db.session.update({ where: { id: target.sessionId }, data: { runtimeMachineTarget: place, encryptionMode: "plain" } });
+        expect(await lent()).toBeUndefined();
+        expect(await bring()).toMatchObject({ ok: false });
+        await db.session.update({ where: { id: target.sessionId }, data: { encryptionMode: "e2ee" } });
+        expect(await read()).toEqual({ ok: true, grants: [] });
+
+        expect(await bring()).toEqual({ ok: true, grants: [brought] });
+        expect(await read()).toEqual({ ok: true, grants: [brought] });
+        await shareMachine(f, "restricted");
+        expect(await read()).toEqual({ ok: true, grants: [] });
     });
 
     it("refuses a correctly signed read after the Session placement is removed", async () => {

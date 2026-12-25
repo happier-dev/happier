@@ -20,11 +20,12 @@ import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/s
 import { readQualifiedConnectedAccountSourceIdentitiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentAttachedRunMachineAdmissionInTx } from '@/app/api/socket/sessionScopedBinding';
 import { machineSecretGrantStorageKey } from '@/app/deployments/environmentSecretGrantRepository';
-import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
+import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { projectMachineInstallationRecipient } from '@/app/machines/installationProof';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { readMachineInstallationRecipientInTx } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { acquireAccountAndSessionFencesInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
+import { hasOtherComputerSignIn } from '@/app/auth/accountSignIns';
 import { auth } from '@/app/auth/auth';
 import { verifyCurrentExternalActionPrincipalInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { eventRouter } from '@/app/events/eventRouter';
@@ -42,6 +43,26 @@ type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUni
 /** What a Session's own person renews from their device: the accounts it was lent, and their Project in its folder. */
 const isRenewed = ({ credential }: Pick<MachineSessionSecretGrantV1, 'credential'>) =>
     credential.kind === 'connectedService' || credential.kind === 'startProject';
+const isSignIn = ({ credential }: Pick<MachineSessionSecretGrantV1, 'credential'>) => credential.kind === 'requesterSignIn';
+
+/** Whether this person may have their sign-in on another person's Machine now: with Full access, as at a start there. */
+async function hasFullAccessInTx(tx: Tx, input: Readonly<{ machineId: string; accountId: string }>): Promise<boolean> {
+    const machine = await tx.machine.findUnique({ where: { id: input.machineId }, select: { accountId: true, accessClass: true } });
+    return machine !== null && machine.accountId !== input.accountId && !readRestrictedTargetForAccountCustody(
+        await resolveEffectiveMachineAccessClassInTx(tx, { machineId: input.machineId, actorAccountId: input.accountId }), machine.accessClass);
+}
+
+/**
+ * Where an encrypted Session waits for its person's sign-in again. The one it began with ended there, for a while of
+ * Restricted access or because the person signed that computer out, so their own next start of the Session may bring one.
+ */
+async function readSessionWithoutItsSignInInTx(tx: Tx, input: Readonly<{ accountId: string; sessionId: string }>) {
+    const session = await tx.session.findUnique({ where: { id: input.sessionId },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true, createdAt: true } });
+    const place = session?.accountId === input.accountId && session.encryptionMode === 'e2ee' ? readStoredSessionMachineBinding(session) : undefined;
+    return place && await hasFullAccessInTx(tx, { machineId: place.machineId, accountId: input.accountId })
+        && !await hasOtherComputerSignIn(tx, input.accountId, place.machineId, session!.createdAt) ? place : null;
+}
 
 type GrantFailure = Extract<SessionSecretGrantResultV1, { ok: false }>;
 
@@ -51,10 +72,11 @@ function failure(error: GrantFailure['error'], reason?: GrantFailure['reason']):
 
 function storedSessionGrant(row: GrantRow): MachineSessionSecretGrantV1 | null {
     // What a start itself brought has no locator of its own, so the row's key says which kind it is.
-    return readStoredSessionGrant(row, 'startEnvironment') ?? readStoredSessionGrant(row, 'startSkills') ?? readStoredSessionGrant(row, 'startProject');
+    return readStoredSessionGrant(row, 'startEnvironment') ?? readStoredSessionGrant(row, 'startSkills') ?? readStoredSessionGrant(row, 'startProject')
+        ?? readStoredSessionGrant(row, 'requesterSignIn');
 }
 
-function readStoredSessionGrant(row: GrantRow, startKind: 'startEnvironment' | 'startSkills' | 'startProject'): MachineSessionSecretGrantV1 | null {
+function readStoredSessionGrant(row: GrantRow, startKind: 'startEnvironment' | 'startSkills' | 'startProject' | 'requesterSignIn'): MachineSessionSecretGrantV1 | null {
     const parsed = MachineSessionSecretGrantV1Schema.safeParse({
         v: 1, kind: row.kind, machineId: row.machineId, installationId: row.installationId, sessionId: row.sessionId,
         credential: row.teamCredentialResourceId !== null
@@ -167,9 +189,12 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         }
         const stored = new Set((await tx.machineSecretGrant.findMany({ where: { kind: 'session', ...target }, select: { subjectKey: true } }))
             .map(row => row.subjectKey));
-        // The person's own device renews what this Session already has: nothing is added.
-        const renews = !signedPublication && actor.presentUserIssuer && issued.length > 0
-            && issued.every(grant => isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant)));
+        // The person's own device renews what this Session already has, or began with: nothing else is added.
+        const mayRenew = !signedPublication && actor.presentUserIssuer && issued.length > 0;
+        const waitsHere = mayRenew && issued.some(isSignIn) ? await readSessionWithoutItsSignInInTx(tx, { accountId: actorAccountId, sessionId: session.id }) : null;
+        const takesSignIn = waitsHere?.machineId === target.machineId && waitsHere.installationId === target.installationId;
+        if (issued.some(isSignIn) && !takesSignIn) return failure('grant_invalid');
+        const renews = mayRenew && issued.every(grant => isSignIn(grant) || isRenewed(grant) && stored.has(machineSecretGrantStorageKey(grant)));
         // On a Full Machine only the signed Session birth may receive new grants, and a CLI sign-in never publishes without it.
         if ((machine?.accessClass !== 'restricted' || !actor.presentUserIssuer) && !signedPublication && !renews) return failure('machine_unavailable');
         // On another person's Machine an account or a Project goes only with the signed start that brought it, or its renewal.
@@ -309,6 +334,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const grants: MachineSessionSecretGrantV1[] = [];
     const withheld: SessionSecretGrantWithheldV1[] = [];
     for (const grant of rows.flatMap(row => storedSessionGrant(row) ?? [])) {
+        if (isSignIn(grant) && !await hasFullAccessInTx(tx, { machineId: target.machineId, accountId: actorAccountId })) continue;
         if (grant.credential.kind === 'teamCredential') {
             // The Session owner's retained check, never the Machine reader's.
             const { teamId, resourceId, resourceRevision } = grant.credential;
@@ -335,6 +361,9 @@ export async function readSessionLentAccountsInTx(tx: Tx, input: Readonly<{ acco
         const { sealedContent: _sealed, ...subject } = grant;
         return [subject];
     });
+    const waits = await readSessionWithoutItsSignInInTx(tx, input);
+    if (waits) subjects.push({ v: 1, kind: 'session', sessionId: input.sessionId, machineId: waits.machineId, installationId: waits.installationId,
+        credential: { kind: 'requesterSignIn' } });
     const target = subjects[0];
     if (!target) return null;
     const { machineId, installationId } = target;

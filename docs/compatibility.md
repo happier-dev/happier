@@ -376,6 +376,13 @@ them; their earlier answer travels in the grant's rows (`trustedSetup`), and wit
 asks. A start that carried no sign-in can't ask and leaves them out. Load the Home first, then daemons, then Apps: an older
 Home refuses the grant, and an older daemon the field.
 
+A Session's `requesterSignIn` grant brings its requester's sign-in for that Machine again, after the one from the
+start ended there. The Home offers and takes it only for an encrypted Session, on the Machine it runs on, while the
+requester has Full access and no sign-in from before the Session is left. The App seals it with the Session key when
+it renews the lent accounts before a message or Resume. The daemon keeps it only for a Session whose start carried a
+sign-in, and only when that Session's own key opens it. Load the Home first, then daemons, then Apps: an older App can't
+read the Home's offer and leaves that renewal out, and an older daemon can't read the grant.
+
 An encrypted requester's `workflow.run.start` for a repository Workflow on another person's Machine carries
 `trustedWorkflows` in its request rows: the digests, by path, of the files they agreed to. That Machine compares
 them with the files it runs. Without a match it sends a review back; the requester's App asks, saves the answer

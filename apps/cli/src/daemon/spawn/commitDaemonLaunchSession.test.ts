@@ -60,6 +60,10 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/s
 import { ResolvedRoleV1Schema, SessionInitialTriggerAdmissionV1Schema, snapshotSessionRolesAtSpawnV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { readFile, rm } from 'node:fs/promises';
+import type { MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { requesterSessionCredentialPath } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { renewScopedSessionSignIn } from '@/daemon/sessions/scopedSessionSignIn';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -479,6 +483,7 @@ describe('commitDaemonLaunchSession', () => {
         });
         const ownProject = { rows: { workspaceRefs: [] }, secrets: { PROJECT_TOKEN: 'own-project-value', OLD_TOKEN: 'old-project-value' } };
         let projectGrant = startSecret && await sealProject(ownProject);
+        let signInGrant: MachineSessionSecretGrantV1 | null = null;
         const startSkillsGrant = startSecret && await sealMachineSessionSecretGrantV1({
           issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'startSkills' } },
@@ -623,7 +628,7 @@ describe('commitDaemonLaunchSession', () => {
           expect(body).toMatchObject({ operation: 'read', sessionId, machineId, installationId });
           order.push('grant read');
           return { status: 200, data: { ok: true, grants: !published || fixture === 'withdrawn selection' ? []
-            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : [])] } };
+            : connected ? [grant, connectedGrant] : [grant, ...(startEnvironmentGrant ? [startEnvironmentGrant] : []), ...(startSkillsGrant ? [startSkillsGrant] : []), ...(projectGrant ? [projectGrant] : []), ...(signInGrant ? [signInGrant] : [])] } };
         });
         const detail = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
           const request = new URL(String(url));
@@ -872,7 +877,35 @@ describe('commitDaemonLaunchSession', () => {
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
                 expect(failedStarts).toHaveLength(5);
+                // The sign-in their device brings again is kept for a Session whose start had one, and only when its own key sealed it.
+                const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' };
+                const start = requester.start!;
+                const stopped = (sealsRequesterSignIn: true | undefined) => ({ sessionId, respawn: { version: 1, directory: '/repo' } as const,
+                  scopedSessionRequester: { ...requester, start: { ...start, binding: { ...start.binding, sealsRequesterSignIn } } } });
+                const keptAt = requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir, sessionId,
+                  attribution: { ...requester.attribution, serverId: configuration.activeServerId } });
+                const kept = async () => await readFile(keptAt, 'utf8').then(value => JSON.parse(value).credentials.token, () => null);
+                const sealSignIn = async (key: Uint8Array) => { signInGrant = await sealMachineSessionSecretGrantV1({
+                  issuer: { homeId, accountId }, sessionCipher: cipherOf(key),
+                  subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'requesterSignIn' } },
+                  installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
+                  content: { kind: 'requesterSignIn', credentials: { token: 'brought-again' } }, randomBytes }); };
+                await renewScopedSessionSignIn(home, stopped(true));
+                expect(await kept()).toBeNull();
+                await sealSignIn(new Uint8Array(randomBytes(32)));
+                await renewScopedSessionSignIn(home, stopped(true));
+                expect(await kept()).toBeNull();
+                await sealSignIn(ownKey);
+                await renewScopedSessionSignIn(home, stopped(undefined));
+                expect(await kept()).toBeNull();
+                await renewScopedSessionSignIn(home, stopped(true));
+                expect(await kept()).toBe('brought-again');
+                await rm(keptAt);
                 await serveHomeKey?.();
+                await sealSignIn(homeKey);
+                await renewScopedSessionSignIn(home, stopped(true));
+                expect(await kept()).toBeNull();
+                signInGrant = null;
                 expect(await reopen(seal(homeKey))).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
               });
             }

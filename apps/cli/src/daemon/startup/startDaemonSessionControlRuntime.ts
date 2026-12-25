@@ -818,7 +818,7 @@ import {
   connectedServiceTurnLifecycleContinue,
 } from '../connectedServices/connectedServiceTurnLifecycleContract';
 import { requestPlannedRunnerRestart } from '../plannedRunnerRestart/requestPlannedRunnerRestart';
-import { restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/restartStaleRunnersAfterDaemonStart';
+import { endRunnersWithoutTheirSignIn, restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/restartStaleRunnersAfterDaemonStart';
 import { buildSessionRunnerProviderBindingRestartRequestV2 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV2';
 import { readSessionRunnerRuntimeStateForRestartV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
@@ -1603,6 +1603,7 @@ export async function startDaemonSessionControlRuntime(
     isSessionRespawnPending: (sessionId: string) => boolean;
     isSessionAgentKept: (sessionId: string) => boolean;
     restartStaleSessionRunnersAfterDaemonStart: () => ReturnType<typeof restartStaleRunnersAfterDaemonStart>;
+    endRunnersWithoutTheirSignIn: (readFullAccess: Parameters<typeof endRunnersWithoutTheirSignIn>[1]) => ReturnType<typeof endRunnersWithoutTheirSignIn>;
     hasPendingRunnerRestarts: () => boolean;
     sessionRunnerStatus: Readonly<{
       get: (
@@ -18155,6 +18156,22 @@ export async function startDaemonSessionControlRuntime(
     happyHomeDir: configuration.happyHomeDir, signal: shutdownCancellationDomains.daemonWorkSignal,
     onUnavailable: error => logger.debug('[TERM] Terminal attachment membership observation unavailable', error),
   });
+  const runnerMove: Parameters<typeof endRunnersWithoutTheirSignIn>[0] = {
+    isShuttingDown: isRuntimePublicationQuiescing,
+    restart: () => ({
+      currentIdentity: resolveCurrentSessionRunnerLaunchIdentity(),
+      resolveCurrentIdentity: resolveCurrentSessionRunnerLaunchIdentity,
+      trackedSessions: Array.from(params.trackedSessionsByKey.values()),
+      requestRestart: requestSessionRunnerVersionRuntimeRefresh,
+      readNativeRuntimeActivity: readSessionRunnerNativeRuntimeActivity,
+      resolveActivityDisabledReason: resolveSessionRunnerActivity,
+      resolveAgentRuntimeCurrentness: resolveTrackedRunnerRuntimeCurrentness,
+      refreshTrackedSessionRuntimeSnapshot: refreshTrackedSessionRuntimeSnapshotForPlannedRestart,
+    }),
+    liveWork: sessionLiveWorkProducer,
+    logDebug: (message, payload) => logger.debug(message, payload),
+    logWarn: (message, payload) => logger.warn(message, payload),
+  };
   return {
     executeGuardLeftBehindAction,
     readRequesterNativeOfferedModel,
@@ -18312,24 +18329,9 @@ export async function startDaemonSessionControlRuntime(
       || params.connectedServicesRestartRequestedSessions.size > 0
       || sessionRunnerRespawnManager.hasPendingTerminalSettlements()
       || sessionRunnerRespawnManager.hasPendingIntendedRestarts(),
-    restartStaleSessionRunnersAfterDaemonStart: () => restartStaleRunnersAfterDaemonStart({
-      accountKeyReceived: params.accountKeyReceived,
-      readSettings,
-      isShuttingDown: isRuntimePublicationQuiescing,
-      restart: () => ({
-        currentIdentity: resolveCurrentSessionRunnerLaunchIdentity(),
-        resolveCurrentIdentity: resolveCurrentSessionRunnerLaunchIdentity,
-        trackedSessions: Array.from(params.trackedSessionsByKey.values()),
-        requestRestart: requestSessionRunnerVersionRuntimeRefresh,
-        readNativeRuntimeActivity: readSessionRunnerNativeRuntimeActivity,
-        resolveActivityDisabledReason: resolveSessionRunnerActivity,
-        resolveAgentRuntimeCurrentness: resolveTrackedRunnerRuntimeCurrentness,
-        refreshTrackedSessionRuntimeSnapshot: refreshTrackedSessionRuntimeSnapshotForPlannedRestart,
-      }),
-      liveWork: sessionLiveWorkProducer,
-      logDebug: (message, payload) => logger.debug(message, payload),
-      logWarn: (message, payload) => logger.warn(message, payload),
-    }),
+    restartStaleSessionRunnersAfterDaemonStart: () => restartStaleRunnersAfterDaemonStart({ ...runnerMove,
+      accountKeyReceived: params.accountKeyReceived, readSettings }),
+    endRunnersWithoutTheirSignIn: readFullAccess => endRunnersWithoutTheirSignIn(runnerMove, readFullAccess),
     sessionRunnerStatus: {
       get: resolveSessionRunnerStatus,
       getV2: resolveSessionRunnerStatusV2,

@@ -9,6 +9,7 @@ import { ResourceCurrentAccountRecipientV1Schema } from '../teams/resourceGrantA
 import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { PromptBundleActionEntryV1Schema } from '../prompts/library/promptBundleShapeV1.js';
 import { StartProjectV1Schema } from '../projects/projectAccountRowsV1.js';
+import { SessionRequesterBootstrapCredentialsV1Schema } from '../sessions/creation/sessionRequesterBootstrapSchemasV1.js';
 import { SkillSourceFolderNameV1Schema } from '../prompts/library/skills/skillLibraryItemV1.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
@@ -69,6 +70,8 @@ export const MachineSessionSecretGrantContentV1Schema = lazyZodSchema(() => z.di
     z.strictObject({ kind: z.literal('startSkills'), skills: z.array(StartSkillV1Schema).check(z.minLength(1)) }),
     /** A renewal replaces it whole, so what the person removed is gone. */
     z.strictObject({ kind: z.literal('startProject'), project: StartProjectV1Schema }),
+    /** What a start with Full access carries itself: the sign-in made for this Machine, never an Account key. */
+    z.strictObject({ kind: z.literal('requesterSignIn'), credentials: SessionRequesterBootstrapCredentialsV1Schema }),
 ]));
 export type MachineSessionSecretGrantContentV1 = z.infer<typeof MachineSessionSecretGrantContentV1Schema>;
 const envelopeSchema = lazyZodSchema(() => z.strictObject({ subject: MachineSessionSecretGrantSubjectV1Schema, content: MachineSessionSecretGrantContentV1Schema }));

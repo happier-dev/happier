@@ -1620,14 +1620,15 @@ describe('captured Account Action response decoding', () => {
         expect(dispatched, JSON.stringify(dispatched)).toEqual({ ok: true, result });
     });
 
-    it.each(['full', 'full after a new recovery key', 'full with a Project', 'full with a Project that can’t be read', 'only a Project', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
+    it.each(['full', 'full after a new recovery key', 'full with a Project', 'full with a Project that can’t be read', 'only a Project', 'only their sign-in', 'nothing lent', 'unverified computer', 'an account the start doesn’t name',
         'a computer the start doesn’t name', 'another Session’s start', 'a start without accounts', 'no readable start', 'an unsealed start',
         'a Session key from elsewhere', 'a Home that calls the Session plain'] as const)('seals again the sign-ins a stopped Session on another person’s Machine already has (%s)', async kind => {
         const { renewLentConnectedAccountsInContext } = await import('@/sync/ops/connectedAccounts/renewLentConnectedAccounts');
         const requesterSecret = new Uint8Array(32).fill(71);
         const renewsAccount = kind.startsWith('full');
         const renewsProject = kind === 'full with a Project' || kind === 'only a Project';
-        const renews = renewsAccount || renewsProject;
+        const renewsSignIn = kind === 'only their sign-in';
+        const renews = renewsAccount || renewsProject || renewsSignIn;
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const { createRotatedRecoveryAccountFixture } = await import('@/dev/testkit/fixtures/rotatedRecoveryAccount');
         const { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } = await import('@happier-dev/protocol/auth/accountRecoveryRotation');
@@ -1646,10 +1647,15 @@ describe('captured Account Action response decoding', () => {
             credential: { kind: 'connectedService' as const, service: ownCodex.service,
                 accountId: kind === 'an account the start doesn’t name' ? 'other-account' : 'own-account' } };
         const projectSubject = { ...subject, credential: { kind: 'startProject' as const } };
+        const signInSubject = { ...subject, credential: { kind: 'requesterSignIn' as const } };
+        const signInPath = '/v1/account/sign-ins/other-computer';
+        homes.answer(serverId, `POST ${signInPath}`, { body: { token: 'sign-in-for-this-computer' } });
+        const offersSignIn = renewsSignIn || kind === 'no readable start' || kind === 'an unsealed start' || kind === 'a Home that calls the Session plain';
         const project = renewsProject ? await answerOwnProject(target.machineId, '/work', { PROJECT_TOKEN: 'own-project-value' }, requesterSecret) : undefined;
         const path = `/v1/sessions/${sessionId}/machine-secret-grants`;
         homes.answer(serverId, `GET ${path}/lent`, { body: { lent: kind === 'nothing lent' ? null : { homeId, custodianAccountId: 'custodian',
-            subjects: [...(kind === 'only a Project' ? [] : [subject]), ...(kind.includes('Project') ? [projectSubject] : [])],
+            subjects: [...(kind === 'only a Project' || renewsSignIn ? [] : [subject]), ...(kind.includes('Project') ? [projectSubject] : []),
+                ...(offersSignIn ? [signInSubject] : [])],
             installation: { installationId: target.installationId, accessClass: kind === 'unverified computer' ? 'restricted' : 'full',
                 installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73)).publicKey, 'base64url'),
                 installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } });
@@ -1678,17 +1684,21 @@ describe('captured Account Action response decoding', () => {
         const renewals = homes.requestsFor(path).filter(({ method }) => method === 'POST');
         if (!renews) {
             expect(renewals).toEqual([]);
+            expect(homes.requestsFor(signInPath)).toEqual([]);
             expect(homes.requests.filter(({ path: read }) => read.startsWith('/v4/connect/')).map(({ path: read }) => read)).toEqual([]);
             return;
         }
         const renewal = SessionSecretGrantRequestV1Schema.parse(renewals[0]?.input);
         if (renewal.operation !== 'set') throw new Error('Expected a renewal');
-        expect(renewal).toMatchObject({ sessionId, ...target, grants: [...(renewsAccount ? [subject] : []), ...(renewsProject ? [projectSubject] : [])] });
-        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value/u);
+        expect(renewal).toMatchObject({ sessionId, ...target, grants: [...(renewsAccount ? [subject] : []), ...(renewsProject ? [projectSubject] : []), ...(renewsSignIn ? [signInSubject] : [])] });
+        expect(JSON.stringify(renewal)).not.toMatch(/own-access|own-project-value|sign-in-for-this-computer/u);
         const open = (sessionCipher: ReturnType<typeof createSessionDataKeyCipher> | null, grant = renewal.grants[0]!) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant, sessionCipher,
             ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) });
         // The Session's own key is the second lock: the computer that runs the Session has it.
         await expect(open(null)).resolves.toBeNull();
+        expect(homes.requestsFor(signInPath).map(({ input }) => input)).toEqual(renewsSignIn ? [{ machineId: target.machineId }] : []);
+        if (renewsSignIn) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toEqual({ kind: 'requesterSignIn',
+            credentials: { token: 'sign-in-for-this-computer', accountXWingPublicKey: expect.any(String) } });
         if (renewsProject) await expect(open(createSessionDataKeyCipher(sessionDataKey), renewal.grants.at(-1))).resolves.toEqual({ kind: 'startProject', project });
         if (renewsAccount) await expect(open(createSessionDataKeyCipher(sessionDataKey))).resolves.toMatchObject({ kind: 'connectedService',
             credentialRevision: ownCodex.revision, payload: { values: { accessToken: 'own-access' } } });

@@ -50,6 +50,7 @@ export type RestrictedDaemonSessionGrants = Readonly<{
   teamModel?: RestrictedDaemonSessionTeamModel;
   startSkills?: StartSkills;
   startProject?: StartProjectV1;
+  signIn?: Extract<MachineSessionSecretGrantContentV1, { kind: 'requesterSignIn' }>['credentials'];
 }>;
 
 /** The start says that the person's Project comes along, and it isn't there. Their App brings it when they open the Session. */
@@ -94,6 +95,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   chosenSkills: StartSkills['chosen'];
   /** The start brought the person's own Project, delivered as this Session's own grant. */
   bringsProject: boolean;
+  /** Reads the sign-in the person's device brought again for a Session whose own one ended. */
+  bringsSignIn?: boolean;
   /** Opens this Session with the key its grants were made with. */
   openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
@@ -106,13 +109,14 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   const startEnvironment = { kind: 'startEnvironment' as const };
   const startSkills = { kind: 'startSkills' as const };
   const startProject = { kind: 'startProject' as const };
+  const requesterSignIn = { kind: 'requesterSignIn' as const };
   const bringsSkills = chosenSkills.some(skill => skill.digest !== undefined);
   const purposePicks = teamSelection.filter((entry): entry is TeamPurposeSelection => entry.pick.slot.kind === 'connected_service_purpose');
   const teamModel = teamSelection.find((entry): entry is TeamModelSelection => entry.pick.slot.kind === 'provider_model');
   const credentials = [...[...selection, ...connectedSelection].map(({ credential }) => credential),
     ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
     ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
-    ...(input.bringsProject ? [startProject] : [])];
+    ...(input.bringsProject ? [startProject] : []), ...(input.bringsSignIn ? [requesterSignIn] : [])];
   // A secret that something else in the Session uses too isn't optional.
   const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
   const optional = selection.flatMap(({ credential }) => required.has(credential.resourceId) ? [] : [credential]);
@@ -153,8 +157,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     const skills = bringsSkills ? open(startSkills) : undefined;
     if (bringsSkills && skills?.kind !== 'startSkills') return null;
     const project = input.bringsProject ? open(startProject) : undefined;
+    const broughtSignIn = input.bringsSignIn ? open(requesterSignIn) : undefined;
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
       ...(project?.kind === 'startProject' ? { startProject: project.project } : {}),
+      ...(broughtSignIn?.kind === 'requesterSignIn' ? { signIn: broughtSignIn.credentials } : {}),
       ...(teamModel ? { teamModel: { binding: teamModel.pick,
         ...(modelMaterial?.kind === 'teamCredential' ? { material: modelMaterial.payload } : {}) } } : {}),
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,

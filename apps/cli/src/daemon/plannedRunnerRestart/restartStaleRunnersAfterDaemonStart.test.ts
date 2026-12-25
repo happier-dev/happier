@@ -4,7 +4,7 @@ import { requestPlannedRunnerRestart } from './requestPlannedRunnerRestart';
 import { requestConnectedServiceSessionRestartSignal } from '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { endRunnerForItsPerson } from './endRunnerForItsPerson';
-import { restartStaleRunnersAfterDaemonStart } from './restartStaleRunnersAfterDaemonStart';
+import { endRunnersWithoutTheirSignIn, restartStaleRunnersAfterDaemonStart } from './restartStaleRunnersAfterDaemonStart';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('startup stale-runner refresh', () => {
@@ -153,6 +153,42 @@ describe('startup stale-runner refresh', () => {
         return { signaled: true, completion: { ok: true } };
       } }) });
     expect(asked).toEqual(['own-process']);
+    expect(kill).not.toHaveBeenCalled();
+  });
+  it('ends the runners at rest that go on without the sign-in their person started them with, and one at work when it is idle', async () => {
+    const { input, runners, kill } = fixture();
+    const requester = (sealsRequesterSignIn?: true, accountId = 'guest') => ({ homeServerIdentityId: 'home',
+      attribution: { accountId, serverId: 'home', machineId: 'machine', installationId: 'installation' },
+      start: { v: 1 as const, token: 'signed', binding: { sealsRequesterSignIn } } } as unknown as TrackedSession['scopedSessionRequester']);
+    const current = runners[3]!;
+    const add = (pid: number, happySessionId: string, facts: Partial<TrackedSession>): TrackedSession =>
+      ({ ...current, trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId, ...facts });
+    runners.splice(0, runners.length,
+      add(601, 'own', {}),
+      add(602, 'without', { scopedSessionRequester: requester(true) }),
+      add(603, 'at-work', { scopedSessionRequester: requester(true) }),
+      add(604, 'with-its-sign-in', { scopedSessionRequester: requester(true),
+        requesterSessionRuntimeContext: {} as NonNullable<TrackedSession['requesterSessionRuntimeContext']> }),
+      add(605, 'started-restricted', { scopedSessionRequester: requester() }),
+      add(606, 'stopped-by-its-person', { scopedSessionRequester: requester(true), stopRequestedAtMs: 1 }),
+      add(607, 'still-restricted', { scopedSessionRequester: requester(true, 'bob') }));
+    const idle = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled', settledAt: 1 } as const;
+    let work: typeof idle | (Omit<typeof idle, 'input' | 'settledAt'> & { input: 'active'; settledAt: undefined }) = { ...idle, input: 'active', settledAt: undefined };
+    const liveWork = createSessionLiveWorkProducer({ readSessions: () => runners, readActivity: async tracked => tracked.happySessionId === 'at-work' ? work : idle });
+    const asked: string[] = [];
+    const move: Parameters<typeof endRunnersWithoutTheirSignIn>[0] = { ...input, liveWork, restart: () => ({ ...input.restart(), requestRestart: async ({ sessionId }) => {
+      asked.push(sessionId);
+      return sessionId === 'at-work' && work.input === 'active' ? { signaled: false, notSignaledReason: 'turn_in_progress' } : { signaled: true, completion: { ok: true } };
+    } }) };
+    // Carol's access changes while Bob's stays Restricted.
+    await endRunnersWithoutTheirSignIn(move, async () => new Set(['carol']));
+    await endRunnersWithoutTheirSignIn(move, async () => new Set());
+    expect(asked).toEqual([]);
+    await endRunnersWithoutTheirSignIn(move, async () => new Set(['guest', 'carol']));
+    expect(asked).toEqual(['without', 'at-work']);
+    work = idle;
+    liveWork.notifySessionChanged('at-work', { runnerPid: 603, revision: 1, activity: idle });
+    await vi.waitFor(() => expect(asked).toEqual(['without', 'at-work', 'at-work']));
     expect(kill).not.toHaveBeenCalled();
   });
   it('contains a settings failure and leaves the daemon running with an observable warning', async () => {

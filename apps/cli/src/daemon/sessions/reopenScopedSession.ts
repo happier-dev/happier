@@ -17,6 +17,7 @@ import { forgetStoppedScopedSession, listStoppedScopedSessions, readKeptScopedSe
 import { readScopedSessionHomeAuthority } from '../spawn/scopedSessionHomeCalls';
 import { answeredSinceMove } from './moveRecap';
 import { readKeptStartRole } from './scopedSessionRole';
+import { renewScopedSessionSignIn } from './scopedSessionSignIn';
 import { classifyPendingActivationSpawnResult, type PendingSessionResumePort } from './activatePendingInactiveSession';
 
 type ScopedSessionHost = Readonly<{
@@ -176,6 +177,7 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
   const detailProof = () => readDetailProof(authority, sessionId);
   const request = await readRequest(detailProof, authority);
   if (!request) return;
+  await renewScopedSessionSignIn(host, stopped);
 
   // Stopped here before the Agent answered, a Session that began from a recap starts from it again.
   const recapAtSeq = authorization.binding.movesSession?.atSeq ?? (requester.startValues?.recap?.copies ? 0 : undefined);
