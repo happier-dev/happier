@@ -139,13 +139,12 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
       step = 'target.metadata';
       const content = { credentials: args.credentials, accountEncryptionMode: currentness.mode, rawSession };
       // The Home gives a Session's owner part to its owner only; anybody else it lets in reads the shared part.
-      // That part names no computer or folder, so it serves only the Session this caller itself runs in.
-      const metadata = tryDecryptSessionOwnerMetadataView(content)
-        ?? (rawSession.ownerMetadata == null && sessionId === input.sessionId ? readSessionPresentationContent(content).metadata : null);
+      const ownerView = tryDecryptSessionOwnerMetadataView(content);
+      const metadata = ownerView ?? (rawSession.ownerMetadata == null ? readSessionPresentationContent(content).metadata : null);
       if (!metadata) throw unavailable('target.metadata');
       args.signal?.throwIfAborted();
       assertAccountCurrent();
-      return { metadata, rawSession };
+      return { metadata, rawSession, isSharedPart: !ownerView };
     } catch (error) {
       if (step !== 'target.currentness') recordPromptPreparationFailure(step, error);
       assertAccountCurrent();
@@ -213,6 +212,8 @@ async function prepareTarget(request?: CliVoicePromptStackInput) {
     }
     const accountId = readAccountIdFromToken(args.credentials!.token) ?? args.scope?.accountId;
     args = { ...args, sessionId: targetId, sessionMetadata: metadata, roleContext,
+      // The shared part names no computer or folder, and this caller's own belong to another Session: no Project then.
+      ...(target.isSharedPart && targetId !== input.sessionId ? { projectEntries: [] } : {}),
       machineId: typeof metadata.machineId === 'string' ? metadata.machineId : args.machineId,
       directory: typeof metadata.path === 'string' ? metadata.path : args.directory,
       scope: accountId ? { ...args.scope, serverId: args.serverId ?? configuration.activeServerId,
