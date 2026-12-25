@@ -440,6 +440,12 @@ anything changes. When an answer is lost, the Account keeps the link as off, and
 repeating the Action settles it. An earlier daemon refuses a private record that
 holds rows, so after a downgrade that link stays stopped.
 
+When the link's other end is the person's own encrypted computer, that computer
+prepares its side only if it finds the same link and both folders in the person's own
+Account rows, opened with their key. The word of the Home or of the other computer
+isn't enough. A dishonest Home can bring back a link the person deleted, between
+exactly the two folders it had. It can't make a new link or change a folder.
+
 The sign-in in those credentials depends on whose Machine receives them. The
 person's own Machine gets the sign-in that started the work. For another person's
 Machine, the App and the CLI first ask the Home for one, at

@@ -57,7 +57,6 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAu
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { WorkspaceSyncRelationshipCreateResultV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema, SessionHandoffWorkspaceCaptureResultV3Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { deriveWorkspaceSyncEndpointId } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
@@ -943,11 +942,6 @@ it.skipIf(process.platform !== 'linux').each(['with', 'without'] as const)(
 
   const secondPath = `${setup.targetPath}-after-restart`;
   const second = await link('own-link-after-restart', secondPath);
-  if (accountKey === 'without') {
-    expect(second, JSON.stringify(second)).toMatchObject({ ok: false,
-      error: expect.stringContaining(new PairingContentRelinkRequiredError().message) });
-    return;
-  }
   expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { created: true } });
   expect(await readFile(join(secondPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   expect((await setup.fixture.parentManagedWorkspaceSync!.listRelationships({})).relationships).toEqual(expect.arrayContaining([

@@ -35,9 +35,9 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
     relationship: WorkspaceSyncRelationshipV1; snapshot: ActiveProjectAccountRowsSnapshot;
     credentials: StoredCredentials; custody: ProjectAccountSessionCustody;
     sourceExecutionIdentity?: HostRequesterExecutionIdentity; assertTransferCurrent(): Promise<void> }>): Promise<WorkspaceSyncPrivateExecution>;
-  /** The SOURCE's TARGET caller over creation's standing admission; absent, a recovered SOURCE cannot prepare its TARGET. */
+  /** The SOURCE's signed TARGET calls over creation's standing admission; absent, a recovered SOURCE cannot prepare its TARGET. */
   createSourceTargetPhaseCaller?(standing: Readonly<{ admission: WorkspaceSyncSourceStandingAdmission;
-    verifyMachineAdmissionCurrent(): Promise<boolean> }>): NonNullable<WorkspaceSyncPrivateExecution['callTargetPhase']>;
+    verifyMachineAdmissionCurrent(): Promise<boolean> }>): Pick<WorkspaceSyncPrivateExecution, 'callTargetPhase' | 'recoverConflictResolutionAtTarget'>;
 }>): Promise<boolean> {
   const installation = input.boundary.readInstallation();
   if (!installation || !input.boundary.isHomeCurrent()) return false;
@@ -129,8 +129,8 @@ export async function recoverPrivateWorkspaceSyncExecutions(input: Readonly<{
           execution = { credentials, accountRowsCustody: custody, assertTransferCurrent,
             getSnapshot: () => snapshot, replaceSnapshot: async next => { snapshot = next; },
             ...(deviceRows ? { deviceRows } : {}),
-            ...(sourceAdmission && input.createSourceTargetPhaseCaller ? { callTargetPhase: input.createSourceTargetPhaseCaller({
-              admission: sourceAdmission, verifyMachineAdmissionCurrent: verifySourceAdmissionCurrent }) } : {}),
+            ...(sourceAdmission ? input.createSourceTargetPhaseCaller?.({
+              admission: sourceAdmission, verifyMachineAdmissionCurrent: verifySourceAdmissionCurrent }) : {}),
             release: async () => { active = false; } };
         } else {
           const executionIdentity = recovered.executionIdentity;

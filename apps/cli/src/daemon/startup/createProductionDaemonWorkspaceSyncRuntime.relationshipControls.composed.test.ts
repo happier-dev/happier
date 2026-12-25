@@ -3,7 +3,7 @@ import { readdir, readFile, rmdir, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
+import { createProjectAccountSnapshotMutation, readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -17,6 +17,8 @@ import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuth
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { decodeBase64, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import {
@@ -534,9 +536,15 @@ describe.skipIf(process.platform !== 'linux')("an encrypted person's Sync on ano
     expect(await guest.readRunning()).toEqual([]);
   }, 120_000);
 
-  it.each(['with its stored rows', 'without stored rows, once the person resumes it'] as const)(
-    'runs the link again after a restart %s', async records => {
-      const guest = await createEncryptedGuestSync();
+  it.each([
+    { records: 'with its stored rows', target: "a plain Account's computer" },
+    { records: 'without stored rows, once the person resumes it', target: "a plain Account's computer" },
+    { records: 'with its stored rows', target: "the person's own encrypted computer" },
+    { records: 'without stored rows, once the person resumes it', target: "the person's own encrypted computer" },
+  ] as const)(
+    'runs the link to $target again after a restart $records', async ({ records, target }) => {
+      const guest = await createEncryptedGuestSync(target === "the person's own encrypted computer"
+        ? { targetCustodianAccountId: 'member-a', targetResourceMode: 'e2ee', targetKeyNeedsAccountKey: true } : {});
       const relationshipId = expectLink(await guest.create());
       const [record] = await readPrivateLinkRecords(guest.setup.installed.machineId, relationshipId);
       if (records !== 'with its stored rows') {
@@ -549,5 +557,38 @@ describe.skipIf(process.platform !== 'linux')("an encrypted person's Sync on ano
       }
       await vi.waitFor(async () => expect(await guest.readRunning())
         .toEqual([{ relationshipId, enabled: true, state: 'watching' }]), { timeout: 60_000, interval: 100 });
+    }, 120_000);
+
+  it("runs the link to the person's own computer when its folder is typed with a slash at the end", async () => {
+    const guest = await createEncryptedGuestSync({ targetCustodianAccountId: 'member-a', targetResourceMode: 'e2ee', targetKeyNeedsAccountKey: true });
+    const { actionInput } = guest.setup.request;
+    Object.assign(actionInput, { targetPath: `${actionInput.targetPath}/` });
+    const relationshipId = expectLink(await guest.create());
+    await vi.waitFor(async () => expect(await guest.readRunning())
+      .toEqual([{ relationshipId, enabled: true, state: 'watching' }]), { timeout: 60_000, interval: 100 });
+  }, 120_000);
+
+  it.each([
+    { row: 'is gone', refusal: { rpcErrorCode: 'relationship_not_owned' } },
+    { row: "was written with another person's key", refusal: { message: 'project_account_row_invalid' } },
+  ] as const)(
+    "doesn't start the link again on the person's own computer when its row in their Account $row", async ({ row, refusal }) => {
+      const guest = await createEncryptedGuestSync({ targetCustodianAccountId: 'member-a', targetResourceMode: 'e2ee', targetKeyNeedsAccountKey: true });
+      const relationshipId = expectLink(await guest.create());
+      if (row === 'is gone') {
+        expect(await createProjectAccountSnapshotMutation({ credentials: guest.setup.credentials, serverId: guest.setup.installed.homeServerIdentityId })(
+          snapshot => ({ ...snapshot, relationships: [] }))).toMatchObject({ status: 'applied' });
+      } else {
+        const { rows } = guest.setup;
+        const index = rows.findIndex(value => value.key.kind === 'relationship-graph');
+        const other = createProjectAccountRowCipherV1({ mode: 'e2ee', writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(9) }, randomBytes: size => new Uint8Array(size).fill(3) });
+        rows[index] = { ...rows[index]!, revision: rows[index]!.revision + 1, content: other.seal({ key: { kind: 'relationship-graph' },
+          value: { relationships: [...(await guest.readAccount()).relationships] } }) };
+      }
+      await guest.setup.restartSourceParent();
+      await vi.waitFor(() => expect(guest.setup.fixture.parentManagedWorkspaceSync!.resume(relationshipId)).rejects
+        .toMatchObject(refusal), { timeout: 20_000, interval: 100 });
+      expect((await guest.readRunning()).filter(link => link.state !== 'error')).toEqual([]);
     }, 120_000);
 });

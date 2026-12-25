@@ -735,12 +735,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       // A recovered SOURCE presents creation's standing admission; Home's grant check runs at each use.
       ...(input.callWorkspaceTargetPhase ? { createSourceTargetPhaseCaller: standing => {
         const currentInstallation = requesterMachineAdmissionBoundary.readInstallation();
+        const { onPrepared, recoverConflictResolutionAtTarget } = createPreparedTargetRecovery();
         const call = createRequesterTargetPhaseCaller(
           buildRequesterTargetPhaseContext({ kind: 'standing', ...standing }),
-          currentInstallation ? { machineId: input.localMachineId, installationId: currentInstallation.installationId } : undefined);
+          currentInstallation ? { machineId: input.localMachineId, installationId: currentInstallation.installationId } : undefined,
+          { onPrepared });
         // The TARGET admitted this relationship under creation's operation id; recovery keys it by relationship id.
         const operationId = standing.admission.routing.operationId;
-        return descriptor => call({ ...descriptor, routing: { ...descriptor.routing, operationId } });
+        return { callTargetPhase: descriptor => call({ ...descriptor, routing: { ...descriptor.routing, operationId } }),
+          recoverConflictResolutionAtTarget };
       } } : {}),
       ...(input.openManagedWorkspaceTarget ? { recoverManagedExecution: async recovered => {
         const retained = retainManagedExecution({ operationId: recovered.relationship.relationshipId, ...recovered });
@@ -1918,6 +1921,27 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       }
       return result;
     };
+  };
+  /** The TARGET settles an interrupted conflict choice while it admits the signed preparation, so recovery reads that answer. */
+  const createPreparedTargetRecovery = () => {
+    let prepared: Readonly<{ operationId: string; machineId: string; workspaceRefId: string }> | undefined;
+    return {
+      onPrepared: (descriptor: WorkspaceSyncTargetPhaseDescriptor, ready: WorkspaceSyncTargetBootstrapPrepareResultV1): void => {
+        const prepare = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(descriptor.request);
+        if (ready.bootstrapOperationId !== prepare.bootstrapOperationId) {
+          throw compositionError('relationship_not_ready', 'The prepared Sync target operation changed');
+        }
+        prepared = { operationId: ready.bootstrapOperationId, machineId: descriptor.machineId, workspaceRefId: ready.targetWorkspaceRefId };
+      },
+      recoverConflictResolutionAtTarget: async (recover, signal) => {
+        signal?.throwIfAborted();
+        if (prepared?.operationId !== recover.relationshipId || prepared.machineId !== recover.targetMachineId
+          || prepared.workspaceRefId !== recover.targetWorkspaceRefId) {
+          throw compositionError('relationship_not_ready', 'The admitted Sync target has not acknowledged recovery');
+        }
+        return { status: 'settled' };
+      },
+    } satisfies Pick<WorkspaceSyncPrivateExecution, 'recoverConflictResolutionAtTarget'> & Readonly<{ onPrepared: unknown }>;
   };
   /** The person's own confirmation to replace a folder with files, read once at the SOURCE with their sign-in. */
   const requireRequesterReplacementReceipt = async (requester: NonNullable<ReturnType<typeof readRequesterAccountActionContext>>,
@@ -3219,8 +3243,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         accountServerId: semanticServerId, sourceMachineId: source.machineId, sourceWorkspaceRefId: source.id,
         sourceRootPath: source.rootPath, targetMachineId: request.actionInput.targetMachineId,
         targetRootPath: request.actionInput.targetPath, ...(targetWorkspaceRefId ? { targetWorkspaceRefId } : {}), action, signal };
-      let preparedTarget: Readonly<{ endpoint?: MachineInstallationPublicIdentityV1;
-        operationId: string; machineId: string; workspaceRefId: string }> | undefined;
+      const { onPrepared, recoverConflictResolutionAtTarget } = createPreparedTargetRecovery();
       const bindRetainedRelationship = (id: string) => {
         retainedRelationshipId = id;
       };
@@ -3257,24 +3280,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               }
               return { ...descriptor, request: { ...prepare, transientRelationship: { ...persisted, enabled: relationship.enabled } } };
             },
-            onPrepared: (descriptor, ready) => {
-              const prepare = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(descriptor.request);
-              if (ready.bootstrapOperationId !== prepare.bootstrapOperationId) {
-                throw compositionError('relationship_not_ready', 'The prepared Sync target operation changed');
-              }
-              preparedTarget = { operationId: ready.bootstrapOperationId, machineId: descriptor.machineId,
-                workspaceRefId: ready.targetWorkspaceRefId, ...(ready.physicalEndpoint ? { endpoint: ready.physicalEndpoint } : {}) };
-            },
+            onPrepared,
           },
         ) } : {}),
-        recoverConflictResolutionAtTarget: async (recover, recoverySignal) => {
-          recoverySignal?.throwIfAborted();
-          if (!preparedTarget || preparedTarget.operationId !== recover.relationshipId
-            || preparedTarget.machineId !== recover.targetMachineId || preparedTarget.workspaceRefId !== recover.targetWorkspaceRefId) {
-            throw compositionError('relationship_not_ready', 'The admitted Sync target has not acknowledged recovery');
-          }
-          return { status: 'settled' };
-        },
+        recoverConflictResolutionAtTarget,
         assertTransferCurrent: async () => {
           if (!await custody.isCurrent()) throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
         },

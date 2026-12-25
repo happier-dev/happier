@@ -3542,6 +3542,20 @@ export function createWorkspaceSyncTargetAuthority(
             rootPath: writerTarget.target.targetRootPath, createdAtMs: normalRelationship.createdAtMs },
         ], relationships: [normalRelationship], organizations: [], rows: [], graphRevision: 'absent',
           loadedAtMs: 0, scopeKey: sourceAuthorization.binding.accountId, accountMode };
+        // The other computer and Home only relay the link. The person's own row, sealed with their key, says they made it.
+        if (sourceAuthorization.binding.accountId === dependencies.localAccountId && dependencies.refreshProjectSnapshot
+          && writerTarget.source.sourceContext.machineAdmission.custodianAccountId !== dependencies.localAccountId) {
+          const own = await dependencies.refreshProjectSnapshot(signal);
+          const row = own.relationships.find(value => value.relationshipId === normalRelationship.relationshipId);
+          const namesFolder = (id: string, machineId: string, rootPath: string) => own.workspaceRefs.some(value => value.id === id
+            && normalizeWorkspaceRootPathV1(value.rootPath) === normalizeWorkspaceRootPathV1(rootPath)
+            && resolveWorkspaceSyncExecutionMachineIdV1(value) === machineId);
+          if (own.accountMode === 'e2ee' && !(row && areWorkspaceSyncRelationshipDefinitionsEqual(row, normalRelationship)
+            && namesFolder(sourceId, writerTarget.source.sourceMachineId, writerTarget.source.sourceRootPath)
+            && namesFolder(targetId, localMachineId, writerTarget.target.targetRootPath))) {
+            throw authorityError('relationship_not_owned', 'The person has no such Sync link in their Account');
+          }
+        }
       }
       const admittedContext = context?.workspaceSyncSourceWriterTargetRouting && !context.workspaceSyncTargetRouting
         ? (await import('./workspaceSyncSeedTransfer')).projectWorkspaceSyncWriterTargetContext(context, localMachineId)

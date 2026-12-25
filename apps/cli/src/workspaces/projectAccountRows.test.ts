@@ -49,6 +49,13 @@ function deferred() {
 }
 
 describe('Project snapshot refresh availability', () => {
+  it("doesn't take plain rows for an Account whose keys this computer holds, whatever the Home says", async () => {
+    boundary([createPlainProjectAccountRefRow(ref)]);
+    await expect(readProjectAccountRows({ credentials: { token: 'encrypted-account', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+      serverId: configuration.activeServerId, publication: 'installed' })).rejects.toMatchObject({ code: 'account_mode_downgrade_unverified' });
+    expect(getActiveProjectAccountRowsSnapshot()).toBeNull();
+  });
+
   it('publishes requester mutation acknowledgements to the installed Account without a readback or foreign Account publication', async () => {
     const rows: unknown[] = [createPlainProjectAccountRefRow(ref)];
     const post = boundary(rows);
