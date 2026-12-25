@@ -5,6 +5,7 @@ import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, EXTERNAL_SESSION_MATERIALIZ
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, hasDeclaredActionDaemonIngress, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentAccountMachineTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -41,6 +42,9 @@ export function isUiMachineOwnedAdmissionAction(actionId: string, input: unknown
     if (parsed.data === SESSION_RUNTIME_REFRESH_ACTION_ID_V1 || parsed.data === EXTERNAL_SESSION_MATERIALIZE_START_ACTION_ID) {
         return doesExternalActionConsumeRequesterAccountContentV1({ actionId: parsed.data, input });
     }
+    // Only the computer can read which script the id stands for, so a person who presses gets its question, not one from here.
+    if (context?.surface === 'ui' && isPresentUserHostInvocation(context)
+        && isMachineTerminalOpenOrRestartActionIdV1(parsed.data) && readRecord(readRecord(input).launch).kind === 'package_script') return true;
     const spec = getActionSpec(parsed.data);
     if (!hasDeclaredActionDaemonIngress(spec, 'ui')) return false;
     const placement = resolveActionExecutionPlacementForInput(spec, input, undefined, 'ui');

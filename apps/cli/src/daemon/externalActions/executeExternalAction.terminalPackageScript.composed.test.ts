@@ -74,7 +74,7 @@ it('asks a person who wants to be asked first once, in place, and names the scri
     // The app's one in-place review names the script child; nothing runs before it.
     const review = await h.run(input, 'ui', false, 'present_user');
     expect(review).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required', details: { review: { preview: {
-      hostReviewedChildren: { children: [MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1] } } } } });
+      packageScript: 'dev', hostReviewedChildren: { children: [MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1] } } } } });
     expect(h.spawned).toHaveLength(0);
     const reviewDigest = !review.ok && typeof review.details === 'object' && review.details && 'reviewDigest' in review.details
       && typeof review.details.reviewDigest === 'string' ? review.details.reviewDigest : undefined;

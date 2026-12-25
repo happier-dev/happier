@@ -1570,7 +1570,7 @@ function deferActionPort<T>(create: () => T): () => T {
     // Credential-free codecs still need caller provenance: an unstamped
     // managed request is automation at the receiver, even after a UI press.
     const needsInvocation = machineOwnedAction && context.surface !== 'plugin'
-      && (reviewStart || requiresSessionTarget || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
+      && (reviewStart || isMachineTerminalActionId(args.actionId) || requiresSessionTarget || Boolean(context.sessionCreationDefaults) || relationshipWrite || context.surface !== 'ui' || confirmation || reviewedParent || mountedPersonPress
         || originalSpec.success && getActionSpec(originalSpec.data).originalExecution?.requesterCredentials === 'none'
         || context.presentUserApproval?.actionId === args.actionId
         || doesExternalActionConsumeRequesterAccountContentV1({ actionId: args.actionId, input: args.input,

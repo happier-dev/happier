@@ -686,6 +686,36 @@ describe('Project finite delivery through the default UI Action host', () => {
         expect(homes.requestsFor(`/v1/actions/${actionId}`)).toHaveLength(0);
     });
 
+    it.each(['machines.terminal.open', 'machines.terminal.restart'] as const)(
+        'asks a person who wants to be asked first once for a package script, with the name the computer read: %s', async actionId => {
+        homes.answer(requesterHomeId, '/v2/account/settings', { body: { version: 1, content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } },
+        } } } });
+        const input = { serverId, machineId: 'source', terminalKey: 'script-tab', cwd: '/repo',
+            launch: { kind: 'package_script', runTargetId: 'project-service:dev' } };
+        // Only the computer can read the script behind the id, so its review says more than the App could.
+        const preview = { actionId, actionArgs: input, packageScript: 'dev', summary: 'Open a terminal in “repo” and run the package script “dev”.' };
+        const reviewDigest = computeActionReviewDigestV1(actionId, { actionArgs: input, preview });
+        const refusal = { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+            details: { review: { actionArgs: input, preview }, reviewDigest } };
+        const received: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId: 'source', tokenEpoch: 0,
+            failure: result => result === refusal ? refusal : null,
+            execute: (_value, context) => {
+                received.push(context.invocation);
+                return context.invocation.presentUserConfirmation?.reviewDigest === reviewDigest
+                    ? { ok: true, terminalId: 'script-terminal', reused: false } : refusal;
+            },
+        });
+        const confirmation = vi.fn<NonNullable<ActionExecutorDeps['presentUserActionConfirmation']>>(async () => true);
+        const result = await createDefaultActionExecutor({ presentUserActionConfirmation: confirmation }).execute(actionId, input,
+            { serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'script-press' });
+
+        expect(result).toMatchObject({ ok: true, result: { terminalId: 'script-terminal' } });
+        expect(confirmation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ actionId, preview: expect.objectContaining({ packageScript: 'dev' }) }));
+        expect(received).toEqual([1, 2].map(() => expect.objectContaining({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' } })));
+    });
+
     it.each((['projects.prepare', 'projects.script.run', 'projects.compute.exec'] as const).flatMap(actionId =>
         (['canonical', 'profileAlias'] as const).flatMap(homeInput =>
             (['confirm', 'decline'] as const).map(decision => ({ actionId, homeInput, decision })))))(
