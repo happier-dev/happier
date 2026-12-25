@@ -3533,8 +3533,8 @@ export const BUNDLED_FIRST_PARTY_VOICE_PRESENTATIONS = createBundledVoiceProvide
         },
         {
           "fieldId": "maxInputCharacters",
-          "subtitleKey": "OpenAI accepts 4,096 characters. For a custom endpoint, use its documented input limit.",
-          "titleKey": "Endpoint input limit (characters)"
+          "subtitleKey": "plugins.openaiCompat.text.openaiAccepts4096CharactersForA",
+          "titleKey": "plugins.openaiCompat.text.endpointInputLimitCharacters"
         },
         {
           "fieldId": "model",

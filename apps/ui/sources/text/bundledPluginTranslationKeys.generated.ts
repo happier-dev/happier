@@ -2925,6 +2925,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.savedQuery.viewPresentation'
     | 'plugins.database.savedQuery.viewTable'
     | 'plugins.database.savedQuery.viewUpdated'
+    | 'plugins.database.savedQuery.viewUpdatedCloudStopped'
     | 'plugins.database.savedQuery.week'
     | 'plugins.database.savedSecretUnavailable.body'
     | 'plugins.database.savedSecretUnavailable.title'
@@ -14608,6 +14609,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.savedQuery.viewPresentation",
   "plugins.database.savedQuery.viewTable",
   "plugins.database.savedQuery.viewUpdated",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped",
   "plugins.database.savedQuery.week",
   "plugins.database.savedSecretUnavailable.body",
   "plugins.database.savedSecretUnavailable.title",

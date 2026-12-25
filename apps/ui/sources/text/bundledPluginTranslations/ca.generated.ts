@@ -2927,6 +2927,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.viewPresentation": "Presentació",
   "plugins.database.savedQuery.viewTable": "Taula",
   "plugins.database.savedQuery.viewUpdated": "S’ha actualitzat la vista de dades",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "S’ha actualitzat la vista de dades. Les seves programacions al Cloud s’aturen fins que hi tornis a donar accés; torna a crear les alertes i els resums.",
   "plugins.database.savedQuery.week": "Setmana",
   "plugins.database.savedSecretUnavailable.body": "Comprova la connexió als secrets desats i torna-ho a provar.",
   "plugins.database.savedSecretUnavailable.title": "El secret desat d’aquesta base de dades no està disponible",

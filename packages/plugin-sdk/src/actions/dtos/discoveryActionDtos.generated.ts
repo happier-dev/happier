@@ -158,6 +158,7 @@ export type DiscoveryActionResultById = {
             status: 'cancelled' | 'failed' | 'running' | 'succeeded' | 'timeout';
             startedAtMs: number;
             sessionId?: string | undefined;
+            machineId?: string | undefined;
             title?: string | undefined;
             machineLabel?: string | undefined;
         }[] | undefined;

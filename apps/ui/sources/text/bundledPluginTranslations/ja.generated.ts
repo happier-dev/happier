@@ -2927,6 +2927,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.viewPresentation": "表示形式",
   "plugins.database.savedQuery.viewTable": "テーブル",
   "plugins.database.savedQuery.viewUpdated": "データビューを更新しました",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "データビューを更新しました。Cloud のスケジュールは、もう一度アクセスを許可するまで停止します。アラートとダイジェストは作り直してください。",
   "plugins.database.savedQuery.week": "週",
   "plugins.database.savedSecretUnavailable.body": "保存済みシークレットで接続を確認してから、もう一度お試しください。",
   "plugins.database.savedSecretUnavailable.title": "このデータベースの保存済みシークレットを利用できません",

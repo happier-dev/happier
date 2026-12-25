@@ -2927,6 +2927,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.viewPresentation": "显示方式",
   "plugins.database.savedQuery.viewTable": "表格",
   "plugins.database.savedQuery.viewUpdated": "数据视图已更新",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "数据视图已更新。它的 Cloud 计划会停止，直到重新授予访问权限；请重新创建其提醒和摘要。",
   "plugins.database.savedQuery.week": "周",
   "plugins.database.savedSecretUnavailable.body": "请在已保存的密钥中检查该连接，然后重试。",
   "plugins.database.savedSecretUnavailable.title": "此数据库的已保存的密钥不可用",

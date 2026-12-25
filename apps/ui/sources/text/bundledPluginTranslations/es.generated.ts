@@ -2927,6 +2927,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.savedQuery.viewPresentation": "Presentación",
   "plugins.database.savedQuery.viewTable": "Tabla",
   "plugins.database.savedQuery.viewUpdated": "Vista de datos actualizada",
+  "plugins.database.savedQuery.viewUpdatedCloudStopped": "Vista de datos actualizada. Sus programaciones en Cloud se detienen hasta que se vuelva a dar acceso; crea de nuevo sus alertas y resúmenes.",
   "plugins.database.savedQuery.week": "Semana",
   "plugins.database.savedSecretUnavailable.body": "Revisa la conexión en Secretos guardados y vuelve a intentarlo.",
   "plugins.database.savedSecretUnavailable.title": "El secreto guardado de esta base de datos no está disponible",
