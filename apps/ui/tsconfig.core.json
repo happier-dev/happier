@@ -4634,7 +4634,6 @@
     "sources/components/ui/glass/useGlassBlurSetting.ts",
     "sources/components/ui/glass/useGlassMaterialSettings.ts",
     "sources/components/ui/glass/useGlassSurfaceColor.ts",
-    "sources/components/ui/interaction/primaryModifierConfirmationBypass.ts",
     "sources/components/ui/keyboard/KeyHint.tsx",
     "sources/components/ui/keyboardAvoidance/KeyboardStickyFooter.tsx",
     "sources/components/ui/keyboardAvoidance/index.ts",
