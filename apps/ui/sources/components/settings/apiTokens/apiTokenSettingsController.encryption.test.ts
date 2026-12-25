@@ -17,6 +17,7 @@ import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES } from '@happier-dev/protocol/cryp
 import { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { API_TOKEN_FULL_GRANT_V1, materializeApiTokenApprovalProfileGrantV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ApprovalProfileContentV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 
 import {
     createApiTokenSettingsControllerHarness,
@@ -102,7 +103,8 @@ describe('trusted token UI encryption lifecycle', () => {
             grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null,
         };
         const { controller, withdrawCurrentness, setReadiness, requests } = await harness({ mode: 'e2ee', rows: [row] });
-        // The Home withdraws the Account's currentness at the HTTP boundary.
+        // The App has to ask for the Account's mode again, and the Home withdraws it at the HTTP boundary.
+        invalidateAccountEncryptionModeCache();
         withdrawCurrentness();
         setReadiness('unavailable');
         await controller.refresh();
