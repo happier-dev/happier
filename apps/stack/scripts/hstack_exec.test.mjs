@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const launcher = fileURLToPath(new URL('../bin/hstack-exec', import.meta.url));
+const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
 const skip = process.platform !== 'linux' ? 'uses flock and /proc'
   : freemem() < 22 * 2 ** 30 && 'a worker starts a run only with 20 GB of free memory';
 
@@ -50,6 +51,10 @@ shift; export HOME="${worker}" PATH="${join(base, 'worker-bin')}:$PATH"; cd; bas
 exit $status
 `);
   chmodSync(join(base, 'bin/ssh'), 0o755);
+  // What a launcher reads as free memory. The host of the tests can be short of it, and every run would wait then.
+  writeFileSync(join(base, 'bin/awk'), `#!/bin/bash
+case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
   mkdirSync(join(base, 'worker-bin'));
   writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
   const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_HSTACK_EXECUTION, ...env } = process.env;
@@ -484,9 +489,8 @@ test('of several workers that fit, the one with the most room for runs is taken,
 
 test('a large run starts on a worker with 20 GB of free memory, 4 more than it may use', { skip }, t => {
   const { base, run } = checkout(t);
-  const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   const { stdout, stderr } = run('--worker', '--large', '--', 'echo', 'ran');
   assert.equal(stdout, 'ran\n', stderr);
@@ -495,7 +499,6 @@ case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${ba
 
 test('a run waits while the slice of all runs is full, also when the host has memory left', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher: command } = checkout(t);
-  const awk = execFileSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8' }).trim();
   mkdirSync(join(base, 'slice'));
   const slice = (limit, used) => {
     for (const [name, text] of [['max', limit], ['current', used * 2 ** 30],
@@ -638,7 +641,7 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
     writeFileSync(join(base, name, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${bytes} 0% /\n`, { mode: 0o755 });
   }
   const pnpm = dirname(execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim());
-  const target = (name, folder) => ({ name, ssh: name, places: 1, remotePath: [folder, join(base, 'worker-bin'), pnpm, dirname(process.execPath)] });
+  const target = (name, folder) => ({ name, ssh: name, places: 1, remotePath: [folder, join(base, 'worker-bin'), join(base, 'bin'), pnpm, dirname(process.execPath)] });
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['full', 'taken', 'gone'] },
     targets: [target('full', join(base, 'disk')), target('taken', join(base, 'taken')), target('gone', join(base, 'taken'))] }));
   writeFileSync(join(base, 'bin/ssh'), readFileSync(join(base, 'bin/ssh'), 'utf8').replace('shift; export', '[ "$1" != gone ] || exit 255\nshift; export'));
