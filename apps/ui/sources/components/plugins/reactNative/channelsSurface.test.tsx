@@ -3199,7 +3199,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     renderer = await renderChannelsSurface(unavailableHost.hostApi);
 
     const unavailableOutput = JSON.stringify(renderer.toJSON());
-    expect(unavailableOutput).toContain('Refresh to try reading the current Account connection policy again.');
+    expect(unavailableOutput).toContain('Nothing has changed. Try again in a moment.');
     expect(unavailableOutput).not.toContain(diagnostic);
   });
 

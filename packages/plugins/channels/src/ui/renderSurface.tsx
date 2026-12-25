@@ -9022,7 +9022,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
   const sectionState: BindingsSectionState = bindingsState.kind === 'error' ? bindingsState
     : readState === 'error' ? { kind: 'error', description: props.t(
       'plugins.channels.surface.errorDescription',
-      'Refresh to try reading the current Account connection policy again.',
+      'Nothing has changed. Try again in a moment.',
     ) } : readState === 'loading' ? { kind: 'loading' } : BINDINGS_SECTION_READY;
   const sectionAvailable = sectionState.kind === 'ready';
   // A notice about one conversation speaks on that conversation's page; the
@@ -12358,10 +12358,10 @@ function IngressAttentionControls(props: Readonly<{
         <Banner
           testID="channels-ingress-attention-read-error"
           tone="warning"
-          title={props.t('plugins.channels.surface.ingressAttentionReadFailedTitle', 'Could not read blocked inputs')}
+          title={props.t('plugins.channels.surface.ingressAttentionReadFailedTitle', 'Couldn’t read these messages')}
           description={props.t(
             'plugins.channels.surface.ingressAttentionReadFailedDescription',
-            'Refresh to see the current saved input recovery state.',
+            'Refresh to try again.',
           )}
           action={(
             <Action.Refresh
@@ -14659,10 +14659,10 @@ function ConnectionsContent(props: Readonly<{
           ) : props.connectionState === 'error' ? (
             <ErrorState
               testID="channels-connections-error"
-              title={props.t('plugins.channels.surface.errorTitle', 'Connection details are unavailable')}
+              title={props.t('plugins.channels.surface.errorTitle', 'Happier couldn’t read your connections')}
               description={props.connectionErrorDescription ?? hostRefusalDescription(props.resource.error, props.t(
                 'plugins.channels.surface.errorDescription',
-                'Refresh to try reading the current Account connection policy again.',
+                'Nothing has changed. Try again in a moment.',
               ))}
               details={hostRefusalDetails(props.resource.error)}
               action={(
