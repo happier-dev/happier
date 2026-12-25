@@ -3,12 +3,13 @@ import { HomeConnectionDescriptorV1Schema, ScmDiffSummaryGenerateOutputSchema } 
 import { executeScmActionOperation } from './executeScmActionOperation';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { reloadConfiguration } from '@/configuration';
 import { updateSettings } from '@/persistence';
 
 afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
 
-it('reads saved SCM evidence for its canonical Home and refuses a foreign Home', async () => {
+it('reads saved SCM evidence for its canonical Home and refuses a foreign Home', async () => runWithScmAccountScope('saved-home-evidence-test', async () => {
   await withTempDir('happier-scm-review-home-', async cwd => {
     vi.stubEnv('HAPPIER_HOME_DIR', cwd);
     vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', 'local-profile');
@@ -45,4 +46,4 @@ it('reads saved SCM evidence for its canonical Home and refuses a foreign Home',
     expect(await executeScmActionOperation({ ...base, authorizeSession: async () => false,
       actionContext: { serverId: 'srv_scm_home' } })).toMatchObject({ success: false, errorCode: 'result_unavailable' });
   });
-});
+}));

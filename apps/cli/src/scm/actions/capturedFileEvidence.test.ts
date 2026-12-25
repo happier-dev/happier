@@ -3,8 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { z } from 'zod/mini';
-import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ScmComparisonCaptureOutputSchema, ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { ScmDiffFileActionRequestSchema, ScmDiffFileRequestSchema, ScmDiffFileResponseSchema } from '@happier-dev/protocol/scm';
@@ -16,7 +14,7 @@ import { createGitScmBackendRuntimeRegistration } from '../../../../../packages/
 import { createScmHostingProviderRuntimeServicesForTest } from '../../../../../packages/plugins/scm-git/src/testkit/scmRuntime.test-support';
 import { configuration } from '@/configuration';
 import { deleteCapturedScmComparison, readCapturedScmComparison } from '../comparisons/captureScmComparison';
-import { readStoredScmComparison, resolveStoredScmComparisonPath } from '../comparisons/comparisonStorage';
+import { readStoredScmComparison, resolveStoredScmComparisonPath, writeStoredScmComparison } from '../comparisons/comparisonStorage';
 import { executeScmActionOperation } from './executeScmActionOperation';
 import { retainRepositoryCheckpointTurnEvidence } from '../checkpoints/sessionEvidence';
 import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
@@ -217,11 +215,10 @@ describe('captured file Action evidence', () => {
       // A real retained-record boundary fixture models an existing partial source patch.
       const storedPath = resolveStoredScmComparisonPath({ activeServerDir: configuration.activeServerDir,
         sessionId, comparisonId });
-      const stored: unknown = await readStoredScmComparison(storedPath);
-      const record = z.looseObject({ comparison: ScmComparisonSchema }).parse(stored);
+      const record = await readStoredScmComparison(storedPath);
       const partial = record.comparison.inventory.files.find(entry => entry.path === fixture.trackedPath)!;
       partial.evidence = { state: 'unavailable', reason: 'source_patch_truncated', unifiedDiff: opened.diff };
-      await writeFile(storedPath, JSON.stringify(record));
+      await writeStoredScmComparison(storedPath, record);
       const partialIndex = ScmComparisonCaptureOutputSchema.parse(await execute('scm.diffSummary.capture', {
         cwd: fixture.rootPath, sessionId, comparisonId, source: { kind: 'workingTree' }, projection: { kind: 'index' },
       }));
@@ -230,7 +227,7 @@ describe('captured file Action evidence', () => {
       expect(await execute('scm.diff.file', input)).toMatchObject({ success: true, diff: opened.diff,
         capturedFile: { evidence: { state: 'unavailable', reason: 'source_patch_truncated', unifiedDiff: opened.diff } } });
       partial.evidence.unifiedDiff = 'x'.repeat(WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES);
-      await writeFile(storedPath, JSON.stringify(record));
+      await writeStoredScmComparison(storedPath, record);
       expect(await execute('scm.diff.file', input)).toMatchObject({ success: false, errorCode: 'FEATURE_UNSUPPORTED' });
     } finally {
       if (comparisonId) await deleteCapturedScmComparison({ cwd: fixture.rootPath, comparisonId, sessionId });

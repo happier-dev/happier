@@ -550,9 +550,11 @@ retains the pinned directories for resumable conversations and removes them on
 saved-result deletion under its existing lock. The Settings Action anchor is
 `sourceControl.investigateSurroundingFiles`.
 
-For an attached automatic summary Run, the runner first inherits the parent's
-applied model and route. When admission proves that an unavailable parent
-selection created no Run, generation returns `MODEL_UNAVAILABLE` with
+An attached automatic summary Run uses the same choice as a standalone one: the
+cheapest ready model on the executing machine; the Session's Agent only breaks a tie. A chosen
+Agent that isn't ready is never swapped for another; generation returns
+`MODEL_UNAVAILABLE` before any Start. When admission proves that a refused Start
+created no Run, generation returns `MODEL_UNAVAILABLE` with
 `nextAction: 'chooseModel'`; the existing Choose model control is the recovery.
 It does not silently Start again with an Account default. Explicit model
 choices retain precedence. An unknown admission outcome is never retried. The bridge resolves

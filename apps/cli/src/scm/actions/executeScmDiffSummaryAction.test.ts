@@ -2,7 +2,7 @@ import { runWithScmAccountScope } from '@/scm/accountScope';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, aroundEach, describe, expect, it, vi } from 'vitest';
 import { readFile, rm, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -56,6 +56,8 @@ const READY_SESSION_TARGET = { kind: 'backend' as const, backendId: 'claude', so
 
 describe('executeScmDiffSummaryAction', () => {
     const directories: string[] = [];
+    // The host names the Account that asks; captures and saved results belong to it.
+    aroundEach(async runTest => runWithScmAccountScope('scm-diff-summary-action-test', runTest));
     afterEach(async () => {
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
@@ -570,7 +572,7 @@ describe('executeScmDiffSummaryAction', () => {
         }
     });
 
-    it('sends the configured automatic model as fallback input so attached admission can inherit the applied parent', async () => {
+    it('starts an attached automatic summary on the cheapest ready model instead of the signed-out Agent of its Session', async () => {
         const fixture = await changedRepository();
         let admitted: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
         const generated = await executeScmDiffSummaryAction({ request: { cwd: fixture.rootPath,
@@ -581,26 +583,22 @@ describe('executeScmDiffSummaryAction', () => {
             },
         });
         expect(generated).toMatchObject({ success: true, runId: 'attached-summary-run' });
-        expect(admitted?.modelId).toBeUndefined();
-        expect(admitted?.backendTarget).toEqual(BACKEND_TARGET);
-        const fallback = ExecutionRunScmDiffSummaryInputV1Schema.parse(admitted?.intentInput).modelSelector;
-        expect(fallback?.modelId).toEqual(expect.any(String));
+        const selected = ExecutionRunScmDiffSummaryInputV1Schema.parse(admitted?.intentInput).modelSelector;
+        expect(selected?.modelId).toEqual(expect.any(String));
+        expect(admitted?.modelId).toBe(selected?.modelId);
+        expect(admitted?.backendTarget).toEqual(READY_SESSION_TARGET);
     });
 
-    it('delegates to the applied parent when its Agent has no inexpensive summary default', async () => {
+    it('asks for a model instead of swapping a chosen Agent that is signed out', async () => {
         const fixture = await changedRepository();
-        let admitted: ReturnType<typeof ExecutionRunStartRequestSchema.parse> | undefined;
+        const executeCanonicalAction = vi.fn(async () => ({ ok: true as const,
+            result: { runId: 'unexpected-run', callId: 'call', sidechainId: 'sidechain' } }));
         const generated = await executeScmDiffSummaryAction({ request: { cwd: fixture.rootPath,
             source: { kind: 'workingTree' }, outputs: ['commitPlan'],
             modelSelector: { backendTargetKey: buildBackendTargetKeyV2(BACKEND_TARGET) } }, sessionId: 'parent-without-cost-tag',
-            backendTarget: BACKEND_TARGET, executeCanonicalAction: async (_actionId, input) => {
-                admitted = ExecutionRunStartRequestSchema.parse(input);
-                return { ok: true, result: { runId: 'inherited-parent-run', callId: 'call', sidechainId: 'sidechain' } };
-            },
-        });
-        expect(generated).toMatchObject({ success: true, runId: 'inherited-parent-run' });
-        expect(admitted?.modelId).toBeUndefined();
-        expect(admitted?.backendTarget).toEqual(BACKEND_TARGET);
+            backendTarget: BACKEND_TARGET, executeCanonicalAction });
+        expect(generated).toMatchObject({ success: false, errorCode: 'MODEL_UNAVAILABLE', nextAction: 'chooseModel' });
+        expect(executeCanonicalAction).not.toHaveBeenCalled();
     });
 
     it.each(['noRunCreated', 'outcomeUnknown'] as const)('does not retry an automatic walkthrough with the Account default after %s Start evidence', async runCreation => {
@@ -725,9 +723,8 @@ describe('executeScmDiffSummaryAction', () => {
         expect(executeCanonicalAction).not.toHaveBeenCalled();
     });
 
-    it('reports an unavailable automatic model when attached admission proves no applied parent or executable fallback', async () => {
+    it('reports an unavailable automatic model when attached admission proves that no Run was created', async () => {
         const fixture = await changedRepository();
-        for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) vi.stubEnv(key, undefined);
         const executeCanonicalAction = vi.fn(async () => ({ ok: false as const,
             errorCode: 'execution_run_parent_selection_unavailable', error: 'Parent unavailable',
             details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }));
@@ -825,8 +822,10 @@ describe('executeScmDiffSummaryAction', () => {
         const output = ScmDiffSummaryGenerateOutputSchema.parse(response.result);
         expect(output).not.toHaveProperty('admission');
         expect(output).not.toHaveProperty('runId');
+        // The Action answers with a projection of the comparison; the saved one keeps the whole.
+        const { comparison: _projected, ...settled } = output;
         expect(await scmDiffSummaryResultStore.read({ cwd: fixture.rootPath, sessionId, resultId: output.resultId! }))
-            .toMatchObject({ success: true, result: { revision: 1, output } });
+            .toMatchObject({ success: true, result: { revision: 1, output: settled } });
         const logs = observation.mock.calls.filter(([label]) => label === '[scm.diffSummary] nested Start');
         expect(logs).toHaveLength(1);
         expect(logs[0]?.[1]).toMatchObject({ resultId: output.resultId, actionEntered: true,

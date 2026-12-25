@@ -81,7 +81,7 @@ it.each([{ destination: 'absent', providerKind: 'github' }, { destination: 'abse
     projectSourcesCreate: async input => {
       source = ProjectSourcesCreateOutputV1Schema.parse({ ok: true, canManage: true,
         source: { name: input.name, repository: input.repository, defaultRef: input.defaultRef, audience: input.audience,
-          id: 'source', revision: 1, createdByAccountId: 'alice' } });
+          id: 'source', revision: 1, createdByAccountId: 'alice', owner: { kind: 'account', accountId: 'alice' } } });
       return source;
     },
     projectsOpen: input => openProject(input, { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
