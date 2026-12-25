@@ -722,7 +722,8 @@ export async function expectColdHomeLaunch(
                 const phase = `frame=${frame}, measured=${measuredHome}, body=${body}, fleet=${fleet}, demand=${demand}`;
                 expect(machineResponses, `Machines response while Settings are held (${phase})`).toBe(1);
                 expect(fleet, `Machine Fleet retained after the response (${phase})`).toBe(1);
-                expect(demand).toBe(1);
+                // Home's shared computer reader and the Fleet widget each name the roster once; one response serves both.
+                expect(demand).toBe(2);
                 const [row] = findAllHostTestInstances(screen.root, node => typeof node.props.testID === 'string'
                     && node.props.testID.endsWith(`.machine.${machineId}`));
                 expect(row, `Machine Fleet row while Settings are held (${phase})`).toBeDefined();

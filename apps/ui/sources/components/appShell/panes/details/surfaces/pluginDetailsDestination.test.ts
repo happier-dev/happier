@@ -306,6 +306,8 @@ describe('pluginDetailsDestination', () => {
     });
 
     it('keeps a staged phone File holder while its tab projection establishes', async () => {
+        // The placement host is demand-loaded: load it first, so the wait judges the mounted File and not a cold import.
+        await import('@/components/plugins/surfaces/PluginSurfaceHost');
         const original = createDetailsTabProjection().placement;
         const binding = normalizePluginUiDestinationBindingV1({ pluginId: original.pluginId, destinationId: original.descriptorId,
             rendererId: original.renderer.contributionId, container: 'detailsTab', target: original.binding.target, instancePolicy: 'singleton' });
@@ -527,6 +529,8 @@ describe('pluginDetailsDestination', () => {
     });
 
     it('keeps phone File launch input scoped to its exact occurrence and origin', async () => {
+        // The placement host is demand-loaded: load it first, so the wait judges the mounted File and not a cold import.
+        await import('@/components/plugins/surfaces/PluginSurfaceHost');
         const initial = createDetailsTabProjection().placement;
         const binding = normalizePluginUiDestinationBindingV1({ pluginId: initial.pluginId, destinationId: initial.descriptorId,
             rendererId: initial.renderer.contributionId, container: 'detailsTab', target: initial.binding.target, instancePolicy: 'singleton' });
