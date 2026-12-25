@@ -463,6 +463,8 @@ function renderCollectionRowMain(
           style={[
             identityBase,
             page ? PAGE_IDENTITY_COLUMN_STYLE : column ? COLUMN_IDENTITY_COLUMN_STYLE : { width: identity.slotSize, height: identity.slotSize },
+            // Stacked, the mark's line also holds the row's trailing control, so it keeps the slot's full height.
+            column && props.stacked === true ? { height: identity.slotSize } : null,
           ]}
         >
           <HappierIconLabelGrowthContext.Provider value={textGrowth}>{props.identity}</HappierIconLabelGrowthContext.Provider>
