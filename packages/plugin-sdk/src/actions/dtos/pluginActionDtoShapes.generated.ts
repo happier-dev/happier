@@ -1622,6 +1622,9 @@ export type ActionDtoShape_05e915785aa3d311 = [
         sourceKind: 'declarative' | 'hostedHtml' | 'walkthrough' | 'widget';
     }
 ][0];
+export type ActionDtoShape_05fc2796270e8a36 = [
+    undefined | ActionDtoShape_2da77b8bde89f3b6
+][0];
 export type ActionDtoShape_0600dd66e353fbb5 = [
     undefined | ActionDtoShape_e5c978ce92523384
 ][0];
@@ -11212,6 +11215,13 @@ export type ActionDtoShape_2da6af4a7d5d424d = [
         machineId: string;
         installationId: string;
         state: 'active' | 'joining';
+    }
+][0];
+export type ActionDtoShape_2da77b8bde89f3b6 = [
+    {
+        teamId: string;
+        resourceId: string;
+        poolIncarnation: string;
     }
 ][0];
 export type ActionDtoShape_2db93c20063be87d = [

@@ -399,6 +399,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/actions/npmRegistryProfileActionIds',
     '@happier-dev/protocol/actions/npmRegistryProfileIdsV1',
     '@happier-dev/protocol/actions/operations/actionIdsV1',
+    '@happier-dev/protocol/actions/operations/actionOperationFailure',
     '@happier-dev/protocol/actions/operations/addressV1',
     '@happier-dev/protocol/actions/operations/finiteCommandFailureV1',
     '@happier-dev/protocol/actions/operations/identifierV1',
@@ -3787,6 +3788,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workspaces/projectComputeEnvV1',
     '@happier-dev/protocol/workspaces/projectPagesV1',
     '@happier-dev/protocol/workspaces/projectServicePlacementV1',
+    '@happier-dev/protocol/workspaces/projectServiceRelocationCoordinatorV1',
     '@happier-dev/protocol/workspaces/projectServiceRelocationV1',
     '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1',
     '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionInspectionV1',
@@ -3810,5 +3812,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/workspaces/workspaceSyncRelationshipIdentity',
     '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1',
     '@happier-dev/protocol/workspaces/workspaceSyncTopology',
+    '@happier-dev/protocol/workspaces/workspaceSyncWorkerPreparationV1',
     '@happier-dev/protocol/zodRuntimePolicy',
 ]);

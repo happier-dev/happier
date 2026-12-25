@@ -401,6 +401,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/actions/npmRegistryProfileActionIds': () => import('../../actions/npmRegistryProfileActionIds.js'),
     '@happier-dev/protocol/actions/npmRegistryProfileIdsV1': () => import('../../actions/npmRegistryProfileIdsV1.js'),
     '@happier-dev/protocol/actions/operations/actionIdsV1': () => import('../../actions/operations/actionIdsV1.js'),
+    '@happier-dev/protocol/actions/operations/actionOperationFailure': () => import('../../actions/operations/actionOperationFailure.js'),
     '@happier-dev/protocol/actions/operations/addressV1': () => import('../../actions/operations/addressV1.js'),
     '@happier-dev/protocol/actions/operations/finiteCommandFailureV1': () => import('../../actions/operations/finiteCommandFailureV1.js'),
     '@happier-dev/protocol/actions/operations/identifierV1': () => import('../../actions/operations/identifierV1.js'),
@@ -3789,6 +3790,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workspaces/projectComputeEnvV1': () => import('../../workspaces/projectComputeEnvV1.js'),
     '@happier-dev/protocol/workspaces/projectPagesV1': () => import('../../workspaces/projectPagesV1.js'),
     '@happier-dev/protocol/workspaces/projectServicePlacementV1': () => import('../../workspaces/projectServicePlacementV1.js'),
+    '@happier-dev/protocol/workspaces/projectServiceRelocationCoordinatorV1': () => import('../../workspaces/projectServiceRelocationCoordinatorV1.js'),
     '@happier-dev/protocol/workspaces/projectServiceRelocationV1': () => import('../../workspaces/projectServiceRelocationV1.js'),
     '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionCompositionV1': () => import('../../workspaces/projectSetup/projectDefinitionCompositionV1.js'),
     '@happier-dev/protocol/workspaces/projectSetup/projectDefinitionInspectionV1': () => import('../../workspaces/projectSetup/projectDefinitionInspectionV1.js'),
@@ -3812,5 +3814,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workspaces/workspaceSyncRelationshipIdentity': () => import('../../workspaces/workspaceSyncRelationshipIdentity.js'),
     '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1': () => import('../../workspaces/workspaceSyncRequestRowsV1.js'),
     '@happier-dev/protocol/workspaces/workspaceSyncTopology': () => import('../../workspaces/workspaceSyncTopology.js'),
+    '@happier-dev/protocol/workspaces/workspaceSyncWorkerPreparationV1': () => import('../../workspaces/workspaceSyncWorkerPreparationV1.js'),
     '@happier-dev/protocol/zodRuntimePolicy': () => Promise.resolve(zodRuntimePolicy),
 });
