@@ -43,7 +43,7 @@ describe('Session start from a Preset', () => {
             preferredModelSelection: { v: 1, ref: { agentTargetKey: preferredKey, providerConnectionId: null,
                 modelId: 'preset-model' }, updatedAt: 1 },
             configuration: { mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 }, allowedTools: ['Read'], unlistedTools: 'deny',
-                permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } } },
+                permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: { reasoning_effort: { value: 'low', updatedAtMs: 1 } } },
         });
         const start = resolveSessionStartV1({ preset, account: {}, composer: { target: { target: authored, key: authoredKey } },
             routingFor: candidate => routing.find(entry => entry.key === resolveBackendTargetKeyV2(candidate)),
@@ -53,10 +53,32 @@ describe('Session start from a Preset', () => {
         expect(start).toMatchObject({ ok: true, fields: { agentTarget: authored, permissionMode: 'read-only' },
             provenance: { target: 'composer', permission: 'policy' } });
         if (start.ok) expect(start.fields.modelSelection?.ref.modelId).toBe(modelId);
-        // The mode and thinking level belong to the Preset's Agent, like its model; its limits hold for every Agent.
-        if (start.ok) expect(start.fields.configuration).toMatchObject({ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'read-only' },
+        // The permission, mode and thinking level belong to the Preset's Agent, like its model; its limits hold for every Agent.
+        if (start.ok) expect(start.fields.configuration).toMatchObject({ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: modelId ? 'yolo' : null },
             mode: { value: modelId ? 'plan' : null }, options: modelId ? { reasoning_effort: { value: 'low' } } : {} });
         if (start.ok) expect(start.fields.configuration?.options.reasoning_effort?.value).toBe(modelId && 'low');
+    });
+
+    it.each(['preset', 'row'] as const)('gives another Agent the limits of a %s, and only a permission saved for that Agent', source => {
+        const key = buildBackendTargetKeyV2(installed);
+        const routing = [builtin, installed].map(target => ({ target, key: buildBackendTargetKeyV2(target) }));
+        const start = (saved: object, limits: object) => {
+            const setup = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'my-work', name: 'My work', createdAt: 1, updatedAt: 1,
+                preferredAgentTargetKey: buildBackendTargetKeyV2(builtin), defaultPermissionModeByTargetKey: { [buildBackendTargetKeyV2(builtin)]: 'yolo', ...saved },
+                configuration: { mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 }, options: {},
+                    permissionIntent: { value: 'yolo', updatedAtMs: 1 }, ...limits } });
+            const decision = resolveSessionStartV1({ [source]: setup, account: {}, managed: {}, composer: { target: { target: installed, key } },
+                routingFor: candidate => routing.find(entry => entry.key === resolveBackendTargetKeyV2(candidate)) });
+            if (!decision.ok) throw new Error('start refused');
+            return { permission: decision.fields.permissionMode, configuration: decision.fields.configuration };
+        };
+        const unset = { mode: { value: null }, model: { value: null }, permissionIntent: { value: null }, options: {} };
+        expect(start({}, { allowedTools: ['Read'], unlistedTools: 'deny' }))
+            .toMatchObject({ permission: undefined, configuration: { ...unset, allowedTools: ['Read'], unlistedTools: 'deny' } });
+        expect(start({ [key]: 'read-only' }, { workspaceWrites: 'deny' }))
+            .toMatchObject({ permission: 'read-only', configuration: { ...unset, workspaceWrites: 'deny' } });
+        // Without "deny the rest" a list only approves tools in advance, for the Agent it was saved for.
+        expect(start({}, { allowedTools: ['Read'] })).toEqual({ permission: undefined, configuration: undefined });
     });
 
     it('refuses a Preset excluded from the admitted Agent without excluding other Agents', () => {

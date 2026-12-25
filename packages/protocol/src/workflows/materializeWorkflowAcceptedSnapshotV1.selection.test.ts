@@ -549,15 +549,25 @@ describe('accepted Workflow selection bindings', () => {
       if (result.ok) expect(result.snapshot.materializedLeaves[0]!.selection.unlistedTools).toBeUndefined();
     });
 
-    it('keeps its tool list, not its mode and options, when the step names another Agent', async () => {
+    it('keeps its tool list, not its permission, mode and options, when the step names another Agent', async () => {
       const other = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
       const result = await materialize({ definition: { ...definition, defaults: {}, blocks: [{ ...definition.blocks[0],
-        execution: { profileId: limited.id, agentTarget: other } }] }, effects });
+        execution: { profileId: limited.id, agentTarget: other } }] }, effects: { ...effects, readLaunchProfile: async () => LaunchProfileV2Schema.parse({
+        ...limited, configuration: { ...limited.configuration, permissionIntent: { value: 'yolo', updatedAtMs: 1 } } }) } });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
         selection: { agentTarget: other, allowedTools: ['Read'], unlistedTools: 'deny' } }] } });
       if (!result.ok) return;
       const { selection } = result.snapshot.materializedLeaves[0]!;
-      expect([selection.acpSessionModeId, selection.sessionConfigOptionOverrides]).toEqual([undefined, undefined]);
+      expect([selection.permissionMode, selection.acpSessionModeId, selection.sessionConfigOptionOverrides]).toEqual([undefined, undefined, undefined]);
+    });
+
+    it('approves nothing in advance for another Agent', async () => {
+      const other = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const { unlistedTools: _deny, ...configuration } = limited.configuration!;
+      const result = await materialize({ definition: { ...definition, defaults: { agentTarget: other, profileId: limited.id } },
+        effects: { ...effects, readLaunchProfile: async () => LaunchProfileV2Schema.parse({ ...limited, configuration }) } });
+      expect(result).toMatchObject({ ok: true });
+      if (result.ok) expect(result.snapshot.materializedLeaves[0]!.selection.allowedTools).toBeUndefined();
     });
 
     it('holds the permission it saved to the ceiling of an Agent that starts the Workflow', async () => {

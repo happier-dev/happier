@@ -244,15 +244,17 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
     const key = target.key;
     const sameParentTarget = parent?.target?.key === key;
     const namesTarget = (setup: Setup) => setup.preferredAgentTargetKey === undefined || routingFor(setup.preferredAgentTargetKey)?.key === key;
-    /** A setup's limits hold for every Agent; its mode, model and options belong to the Agent it names. */
+    /** A setup's limits hold for every Agent; its permission, mode, model and options belong to the Agent it names. */
     const setUpConfiguration = (setup: Setup | undefined) => {
       const configuration = setup?.configuration;
       if (!setup || !configuration || namesTarget(setup)) return configuration;
-      const { allowedTools, unlistedTools, permissionIntent, workspaceWrites } = configuration;
-      if (!allowedTools && !unlistedTools && !workspaceWrites && permissionIntent.value === null) return undefined;
-      return { ...(allowedTools ? { allowedTools } : {}), ...(unlistedTools ? { unlistedTools } : {}),
-        ...(workspaceWrites ? { workspaceWrites } : {}), permissionIntent, options: {},
-        mode: { value: null, updatedAtMs: configuration.mode.updatedAtMs }, model: { value: null, updatedAtMs: configuration.model.updatedAtMs } };
+      // Without "deny the rest" a tool list limits nothing: it approves tools in advance.
+      const tools = configuration.unlistedTools === 'deny'
+        ? { allowedTools: configuration.allowedTools ?? [], unlistedTools: configuration.unlistedTools } : undefined;
+      const { workspaceWrites } = configuration;
+      const unset = { value: null, updatedAtMs: 0 };
+      return tools || workspaceWrites === 'deny'
+        ? { ...tools, ...(workspaceWrites ? { workspaceWrites } : {}), mode: unset, model: unset, permissionIntent: unset, options: {} } : undefined;
     };
     const eligibleSetupModel = (setup: Setup | undefined) => setup?.preferredModelSelection === null
       ? namesTarget(setup) ? null : undefined
