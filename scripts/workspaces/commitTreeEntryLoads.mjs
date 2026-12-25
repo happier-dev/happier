@@ -587,16 +587,6 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
   return finish({ findings, preexisting, results: candidate.results });
 }
 
-/** Run the manifest writer's scoped check before publishing the candidate tree. */
-export async function checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths, env, recordInputs, reportPreexisting,
-  reportParentCacheHit, reportCandidateInputs, measure = (_check, run) => run() }) {
-  const git = gitAt(repo);
-  const candidateDrift = await measure('bundled manifest candidate', () =>
-    readBundledManifestDrift({ repo, git, base, tree, paths, env, recordInputs, reportCandidateInputs }));
-  return await compareBundledManifestDrift(candidateDrift, { repo, git, base, paths, env, recordInputs,
-    reportPreexisting, reportParentCacheHit, measure });
-}
-
 async function compareBundledManifestDrift(candidateDrift, { repo, git, base, paths, env, recordInputs,
   reportPreexisting, reportParentCacheHit, measure = (_check, run) => run() }) {
   if (!base) return candidateDrift.map(drift => drift.finding);
@@ -1711,14 +1701,6 @@ export async function rollingGeneratedInputsChanged({ repo, base, tree, paths, i
   return Boolean(await planBundledManifestCheck({ repo, base, tree, paths, includeOutputChanges: true }));
 }
 
-// Other writers share the capture but do not contribute to the SDK census.
-export function rollingApiInputsChanged(repo, tree, paths) {
-  return sdkApiPathsTouched(paths) || paths.some(path => path.endsWith('/package.json') || /^[^/]+\.(?:json|d\.[cm]?ts)$/u.test(path))
-    || recordedGeneratedInputsChanged(
-      [...generatedOutputInputs(gitAt(repo), tree, { api: true }), 'pnpm-lock.yaml', 'patches', '.npmrc'],
-      paths.filter(path => !path.startsWith('packages/protocol/src/') || !TEST_FILE_RE.test(path)));
-}
-
 export const isRollingDeferredProductOutput = path => isActionDtoOutput(path) && !isRuntimeGeneratedOutput(path);
 
 function needsInlineDto(git, tree, paths, rollingOwnsOutputs) {
@@ -2010,55 +1992,6 @@ export async function renderRegisteredProductOutputs(options, previous) {
   const verified = path => (dto && isActionDtoOutput(path)) || generatedModuleTables.has(path);
   const retainedDto = dto && protocolExports ? { tree, entries, host: productFamilies.host } : undefined;
   return { entries, verified, generatedModuleTables, dto: retainedDto, inputs, tree, protocolOnly, installed: productFamilies.installed };
-}
-
-export async function renderRollingRuntimeGeneratedOutputs({ applyOutputs, recordInputs, ...options }) {
-  const { tree, paths } = options;
-  const bundled = await renderBundledProductOutputs(options);
-  if (bundled?.findings?.length) {
-    options.recordRefusedInputs?.(bundled.inputs ?? []);
-    throw new Error(bundled.findings.join('\n'));
-  }
-  recordInputs(bundled?.inputs ?? []);
-  const bundledEntries = (bundled?.files ?? []).map(([path, content]) => [path, content === null ? null : { mode: '100644', content }]);
-  const bundledTree = applyOutputs(tree, bundledEntries);
-  const inline = await renderRuntimeGeneratedOutputs({ ...options, tree: bundledTree, translations: !bundled?.translations,
-    paths: [...new Set([...paths, ...bundledEntries.map(([path]) => path)])] });
-  recordInputs(inline.inputs);
-  return applyOutputs(bundledTree, inline.files.map(([path, content]) => [path,
-    { mode: '100644', content: Buffer.from(content).toString('base64') }]));
-}
-
-export async function renderRollingGeneratedOutputs({ catalogOnly, publishFirst, skipApi, onFailure, onIsolation, onWriterRefusal, ...options }) {
-  const pending = registeredGeneratedOutputChecks(gitAt(options.repo), options.tree, options.paths, publishFirst ? options.base : undefined);
-  const { api, website, workflowStarters, dto, protocolExports } = pending;
-  const informational = { dto, api: api && !skipApi, website, workflowStarters, protocolExports: publishFirst && protocolExports };
-  const families = Object.keys(informational).filter(family => informational[family]
-    && (catalogOnly === undefined || (family === 'website') === catalogOnly));
-  if (!families.length) return null;
-  try {
-    return await renderSelectedGeneratedOutputs({
-      ...options, publishFirst, rollingFamilies: families, onWriterRefusal,
-    });
-  } catch (error) {
-    if (!onFailure || error?.code === COMMIT_GATE_DISK_LOW) throw error;
-    if (families.length === 1) {
-      await onFailure(error);
-      return [];
-    }
-    // A failed writer may have left partial bytes in its capture. Retry each
-    // family from the input tree so independent outputs can still publish.
-    onIsolation?.(error);
-    const outputs = [];
-    for (const family of families) {
-      try {
-        outputs.push(...await renderSelectedGeneratedOutputs({ ...options, publishFirst, rollingFamilies: [family], onWriterRefusal }));
-      } catch (failure) {
-        await onFailure(failure);
-      }
-    }
-    return outputs;
-  }
 }
 
 async function renderSelectedGeneratedOutputs(options) {

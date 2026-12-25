@@ -23,12 +23,6 @@ import { COMMIT_RENDERER_STALLED } from './workerRowsProgress.mjs';
 
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
-export const supportsPublishFirstGeneratedOutputs = true;
-
-export function validateRollingGeneratedProof({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs }) {
-  return publishFrozenCommit({ repo, candidate, ref, verifyTooling, rollingGeneratedInputs,
-    rollingGeneratedOutputs: true, proofOnly: true });
-}
 
 const dependencyRefreshWriterBusy = error => error?.dependencyRefreshWriterBusy === true;
 
@@ -431,8 +425,6 @@ function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) 
     return fastForwardToOrigin(git, { repo, head, remote, ref, checkedOut, scratch });
   }
 }
-
-export const supportsRollingGeneratedOutputs = true;
 
 export async function finalizeFrozenCommit(options, beforePublish, withPublicationLock = withCommitLock) {
   const { syncIndex, ...result } = await publishFrozenCommit(options, beforePublish, withPublicationLock);

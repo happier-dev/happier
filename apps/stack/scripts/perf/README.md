@@ -904,50 +904,10 @@ without headers and require a baseline measured by the same proxy.
 Like the journeys above, this is a development QA
 check, not a CI gate.
 
-The post-commit verifier rechecks a pair supplied by the fixture custodian.
-Use the verifier state directory (`HAPPIER_COMMIT_TYPECHECK_DIR` when set)
-and atomically publish a uniquely named JSON file into `census/inbox/`.
-Set `base` and `head` to the corresponding saved census objects with
-`revision` (the full loaded commit SHA) and `fixture` (the shared fixture ID)
-added to each. Set `journeys` to the names of the registered budgets, or
-`budgets` to separately calibrated budgets with the same ID in `bed`. The two
-captures and budgets must contain the same flow names.
-Confirm the loaded runtime and record its proof before publishing the pair.
-
-The commit hook kicks the census separately from compiler work. For a fixture
-that arrives after its commit, run
-`node scripts/workspaces/commitPackageTypecheck.mjs --rolling-census` on
-the controller. The worker visits landed candidate revisions newest first and
-writes one result per input under `census/results/`. A failed capture is
-reported as `INCOMPLETE`. Publish a corrected pair under a fresh filename.
-
-For automatic replay, register each disposable fixture in
-`census/fixtures/<fixture-id>.json` in the same verifier state directory. Use
-`base` and `budgets` as above and supply `replay` as an argv array whose first
-element is the absolute path of a custodian-operated replay executable. The
-worker appends three arguments in order: the selected full landed revision,
-fixture ID, and a temporary capture output path. The executable runs the
-existing journey fixtures, verifies the loaded revision, and writes the
-saved census object at that path. It must exit nonzero when fixture setup or
-revision verification fails. Keep credentials inside the fixture's locator
-and out of argv and capture files.
-
 Run the existing journey driver with `--stack=agent-qa-<lane>-bed` to use a
 registered disposable QA bed. Use that bed's shared Expo URL with
 `happier_hmr=0` and its `server` parameter. Direct journey routes preserve
 the server selection in the starting URL.
-
-The existing post-commit kick starts census replay under its separate worker
-lock. To replay every commit, set `replayAfter` in the fixture registration to
-the full landed first-parent revision at enrollment. The worker attempts each
-subsequent revision in order, even when several commits arrive before it starts.
-The calibration revision may precede enrollment. Registrations without
-`replayAfter` still select the latest landed head at admission. Use an admitted
-worker that can supply the exact loaded roles for each revision. A superseded
-revision that the worker cannot load produces an `INCOMPLETE` verdict.
-The worker publishes base/head pairs through the same inbox and posts endpoint
-RED rows with the exact commit range, request delta and observed caller.
-Run `--rolling-census` after publishing a registration to process its backlog.
 
 Add `--response-bytes=httpDecoded`, `--response-bytes=httpEncoded`, or both
 comma-separated when generating ceilings from comparable captures. The

@@ -5,7 +5,6 @@
 // that the base tree does not already have.
 //
 //   node scripts/workspaces/checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree-ish>
-//   ... --base=<head> --tree=<private-tree> --message-file=<file>  (exact tree safety gate and CAS commit)
 //   node scripts/workspaces/checkCommitTypeCoherence.mjs <commit>...     (each against its first parent)
 //
 // Exit status: 0 coherent, 1 new diagnostics or unowned sources, 2 usage/runtime failure, 75 workers unavailable. It reads Git objects, so it
@@ -38,7 +37,7 @@ import { resolveTypeScriptApiExecutable } from './resolveTypeScriptApiExecutable
 import { diagnosticHunks, diagnosticMessageText, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { uiTypedRoutesDeclaration } from '../../apps/ui/scripts/uiTypedRoutesDeclaration.mjs';
 import { commitChangedPaths, commitProducerClosure, createRevisionViewReader, gitIn, rootsDependingOnSources } from './commitProducerClosure.mjs';
-import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, commitTypeCoherenceDiagnostics, kickRollingHeadTypecheck, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
+import { COMMIT_COHERENCE_RESULT, commitPackageTypecheckStateDir, commitTypeCoherenceDiagnostics, workerCommitTypeCoherence } from './commitPackageTypecheck.mjs';
 import { commitExtensionBoundaries, parseJsonc } from './commitExtensionBoundaries.mjs';
 import { bundledPluginCompilerRoots, isCommitRegenerableOutput, readCommitTreeWorkspacePackages, registeredPackageCoherenceOutputs, touchesBundledPluginCompilerInputs } from './commitTreeEntryLoads.mjs';
 import { collectInternalWorkspaceDependencyNames, collectAdmittedInternalWorkspacePeerDependencyNames } from './workspacePackageDependencies.mjs';
@@ -820,30 +819,6 @@ export async function commitTypeCoherenceFindings({ repo, base, tree, env, bundl
   ];
 }
 
-/** Publish the candidate through the shared commit publisher. */
-export async function finalizeCommitTypeCoherence({ repo, checked, message, ref = 'HEAD' }) {
-  const git = repository(repo);
-  const original = { ...checked, base: git.gitText(['rev-parse', checked.base]).trim() };
-  if (!git.sliceOf(original.base, original.tree).length) throw new Error('Cannot finalize an empty packet');
-  const { withCommittedCommitGate } = await import('./commitGateBootstrap.mjs');
-  const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
-  const candidate = git.git(['commit-tree', ...(sign ? ['-S'] : []), original.tree, '-p', original.base],
-    { input: message, encoding: 'utf8' }).trim();
-  const result = await withCommittedCommitGate({ repo, ref }, (gate, verifyTooling, publication) => gate.finalizeFrozenCommit({
-    repo, ref, label: 'checkCommitTypeCoherence', candidate, sign, verifyTooling, publication,
-  }));
-  if (result.commit && git.gitText(['rev-parse', '--is-bare-repository']).trim() === 'false'
-    && git.gitText(['rev-parse', '--symbolic-full-name', ref]).trim() === git.gitText(['rev-parse', '--symbolic-full-name', 'HEAD']).trim()) {
-    const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
-    try {
-      await reconcileExactTreeCheckout({ repo, commit: result.commit });
-    } catch (error) {
-      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${result.commit}: ${error.message}`);
-    }
-  }
-  return { commit: result.commit, checked: { ...checked, base: result.head ?? original.base, tree: result.tree ?? original.tree, gate: result.gate } };
-}
-
 function hasScopedCoherenceFloor(launcher, projects, checker) {
   // The controller eligibility test still consumes its original scoped history.
   const identity = [COMMIT_TYPE_COHERENCE_SCOPED_PROJECT, ...projects].join('\n');
@@ -866,7 +841,6 @@ async function main(argv) {
   const option = (name) =>
     argv.find((arg) => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
   const targets = [];
-  const messageFile = option('message-file');
   const diagnosticRoots = option('diagnostic-roots');
   const bundledPluginSources = argv.includes('--bundled-plugin-sources');
   const diagnostics = argv.includes('--diagnostics');
@@ -875,10 +849,8 @@ async function main(argv) {
     || process.platform !== 'linux' || process.env.HAPPIER_DEV_TARGET_EXECUTION === '1')) {
     throw new Error('Memory measurement requires one full diagnostic comparison dispatched from the Linux controller');
   }
-  if ((diagnostics || diagnosticRoots || bundledPluginSources) && (!option('base') || !option('tree') || messageFile || argv.some(arg => !arg.startsWith('--'))))
+  if ((diagnostics || diagnosticRoots || bundledPluginSources) && (!option('base') || !option('tree') || argv.some(arg => !arg.startsWith('--'))))
     throw new Error('Diagnostic comparisons require one explicit --base and --tree pair');
-  if (messageFile && (!option('tree') || !option('base') || argv.some(arg => !arg.startsWith('--'))))
-    throw new Error('--message-file requires one explicit --base and --tree packet');
   if (option('tree'))
     targets.push({
       label: option('tree'),
@@ -902,24 +874,6 @@ async function main(argv) {
       'usage: checkCommitTypeCoherence.mjs --base=<rev> --tree=<tree-ish> | <commit>...',
     );
     return 2;
-  }
-  if (messageFile) {
-    const finalized = await finalizeCommitTypeCoherence({
-      repo, checked: targets[0], message: readFileSync(messageFile, 'utf8'), ref: option('ref'),
-    });
-    if (!finalized.commit) {
-      const { formatCommitGateIncomplete, formatCommitGateRefusal } = await import('./commitGate.mjs');
-      const gate = finalized.checked.gate;
-      if (gate?.verdict === 'incomplete') {
-        console.error(formatCommitGateIncomplete(gate));
-        return COMMIT_GATE_EXIT.incomplete;
-      }
-      if (gate) console.error(formatCommitGateRefusal(gate));
-      return 1;
-    }
-    console.log(`committed ${finalized.commit}: parent=${finalized.checked.base}`);
-    console.log(kickRollingHeadTypecheck({ repo }));
-    return 0;
   }
   const checker = fileURLToPath(import.meta.url);
   // A local admission is scoped to one comparison. Historical multi-commit

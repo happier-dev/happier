@@ -1,6 +1,6 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import childProcess, { execFile, execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_WINDOW_MS } from '../../apps/stack/scripts/utils/proc/admission_stall_policy.mjs';
@@ -10,9 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
-import { promisify } from 'node:util';
 import { runCommitGate } from './commitGate.mjs';
-import { publicationRenderScope, renderRegisteredProductOutputs, checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
+import { publicationRenderScope, renderRegisteredProductOutputs, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
 
 // A miniature shared checkout: this repository's HEAD objects (alternates, no copy), a full working
 // tree of HEAD with the installation mounted the way captured trees mount it, and uncommitted edits
@@ -66,30 +65,6 @@ test('commit gate catches a missing Prisma runtime binding inside an uncalled re
   const canonical = c.packet({ [path]: c.git(['show', `${c.head}:${path}`])
     + '\nimport { getActivePrismaRuntime } from "@/storage/db";\nexport function gateGoodOwner() { return getActivePrismaRuntime().empty; }\n' });
   assert.equal((await runCommitGate({ repo: c.dir, phase: 'post-commit', base: c.head, tree: canonical })).verdict, 'pass');
-});
-
-test('post-commit verification catches a changed bundled manifest input with the old generated asset', async t => {
-  const c = await sharedCheckout(t);
-  // The generator imports apps/cli workspace dependencies no plugin declares (transfers, 12-03).
-  const base = c.head;
-  const input = 'packages/plugins/machine-railway/src/manifest.ts';
-  const source = c.read(input);
-  const edited = source.replace("version: '0.0.0'", "version: '0.0.1'");
-  assert.notEqual(source, edited);
-  const tree = c.packet({ [input]: edited }, base);
-  c.write(input, source); // A clean working file cannot mask stale bytes in the packet.
-  const result = await runCommitGate({ repo: c.dir, phase: 'post-commit', base, tree });
-  assert.equal(result.verdict, 'refused', JSON.stringify(result));
-  assert.equal(result.check, 'bundled plugin manifest freshness');
-  assert.match(result.findings.join('\n'), /assets\/bundled-plugin-manifests\/machine-railway\.json/u);
-
-  // Claude's daemon projection loads apps/cli modules whose own workspace dependencies no plugin declares.
-  const claude = 'packages/plugins/claude/src/manifest.ts';
-  const daemonProjection = c.packet({ [claude]: `${c.git(['show', `${c.head}:${claude}`])}\n// A source-only comment.\n` });
-  // The asset itself may lag in HEAD. The check must finish and judge nothing else.
-  for (const finding of await checkCommitBundledPluginManifestFreshness({
-    repo: c.dir, tree: daemonProjection, paths: [claude], env: process.env,
-  })) assert.match(finding, /bundled-plugin-manifests\/claude\.json/u);
 });
 
 test('rolling freshness checks prepare the exact candidate once for both generators', async t => {
@@ -147,213 +122,6 @@ test('rolling freshness checks prepare the exact candidate once for both generat
   assert.deepEqual(result.findings, [`generated manifest is stale: ${asset}`, workflowMap, 'apps/website/fixture.js']);
   const preparations = fs.readFileSync(log, 'utf8').trim().split('\n');
   assert.equal(preparations.length, 1, preparations.join('\n'));
-});
-
-test('a bundled plugin validation failure is a post-commit refusal and loader failures remain incomplete', async t => {
-  const writer = 'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts';
-  const input = 'packages/plugins/machine-railway/src/manifest.ts';
-  const { repo, tree: base, write } = miniatureRevision(t, {
-    ...cliToolFiles(),
-    'apps/cli/package.json': '{"name":"@happier-dev/cli"}',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
-    'packages/plugins/machine-railway/package.json': '{"name":"@happier-dev/plugins-machine-railway"}',
-    [input]: 'export {};',
-    [writer]: 'export {};',
-  });
-  const candidate = source => {
-    write(writer, source);
-    execFileSync('git', ['add', '--', writer], { cwd: repo });
-    return execFileSync('git', ['write-tree'], { cwd: repo, encoding: 'utf8' }).trim();
-  };
-  const diagnostic = '@happier-dev/plugins-machine-railway: invalid registry source';
-  const message = 'Bundled plugin package validation failed:\n- ' + diagnostic;
-  const judged = candidate(`${checkCapturedCliTools()}\nthrow new Error(${JSON.stringify(message)});`);
-  assert.deepEqual(await checkCommitBundledPluginManifestFreshness({
-    repo, tree: judged, paths: [input], env: process.env,
-  }), [message]);
-  const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
-  const judge = promisify(execFile);
-  await assert.rejects(judge(process.execPath, [gate, '--post-commit', '--base=' + base, '--tree=' + judged], { cwd: repo }),
-    error => error.code === 10 && error.stderr.includes(diagnostic));
-
-  const unavailable = candidate("throw new Error('fixture loader failed to start');");
-  await assert.rejects(judge(process.execPath, [gate, '--post-commit', '--base=' + base, '--tree=' + unavailable], { cwd: repo }),
-    error => error.code === 75 && error.stderr.includes('fixture loader failed to start'));
-});
-
-test('a Protocol-only declaration change checks its bundled manifest at the candidate tree', async t => {
-  const declaration = 'packages/protocol/src/plugins/webhooks/deliveryV1.ts';
-  const asset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
-  const { repo, write } = miniatureRevision(t, {
-    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-    'packages/plugins/channel-telegram/src/manifest.ts': 'export {};',
-    'packages/plugins/standalone/package.json': '{"name":"@happier-dev/plugins-standalone","happier":{"bundled":false}}',
-    [declaration]: 'legacy',
-    [asset]: 'legacy',
-    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-      import { readFileSync } from 'node:fs';
-      const selected = process.argv.flatMap((arg, index) => arg === '--workspace' ? [process.argv[index + 1]] : []);
-      if (selected.includes('plugins-standalone')) throw new Error('an independently published plugin was selected');
-      if (selected.includes('plugins-channel-telegram') &&
-        readFileSync(${JSON.stringify(declaration)}, 'utf8') !== readFileSync(${JSON.stringify(asset)}, 'utf8')) {
-        class BundledManifestDriftError extends Error {
-          name = 'BundledManifestDriftError';
-        }
-        throw new BundledManifestDriftError(${JSON.stringify(asset)});
-      }
-    `,
-  });
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  write(declaration, 'standard_webhooks_v1');
-  git('add', '--', declaration);
-  git('commit', '-qm', 'Protocol-only change');
-  const stale = git('rev-parse', 'HEAD');
-  const judge = (tree, paths) => checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env: process.env });
-  assert.deepEqual(await judge(stale, [declaration]), [asset]);
-  write(asset, 'standard_webhooks_v1');
-  git('add', '--', asset);
-  git('commit', '-qm', 'refresh manifest');
-  assert.deepEqual(await judge(git('rev-parse', 'HEAD'), [declaration, asset]), []);
-});
-
-function manifestParityFixture(t) {
-  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-manifest-probes-'));
-  t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
-  const probes = path.join(probeDir, 'probes.jsonl');
-  const input = 'packages/protocol/src/plugins/projection.ts';
-  const telegramAsset = 'apps/cli/assets/bundled-plugin-manifests/channel-telegram.json';
-  const designAsset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
-  const { repo, write } = miniatureRevision(t, {
-    'apps/cli/package.json': '{"name":"@fixture/cli","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
-    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
-    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
-    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
-    'packages/plugins/channel-telegram/package.json': '{"name":"@happier-dev/plugins-channel-telegram"}',
-    'packages/plugins/channel-telegram/src/manifest.ts': 'export {};',
-    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
-    'packages/plugins/design/src/manifest.ts': 'export {};',
-    [input]: '["legacy", "legacy"]',
-    [telegramAsset]: 'legacy',
-    [designAsset]: 'legacy',
-    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
-      import { appendFileSync, readFileSync } from 'node:fs';
-      import { createHash } from 'node:crypto';
-      const read = path => readFileSync(path, 'utf8');
-      const projection = read(${JSON.stringify(input)});
-      appendFileSync(${JSON.stringify(probes)}, JSON.stringify(projection) + '\\n');
-      const expected = JSON.parse(projection);
-      const assets = ${JSON.stringify([telegramAsset, designAsset])};
-      const findings = assets.flatMap((asset, index) => {
-        const plugin = 'plugins-' + asset.split('/').at(-1).slice(0, -5);
-        if (!process.argv.includes(plugin) || read(asset) === expected[index]) return [];
-        return [asset + ' ' + createHash('sha256').update(expected[index]).digest('hex')];
-      });
-      if (findings.length) {
-        class BundledManifestDriftError extends Error {
-          name = 'BundledManifestDriftError';
-        }
-        const reported = projection.startsWith('  ') ? findings.slice(0, 1) : findings;
-        throw new BundledManifestDriftError(reported.map(finding => 'generated manifest is stale: ' + finding).join('\\n- '));
-      }
-    `,
-  });
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const packet = (contents, subject) => {
-    write(input, contents);
-    git('commit', '-qam', subject);
-    return git('rev-parse', 'HEAD');
-  };
-  return { repo, git, packet, input, telegramAsset, designAsset, probeDir, probes };
-}
-
-test('bundled manifest freshness batches exact-parent parity and refuses new drift without reading history', async t => {
-  const { repo, packet, input, telegramAsset, designAsset, probes } = manifestParityFixture(t);
-  packet('["telegram v2", "legacy"]', 'introduce Telegram drift');
-  const base = packet(' ["telegram v2", "legacy"]', 'preserve Telegram projection');
-  const unchanged = packet('["telegram v2", "legacy"] ', 'unrelated Protocol edit');
-  const bothStale = packet('["telegram v2", "design v2"]', 'also stale Design');
-  const changedDrift = packet('["telegram v3", "legacy"]', 'introduce a different stale Telegram projection');
-  const judge = async (tree, parent = base) => {
-    const preexisting = [];
-    const findings = await checkCommitBundledPluginManifestFreshness({ repo, base: parent, tree, paths: [input],
-      env: process.env, reportPreexisting: fault => preexisting.push(fault) });
-    return { findings, preexisting };
-  };
-  assert.deepEqual((await judge(unchanged)).findings, []);
-  assert.deepEqual(fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse), [
-    '["telegram v2", "legacy"] ',
-    ' ["telegram v2", "legacy"]',
-  ], 'freshness probes only the candidate and exact parent');
-
-  assert.deepEqual((await judge(bothStale)).findings, [`generated manifest is stale: ${designAsset}`]);
-  assert.deepEqual((await judge(changedDrift)).findings, [`generated manifest is stale: ${telegramAsset}`]);
-
-  const legacyParent = packet('  ["telegram v2", "design v2"]', 'historical first-finding manifest check');
-  const bothInherited = packet('["telegram v2", "design v2"] ', 'preserve both stale projections');
-  fs.writeFileSync(probes, '');
-  const batched = await judge(bothInherited, bothStale);
-  assert.deepEqual(batched.findings, []);
-  assert.deepEqual(batched.preexisting.map(fault => fault.path), [telegramAsset, designAsset]);
-  const captured = () => fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(captured(), [
-    '["telegram v2", "design v2"] ',
-    '["telegram v2", "design v2"]',
-  ], 'both inherited assets share one exact-parent probe');
-
-  fs.writeFileSync(probes, '');
-  assert.deepEqual(await judge(bothInherited, legacyParent), batched);
-  assert.deepEqual(captured(), [
-    '["telegram v2", "design v2"] ',
-    '  ["telegram v2", "design v2"]',
-    '  ["telegram v2", "design v2"]',
-  ], 'a historical first-finding parent only needs a fallback for the omitted asset');
-});
-
-test('bundled manifest parent verdict is shared by writers and changes with generator inputs', async t => {
-  const { repo, git, packet, input, telegramAsset, designAsset, probeDir, probes } = manifestParityFixture(t);
-  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
-  await publishDependencyRefreshMarker({ installDir: repo, identity: 'manifest fixture installation' });
-  const parentBytes = ' ["telegram v2", "design v2"]';
-  const parent = packet(parentBytes, 'inherited Telegram and Design drift');
-  const first = packet('["telegram v2", "design v2"] ', 'first writer');
-  const second = packet('["telegram v2", "design v2"]  ', 'second writer');
-  const runNode = promisify(execFile);
-  let writer = 0;
-  const judge = async (base, tree, selected = input) => {
-    const source = `
-      import { checkCommitBundledPluginManifestFreshness } from ${JSON.stringify(new URL('./commitTreeEntryLoads.mjs', import.meta.url).href)};
-      const [repo, base, tree, selected] = process.argv.slice(1);
-      const inherited = [];
-      const findings = await checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths: [selected],
-        env: process.env, reportPreexisting: ({ path }) => inherited.push(path) });
-      console.log(JSON.stringify({ findings, inherited }));`;
-    const { stdout } = await runNode(process.execPath, ['--input-type=module', '-e', source, repo, base, tree, selected],
-      { env: { ...process.env, P03_COMMIT_TREE_HOST_TMP: probeDir, P03_CP_ARRIVED_AT: String(++writer) } });
-    return JSON.parse(stdout);
-  };
-  const inherited = { findings: [], inherited: [telegramAsset, designAsset] };
-  const count = bytes => fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse).filter(line => line === bytes).length;
-  assert.deepEqual(await Promise.all([judge(parent, first), judge(parent, second)]), [inherited, inherited]);
-  assert.equal(count(parentBytes), 1, 'separate writers share one parent generator run');
-  const sameTree = git('commit-tree', git('rev-parse', parent + '^{tree}'), '-m', 'same parent tree, different commit');
-  assert.deepEqual(await judge(sameTree, first), inherited);
-  assert.equal(count(parentBytes), 1);
-
-  const telegramInput = 'packages/plugins/channel-telegram/src/manifest.ts';
-  assert.deepEqual(await judge(parent, first, telegramInput), { findings: [], inherited: [telegramAsset] });
-  assert.equal(count(parentBytes), 2, 'a different selected generator input set is checked');
-
-  const changedBytes = ' ["telegram v3", "design v2"]';
-  const changedParent = packet(changedBytes, 'changed generator input on parent');
-  assert.deepEqual(await judge(changedParent, first, telegramInput), { findings: [`generated manifest is stale: ${telegramAsset}`], inherited: [] });
-  assert.equal(count(changedBytes), 1, 'tracked input changes invalidate the parent verdict');
 });
 
 test('Action replay accepts only writes declared by the frozen renderer', async t => {
@@ -551,59 +319,6 @@ test('bundled manifest regeneration reports the failure from its private project
   assert.equal(fs.existsSync(path.join(repo, 'apps/cli/.project/tmp/bundled-plugin-publication/failures.json')), false);
 });
 
-test('scoped bundled manifest freshness captures plugin dependencies without judging their assets', async t => {
-  const c = await sharedCheckout(t);
-  const input = 'packages/plugins/channel-email/src/manifest.ts';
-  const dependencyAsset = 'apps/cli/assets/bundled-plugin-manifests/channels.json';
-  const tree = c.packet({ [input]: `${c.read(input)}\n// A source-only comment.\n`,
-    [dependencyAsset]: 'fixture stale dependency asset\n' });
-  let inputs;
-  try {
-    // The selected plugin's own asset may be stale in HEAD until the rolling writer refreshes it.
-    const findings = await checkCommitBundledPluginManifestFreshness({
-      repo: c.dir, tree, paths: [input], env: process.env, recordInputs: captured => { inputs = captured; },
-    });
-    assert.ok(!findings.some(finding => finding.includes(dependencyAsset)), JSON.stringify(findings));
-  } finally {
-    assert.ok(inputs?.includes('packages/plugins/channels'), 'capture must include the selected plugin dependency');
-    assert.ok(!inputs.includes('packages/plugins/deploy-cloudflare'), 'capture must exclude unrelated plugins');
-  }
-});
-
-test('scoped bundled manifest freshness reports the writer package failure', async t => {
-  const c = await sharedCheckout(t);
-  const input = 'packages/plugins/seo-dataforseo/src/manifest.ts';
-  const tree = c.packet({ [input]: `${c.read(input)}\nthrow new Error('fixture manifest evaluation failed');\n` });
-  const findings = await checkCommitBundledPluginManifestFreshness({
-    repo: c.dir, tree, paths: [input], env: process.env,
-  });
-  assert.match(findings.join('\n'), /Bundled plugin package validation failed:\n- @happier-dev\/plugins-seo-dataforseo: .*fixture manifest evaluation failed/u);
-});
-
-test('rolling website rendering reproduces the real Action and bundled plugin catalog bytes', async t => {
-  const c = await sharedCheckout(t);
-  const generator = 'apps/website/scripts/generate-actions-catalog.mjs';
-  const { writeEmbeddedFeaturePolicies } = await import('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
-  const { renderRollingGeneratedOutputs } = await import('./commitTreeEntryLoads.mjs');
-  await writeEmbeddedFeaturePolicies({ repoRoot: c.dir });
-  execFileSync(process.execPath, ['--conditions=happier-source',
-    '--import', './packages/cli-common/registerSourceRuntime.mjs', generator], { cwd: c.dir });
-  const paths = ['actions-catalog.js', 'actions-catalog-entries.js', 'bundled-plugins.ts']
-    .map(file => `apps/website/src/r11/generated/${file}`);
-  const expected = Object.fromEntries(paths.map(file => [file, c.read(file)]));
-  const stale = c.packet(Object.fromEntries(paths.map(file => [file, '// intentionally stale\n'])));
-  // The writer must read the stale Git tree and leave dirty working bytes alone.
-  for (const file of paths) c.write(file, '// dirty shared copy\n');
-  const options = { repo: c.dir, paths: [generator], env: process.env };
-  const rendered = new Map(await renderRollingGeneratedOutputs({ ...options, tree: stale }));
-  assert.deepEqual([...rendered.keys()].sort(), [...paths].sort());
-  for (const file of paths) {
-    assert.equal(Buffer.from(rendered.get(file).content, 'base64').toString('utf8'), expected[file]);
-    assert.equal(c.read(file), '// dirty shared copy\n');
-  }
-  assert.deepEqual(await renderRollingGeneratedOutputs({ ...options, tree: c.packet(expected) }), []);
-});
-
 test('post-commit verification catches stale SDK projections from the exact candidate', { timeout: 900_000 }, async t => {
   const c = await sharedCheckout(t);
   const files = [
@@ -779,7 +494,6 @@ test('selects only the entry graphs whose workspace closure owns a changed path'
   assert.ok(!ui.selected.includes('server-routes'), JSON.stringify(ui));
   assert.ok(!ui.selected.includes('protocol-service-placement-actions'), JSON.stringify(ui));
 });
-
 
 function miniatureRevision(t, files, { initialBranch } = {}) {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-revision-'));

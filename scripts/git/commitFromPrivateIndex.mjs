@@ -610,14 +610,6 @@ export function catchUp(cwd = process.cwd()) {
   });
 }
 
-/** For the old writer of generated files, which moves HEAD itself. Goes with it. */
-export function reconcileExactTreeCheckout({ repo: cwd, commit }) {
-  const repo = openRepo(cwd);
-  withLock(repo, scratch => {
-    if (repo.rev('HEAD') === commit) advance(repo, commit, scratch, undefined, repo.rev(`${commit}^`));
-  });
-}
-
 // Other clones people work in follow in the background: `git config --add happier.peerCheckout <folder>`.
 export function updatePeerCheckouts(cwd) {
   const repo = openRepo(cwd);
@@ -628,16 +620,9 @@ export function updatePeerCheckouts(cwd) {
   }
 }
 
-function kickChecks(cwd) {
-  const repo = openRepo(cwd);
-  const checks = join(repo.root, 'scripts/workspaces/commitPackageTypecheck.mjs');
-  if (!existsSync(checks) || repo.raw(['config', '--local', '--bool', 'happier.rolling'], { exits: [0, 1] }).stdout.trim() === 'false') return;
-  spawnSync(process.execPath, [checks, '--kick'], { cwd: repo.root, stdio: ['ignore', 2, 'inherit'] });
-}
-
 function main(args) {
   if (args.length === 1 && args[0] === '--catch-up') {
-    if (catchUp()) kickChecks(process.cwd());
+    catchUp();
     return;
   }
   const options = { paths: [], merged: [] };
@@ -653,7 +638,7 @@ function main(args) {
   }
   if (!options.messageFile) throw new Error(usage);
   console.log(land(options));
-  if (!options.dry) { updatePeerCheckouts(process.cwd()); kickChecks(process.cwd()); }
+  if (!options.dry) updatePeerCheckouts(process.cwd());
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

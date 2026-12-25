@@ -1,20 +1,12 @@
 import assert from 'node:assert/strict';
-import childProcess, { execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
-  COMMIT_COHERENCE_RESULT,
-  kickRollingHeadTypecheck,
-  queueCommitGateReport,
-  rollingBroadReport,
-  runRollingHeadBatches,
-  treeDependencyPreparer,
-  treeTypechecker,
-  workerCommitTypeCoherence,
+  COMMIT_COHERENCE_RESULT, rollingBroadReport, treeDependencyPreparer, treeTypechecker, workerCommitTypeCoherence,
 } from './commitPackageTypecheck.mjs';
 
 async function createGateFixtureRepo(t) {
@@ -347,46 +339,3 @@ test('W77 B3: treeDependencyPreparer skips reinstall on non-install package.json
 });
 
 // --- W77 C3: kickRollingHeadTypecheck does not spawn --rolling-prune-reports; green rolling prunes in-process ---
-
-test('W77 C3: kickRollingHeadTypecheck omits redundant --rolling-prune-reports spawn and green rolling batch prunes covered exact queue entries in-process', async t => {
-  const { repo, git, commit } = await createGateFixtureRepo(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-w79-c3-prune-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-
-  const detached = [];
-  const spawnMock = t.mock.method(childProcess, 'spawn', (_program, args) => {
-    detached.push(args.slice(1));
-    return { unref() {} };
-  });
-  syncBuiltinESMExports();
-  try {
-    kickRollingHeadTypecheck({ repo, env });
-    assert.ok(detached.some(args => args[0] === '--rolling' && args.includes('--follow')));
-    assert.ok(detached.some(args => args[0] === '--rolling-reports'));
-    assert.ok(!detached.some(args => args[0] === '--rolling-prune-reports'),
-      `expected --rolling-prune-reports not to be spawned on kick, got: ${JSON.stringify(detached)}`);
-  } finally {
-    spawnMock.mock.restore();
-    syncBuiltinESMExports();
-  }
-
-  // Only the real batch may provide coverage. An earlier RED must leave the request pending.
-  const dirty = await commit('packages/unrelated/src/index.ts', 'export const v: number = "broken";\n');
-  await queueCommitGateReport({ repo, env, commit: dirty });
-  const head = await commit('packages/protocol/src/index.ts', 'export const v = 99;\n');
-  await queueCommitGateReport({ repo, env, commit: head });
-  const tree = git('rev-parse', 'HEAD^{tree}');
-  const remoteForScope = () => async (treeId, dirs) => new Map(dirs.map(dir => [dir,
-    dir === 'packages/unrelated' || (treeId === tree && dir === 'packages/protocol')
-      ? [{ file: `${dir}/src/index.ts`, line: 1, column: 14, code: 2322, text: 'invalid assignment' }] : []]));
-  const options = { repo, env, log: () => {}, post: () => {}, follow: false, remoteForScope };
-  const red = await runRollingHeadBatches(options);
-  assert.equal(red, 10);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `exact ${dirty}\nexact ${head}\n`);
-  await commit('packages/protocol/src/index.ts', 'export const v = 100;\n');
-  const status = await runRollingHeadBatches(options);
-  assert.equal(status, 0);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `exact ${dirty}\n`,
-    'a relative green batch covers only workspaces without existing diagnostics');
-});

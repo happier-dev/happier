@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import childProcess from 'node:child_process';
 import { once } from 'node:events';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,9 +24,6 @@ import { holdNativeAdmissionFixtureMemory, installNativeAdmissionControllerFixtu
 import { FIXTURE_MACHINE_SCHEMA, generateServerClients, installServerGeneratorFixture, writeServerSchemas } from '../../apps/stack/scripts/testkit/core/server_generator_fixture.mjs';
 
 // A shared dirty checkout: the worktree holds both halves of a change, a commit takes only one.
-
-// The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
-const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version']).error?.code !== 'ENOENT';
 
 test('bundled plugin compiler roots follow source registration when the CLI census is stale', async t => {
   const { repo, write, commitOnly } = await checkout(t);
@@ -698,39 +695,6 @@ test('verdict dependencies omit unrelated modules while retaining configured glo
   }
 });
 
-test('unrelated same-project HEAD moves finalize with zero compiler admissions', async t => {
-  const { repo, write, commitOnly } = await checkout(t);
-  await write('unrelatedDependency.ts', 'export const value = 1;\n');
-  await write('unrelated.ts', "import { value } from './unrelatedDependency'; export const unrelated = value;\n");
-  const base = commitOnly('unrelated.ts', 'unrelatedDependency.ts');
-  await write('producer.ts', 'export const original = 2;\n');
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('add', '--', 'producer.ts');
-  const tree = git('write-tree');
-  git('read-tree', base);
-  const checked = checkCommitTypeCoherence({ repo, base, tree });
-  await write('unrelated.ts', "import { value } from './unrelatedDependency'; export const unrelated = String(value);\n");
-  const parent = commitOnly('unrelated.ts');
-  const bin = await mkdtemp(join(tmpdir(), 'happier-coherence-no-readmission-'));
-  t.after(() => rm(bin, { recursive: true, force: true }));
-  const marker = join(bin, 'compiler-launch');
-  const previousPath = process.env.PATH;
-  if (process.platform !== 'win32') {
-    // Observe the genuine executable boundary; keep the compiler/admission path real.
-    const shim = join(bin, 'node');
-    await writeFile(shim, `#!${process.execPath}\nimport { writeFileSync } from 'node:fs';\nimport { spawnSync } from 'node:child_process';\nwriteFileSync(${JSON.stringify(marker)}, 'launched');\nconst result = spawnSync(${JSON.stringify(process.execPath)}, process.argv.slice(2), { stdio: 'inherit' });\nprocess.exit(result.status ?? 1);\n`);
-    await chmod(shim, 0o755);
-    process.env.PATH = `${bin}${delimiter}${previousPath}`;
-  }
-  let result;
-  try {
-    result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: independent packet\n' });
-  } finally { process.env.PATH = previousPath; }
-  assert.ok(result.commit);
-  assert.equal(existsSync(marker), false, 'non-intersecting HEAD movement must not launch another compiler admission');
-  assert.equal(git('rev-parse', 'HEAD^'), parent);
-});
-
 test('testing scripts have a strict compiler owner that reports new validator errors', async t => {
   const { repo, write, commitOnly } = await checkout(t);
   await mkdir(join(repo, 'scripts/testing'), { recursive: true });
@@ -788,197 +752,6 @@ test('UI coherence prepares typed routes from each Git tree despite empty live E
   assert.deepEqual(rejected.fresh.map(({ file, code }) => ({ file, code })), [
     { file: 'apps/ui/src/consumer.ts', code: 2322 },
   ], 'uncommitted routes cannot authorize a committed navigation target');
-});
-
-const existingConsumer = "import { value } from './producer';\n\n// Unchanged source separates the two edits.\n\nexport const prior = value;\n";
-
-async function checkedPacket(t) {
-  const fixture = await checkout(t);
-  const { repo, write, commitOnly } = fixture;
-  for (const dir of ['a', 'b']) {
-    await mkdir(join(repo, dir));
-    await write(`${dir}/tsconfig.json`, JSON.stringify({ extends: '../tsconfig.json', include: ['*.ts'], exclude: ['excluded.ts'] }));
-    await write(`${dir}/producer.ts`, 'export const value = 1;\n');
-    await write(`${dir}/consumer.ts`, existingConsumer);
-    await write(`${dir}/excluded.ts`, "import { prior } from './consumer';\nexport const excluded = prior;\n");
-  }
-  const base = commitOnly('a', 'b');
-  for (const dir of ['a', 'b'])
-    await write(`${dir}/consumer.ts`, `${existingConsumer}export const added: number = value;\n`);
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  git('add', '--', 'a/consumer.ts', 'b/consumer.ts');
-  const tree = git('write-tree');
-  git('read-tree', base);
-  const checked = checkCommitTypeCoherence({ repo, base, tree });
-  assert.deepEqual(checked.fresh, []);
-  return { ...fixture, git, checked };
-}
-
-test('moved HEAD with disjoint commits carries over the checked packet and preserves concurrent history', async (t) => {
-  const { repo, write, commitOnly, git, checked } = await checkedPacket(t);
-  await write('unrelated.md', 'concurrent work\n');
-  const parent = commitOnly('unrelated.md');
-  await write('unrelated.md', 'separate staged work\n');
-  git('add', '--', 'unrelated.md');
-  assert.equal(typeof coherence.finalizeCommitTypeCoherence, 'function');
-  const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
-  assert.equal(git('rev-parse', 'HEAD^'), parent);
-  assert.equal(git('rev-parse', 'HEAD'), result.commit);
-  assert.equal(git('show', 'HEAD:unrelated.md'), 'concurrent work');
-  assert.match(git('show', 'HEAD:a/consumer.ts'), /added: number/);
-  assert.equal(git('diff', '--cached', '--name-only'), 'unrelated.md');
-  assert.equal(git('show', ':unrelated.md'), 'separate staged work');
-  assert.match(await readFile(join(repo, 'a/consumer.ts'), 'utf8'), /added: number/);
-});
-
-test('moved HEAD lands a runtime-safe packet and leaves the new type diagnostic to the checker', async (t) => {
-  const { repo, write, commitOnly, git, checked } = await checkedPacket(t);
-  await write('a/producer.ts', "export const value = 'changed';\n");
-  const parent = commitOnly('a/producer.ts');
-  assert.equal(typeof coherence.finalizeCommitTypeCoherence, 'function');
-  const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
-  assert.equal(git('rev-parse', 'HEAD'), result.commit);
-  assert.equal(git('rev-parse', 'HEAD^'), parent);
-  const report = checkCommitTypeCoherence({ repo, base: parent, tree: result.commit });
-  assert.deepEqual(report.fresh.map(({ file, code }) => [file, code]), [['a/consumer.ts', 2322]]);
-});
-
-test('moved HEAD composes compatible same-file hunks on the locked parent', async (t) => {
-  const { repo, write, commitOnly, git, checked } = await checkedPacket(t);
-  await write('a/producer.ts', 'export const value = 2;\n');
-  commitOnly('a/producer.ts');
-  await write('a/producer.ts', 'export const value = 1;\n');
-  commitOnly('a/producer.ts');
-  await write('a/consumer.ts', `// concurrent comment\n${existingConsumer}`);
-  const parent = commitOnly('a/consumer.ts');
-  assert.equal(typeof coherence.finalizeCommitTypeCoherence, 'function');
-  const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
-  assert.equal(git('rev-parse', 'HEAD^'), parent);
-  assert.match(git('show', 'HEAD:a/consumer.ts'), /^\/\/ concurrent comment[\s\S]*added: number/);
-});
-
-test('a packet already committed by another writer never creates an empty duplicate commit', async (t) => {
-  const { repo, git, checked } = await checkedPacket(t);
-  const other = execFileSync('git', ['commit-tree', checked.tree, '-p', checked.base], {
-    cwd: repo, input: 'fix: packet already landed\n', encoding: 'utf8',
-  }).trim();
-  git('update-ref', 'HEAD', other, checked.base);
-  await assert.rejects(coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' }), /already present/u);
-  assert.equal(git('rev-parse', 'HEAD'), other);
-});
-
-test('conflicting concurrent packet edits leave HEAD, shared staging and worktree untouched', async (t) => {
-  const { repo, write, commitOnly, git, checked } = await checkedPacket(t);
-  await write('a/consumer.ts', `${existingConsumer}export const added = 'other writer';\n`);
-  const parent = commitOnly('a/consumer.ts');
-  const index = git('write-tree');
-  const before = await readFile(join(repo, 'a/consumer.ts'), 'utf8');
-  await assert.rejects(coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' }));
-  assert.equal(git('rev-parse', 'HEAD'), parent);
-  assert.equal(git('write-tree'), index);
-  assert.equal(await readFile(join(repo, 'a/consumer.ts'), 'utf8'), before);
-});
-
-test('a foreign CAS win preserves the competing commit and ends finalization', { skip: process.platform === 'win32' }, async (t) => {
-  const { repo, write, git, checked } = await checkedPacket(t);
-  const ref = git('symbolic-ref', 'HEAD');
-  await write('concurrent.md', 'another writer\n');
-  git('add', '--', 'concurrent.md');
-  const otherTree = git('write-tree');
-  git('read-tree', checked.base);
-  const otherCommit = execFileSync('git', ['commit-tree', otherTree, '-p', checked.base], {
-    cwd: repo, input: 'fix: competing writer\n', encoding: 'utf8',
-  }).trim();
-  const bin = await mkdtemp(join(tmpdir(), 'happier-coherence-git-boundary-'));
-  t.after(() => rm(bin, { recursive: true, force: true }));
-  const previousPath = process.env.PATH;
-  const realGit = previousPath.split(delimiter).map(dir => join(dir, 'git')).find(existsSync);
-  assert.ok(realGit);
-  // Mock only the OS process boundary: all Git object, replay and CAS operations remain real.
-  const shim = join(bin, 'git');
-  await writeFile(shim, `#!/usr/bin/env node
-import { existsSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-const args = process.argv.slice(2);
-const marker = ${JSON.stringify(join(bin, 'raced'))};
-const refArgs = args[0] === 'update-ref' && args[1] === '-m' ? [args[0], ...args.slice(3)] : args;
-if (args[0] === 'update-ref' && (refArgs[1] !== ${JSON.stringify(ref)} || refArgs.length !== 4)) {
-  process.stderr.write('Finalization must CAS the explicit branch with its observed old value');
-  process.exit(1);
-}
-if (args[0] === 'update-ref' && !existsSync(marker)) {
-  writeFileSync(marker, 'raced');
-  const raced = spawnSync(${JSON.stringify(realGit)}, ['update-ref', 'HEAD', ${JSON.stringify(otherCommit)}, ${JSON.stringify(checked.base)}], { stdio: 'inherit' });
-  if (raced.status !== 0) process.exit(raced.status ?? 1);
-}
-const result = spawnSync(${JSON.stringify(realGit)}, args, { stdio: 'inherit' });
-process.exit(result.status ?? 1);
-`);
-  await chmod(shim, 0o755);
-  try {
-    process.env.PATH = `${bin}${delimiter}${previousPath}`;
-    await assert.rejects(coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n', ref }),
-      /ref update/u);
-  } finally {
-    process.env.PATH = previousPath;
-  }
-  assert.equal(git('rev-parse', 'HEAD'), otherCommit);
-  assert.equal(git('show', 'HEAD:concurrent.md'), 'another writer');
-});
-
-test('the public checker CLI checks and finalizes a private packet with its message file', async (t) => {
-  const { repo, git, checked } = await checkedPacket(t);
-  const messageFile = join(repo, 'message.txt');
-  await writeFile(messageFile, 'fix: public checker finalization\n');
-  const result = spawnSync(process.execPath, [
-    fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url)),
-    `--base=${checked.base}`, `--tree=${checked.tree}`, `--message-file=${messageFile}`, `--ref=${git('symbolic-ref', 'HEAD')}`,
-  ], { cwd: repo, encoding: 'utf8' });
-  assert.equal(result.status, 0, result.stderr);
-  const committed = /^committed ([a-f0-9]+):/mu.exec(result.stdout)?.[1];
-  assert.equal(committed, git('rev-parse', 'HEAD'));
-  assert.equal(git('show', '-s', '--format=%s', 'HEAD'), 'fix: public checker finalization');
-  assert.equal(git('rev-parse', 'HEAD^'), checked.base);
-});
-
-// P03-SPLIT-AUDIT-A P1-1: the finalizer is a HEAD writer too. It ran neither the syntax check the other writers refuse
-// on, nor moved HEAD under their commit lock.
-async function zeroTsPacket(t, source) {
-  const { repo, write, git } = await checkout(t);
-  await write('tool.mjs', source);
-  git('add', '--', 'tool.mjs');
-  const tree = git('write-tree').trim();
-  git('read-tree', 'HEAD');
-  const base = git('rev-parse', 'HEAD').trim();
-  const messageFile = join(repo, 'message.txt');
-  await writeFile(messageFile, 'fix: zero-TS packet\n');
-  const finalize = () => spawnSync(process.execPath, [fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url)),
-    `--base=${base}`, `--tree=${tree}`, `--message-file=${messageFile}`], { cwd: repo, encoding: 'utf8' });
-  return { repo, git, base, finalize };
-}
-
-test('the finalizer refuses an unparsable source, the same commit gate as every other writer', async (t) => {
-  const { git, base, finalize } = await zeroTsPacket(t, 'export function broken( {\n');
-  const result = finalize();
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout + result.stderr, /refused[\s\S]*tool\.mjs:\d+:/);
-  assert.equal(git('rev-parse', 'HEAD').trim(), base);
-});
-
-test('the finalizer moves HEAD only under the commit wrapper lock', { skip: !hasFlock }, async (t) => {
-  const { repo, git, base, finalize } = await zeroTsPacket(t, 'export const tool = 1;\n');
-  const lock = join(repo, '.git', 'p03-commit-partial.lock');
-  const observed = join(repo, 'observed-head');
-  // The holder records HEAD as it lets go: a finalizer that waits for the lock has not moved it yet.
-  const holder = spawn('flock', ['-x', lock, 'sh', '-c', `sleep 1.5; git rev-parse HEAD > '${observed}'`], { cwd: repo, stdio: 'ignore' });
-  t.after(() => holder.kill());
-  while (!existsSync(lock)) await new Promise(resolve => setTimeout(resolve, 20));
-  await new Promise(resolve => setTimeout(resolve, 200));
-  const result = finalize();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  await once(holder, 'exit').catch(() => {});
-  assert.equal((await readFile(observed, 'utf8')).trim(), base, 'HEAD moved while the wrapper held its lock');
-  assert.notEqual(git('rev-parse', 'HEAD').trim(), base);
 });
 
 test('a consumer committed without its uncommitted producer is incoherent at the commit', async (t) => {
@@ -1290,86 +1063,6 @@ syncBuiltinESMExports();
     assert.ok(completed.some(event => event.kind === 'blob'), 'admitted work reads the Git tree');
   });
 
-test('zero-source packets finalize with zero compiler loads and zero admission requests', { skip: process.platform !== 'linux' }, async t => {
-  const { repo, write, commitOnly } = await checkout(t);
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const base = git('rev-parse', 'HEAD');
-  await write('tool.mjs', 'export const tool = true;\n');
-  await write('notes.md', 'No compiler inputs changed.\n');
-  const packetEnv = { ...process.env, GIT_INDEX_FILE: join(repo, 'packet.index') };
-  const packetGit = (...args) => execFileSync('git', args, { cwd: repo, env: packetEnv, encoding: 'utf8' }).trim();
-  packetGit('read-tree', base);
-  packetGit('add', '--', 'tool.mjs', 'notes.md');
-  const tree = packetGit('write-tree');
-  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const floor = resolveHeavyweightMemoryFloorKiB(COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, { machine: 'local' });
-  await native.setMemoryObservation({ availableMemoryKiB: floor - 1, totalMemoryKiB: floor - 1 });
-  const sourceEntry = new URL('./checkCommitTypeCoherence.mjs', import.meta.url);
-  const trace = join(repo, 'compiler-work.jsonl');
-  const preload = join(repo, 'observe-compiler-work.mjs');
-  // Observe module loading and the real admission process boundary; no internal decisions are mocked.
-  await writeFile(preload, `
-import { registerHooks } from 'node:module';
-import { appendFileSync } from 'node:fs';
-registerHooks({ resolve(specifier, context, next) {
-  const result = next(specifier, context);
-  // The TypeScript 5.9 parser serves the compiler-free producer-closure scan (owner 2026-11-15);
-  // only the native compiler API and admission are compiler work.
-  const kind = specifier === '@typescript/native/sync' ? 'compiler'
-    : result.url.endsWith('/admission_client.mjs') ? 'admission' : undefined;
-  if (kind) appendFileSync(${JSON.stringify(trace)}, kind + '\\n');
-  return result;
-} });
-`);
-  native.env.NODE_OPTIONS += ` --import=${pathToFileURL(preload).href}`;
-  const message = join(repo, 'message.txt');
-  await writeFile(message, 'fix: compiler-free finalization\n');
-  // HEAD moves after the packet: the same fast path must still reach replay and CAS.
-  await write('later.md', 'Concurrent independent change.\n');
-  const parent = commitOnly('later.md');
-  for (const finalize of [false, true]) {
-    const result = spawnSync(process.execPath, [fileURLToPath(sourceEntry), `--base=${base}`, `--tree=${tree}`,
-      ...(finalize ? [`--message-file=${message}`] : [])], {
-      cwd: repo, env: { ...native.env, CI: '' }, encoding: 'utf8',
-    });
-    assert.equal(result.status, 0, result.stderr + result.stdout);
-    assert.match(result.stdout, finalize ? /^committed [a-f0-9]+:/u : /coherent .*changed=0 roots=0 new=0 unowned=0/u);
-  }
-  const events = existsSync(trace) ? (await readFile(trace, 'utf8')).trim().split('\n') : [];
-  assert.equal(events.filter(value => value === 'compiler').length, 0, 'zero compiler module loads');
-  assert.equal(events.filter(value => value === 'admission').length, 0, 'zero compiler admission requests');
-  assert.equal(git('rev-parse', 'HEAD^'), parent);
-  assert.equal(git('show', 'HEAD:later.md'), 'Concurrent independent change.');
-  assert.equal(git('show', 'HEAD:tool.mjs'), 'export const tool = true;');
-
-  // The same observer must see real compiler work for a TS/config packet.
-  const compileBase = git('rev-parse', 'HEAD');
-  await write('producer.ts', 'export const original = 2;\n');
-  const config = JSON.parse(await readFile(join(repo, 'tsconfig.json'), 'utf8'));
-  config.compilerOptions.noUncheckedIndexedAccess = true;
-  await write('tsconfig.json', JSON.stringify(config));
-  packetGit('read-tree', compileBase);
-  packetGit('add', '--', 'producer.ts', 'tsconfig.json');
-  const compileTree = packetGit('write-tree');
-  const refused = spawnSync(process.execPath, [fileURLToPath(sourceEntry), `--base=${compileBase}`, `--tree=${compileTree}`], {
-    cwd: repo, env: { ...native.env, CI: '' }, encoding: 'utf8',
-  });
-  assert.notEqual(refused.status, 0, 'the relevant packet must reach real capacity admission');
-  assert.match(refused.stderr, /HSTACK_MEMORY_CAPACITY/u);
-  assert.doesNotMatch(refused.stdout, /coherent/u, 'refused compilation cannot publish a verdict');
-  const refusedEvents = (await readFile(trace, 'utf8')).trim().split('\n');
-  assert.ok(!refusedEvents.includes('compiler'), 'capacity refusal precedes compiler loading');
-  assert.ok(refusedEvents.includes('admission'), 'the TS packet reaches real admission');
-  await native.setMemoryObservation({ availableMemoryKiB: floor * 2, totalMemoryKiB: floor * 2 });
-  const admitted = spawnSync(process.execPath, [fileURLToPath(sourceEntry), `--base=${compileBase}`, `--tree=${compileTree}`], {
-    cwd: repo, env: { ...native.env, CI: '' }, encoding: 'utf8',
-  });
-  assert.equal(admitted.status, 0, admitted.stderr + admitted.stdout);
-  const observed = (await readFile(trace, 'utf8')).trim().split('\n');
-  assert.ok(observed.includes('compiler'), 'positive control observes compiler loading');
-  assert.ok(observed.includes('admission'), 'positive control observes a real admission request');
-});
-
 test('the source-local CLI refuses compiler capacity before checking a private Git tree', { skip: process.platform !== 'linux' }, async (t) => {
   const { repo, write } = await checkout(t);
   await write('producer.ts', 'export const original = 1;\nexport const added = 2;\n');
@@ -1471,83 +1164,6 @@ test('the checker CLI refuses a script packet that imports an export its tree la
   const fixed = commitOnly('producer.mjs');
   const accepted = cli(`--base=${base}`, `--tree=${fixed}`);
   assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
-});
-
-test('a packet with a new TypeScript diagnostic can land and is reported by the rolling types pass', async t => {
-  const { repo, write, commitOnly, git } = await checkout(t);
-  await write('value.ts', 'export const value: number = 1;\n');
-  const base = commitOnly('value.ts');
-  await write('value.ts', 'export const value: number = "broken";\n');
-  git('add', '--', 'value.ts');
-  const tree = git('write-tree').trim();
-  const result = await coherence.finalizeCommitTypeCoherence({ repo, checked: { base, tree }, message: 'fix: fixture\n' });
-  assert.equal(result.commit, git('rev-parse', 'HEAD').trim());
-  const native = await installWorkspaceAdmissionProcessFixture(t, repo);
-  const { commitTypeCoherenceDiagnostics, rollingTypesPass } = await import('./commitPackageTypecheck.mjs');
-  const state = join(repo, '.git/rolling-types-state');
-  await mkdir(state);
-  await writeFile(join(state, 'rolling-head-types'), base);
-  const posts = [];
-  assert.equal(await rollingTypesPass({ repo, head: result.commit, post: entry => posts.push(entry), log: () => {},
-    env: { ...native.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
-    // The fixture has no worker, so its comparison takes ordinary local admission.
-    compare: request => commitTypeCoherenceDiagnostics({ ...request, queueFirst: false }) }), 10);
-  assert.match(posts.join('\n'), /value\.ts:.*TS2322/u);
-
-  // Publication checks each packet against its own parent. This pass owns a pair that only conflicts together.
-  await write('producer.ts', 'export const kept = 1; export const removed = 2;\n');
-  await writeFile(join(state, 'rolling-head-types'), commitOnly('producer.ts'));
-  await write('producer.ts', 'export const kept = 1;\n');
-  commitOnly('producer.ts');
-  await write('importer.ts', "export { removed } from './producer';\n");
-  const importer = commitOnly('importer.ts');
-  posts.length = 0;
-  assert.equal(await rollingTypesPass({ repo, head: importer, post: entry => posts.push(entry), log: () => {},
-    env: { ...native.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
-    compare: request => commitTypeCoherenceDiagnostics({ ...request, queueFirst: false }) }), 10);
-  assert.match(posts.join('\n'), /importer\.ts:.*TS2305/u);
-
-  // Only the project with diagnostics needs its base program. Its inherited error stays inherited.
-  for (const dir of ['failing', 'clean']) await mkdir(join(repo, dir));
-  for (const dir of ['failing', 'clean']) await write(`${dir}/tsconfig.json`, '{"compilerOptions":{"strict":true,"noEmit":true},"include":["*.ts"]}');
-  await write('failing/value.ts', 'export const inherited: number = "old";\n');
-  await write('clean/value.ts', 'export const value = 1;\n');
-  const before = commitOnly('failing/tsconfig.json', 'clean/tsconfig.json', 'failing/value.ts', 'clean/value.ts');
-  await write('failing/value.ts', '// moved\nexport const inherited: number = "old";\nexport const added: number = "new";\n');
-  await write('clean/value.ts', 'export const value = 2;\n');
-  const after = commitOnly('failing/value.ts', 'clean/value.ts');
-  const { fresh, roots } = await commitTypeCoherenceDiagnostics({ repo, base: before, tree: after, env: native.env });
-  assert.equal(roots, 2);
-  assert.deepEqual(fresh.map(row => [row.file, row.line, row.code]), [['failing/value.ts', 3, 2322]]);
-  // Two compiler processes cover every project once between them.
-  const parts = ['1/2', '2/2'].map(part => {
-    const run = spawnSync(process.execPath, [fileURLToPath(new URL('./checkCommitTypeCoherence.mjs', import.meta.url)),
-      `--base=${before}`, `--tree=${after}`, '--diagnostics', `--part=${part}`], { cwd: repo, env: native.env, encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
-    return JSON.parse(run.stdout.trim().split('\n').at(-1));
-  });
-  assert.deepEqual(parts.map(part => part.roots), [1, 1]);
-  assert.deepEqual(parts.flatMap(part => part.fresh), fresh);
-});
-
-test('replay is refused when another commit drops an export it reads', async (t) => {
-  const { repo, write, commitOnly, git } = await checkout(t);
-  await write('producer.mjs', 'export function shipped() {}\nexport function extra() {}\n');
-  await write('consumer.mjs', "import { shipped } from './producer.mjs';\nshipped();\n");
-  const base = commitOnly('producer.mjs', 'consumer.mjs');
-  await write('consumer.mjs', "import { shipped, extra } from './producer.mjs';\nshipped(); extra();\n");
-  git('add', '--', 'consumer.mjs');
-  const tree = git('write-tree').trim();
-  git('read-tree', base);
-  const checked = checkCommitTypeCoherence({ repo, base, tree });
-  // The landed commit leaves HEAD coherent; only the packet's new import loses its producer.
-  await write('producer.mjs', 'export function shipped() {}\n');
-  const parent = commitOnly('producer.mjs');
-  const result = await coherence.finalizeCommitTypeCoherence({ repo, checked, message: 'fix: checked packet\n' });
-  assert.equal(git('rev-parse', 'HEAD').trim(), parent);
-  const { gate } = result.checked;
-  assert.equal(gate?.check, 'local import closure');
-  assert.ok(gate.findings.some(finding => finding.includes('consumer.mjs imports { extra }')), gate.findings.join('\n'));
 });
 
 test('the checker CLI refuses a plugin packet that adds an extension import-boundary violation in its tree', async (t) => {
