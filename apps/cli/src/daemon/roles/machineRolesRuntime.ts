@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
 import { isServerIdFilesystemSafe } from '@/server/serverId';
 import { logger } from '@/ui/logger';
@@ -66,6 +67,11 @@ type MachineRolesRuntimeDependencies = Readonly<{
   readPluginCatalog?: () => readonly MachineRoleCatalogEntryV1[];
   /** A Machine with roles off boots with them off, even offline. */
   initialStoredRoles?: readonly string[] | null;
+  /**
+   * A Restricted computer: the Home refuses its sign-in every read of the Account, and the connections of the Work
+   * intake services are kept there. They never run on it; the stored choice stays as the person made it.
+   */
+  withoutAccountAccess?: boolean;
   /** Records the applied stored set (null = missing field) when it really changes. */
   persistApplied?: (active: readonly string[] | null) => void | Promise<void>;
 }>;
@@ -74,12 +80,14 @@ export async function createDaemonMachineRolesRuntime(dependencies: Readonly<
   Pick<MachineRolesRuntimeDependencies, 'port' | 'readPluginCatalog'> & {
     serverId: string;
     resolveMachineId: () => string | null | undefined;
+    credentialToken?: string;
   }
 >): Promise<MachineRolesRuntime> {
-  const { serverId, resolveMachineId, ...runtime } = dependencies;
+  const { serverId, resolveMachineId, credentialToken, ...runtime } = dependencies;
   const machineId = resolveMachineId();
   return createMachineRolesRuntime({
     ...runtime,
+    withoutAccountAccess: credentialToken !== undefined && readRestrictedMachineCredentialScope(credentialToken) !== undefined,
     initialStoredRoles: machineId ? await readAppliedMachineRoles(serverId, machineId) : null,
     async persistApplied(active) {
       const currentMachineId = resolveMachineId();
@@ -92,16 +100,19 @@ export function createMachineRolesRuntime(dependencies: MachineRolesRuntimeDepen
   let snapshot: MachineRolesGetResultV1 = { status: 'unavailable' };
   // Until the first readable snapshot, and while metadata is unreadable, the
   // last applied set stands. With no stored policy the core roles default on.
-  let applied: Readonly<{ rolesV1?: unknown }> = dependencies.initialStoredRoles
+  let chosen: Readonly<{ rolesV1?: unknown }> = dependencies.initialStoredRoles
     ? { rolesV1: { active: [...dependencies.initialStoredRoles] } } : {};
+  const readApplied = (): Readonly<{ rolesV1?: unknown }> => dependencies.withoutAccountAccess
+    ? { rolesV1: { active: [...resolveActiveMachineRolesV1(chosen, dependencies.readPluginCatalog?.())].filter(id => id !== 'intake') } }
+    : chosen;
   let persistedKey = JSON.stringify(dependencies.initialStoredRoles ? [...dependencies.initialStoredRoles].sort() : null);
-  let active = resolveActiveMachineRolesV1(applied, dependencies.readPluginCatalog?.());
+  let active = resolveActiveMachineRolesV1(readApplied(), dependencies.readPluginCatalog?.());
   let stopped = false;
   const listeners = new Set<() => void>();
   const sameSet = (left: ReadonlySet<string>, right: ReadonlySet<string>) =>
     left.size === right.size && [...left].every(id => right.has(id));
   const recompute = () => {
-    const next = resolveActiveMachineRolesV1(applied, dependencies.readPluginCatalog?.());
+    const next = resolveActiveMachineRolesV1(readApplied(), dependencies.readPluginCatalog?.());
     if (sameSet(next, active)) return;
     active = next;
     for (const listener of listeners) listener();
@@ -114,7 +125,7 @@ export function createMachineRolesRuntime(dependencies: MachineRolesRuntimeDepen
     }
     if (snapshot.status === 'ready' && next.metadataVersion < snapshot.metadataVersion) return;
     snapshot = next;
-    applied = next.source === 'stored' ? { rolesV1: next.policy } : {};
+    chosen = next.source === 'stored' ? { rolesV1: next.policy } : {};
     const stored = next.source === 'stored' ? next.policy.active : null;
     const key = JSON.stringify(stored ? [...stored].sort() : null);
     if (key !== persistedKey) {
@@ -127,7 +138,7 @@ export function createMachineRolesRuntime(dependencies: MachineRolesRuntimeDepen
   return {
     read: () => snapshot,
     activeRoles: () => active,
-    appliedMetadata: () => applied,
+    appliedMetadata: readApplied,
     isActive: roleId => active.has(roleId),
     subscribe(listener) {
       if (!stopped) listeners.add(listener);

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFile, writeFile } from 'node:fs/promises';
-import { CORE_MACHINE_ROLE_IDS_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { CORE_MACHINE_ROLE_IDS_V1, resolveActiveMachineRolesV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createMachineRolesRuntime } from './machineRolesRuntime';
@@ -161,4 +161,38 @@ it('keeps applying roles when recording the applied set rejects', async () => {
     await Promise.resolve();
     expect([...runtime.activeRoles()]).toEqual(['deployments']);
   } finally { runtime.stop(); }
+});
+
+it('takes in no work on a Restricted computer, whatever its stored roles say, and leaves everything else on', async () => {
+  // The Home refuses this sign-in every read of the Account, so Channels, webhooks and triggers have nothing to work with.
+  await withTempDir('daemon-restricted-machine-roles-', async home => {
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    env.patch({ HAPPIER_HOME_DIR: home });
+    vi.resetModules();
+    try {
+      const { createDaemonMachineRolesRuntime } = await import('./machineRolesRuntime');
+      const catalog = [{ id: 'happier.channels/intake', partOf: 'intake' as const }, { id: 'acme.tests/tests', defaultActive: true }];
+      const token = (kind: 'restricted_machine' | 'terminal') => `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'sign-in',
+        provenance: { v: 1, kind, authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'machine-a', installationId: 'installation' } })).toString('base64url')}.signature`;
+      const m = machine({ host: 'x' });
+      const boot = (credentialToken: string) => createDaemonMachineRolesRuntime({ port: m.port, serverId: 'home',
+        resolveMachineId: () => 'machine-a', readPluginCatalog: () => catalog, credentialToken });
+      const restricted = await boot(token('restricted_machine'));
+      const ordinary = await boot(token('terminal'));
+      try {
+        const others = CORE_MACHINE_ROLE_IDS_V1.filter(id => id !== 'intake');
+        expect([...restricted.activeRoles()].sort()).toEqual([...others, 'acme.tests/tests'].sort());
+        expect(ordinary.isActive('happier.channels/intake')).toBe(true);
+        m.edit({ rolesV1: { active: ['sessions', 'intake'] } });
+        await restricted.reload();
+        await ordinary.reload();
+        expect([...restricted.activeRoles()]).toEqual(['sessions']);
+        expect(ordinary.isActive('happier.channels/intake')).toBe(true);
+        // Plugin admission reads the same answer, and the person's own choice stays as they stored it.
+        expect(resolveActiveMachineRolesV1(restricted.appliedMetadata(), catalog)).toEqual(restricted.activeRoles());
+        expect(restricted.read()).toMatchObject({ status: 'ready', policy: { active: ['sessions', 'intake'] } });
+      } finally { restricted.stop(); ordinary.stop(); }
+    } finally { env.restore(); vi.resetModules(); }
+  });
 });

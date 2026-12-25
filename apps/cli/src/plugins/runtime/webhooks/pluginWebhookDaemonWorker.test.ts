@@ -347,6 +347,32 @@ describe('plugin webhook daemon HTTP transport', () => {
     }
   });
 
+  it('never asks on a Restricted computer, whose sign-in the Home refuses every delivery', async () => {
+    mocks.post.mockRejectedValue(new Error('Request failed with status code 403'));
+    const debug = vi.fn();
+    const worker = startPluginWebhookDaemonWorkerV1({
+      credentials: { encryption: null, token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner', sid: 'sign-in',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId: 'srv_home', machineId: 'machine-1', installationId: 'installation-1' } })).toString('base64url')}.signature` },
+      machineId: () => 'machine-1',
+      machineInstallationId: 'installation-1',
+      enabled: () => true,
+      logger: { debug },
+      intervalMs: 5,
+    });
+    try {
+      await new Promise<void>((resolve) => { setTimeout(resolve, 40); });
+      // Neither a wake nor a refreshed feature list changes what this sign-in may read.
+      worker.trigger();
+      worker.capabilityChanged();
+      await new Promise<void>((resolve) => { setTimeout(resolve, 40); });
+      expect(mocks.post).toHaveBeenCalledTimes(0);
+      expect(debug).toHaveBeenCalledTimes(0);
+    } finally {
+      await worker.stop();
+    }
+  });
+
   it('projects iteration failures before they reach the generic daemon logger', async () => {
     const debug = vi.fn();
     mocks.post.mockRejectedValueOnce(new Error(

@@ -898,6 +898,7 @@ export async function startDaemon(
     const bootMachineRoles = await createDaemonMachineRolesRuntime({
       serverId: configuration.activeServerId,
       resolveMachineId: () => machineId,
+      credentialToken: credentials.token,
       // Registry publications refresh admitted plugin roles.
       readPluginCatalog: () => machineRoleCatalogFromPluginsV1((pluginReloadController.getState().activeRegistry?.contributes.machineRoles ?? [])
         .map(entry => ({ pluginId: entry.pluginId, declaration: entry.definition }))),

@@ -2,6 +2,7 @@ import { arePluginMachineMaterializationRefsEqual } from '@happier-dev/protocol/
 import { PluginWebhookClaimRequestV1Schema, PluginWebhookClaimResultV1Schema, PluginWebhookCompleteRequestV1Schema, PluginWebhookFailRequestV1Schema, PluginWebhookRenewRequestV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import type { PluginWebhookActionInputV1, PluginWebhookActionResultV1, PluginWebhookClaimRequestV1, PluginWebhookClaimResultV1 } from '@happier-dev/protocol';
 
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import type { StoredCredentials } from '@/persistence';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
@@ -168,6 +169,8 @@ export function startPluginWebhookDaemonWorkerV1(params: Readonly<{
   let activeTask: Promise<void | { nextAutomaticRunAfterMs: number | null }> | null = null;
   let stopping: Promise<void> | null = null;
   let parkedForCapability = false;
+  // The Home refuses every delivery to a Restricted computer's sign-in, so there is nothing to ask for.
+  const mayClaim = readRestrictedMachineCredentialScope(params.credentials.token) === undefined;
   const loop = startSingleFlightIntervalLoop({
     intervalMs: params.intervalMs ?? 2_000,
     failureBackoffMs: 2_000,
@@ -178,7 +181,7 @@ export function startPluginWebhookDaemonWorkerV1(params: Readonly<{
         if (shutdownController.signal.aborted) return;
         // The capability bit changes only when the daemon's features snapshot refreshes,
         // and that refresh wakes this loop; park instead of re-reading the bit on a timer.
-        parkedForCapability = !params.enabled();
+        parkedForCapability = !mayClaim || !params.enabled();
         if (parkedForCapability) return { nextAutomaticRunAfterMs: null };
         const machine = {
           machineId: params.machineId(),
