@@ -13,7 +13,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
-const env = createEnvKeyScope(['HAPPIER_HOME_DIR', ...CLI_HOME_SELECTION_ENV_KEYS]);
+const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS', ...CLI_HOME_SELECTION_ENV_KEYS]);
 afterEach(() => { env.restore(); vi.restoreAllMocks(); vi.resetModules(); });
 
 const homeId = 'srv_12345678901234567890123456789013';
@@ -214,6 +214,19 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         ok: true, ctx: { encryptionKey: f.appStarted.dataKey } });
       expect(f.home.state.sessionKeyRefreshes).toHaveLength(4);
 
+    });
+  });
+
+  it.each([
+    ['recipient', { name: 'AccountEncryptionCurrentnessUnavailableError' }],
+    ['copy', { code: 'ECONNABORTED' }],
+  ] as const)('gives up on a Home that never answers the reseal of an own Session key (%s)', async (request, refusal) => {
+    await withTempDir('rotated-session-unanswered-', async dir => {
+      const f = await pairedTerminal(dir);
+      env.patch({ HAPPIER_CONNECTED_SERVICES_API_TIMEOUT_MS: '1000' });
+      f.home.state.unansweredReseal = request;
+      await expect(f.resolve('unanswered', f.appStarted.dataEncryptionKey!, undefined, {}, f.sharedRow('unanswered', f.appStarted)))
+        .rejects.toMatchObject(refusal);
     });
   });
 

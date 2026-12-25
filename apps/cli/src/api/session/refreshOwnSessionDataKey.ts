@@ -9,6 +9,7 @@ import axios from '@/api/client/credentialAxios';
 import type { ServedSessionKeyRow } from '@/api/client/openSessionDataEncryptionKey';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { resolveConnectedServicesServerApiTimeoutMs } from '@/api/client/connectedServicesServerApiTimeout';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openPredecessorResourceDataKeyEnvelope, requireOwnAccountSealRecipient, withResourceContentRoot, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -51,7 +52,8 @@ export async function refreshOwnSessionDataKey(params: Readonly<{
     const accountId = readAccountIdFromToken(credentials.token);
     const [homeId, currentness] = await Promise.all([
       readAuthenticatedHomeServerIdentityId({ serverUrl, resolveAuthorizationHeaders: () => authorizationHeaders, signal }),
-      fetchAccountSealEncryptionCurrentness({ token: credentials.token, serverBaseUrl: serverUrl, signal }),
+      fetchAccountSealEncryptionCurrentness({ token: credentials.token, serverBaseUrl: serverUrl,
+        timeoutMs: resolveConnectedServicesServerApiTimeoutMs(), signal }),
     ]);
     if (!homeId || !accountId) return null;
     const ownRecipient = await requireOwnAccountSealRecipient({ credentials, homeId, accountId,
@@ -68,7 +70,7 @@ export async function refreshOwnSessionDataKey(params: Readonly<{
       randomBytes: getRandomBytes, signal, commit: async ({ expectedDataEncryptionKey, recipientKeyEnvelopes }) => {
         const response = await axios.patch<unknown>(`${serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/data-key/envelopes`,
           { entries: recipientKeyEnvelopes, expectedOwnerDataEncryptionKey: expectedDataEncryptionKey },
-          { headers: authorizationHeaders, signal, validateStatus: () => true });
+          { headers: authorizationHeaders, timeout: resolveConnectedServicesServerApiTimeoutMs(), signal, validateStatus: () => true });
         if (response.status !== 200) {
           const code = response.data && typeof response.data === 'object' && 'error' in response.data ? String(response.data.error) : 'session_data_key_unavailable';
           throw createHttpStatusError(response.status, 'The Session key could not be refreshed', code);

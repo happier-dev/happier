@@ -8,6 +8,7 @@ import tweetnacl from 'tweetnacl';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { ACCOUNT_ENCRYPTION_SEAL_QUERY_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -113,6 +114,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
     disconnectHistory: false,
     /** The Home takes the history request and never answers it. */
     unansweredHistory: false,
+    /** The Home takes this request of an owner key copy's reseal and never answers it. */
+    unansweredReseal: null as null | 'recipient' | 'copy',
     onHistoryRead: undefined as (() => void) | undefined,
     onRePaired: undefined as (() => void) | undefined,
     currentnessStatus: 200,
@@ -202,8 +205,9 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   app.get('/v1/account/encryption', async () => ({ mode: 'e2ee', updatedAt: 1 }));
   const currentness = () => state.mode === 'plain' ? createAccountEncryptionCurrentnessFixture({ mode: 'plain' })
     : state.phase === 'replaced' ? account.currentness : account.originalCurrentness;
-  app.get('/v1/account/encryption/currentness', async (_request, reply) => {
+  app.get('/v1/account/encryption/currentness', async (request, reply) => {
     state.currentnessReads += 1;
+    if (state.unansweredReseal === 'recipient' && request.url.endsWith(ACCOUNT_ENCRYPTION_SEAL_QUERY_V1)) { reply.hijack(); return; }
     if (state.currentnessStatus !== 200) return reply.code(state.currentnessStatus).send({});
     return currentness();
   });
@@ -372,7 +376,8 @@ export async function startReplacedRecoveryHome(input: Readonly<{ homeId: string
   });
   app.get('/v2/session-organization', async () => SessionOrganizationSnapshotResponseSchema.parse({ snapshot: {
     schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [] } }));
-  app.patch('/v2/sessions/:sessionId/data-key/envelopes', async request => {
+  app.patch('/v2/sessions/:sessionId/data-key/envelopes', async (request, reply) => {
+    if (state.unansweredReseal === 'copy') { reply.hijack(); return; }
     const { sessionId } = request.params as { sessionId: string };
     const patch = PatchSessionDataKeyEnvelopesV1Schema.parse(request.body);
     state.sessionKeyRefreshes.push({ sessionId, ...patch });
