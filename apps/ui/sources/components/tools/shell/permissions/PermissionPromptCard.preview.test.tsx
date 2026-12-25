@@ -230,9 +230,9 @@ describe('PermissionPromptCard (preview)', () => {
         expect(chrome?.props.title).toBe(t('tools.common.permissionSummary.edit', { path: 'src/billing/webhooks.ts' }));
     });
 
-    it('shows a shell command as one line in the composer tray and in full on a card', async () => {
+    it('shows all of a shell command that waits for an answer, with the variables set before it', async () => {
         toolDetailSetting = 'summary';
-        const command = 'git push --force-with-lease origin feat/composer-drafts';
+        const command = 'REMOTE=upstream git push --force-with-lease "$REMOTE" feat/composer-drafts';
         const request = { id: 'perm-shell', tool: 'Bash', arguments: { command } } as PendingPermissionRequest;
         const commandLines = async (chrome: 'card' | 'inline') => {
             const screen = await renderWithSessionTranscriptSource(<PermissionPromptCard request={request} chrome={chrome}
@@ -241,11 +241,11 @@ describe('PermissionPromptCard (preview)', () => {
             const textOf = (node: { children: readonly unknown[] }): string => node.children
                 .map(child => typeof child === 'string' ? child : textOf(child as { children: readonly unknown[] })).join('');
             const text = screen.tree.root.findAll(node => String(node.type) === 'Text' && node.props.selectable
-                && textOf(node).startsWith('git push'));
-            return text.map(node => node.props.numberOfLines ?? null);
+                && textOf(node).includes('git push'));
+            return text.map(node => ({ text: textOf(node), numberOfLines: node.props.numberOfLines ?? null }));
         };
-        expect(await commandLines('inline')).toEqual([1]);
-        expect(await commandLines('card')).toEqual([null]);
+        expect(await commandLines('inline')).toEqual([{ text: command, numberOfLines: null }]);
+        expect(await commandLines('card')).toEqual([{ text: command, numberOfLines: null }]);
     });
 
     it('does not render when the session is inactive', async () => {

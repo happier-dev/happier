@@ -104,7 +104,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     lineWell: {
         flexDirection: 'row',
-        alignItems: 'baseline',
+        alignItems: 'flex-start',
         alignSelf: 'stretch',
         gap: theme.space.s10,
         paddingVertical: theme.space.s6,
@@ -122,6 +122,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         flex: 1,
         minWidth: 0,
+        ...LONG_TOKEN_WRAP,
     },
     emptyOutput: {
         fontFamily: resolveCodeMonoFontFamily(),
@@ -153,7 +154,7 @@ export const CommandView = React.memo<CommandViewProps>(({
 
     const styles = stylesheet;
     const presentation = React.useContext(CommandViewPresentationContext);
-    // In a request the command is what is decided: the card keeps its whole line in view.
+    // In a request the command is what is decided: it is shown to its end, and the card scrolls one too tall for it.
     const reportFirstFact = React.useContext(HappierApprovalFirstFactContext);
 
     if (presentation === 'line' && command !== undefined) {
@@ -161,7 +162,7 @@ export const CommandView = React.memo<CommandViewProps>(({
             <View style={styles.lineWell}
                 onLayout={reportFirstFact ? (event) => reportFirstFact(Math.ceil(event.nativeEvent.layout.height)) : undefined}>
                 <Text variant="meta" style={styles.linePrompt}>{prompt}</Text>
-                <Text selectable variant="meta" style={styles.lineCommand} numberOfLines={1} ellipsizeMode="tail">
+                <Text selectable variant="meta" style={styles.lineCommand}>
                     <FindHighlightedText text={command} ranges={commandFindRanges} />
                 </Text>
             </View>

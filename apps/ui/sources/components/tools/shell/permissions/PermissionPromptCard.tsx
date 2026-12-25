@@ -224,7 +224,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                     ) : null}
                 </View>
             ) : isPreviewVisible ? (
-                // In the composer tray a command is one quiet line; the card keeps the full command.
+                // In the composer tray a command is one quiet row; the card gives it its own block. Both show all of it.
                 <CommandViewPresentationProvider presentation={chrome === 'inline' ? 'line' : 'block'}>
                 <LazyToolInlineBody
                     mode="timeline"

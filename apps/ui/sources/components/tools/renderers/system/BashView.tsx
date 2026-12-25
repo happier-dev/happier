@@ -20,7 +20,8 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
     const { input, result, state } = tool;
     const rawCommand = extractShellCommand(input) ?? '';
     const rawCommandTrimmed = typeof rawCommand === 'string' ? rawCommand.trim() : String(rawCommand ?? '');
-    const command = stripShellCommandPreludeForDisplay(rawCommandTrimmed);
+    // While a person is asked, they read exactly what will run: a variable set before a command can change what it does.
+    const command = tool.permission?.status === 'pending' ? rawCommandTrimmed : stripShellCommandPreludeForDisplay(rawCommandTrimmed);
     const didStripPrelude = rawCommandTrimmed.length > 0 && command !== rawCommandTrimmed;
     const cwd = input?.cwd;
 

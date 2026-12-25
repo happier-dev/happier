@@ -67,6 +67,17 @@ describe('CommandView (selection)', () => {
     expect(report).toHaveBeenLastCalledWith(28);
   });
 
+  it('never cuts the command a person is asked to allow: its end decides as much as its start', async () => {
+    const { CommandView, CommandViewPresentationProvider } = await import('./CommandView');
+    const command = `find ./build ${'-not -name keep '.repeat(30)}-delete`;
+    const { tree } = await renderScreen(
+      <CommandViewPresentationProvider presentation="line"><CommandView command={command} /></CommandViewPresentationProvider>,
+    );
+    const texts = tree.findAllByType('Text' as any);
+    expect(texts.length).toBeGreaterThan(0);
+    expect(texts.filter((node) => node.props.numberOfLines !== undefined)).toEqual([]);
+  });
+
   it('renders legacy output text as selectable', async () => {
     const { CommandView } = await import('./CommandView');
 
