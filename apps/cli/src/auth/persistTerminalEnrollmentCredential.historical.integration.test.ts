@@ -121,6 +121,7 @@ describe('managed enrollment historical custody', () => {
           contentRoot: Buffer.from(contentRoot).toString('base64'),
           recoveryLocator: Buffer.from(recoveryLocator).toString('base64'),
         },
+        encryptionOffAtMs: expect.any(Number),
       });
     });
   });
