@@ -71,6 +71,15 @@ describe('Grok ACP authentication', () => {
     }, { XAI_API_KEY: ' key ' })).toEqual({ methodId: 'xai.api_key', metadata: { headless: true } });
   });
 
+  it("uses a key from the person's own Grok settings when Grok offers nothing else", () => {
+    expect(selectGrokAuthentication({
+      advertisedMethodIds: ['xai.api_key'], initializeMetadata: { defaultAuthMethodId: 'xai.api_key' },
+    }, {})).toEqual({ methodId: 'xai.api_key', metadata: { headless: true } });
+    expect(selectGrokAuthentication({
+      advertisedMethodIds: ['xai.api_key', 'cached_token'], initializeMetadata: { defaultAuthMethodId: 'xai.api_key' },
+    }, {})).toEqual({ methodId: 'cached_token', metadata: { headless: true } });
+  });
+
   it('uses an advertised initialized cached default, then deterministic cached fallbacks', () => {
     expect(selectGrokAuthentication({
       advertisedMethodIds: ['grok.com'], initializeMetadata: { defaultAuthMethodId: 'grok.com' },

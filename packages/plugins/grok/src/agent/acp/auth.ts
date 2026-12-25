@@ -58,6 +58,10 @@ export function selectGrokAuthenticationFromFacts(
   if (advertised.has('cached_token')) {
     return { methodId: 'cached_token', metadata: HEADLESS_METADATA };
   }
+  // A key in the person's own Grok settings: Grok offers it, and there is no saved login to use instead.
+  if (initializedDefault === 'xai.api_key' && advertised.has(initializedDefault)) {
+    return { methodId: initializedDefault, metadata: HEADLESS_METADATA };
+  }
   throw authenticationUnavailable(
     'Grok authentication is unavailable. Run `grok login` or `grok login --device-auth`, then retry.',
   );
