@@ -153,6 +153,14 @@ function cause(message) {
   const said = first.startsWith('Command failed') || first.startsWith('Error: Command failed') ? rest.filter(line => !/^\s*at /u.test(line)).slice(-3) : [];
   return [first, ...said].map(line => line.trim().replace(/\w+:\/\/\S+|\b\d+(?:\.\d+){3}(?::\d+)?\b/gu, '[address]').slice(0, 300)).join(' | ');
 }
+/** Errors that belong to no test. Vitest names them only in its text, with the file they came from. */
+function strayErrors(output) {
+  const [, text = ''] = output.replace(/\u001b\[[\d;]*m/gu, '').split(/^⎯+ Unhandled Errors ⎯+$/mu);
+  return text.split(/^⎯+ .+ ⎯+$/mu).slice(1).map(one => {
+    const file = /originated in "([^"]+)"|while running test file (\S+?)\.?$/mu.exec(one);
+    return { file: file?.[1] ?? file?.[2] ?? '', text: /^Caused by: (.*)$/mu.exec(one)?.[1] ?? lines(one)[0] ?? '' };
+  });
+}
 const WORKER = /\/[^\s"'()]*?\/(?:run\/runs\/[^/]+|installed-[^/]+)\//gu; // a run's own folder, or the packages it shares
 const DIAGNOSTIC = /^(?:(.+?)\((\d+),\d+\): )?error (TS\d+): (.*)$/u;
 
@@ -452,7 +460,9 @@ export async function tests({ entry, sha, tell }) {
     }
     else {
       const suites = report.testResults;
-      const healthy = code === 0 || suites.some(suite => suite.status === 'failed');
+      const strays = strayErrors(output);
+      const strayOf = file => strays.filter(stray => `/${stray.file}`.endsWith(`/${posix.relative(folder, file)}`)).map(({ text }) => text);
+      const healthy = code === 0 || suites.some(suite => suite.status === 'failed') || group.some(file => strayOf(file).length);
       for (const file of group) {
         const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
         if (!healthy) { leave([file], `no test failed, but the run did: ${reason}`, 'revision'); continue; }
@@ -462,8 +472,9 @@ export async function tests({ entry, sha, tell }) {
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
         seen.add(file);
         delete open[file];
-        if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases are skipped', 'part');
-        if (!red.length && suite.status === 'failed') red.push({ fullName: 'does not load', failureMessages: [suite.message] });
+        if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases did not run', 'part');
+        const outside = [...suite.message ? [suite.message] : [], ...strayOf(file)];
+        if (outside.length || !red.length && suite.status === 'failed') red.push({ fullName: suite.assertionResults.length ? 'outside its tests' : 'does not load', failureMessages: [outside.map(cause).join(' | ')] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
         }

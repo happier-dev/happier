@@ -443,11 +443,35 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   commit('test: add one', 'TWO');
   const open = await tests();
   assert.match(open.page, /NOT COMPLETE at [^\n]*\n  - at this commit: 1 of 1 test files run, 1 of them in part, 0 errors\n/u);
-  assert.match(open.page, /not run: tests of packages\/a: ran in part, some of its cases are skipped: src\/one\.test\.ts/u);
+  assert.match(open.page, /not run: tests of packages\/a: ran in part, some of its cases did not run: src\/one\.test\.ts/u);
   assert.doesNotMatch(open.page, /wait for their turn/u);
   write('notes.md', 'x\n');
   commit('docs: note', 'THREE');
   assert.equal(Object.values((await tests()).ran)[0], open.sha, 'it runs again when something near it changes');
+});
+
+test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {
+  const { commit, file, tests } = await repositoryWithTests(t);
+  const late = "it('is one', () => { setTimeout(() => { throw new Error('too late'); }, 5); return new Promise(done => setTimeout(done, 50)); });";
+  file('good', "it('is good', () => expect(value).toBe(1));");
+  file('late', late);
+  commit('test: add two', 'TWO');
+  const alone = await tests();
+  assert.deepEqual(Object.values(alone.failures).map(({ text }) => text), ['packages/a/src/late.test.ts: outside its tests: Error: too late']);
+  assert.deepEqual(Object.keys(alone.ran).sort(), ['packages/a/src/good.test.ts', 'packages/a/src/late.test.ts']);
+
+  file('end', "import { afterAll } from 'vitest';\nit('is wrong', () => expect(value).toBe(2)); afterAll(() => { throw new Error('cannot close'); });");
+  file('dead', "it('dies', () => { process.kill(process.pid, 'SIGKILL'); return new Promise(() => {}); });");
+  file('late', `${late}\n`);
+  commit('test: add two more', 'THREE');
+  const { failures, ran } = await tests();
+  const said = Object.values(failures).map(({ text }) => text).sort();
+  assert.equal(said.length, 4, said.join('\n'));
+  assert.match(said[0], /dead\.test\.ts: outside its tests: .*Worker exited unexpectedly with signal SIGKILL/u);
+  assert.match(said[1], /end\.test\.ts: is wrong: AssertionError/u);
+  assert.match(said[2], /end\.test\.ts: outside its tests: cannot close$/u);
+  assert.match(said[3], /late\.test\.ts: outside its tests: Error: too late$/u);
+  assert.ok(ran['packages/a/src/end.test.ts']);
 });
 
 test('a test file whose own command fails is named with what that command said, without addresses', async t => {

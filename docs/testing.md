@@ -9,7 +9,7 @@ apps/stack/bin/hstack-exec -- pnpm --dir apps/cli exec vitest run src/a.test.ts
 ```
 
 - Name the files. Write the test first, see it fail, repair the code, see it pass.
-- Runs start in order of arrival when the computer has memory for one more. Start one at a time.
+- Runs take turns, and one starts when enough memory is free at that moment. One that grows past its own limit is stopped and says so. Start one at a time.
 - If somebody else's unfinished edit breaks your test, tell them and test another part meanwhile.
 - `<command> | tail` hides a failure. Put `set -o pipefail;` before it.
 
@@ -25,7 +25,7 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 - `This would undo what others landed`: your copy is older than v0.3. Put your change into the newest version. Use `--merged` only when these lines shall go.
 - The message follows Conventional Commits and has a `Lane:` line. It names no AI as author.
 - `--catch-up` brings a checkout to the newest version. `--dry-run` only checks.
-- It refuses keys and tokens, changes to a landed migration, a new file that is imported but not named, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`).
+- It refuses what looks like a key or token, changes to a landed migration, a new file that a landed file imports by its relative path but that isn't named, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
 
 ## 3. See what broke after landing
 
