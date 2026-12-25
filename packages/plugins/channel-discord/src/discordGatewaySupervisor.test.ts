@@ -962,7 +962,7 @@ describe('Discord Gateway supervisor', () => {
         return { kind: 'recorded' };
       },
     });
-    const throughHost = actions.execute.getMockImplementation()!;
+    const throughHost = actions.execute.getMockImplementation() as (action: unknown, input: unknown, options: unknown) => Promise<unknown>;
     actions.execute.mockImplementation(async (action, input, options) => {
       // The host refuses the attempt before it runs while the connection's saved account is gone.
       if (action.localId === DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID) {

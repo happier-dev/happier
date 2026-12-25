@@ -497,7 +497,7 @@ describe('plugin transcript Activity Resource projection', () => {
         transport.close.mockResolvedValue(undefined);
 
         const transcriptItemsCache = createPluginTranscriptActivityTranscriptItemsCache();
-        let latest: ReturnType<typeof usePluginTranscriptActivities> | null = null;
+        let latest!: ReturnType<typeof usePluginTranscriptActivities>;
         let latestSyntheticRows: ReturnType<typeof appendPluginTranscriptActivityTranscriptItems> = [];
         function Probe() {
             const value = usePluginTranscriptActivities({

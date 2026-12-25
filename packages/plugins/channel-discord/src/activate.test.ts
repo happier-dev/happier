@@ -253,9 +253,9 @@ describe('Discord Channel plugin activation', () => {
       signal: controller.signal,
       services: {
         ...base.services,
-        actions: { execute } as PluginInvocationContext['services']['actions'],
+        actions: { execute } as unknown as PluginInvocationContext['services']['actions'],
         connectedAccounts: { ...base.services.connectedAccounts, watch: () => ({ dispose() {} }) },
-        logger: { info() {}, warn() {} } as PluginInvocationContext['services']['logger'],
+        logger: { info() {}, warn() {} } as unknown as PluginInvocationContext['services']['logger'],
       },
     };
     const run = testkit.registration('backgroundServices', DISCORD_GATEWAY_BACKGROUND_SERVICE_ID);

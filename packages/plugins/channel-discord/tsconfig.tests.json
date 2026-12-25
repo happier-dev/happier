@@ -3,6 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "incremental": false,
+    "types": ["node"],
     // The packaged-manifest assertions import the repository's authored `.mjs`
     // Windows invocation owner, so the test program reads JavaScript too.
     "allowJs": true,

@@ -960,7 +960,7 @@ function createChannelsHostApi(input: Readonly<{
   if (methods.includes('readSession')) handlers.readSession = async (request) => {
     const payload = PluginUiReadSessionRequestV1Schema.parse(request.payload);
     const state = await input.readSession?.(payload) ?? null;
-    return state === null ? null : PluginUiSessionStateV1Schema.parse(state);
+    return state === null ? null : PluginUiJsonValueV1Schema.parse(PluginUiSessionStateV1Schema.parse(state));
   };
   if (methods.includes('selectActionInput')) handlers.selectActionInput = async (request) => {
     const payload = PluginUiSelectActionInputRequestV1Schema.parse(request.payload);

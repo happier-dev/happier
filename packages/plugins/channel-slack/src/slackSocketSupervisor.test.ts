@@ -350,7 +350,7 @@ describe('Slack socket supervisor through real target worker Action', () => {
       }
       return await baseExecute(action as never, value as never, options as never);
     });
-    const context = { ...h.background, services: { ...h.background.services, actions: { execute } } } as BackgroundServiceContext;
+    const context = { ...h.background, services: { ...h.background.services, actions: { execute } } } as unknown as BackgroundServiceContext;
     const running = h.supervisor.run(context);
     try {
       await vi.waitFor(() => expect(h.socketsOpened).toBe(5));

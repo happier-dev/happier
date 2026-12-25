@@ -53,7 +53,7 @@ describe("W68-PLUGINS-CHAN-P7 channel-discord performance cost contracts", () =>
     const api = createDiscordBotApi({
       token: "bot-token",
       http: {
-        request: async () => ({ status: 201, headers: {}, body: responseBody }),
+        request: async ({ url }) => ({ status: 201, finalUrl: url, headers: {}, body: responseBody }),
       },
     });
 
