@@ -1030,7 +1030,7 @@
   "plansCopy.PLANS_COPY.iSelfHostCanI": "I self-host. Can I still get the Supporter Pack?",
   "plansCopy.PLANS_COPY.yesTheSupporterPackWorks": "Yes. The Supporter Pack works from any server.",
   "plansCopy.PLANS_COPY.canTheseNumbersChange": "Can these numbers change?",
-  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "Yes. Nothing changes until everyone on Happier Cloud has had 30 days’ notice in the app. The Terms of Sale set out how.",
+  "plansCopy.PLANS_COPY.yesNothingChangesUntilEveryone": "Yes. Nothing changes for you until you’ve had 30 days’ notice in the app. The Terms of Sale set out how.",
   "plansCopy.PLANS_COPY.exampleHistoryOnEverySession": "Example history on {plan}: every session from the last year is on Happier Cloud.",
   "plansCopy.PLANS_COPY.exampleHistoryOnSessionsFrom": "Example history on {plan}: sessions from the last {retention} and every pinned session are on Happier Cloud; older ones are in your list under External.",
   "plansCopy.PLANS_COPY.allTheSoftwareFree": "All the software, free.",
