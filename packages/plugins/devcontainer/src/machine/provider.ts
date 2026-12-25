@@ -332,9 +332,10 @@ export function createDevcontainerProvider(input: Readonly<{
   async function confirmDestroy(resource: Pick<DevcontainerResource, 'workspaceFolder' | 'managedMachineId' | 'containerId'>) {
     // No --volumes, Compose down, source cleanup or image deletion. Volumes
     // and source bytes are outside this exact container deletion.
-    try { await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder); }
+    let removal: PluginProcessResult | undefined;
+    try { removal = await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder); }
     catch { /* A missing removal reply still permits the exact absence observation. */ }
-    return await inspectContainer(resource.containerId, resource, resource.managedMachineId) === null;
+    return { absent: await inspectContainer(resource.containerId, resource, resource.managedMachineId) === null, removal };
   }
   async function realize(launch: DevcontainerLaunch, managedMachineId: string, recoveryReference = launch.configPath ?? managedMachineId, guestHome?: MachineProvisionerGuestHomeV1) {
     const homeOnControllerHost = isMachineProvisionerGuestHomeOnControllerHost(guestHome);
@@ -345,7 +346,7 @@ export function createDevcontainerProvider(input: Readonly<{
       try {
         const resource = await resolveDestroyResource({ launch, managedMachineId, nativeResourceId });
         if (resource) recoveryReference = resource.containerId;
-        setupCleanupConfirmed = resource === null || await confirmDestroy(resource);
+        setupCleanupConfirmed = resource === null || (await confirmDestroy(resource)).absent;
       } catch { /* Keep the failed acquisition unavailable for enrollment while cleanup is unconfirmed. */ }
       fail('native_setup_failed');
     };
@@ -576,7 +577,9 @@ export function createDevcontainerProvider(input: Readonly<{
         const resource = await resolveDestroyResource(DevcontainerNativeOperationSchema.parse(raw));
         if (resource === null) return { kind: 'confirmed' as const };
         const hasEmptyVolume = await hasEmptyWorkspaceVolume(resource);
-        if (!await confirmDestroy(resource)) return { kind: 'unknown' as const };
+        const { absent, removal } = await confirmDestroy(resource);
+        if (!absent) return removal && !isSuccessfulProcessResult(removal)
+          ? { kind: 'unknown' as const, code: 'container_delete_failed', nativeCause: commandFailure(removal, 'delete') } : { kind: 'unknown' as const };
         // Its files stay on this computer; a volume without any only takes up a name. Failing to remove it changes nothing.
         if (hasEmptyVolume) await run(input.docker, ['volume', 'rm', workspaceVolume(resource.managedMachineId)],
           undefined, false, resource.managedMachineId, resource.workspaceFolder).catch(() => undefined);

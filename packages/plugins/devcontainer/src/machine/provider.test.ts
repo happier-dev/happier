@@ -1226,6 +1226,16 @@ describe('Devcontainer native roles', () => {
     expect(await provider.destroy(legacy)).toEqual({ kind: 'confirmed' });
   });
 
+  it('says why the container could not be removed, so that nobody waits for its Delete', async () => {
+    const reason = 'Error response from daemon: container is busy';
+    const { provider, tools } = native();
+    const execute = tools.exec.run;
+    tools.exec.run = (request, options) => request.args?.[0] === 'rm'
+      ? Promise.resolve({ ...result('', 1), stderr: new TextEncoder().encode(reason) }) : execute(request, options);
+    expect(await provider.destroy(resource)).toMatchObject({ kind: 'unknown', code: 'container_delete_failed',
+      nativeCause: { localCause: 'native_command_failed', command: 'delete', exitCode: 1, stderr: reason } });
+  });
+
   it('settles already-absent deletion only from a complete successful native inventory', async () => {
     const absent = native({ absent: true });
     expect(await absent.provider.destroy(resource)).toEqual({ kind: 'confirmed' });
