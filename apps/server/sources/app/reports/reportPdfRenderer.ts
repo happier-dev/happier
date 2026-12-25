@@ -45,7 +45,9 @@ const ROWS_PER_TURN = 10;
 const giveWay = () => new Promise<void>(resolve => { setImmediate(resolve); });
 
 /** Digits of one width: numbers line up, and a point after a 7 isn't pulled under it (567.5 read as 5675). */
-const DIGITS = { features: ['tnum' as const] };
+const EVEN_DIGITS = { features: ['tnum' as const] };
+/** Only for text with a digit: pdfkit remembers the layout of a word only when it is asked for no feature. */
+const digits = (text: string) => /\d/u.test(text) ? EVEN_DIGITS : {};
 
 const words = new Intl.Segmenter('en', { granularity: 'word' });
 const graphemes = new Intl.Segmenter('en', { granularity: 'grapheme' });
@@ -56,10 +58,10 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
     const title = allText(descendants(document, 'h1')[0] ?? document);
     const { default: PDFDocument } = await import('pdfkit');
     const wide = descendants(document, 'tr').some(row => row.childNodes.length > PORTRAIT_COLUMNS);
-    const regular = await readPublicProfileFont('regular');
     const doc = new PDFDocument({ size: 'A4', layout: wide ? 'landscape' : 'portrait', margin: MARGIN, bufferPages: true,
-        // Naming the first font keeps pdfkit from looking for its own on disk, where a compiled Home has none.
-        font: regular.path, lang: 'en', displayTitle: true,
+        // No first font: pdfkit would look for its own on disk, where a compiled Home has none, and one of ours
+        // opened here under another name than below is read again for every piece of text.
+        font: '', lang: 'en', displayTitle: true,
         info: { Title: title, Creator: 'Happier', Producer: 'Happier', CreationDate: new Date(input.asOf) } });
     const chunks: Buffer[] = [];
     const finished = new Promise<void>((resolve, reject) => { doc.on('data', chunk => chunks.push(chunk)).on('end', resolve).on('error', reject); });
@@ -81,7 +83,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
 
     const measure = (text: string, style: Style): Piece[] => publicProfileFontRuns(text, style.face).map(run => ({
         text: run.text, face: run.face, size: style.size, color: style.color,
-        width: doc.font(run.face).fontSize(style.size).widthOfString(run.text, DIGITS),
+        width: doc.font(run.face).fontSize(style.size).widthOfString(run.text, digits(run.text)),
     }));
     const breakLines = (runs: readonly Run[], available: number): Line[] => {
         const lines: Line[] = [{ pieces: [], width: 0 }];
@@ -124,7 +126,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
     const drawLine = (line: Line, x: number, top: number, height: number) => {
         for (const piece of line.pieces) {
             doc.font(piece.face).fontSize(piece.size).fillColor(piece.color)
-                .text(piece.text, x, top + height * 0.75, { ...DIGITS, lineBreak: false, baseline: 'alphabetic' });
+                .text(piece.text, x, top + height * 0.75, { ...digits(piece.text), lineBreak: false, baseline: 'alphabetic' });
             x += piece.width;
         }
     };
@@ -231,7 +233,7 @@ export async function renderReportPdf(input: Readonly<{ markup: string; chartSvg
                 if (attribute(mark, 'text-anchor') !== 'end') continue;
                 const value = allText(mark);
                 doc.font('regular').fontSize(number(mark, 'font-size')).fillColor(fill ?? QUIET)
-                    .text(value, number(mark, 'x') - doc.widthOfString(value, DIGITS), number(mark, 'y'), { ...DIGITS, lineBreak: false, baseline: 'alphabetic' });
+                    .text(value, number(mark, 'x') - doc.widthOfString(value, EVEN_DIGITS), number(mark, 'y'), { ...EVEN_DIGITS, lineBreak: false, baseline: 'alphabetic' });
                 continue;
             }
             const stroke = attribute(mark, 'stroke');

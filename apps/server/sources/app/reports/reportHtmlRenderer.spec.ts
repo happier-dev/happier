@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { projectWidgetSnapshotPreviewV1 } from '@happier-dev/protocol/widgets/widgetSnapshotV1';
 import { renderReportSnapshotHtml } from './reportHtmlRenderer';
 import { ReportSnapshotV1Schema } from '@happier-dev/protocol/reports/reportSnapshotV1';
@@ -106,12 +106,17 @@ describe('renderReportSnapshotHtml', () => {
         let running = true;
         const count = () => { turns += 1; if (running) setImmediate(count); };
         const { renderReportPdf } = await import('./reportPdfRenderer');
+        const { default: PDFDocument } = await import('pdfkit');
+        const finished = vi.spyOn(PDFDocument.prototype, 'end');
         const markup = `<main><h1>Orders</h1><table>${rows.map(row => `<tr>${Object.values(row).map(value => `<td>${value}</td>`).join('')}</tr>`).join('')}</table></main>`;
         setImmediate(count);
         await renderReportPdf({ markup, asOf: snapshot.asOf });
         running = false;
         // Its rows are measured once and drawn once; both passes give way.
         expect(turns).toBeGreaterThan(20);
+        // pdfkit counts the font files it opened: one each for regular and bold, however long the table is.
+        expect(finished.mock.contexts[0]).toMatchObject({ _fontCount: 2 });
+        finished.mockRestore();
     });
 
     it('says in words that a widget is missing', async () => {
