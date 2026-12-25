@@ -19,7 +19,8 @@ const NO_REMOTES: readonly never[] = Object.freeze([]);
 /**
  * The Links section (lab crows B): the repository's page, read from the remote git reports for the
  * Session's working copy (`origin` first), and the open pull request the working snapshot carries, opened
- * through the same resource owner as the Git pane. A Session with neither has no Links section.
+ * through the same resource owner as the Git pane. A Session with neither has no Links section;
+ * a Board card a person placed stays and says there are no links yet.
  */
 export function LinksGlance(
   props: Readonly<{
@@ -51,7 +52,8 @@ export function LinksGlance(
     sessionId: props.sessionId,
     ...(props.serverId ? { serverId: props.serverId } : {}),
   });
-  if (!repository && !pullRequest) return null;
+  const empty = !repository && !pullRequest;
+  if (empty && props.presentation !== 'body') return null;
   const externalMark = (
     <Icon
       name="arrow-square-out"
@@ -68,7 +70,7 @@ export function LinksGlance(
       mark="link"
       title={t('sessionCompanion.sections.links')}
       menu={props.menu}
-      body={{
+      body={empty ? { kind: 'empty', title: t('sessionCompanion.sections.noLinks') } : {
         kind: 'content',
         children: (
           <>

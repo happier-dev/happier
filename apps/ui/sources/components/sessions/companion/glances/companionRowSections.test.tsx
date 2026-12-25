@@ -159,13 +159,14 @@ describe('Companion Running section header', () => {
 });
 
 describe('Companion Links section', () => {
-  async function renderLinks() {
+  async function renderLinks(presentation?: 'frame' | 'body') {
     const { LinksGlance } = await import('./LinksGlance');
     const screen = await renderScreen(
       <runtime.Wrapper>
         <LinksGlance
           sessionId="s1"
           serverId={runtime.serverId}
+          presentation={presentation}
           frameStyle="plain"
           measurementOnly={false}
           testID="links"
@@ -211,10 +212,18 @@ describe('Companion Links section', () => {
     expect(screen.findByTestId('links.repository')).not.toBeNull();
     expect(screen.findByTestId('links.pullRequest')).toBeNull();
   });
+
+  it('says there are no links yet inside a Board card, and stays away as a companion section', async () => {
+    publishSnapshot(snapshotFixture({ repo: { ...snapshotFixture().repo, remotes: [] } }));
+    const card = await renderLinks('body');
+    expect(card.getTextContent()).toContain('sessionCompanion.sections.noLinks');
+    await card.unmount();
+    expect((await renderLinks()).getTextContent()).toBe('');
+  });
 });
 
 describe('Companion Environment section', () => {
-  async function renderEnvironment(measurementOnly = false) {
+  async function renderEnvironment(measurementOnly = false, presentation?: 'frame' | 'body') {
     const { EnvironmentGlance } = await import('./EnvironmentGlance');
     const onOpenPane = vi.fn();
     const screen = await renderScreen(
@@ -223,6 +232,7 @@ describe('Companion Environment section', () => {
           session={session()}
           sessionId="s1"
           serverId={runtime.serverId}
+          presentation={presentation}
           frameStyle="plain"
           measurementOnly={measurementOnly}
           onOpenPane={onOpenPane}
@@ -246,6 +256,16 @@ describe('Companion Environment section', () => {
     expect(
       rpc.mock.calls.some(([method]) => method === RPC_METHODS.SCM_BRANCH_LIST),
     ).toBe(true);
+  });
+
+  it('says nothing is known yet inside a Board card, and stays away as a companion section', async () => {
+    storage.getState().applySessions([
+      createSessionFixture({ id: 's1', serverId: runtime.serverId, active: true, metadata: null }),
+    ]);
+    const card = await renderEnvironment(false, 'body');
+    expect(card.screen.getTextContent()).toContain('sessionCompanion.sections.noEnvironment');
+    await card.screen.unmount();
+    expect((await renderEnvironment()).screen.getTextContent()).toBe('');
   });
 
   it('names the folder from the owner metadata view when the shared metadata carries none', async () => {

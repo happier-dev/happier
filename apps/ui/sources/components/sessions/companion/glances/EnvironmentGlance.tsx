@@ -41,7 +41,8 @@ const ROW_PANE: Readonly<Record<Exclude<EnvironmentSectionRow['kind'], 'branch'>
  * The Environment section (lab crows B): what changed, where the Session runs, its branch, and Commit
  * while there is something to commit. It reads the counts snapshot (no file-list demand), the Session's
  * Machine label and its folder. Each row opens the pane that owns its fact; the branch row opens the Git
- * pane's own branch list in place.
+ * pane's own branch list in place. With no fact there is no companion section; a Board card a person placed
+ * stays and says so.
  */
 export function EnvironmentGlance(
   props: Readonly<{
@@ -87,7 +88,8 @@ export function EnvironmentGlance(
     props.sessionId,
     props.serverId,
   );
-  if (rows.length === 0) return null;
+  const empty = rows.length === 0;
+  if (empty && props.presentation !== 'body') return null;
   const icon = (kind: EnvironmentSectionRow['kind']) => (
     <Icon
       name={ROW_ICON[kind]}
@@ -104,7 +106,7 @@ export function EnvironmentGlance(
       mark="desktop"
       title={t('sessionCompanion.sections.environment')}
       menu={props.menu}
-      body={{
+      body={empty ? { kind: 'empty', title: t('sessionCompanion.sections.noEnvironment') } : {
         kind: 'content',
         children: rows.map((row) => {
           const pane = row.kind === 'branch' ? null : ROW_PANE[row.kind];
