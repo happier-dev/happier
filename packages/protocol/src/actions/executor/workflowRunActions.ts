@@ -1411,7 +1411,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (!resolved || resolved.kind !== 'repo') throw workflowError('source_unavailable');
       definition = resolved.definition;
       definitionValidation = { valid: true, normalizedDefinition: definition, issues: [], targetValidation: 'not_requested' };
-      metadata = undefined;
+      metadata = resolved.metadata;
       source = { kind: 'repo', workflow: resolved.workflow, digest: resolved.digest };
     } else {
       const resolved = await resolveWorkflowDefinitionRefV1(inputSource.workflow, {
@@ -1967,7 +1967,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           })());
         }
         const file = await repositoryFiles.get(workflow)!;
-        return { kind: 'repo', workflow, sourceKey: workflow, digest: file.digest, definition: file.document.definition };
+        const { title, description, definition: fileDefinition } = file.document;
+        return { kind: 'repo', workflow, sourceKey: workflow, digest: file.digest, definition: fileDefinition,
+          metadata: { title: title ?? file.path.slice(file.path.lastIndexOf('/') + 1), ...(description === undefined ? {} : { description }) } };
       };
       const resolvedDefinitionPromise = readStartDefinition(args, inputSource, ingressContext, replaySource, checkedInline, projectExisting, readRepository);
       // Attach rejection handlers so parallel failures never surface as unhandledRejection before ordered awaits.

@@ -915,6 +915,7 @@ describe('shared Account workflow run owner', () => {
               return {
                 workflow, path: '.happier/workflows/guest.yaml', digest, consent: 'trusted' as const, yaml: 'guest',
                 document: { kind: 'happier.workflow' as const, version: 1 as const,
+                  ...(targetKind === 'placement' ? { title: 'Guest release', description: 'Ships the guest.' } : {}),
                   definition: { version: 1 as const, inputs: [], defaults: definition.defaults,
                     blocks: [{ kind: 'wait' as const, id: 'guest', document: { text: 'guest definition', references: [], attachments: [] } }] } },
               };
@@ -951,6 +952,9 @@ describe('shared Account workflow run owner', () => {
     await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'created' });
     const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context }));
     expect(detail.acceptedContext.source).toEqual({ kind: 'repo', workflow, digest });
+    // The Run is called what the file calls itself, or else like the file.
+    expect(detail.acceptedContext.metadata).toEqual(targetKind === 'placement'
+      ? { title: 'Guest release', description: 'Ships the guest.' } : { title: 'guest.yaml' });
     expect(detail.definition.blocks[0]).toMatchObject({ document: { text: 'guest definition' } });
     await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'existing' });
     expect(guestReads).toBe(1);
@@ -1363,7 +1367,7 @@ definition:
     const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context }));
     expect(detail.acceptedContext.source).toEqual({ kind: 'repo', workflow, digest });
     expect(detail.definition.blocks[0]).toMatchObject({ document: { text: 'from repository' } });
-    expect(readWorkflowRunDisplayMetadataV1(detail.acceptedContext, () => detail.definition)?.title).toBe('from repository');
+    expect(readWorkflowRunDisplayMetadataV1(detail.acceptedContext, () => detail.definition)?.title).toBe('check.yaml');
     expect(readWorkflowRunSourceSavedByV1(detail.acceptedContext)).toBeNull();
     fileAvailable = false;
     await expect(owner.execute({ actionId: 'workflow.run.start', input, context })).resolves.toMatchObject({ admission: 'existing' });

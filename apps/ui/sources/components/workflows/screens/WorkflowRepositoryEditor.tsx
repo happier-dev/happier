@@ -209,7 +209,7 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
     };
     const reload = async () => {
         if (dirty) {
-            if (!await Modal.confirm(t('common.discardChanges'), failure?.message ?? t('common.refresh'))) return;
+            if (!await Modal.confirm(t('common.discardChanges'), failure?.message ?? failure?.title ?? t('common.refresh'))) return;
         }
         if (!isCurrent()) return;
         setFailure(null);
@@ -347,6 +347,8 @@ function WorkflowRepositoryEditor({ seed, lifetime }: Readonly<{ seed: Seed; lif
         {notice}
         {baseline ? <View style={styles.body}>
             {run && yaml === baseline.yaml ? <WorkflowStartDetailsBody source={source} project={seed.project} accountLifetime={lifetime}
+                // A file the person hasn't trusted yet is shown before it starts.
+                startWhenNothingToChoose={baseline.consent === 'trusted'}
                 onStarted={result => router.push(createWorkflowRunRoute(result.run.id, scope.serverId) as never)} />
                 : <CodeEditor ref={editor} key={attempt} resetKey={seed.workflow} value={yaml} language="yaml"
                     testID="workflow-repository-editor:yaml" readOnly={disabled} onChange={setYaml} />}

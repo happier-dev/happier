@@ -25,7 +25,9 @@ export function resolveRepositoryWorkflowProblem(error: unknown) {
         } : details);
     if (!failure.success) return problem;
     const issue = failure.data.issues.find(issue => issue.severity === 'error');
+    // The located sentence says "invalid" itself.
+    if (!issue && failure.data.yamlLocation !== undefined) return { ...problem, yamlLocation: failure.data.yamlLocation,
+        title: t('workflows.interchange.importFailedInvalidYamlAt', failure.data.yamlLocation), message: undefined };
     return { ...problem, yamlLocation: failure.data.yamlLocation, title: t('workflows.destination.repository.invalid'),
-        message: issue ? formatWorkflowIssueText(issue) : failure.data.yamlLocation !== undefined
-            ? t('workflows.interchange.importFailedInvalidYamlAt', failure.data.yamlLocation) : problem.message };
+        message: issue ? formatWorkflowIssueText(issue) : problem.message };
 }

@@ -53,7 +53,7 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
             id: result.definitionId, name: result.metadata.title, description: result.metadata.description ?? '', definition: result.definition,
             source: { ...source, revision: result.revision },
         })) : getRepositoryWorkflow({ ...request, project: project!, workflow: source.workflow }).then((result): WorkflowStartSelection => ({
-            id: result.workflow, name: repositoryWorkflowTitle(result.path), description: '', definition: result.document.definition, source,
+            id: result.workflow, name: result.document.title ?? repositoryWorkflowTitle(result.path), description: result.document.description ?? '', definition: result.document.definition, source,
         }));
         void loaded.then(selection => {
             if (controller.signal.aborted) return;
@@ -83,6 +83,8 @@ function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: Sta
 export function WorkflowStartDetailsBody(props: StartParams & Readonly<{
     source: WorkflowStartSource;
     retainedDraft?: string;
+    /** The person's press opened this body: start at once when nothing is to be chosen. */
+    startWhenNothingToChoose?: boolean;
     children?: React.ReactNode;
 }>) {
     const activeLifetime = useActiveServerAccountScopeLifetime();
@@ -97,6 +99,7 @@ export function WorkflowStartDetailsBody(props: StartParams & Readonly<{
 function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
     source: WorkflowStartSource;
     retainedDraft?: string;
+    startWhenNothingToChoose?: boolean;
     children?: React.ReactNode;
 }>) {
     const lifetime = props.accountLifetime ?? null;
@@ -121,6 +124,7 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
                 // One scroll owner for the Start (pane and phone sheet alike): what runs, where, then its inputs and Start.
                 <ScrollView style={styles.root} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
                     <WorkflowRunComposer {...start.composerProps} autoFocusComposer
+                        startWhenNothingToChoose={props.startWhenNothingToChoose}
                         leadContent={props.children}
                         contentPaddingHorizontal={COMPOSER_CONTENT_HORIZONTAL_INSET} />
                 </ScrollView>

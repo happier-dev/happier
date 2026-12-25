@@ -12,6 +12,7 @@ export type WorkflowResolvedDefinitionRefV1<TArtifact extends DefinitionSourceV1
 
 export type WorkflowResolvedRepositoryDefinitionV1 = Readonly<{
   kind: 'repo'; workflow: string; sourceKey: string; digest: string; definition: WorkflowDefinitionV1;
+  metadata: Readonly<{ title: string; description?: string }>;
 }>;
 
 /** Exact lookup over the serving host's already-admitted plugin sources. */

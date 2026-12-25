@@ -1022,6 +1022,11 @@ describe('editor workflow composer', () => {
                     return failure.success ? failure.data : null;
                 },
             })));
+        boundaries.push(await answerExternalActionAccountForHome(home, appliedHome.serverId, {
+            machineId: project.machineId, tokenEpoch: 0, actionId: 'workflow.run.start',
+            execute: raw => runStart(WorkflowRunStartRequestV1Schema.parse(raw), project),
+        }));
+        runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
         runBoundaries.set(new URL(appliedHome.serverUrl).origin, { ...boundaries[0]!,
             async handle(url, init) {
                 for (const boundary of boundaries) {
@@ -1042,7 +1047,7 @@ describe('editor workflow composer', () => {
             await screen.update(render());
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(CodeEditor).map(node => node.props.value)).toEqual([broken]));
             expect(screen.root.findAllByType(SurfaceStateCard).some(card => card.props.kind === 'error'
-                && card.props.reason === 'workflows.interchange.importFailedInvalidYamlAt:5:1')).toBe(true);
+                && card.props.title === 'workflows.interchange.importFailedInvalidYamlAt:5:1' && card.props.reason === undefined)).toBe(true);
             expect(writes).toHaveLength(0);
             expect(rows.size).toBe(0);
             expect(await readFile(join(rootPath, path), 'utf8')).toBe(broken);
@@ -1105,6 +1110,13 @@ describe('editor workflow composer', () => {
                 .some(card => card.props.accessibilitySemantics === 'status')).toBe(true));
             expect(screen.root.findByProps({ testID: 'workflow-repository-editor:run' }).props.disabled).toBe(false);
             expect(reads).toEqual([{ workflow: controlWorkflow }, { workflow }]);
+            if (scenario === 'enables Run after direct Save') {
+                // The person's own saved file with nothing to choose starts on this one press.
+                await screen.pressByTestIdAsync('workflow-repository-editor:run');
+                await waitForHomeGovernance(() => expect(startRequests()).toHaveLength(1));
+                expect(startRequests()[0]).toMatchObject({ source: { kind: 'repo', workflow } });
+                return;
+            }
             await screen.update(<></>);
             await screen.update(render());
             await waitForHomeGovernance(() => expect(body().props.draftStore.get().name).toBe(document.title));
