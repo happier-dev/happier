@@ -14,7 +14,8 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { prepareLegacyNotificationChannelCatalogV1 } from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { openNotificationChannelCatalogContentV1, listNotificationChannelSavedSecretRefsV1,
     sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { DEFAULT_NOTIFICATIONS_SETTINGS_V1, NotificationsSettingsV1Schema, readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
+import { DEFAULT_NOTIFICATIONS_SETTINGS_V1, NotificationsSettingsV1Schema, readAccountAttentionDeliveryPolicy, type SessionRowLayout } from '@happier-dev/protocol/account/settings/accountSettings';
+import { readSessionRowLayout, resolveSessionRowLayout } from '@happier-dev/protocol/actions/settings/collectionDisplaySettingBinding';
 import { SessionAgentSpawnPolicyV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { migrateLegacyAgentConnectedAccountPurposeDefaultsForActivation } from '@happier-dev/protocol/account/settings/connectedServicesSettings';
@@ -219,6 +220,9 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
     | Readonly<{ status: 'unchanged' | 'conflict' }>
 > {
     const { raw, scope, mode, material, signal } = input;
+    const collectionDisplay = ownRecord(raw.collectionDisplayPreferencesV1);
+    const sessionWorkDisplay = ownRecord(collectionDisplay?.sessionWork);
+    const carryAgentCount = raw.sessionListAgentActivityCountEnabled === true && sessionWorkDisplay?.rowLayout === undefined;
     const source = readSavedSecretTransferSourceV1(raw);
     const rawSpawnPolicy = ownRecord(raw.sessionAgentSpawnPolicyV1);
     const releasedReach = rawSpawnPolicy ? SessionAgentSpawnPolicyV1Schema.safeParse(rawSpawnPolicy).data?.machineReach : null;
@@ -298,7 +302,7 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
         publishDiagnostics(input.version, raw);
         return { status: 'unchanged' as const };
     };
-    if (!openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !hasChannels
+    if (!carryAgentCount && !openedSecrets.length && !hasProfiles && !hasProfilePreferences && !hasMcp && !hasAcp && !purposes && !hasChannels
         && !voiceRequiresProvider && !openedVoiceCredentials.length && !source.inferenceCredential && !machineDriveReach
         && sameStrictJsonValue(carryNewerTerminalHosts(raw), raw)) return unchanged();
     const captured = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
@@ -591,6 +595,16 @@ export async function upgradeAccountSettings(input: UpgradeSource): Promise<
             const remaining = raw.secrets.filter(secret => !retiredSecrets.has(secret));
             if (remaining.length) next.secrets = remaining;
             else delete next.secrets;
+        }
+        if (carryAgentCount) {
+            // The row this person sees by the density chosen on 0.2, with the count before the progress.
+            const row = resolveSessionRowLayout(readSessionRowLayout(settingsParse(raw).collectionDisplayPreferencesV1));
+            const withCount = (parts: typeof row.top) => parts.flatMap(part => part === 'progress' ? ['agents' as const, part] : [part]);
+            const rowLayout: SessionRowLayout = { preset: 'custom', custom: {
+                ...row, top: withCount(row.top), middle: withCount(row.middle), hidden: row.hidden.filter(part => part !== 'agents'),
+            } };
+            next.collectionDisplayPreferencesV1 = { ...collectionDisplay, sessionWork: { ...sessionWorkDisplay, rowLayout } };
+            delete next.sessionListAgentActivityCountEnabled;
         }
         if (nextVoiceSettings !== raw.voiceSettingsV1) next.voiceSettingsV1 = nextVoiceSettings;
         const mutations: ProfileRowMutationV1[] = [];

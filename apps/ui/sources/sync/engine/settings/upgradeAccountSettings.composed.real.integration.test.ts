@@ -141,8 +141,16 @@ function withStoredSecrets(account: TestAccount, value: unknown): unknown {
 }
 const codex = 'agent:happier.agent.codex/codex';
 const { allowCrossMachine: _crossMachine, ...spawnPolicy } = releasedSettings.sessionAgentSpawnPolicyV1;
+const calmSessionRow = { top: ['title', 'status'], middle: ['currentWork', 'spacer', 'agents', 'progress'], bottom: [] as string[],
+    hidden: ['project', 'machine', 'branch', 'engine', 'pullRequest', 'changes', 'latestMessage', 'tags'], keepLines: false };
+const sessionRowWithAgentCount = { preset: 'custom', custom: calmSessionRow };
+const detailedSessionRowWithAgentCount = { preset: 'custom', custom: { ...calmSessionRow, bottom: ['branch', 'spacer', 'pullRequest', 'changes'],
+    hidden: ['project', 'machine', 'engine', 'latestMessage', 'tags'] } };
+const compactSessionRowWithAgentCount = { preset: 'custom', custom: { ...calmSessionRow, top: ['title', 'spacer', 'agents', 'progress', 'status'], middle: [],
+    hidden: ['currentWork', ...calmSessionRow.hidden] } };
 /** The upgrade takes these out of Settings; what stands here is what 0.3 Settings hold instead. The rest went into rows. */
 const movedByUpgrade: Readonly<Record<string, Json>> = {
+    sessionListAgentActivityCountEnabled: { collectionDisplayPreferencesV1: { sessionWork: { rowLayout: detailedSessionRowWithAgentCount } } },
     secrets: {}, profiles: {}, secretBindingsByProfileId: {}, profileEnabledById: {}, promptStacksV1: {}, inferenceOpenAIKey: {}, voice: {},
     acpCatalogSettingsV1: {}, connectedServicesDefaultAuthByAgentIdV1: {}, connectedServicesAdditionalDefaultAuthByAgentIdV1: {}, notificationChannelsV1: {},
     mcpServersSettingsV1: { mcpServersStrictMode: true },
@@ -159,7 +167,7 @@ const readDifferently: Readonly<Record<string, Json>> = {
     sessionDefaultPermissionModeByTargetKey: { sessionDefaultPermissionModeByTargetKey: { [codex]: 'read-only' } },
     newSessionDefaultPersistenceModeByTargetKeyV1: { newSessionDefaultPersistenceModeByTargetKeyV1: { [codex]: 'direct' } },
     sessionReplaySummaryRunnerV1: { sessionReplaySummaryRunnerV1: { modelSelection: { agentTargetKey: codex, modelId: 'chosen' }, permissionMode: 'no_tools' } },
-    sessionListDensity: { collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } } },
+    sessionListDensity: { collectionDisplayPreferencesV1: { sessionWork: { rowLayout: detailedSessionRowWithAgentCount } } },
     sessionListSectionModeV1: { sessionListLayoutV1: 'recent_activity' }, sessionListActiveGroupingV1: {},
     sessionHandoffDefaultsV1: { sessionHandoffDefaultsV1: { workspaceSyncMode: 'keep_synced', includeIgnoredMode: 'include_selected', ignoredIncludeGlobs: ['chosen'],
         directTargetMode: 'convert_to_persisted' } },
@@ -182,7 +190,7 @@ const noLongerUsed: readonly string[] = [
 /** Without a declared setting in 0.3. The first three are read by name; nothing reads the others any more. */
 const undeclaredSettings = ['backendCliSourcePreferenceById', 'scmIncludeCoAuthoredBy', 'executionRunsGuidanceEnabled',
     'connectedServicesAccountStatusByAgentIdV1', 'executionRunsGuidanceMaxChars', 'filesEditorMaxFileBytes', 'piNativeTerminalEnabled',
-    'sessionListAgentActivityCountEnabled', 'sessionListGroupGitWorktreesV1'].sort();
+    'sessionListGroupGitWorktreesV1'].sort();
 const listLeaves = (value: unknown, path = ''): Array<readonly [string, unknown]> => value !== null && typeof value === 'object' && !Array.isArray(value)
     ? Object.entries(value).flatMap(([key, entry]) => listLeaves(entry, path ? `${path}.${key}` : key)) : [[path, value]];
 /** Limits its server, but not in a way any version can read. */
@@ -234,7 +242,7 @@ function releasedVersions(account: TestAccount): readonly Json[] {
         acpCatalogSettingsV1: { v: 2, backends: [{ id: 'broken-agent', name: 'Broken Agent', command: 7 }, agent('my-agent')] } };
     return [{ analyticsOptOut: false }, { secrets: [token('token-old')] }, { ...bound, secrets: [token('token-old'), gone], profiles: [profile('work')] },
         { ...bound, secrets: [token('token-old'), gone], profiles: [profile('work')], notificationChannelsV1: [webhook('signed', 'signing-secret')] },
-        v5, v6, v7, v8, { ...v8, analyticsOptOut: true }];
+        v5, v6, v7, v8, { ...v8, analyticsOptOut: true, sessionListAgentActivityCountEnabled: true }];
 }
 /** Each converted secret in its last form; the older form of the same secret leaves with it. */
 const convertedValues = ['token-secret', 'token-old', 'signing-secret', 'changed-signing"', 'inference-secret', 'voice-secret', 'voice-old', 'typed-secret', 'typed-old'];
@@ -316,6 +324,7 @@ function expectConverted(result: Awaited<ReturnType<typeof read>>) {
         named: ['acp:broken-agent', 'mcp:broken-mcp', 'mcp:ruled-mcp', 'notification:broken-hook', 'profile:broken-profile', 'secret:broken-secret', 'voice:voice:google_gemini:api_key'] });
     expect(result.current).toMatchObject({ analyticsOptOut: true, mcpServersStrictMode: true, secrets: [{ id: 'broken-secret' }], profiles: [{ id: 'broken-profile' }],
         notificationChannelsV1: [{ id: 'broken-hook' }], mcpServersSettingsV1: { servers: [{ id: 'broken-mcp' }, { id: 'ruled-mcp' }], bindings: [unreadableRule] }, acpCatalogSettingsV1: { backends: [{ id: 'broken-agent' }] } });
+    expect(result.current.collectionDisplayPreferencesV1).toEqual({ sessionWork: { rowLayout: sessionRowWithAgentCount } });
 }
 
 describe.each(['plain', 'e2ee'] as const)('opening one rich 0.2 Account at a real Home (%s)', mode => {
@@ -404,6 +413,25 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         expect(second).toEqual(first);
         return { ...second, app: storage.getState().settings, cli: accountSettingsParse(second.current), account };
     }
+
+    const otherDisplay = { participantPicker: { presentation: 'table' } };
+    const existingDisplay = { ...otherDisplay, sessionWork: { rowLayout: { preset: 'detailed' } } };
+    it.each([
+        ['with the old count enabled', { sessionListAgentActivityCountEnabled: true, collectionDisplayPreferencesV1: otherDisplay },
+            { ...otherDisplay, sessionWork: { rowLayout: sessionRowWithAgentCount } }, 2],
+        ['with the old count in detailed rows', { sessionListAgentActivityCountEnabled: true, sessionListDensity: 'detailed' },
+            { sessionWork: { rowLayout: detailedSessionRowWithAgentCount } }, 2],
+        ['with the old count in narrow rows', { sessionListAgentActivityCountEnabled: true, sessionListDensity: 'narrow' },
+            { sessionWork: { rowLayout: compactSessionRowWithAgentCount } }, 2],
+        ['with the old count disabled', { sessionListAgentActivityCountEnabled: false, collectionDisplayPreferencesV1: otherDisplay }, otherDisplay, 1],
+        ['without the old setting', { collectionDisplayPreferencesV1: otherDisplay }, otherDisplay, 1],
+        ['with an existing row layout', { sessionListAgentActivityCountEnabled: true, collectionDisplayPreferencesV1: existingDisplay }, existingDisplay, 1],
+    ] as const)('keeps the Session row choice %s', async (_name, raw, expected, version) => {
+        const { app, current, settingsVersion } = await openOnSecondDevice(raw);
+        expect(current.collectionDisplayPreferencesV1).toEqual(expected);
+        expect(app.collectionDisplayPreferencesV1).toEqual(expected);
+        expect(settingsVersion).toBe(version);
+    }, timeout);
 
     // What the 0.2.28 App writes with any change on its Notifications page: both parts, every field.
     const notifications = { v: 1, pushEnabled: true, ready: true, readyIncludeMessageText: true, requestIncludeMessageText: true, permissionRequest: true, userActionRequest: false,
@@ -514,7 +542,8 @@ describe.each(['plain', 'e2ee'] as const)('the choices a 0.2 Account made, on a 
         const { app, cli, current, rows, secrets, failure, named } = await openOnSecondDevice(released, account);
         expect({ failure, named }).toEqual({ failure: null, named: [] });
         const without = (value: Json, keys: readonly string[]) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
-        expect(without(current, [...Object.keys(movedByUpgrade), ...addedByUpgrade])).toEqual(without(released, Object.keys(movedByUpgrade)));
+        expect(without(current, [...Object.keys(movedByUpgrade), ...addedByUpgrade, 'collectionDisplayPreferencesV1']))
+            .toEqual(without(released, Object.keys(movedByUpgrade)));
         const unchanged = without(released, [...Object.keys(movedByUpgrade), ...Object.keys(readDifferently), ...noLongerUsed]);
         expect.soft(app.favoriteModelSelectionsV1).toMatchObject([{ selection: { ref: { agentTargetKey: 'chosen', modelId: 'chosen' } } }]);
         for (const settings of [{ ...app, favoriteModelSelectionsV1: releasedSettings.favoriteModelSelectionsV1 }, cli]) {
