@@ -28,7 +28,7 @@ async function projectCostWindow(runtime: CaptureRuntime, input: CostOperandsInp
         reportedCostCallCount: sum.reportedCostCallCount + (item.reportedCost === null ? 0 : item.callCount),
     }), { callCount: 0, tokenCategoryCallCount: 0, reportedCostCallCount: 0 });
     return { since: input.since, until: input.until, items,
-        coverage: { ...await runtime.ingest.readCoverage(input.worktree), ...coverage } };
+        coverage: { ...await runtime.ingest.readCoverage(input.worktree, input.since), ...coverage } };
 }
 
 /** The caller loads this once for all windows in one Action; nothing is retained between viewers or invocations. */

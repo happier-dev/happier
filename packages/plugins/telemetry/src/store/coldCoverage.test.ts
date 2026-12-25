@@ -47,6 +47,8 @@ it('releases the removed Worktree coverage load while retaining a neighboring lo
         await writeCoverage('neighbor', 7);
         expect(await runtime.ingest.readCoverage('selected')).toMatchObject({ lostObservations: 3 });
         expect(await runtime.ingest.readCoverage('neighbor')).toMatchObject({ lostObservations: 7 });
+        expect(await runtime.ingest.readCoverage('neighbor', 1)).toMatchObject({ lostObservations: 7 });
+        expect(await runtime.ingest.readCoverage('neighbor', 2)).toEqual({ lostObservations: 0, reason: null });
 
         await runtime.removeWorktree('/physical/selected');
         await writeCoverage('selected', 2);

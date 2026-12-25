@@ -559,8 +559,8 @@ describe('published selected key-flow reads', () => {
                 serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 23 },
                 { id: 'returns-earlier', worktree: 'environment:env', kind: 'span', source: 'otlp', at: 1400,
                     serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 11 }]);
-            const readSample = () => host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
-                serverId: 'home', environmentId: 'env', serviceName: 'checkout', since: 1000, until: 2000,
+            const readSample = (since = 1000) => host.invokeAction(databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1), {
+                serverId: 'home', environmentId: 'env', serviceName: 'checkout', since, until: since + 1000,
                 measure: { kind: 'route', routes: [{ method: 'POST', route: '/returns' }], statistic: 'p95' },
             });
             expect(await readSample()).toMatchObject({ result: { measurements: { value: 23, completeness: 'partial', basis: 'sampled_spans' } },
@@ -568,6 +568,12 @@ describe('published selected key-flow reads', () => {
             lease.runtime.recordCoverage('environment:env', 'store_busy');
             expect(await readSample()).toMatchObject({ result: { status: 'unknown', cause: { reason: 'capture_coverage_lost' } },
                 routes: [{ result: { status: 'unknown', cause: { reason: 'capture_coverage_lost' } } }] });
+            // Records lost once say nothing about a window that starts afterwards.
+            const later = Date.now() + 1_000;
+            vi.setSystemTime(later + 2_000);
+            await lease.runtime.store.write([{ id: 'returns-later', worktree: 'environment:env', kind: 'span', source: 'otlp', at: later + 500,
+                serviceName: 'checkout', spanKind: 2, endpointMethod: 'POST', endpointRoute: '/returns', durationMs: 31 }]);
+            expect(await readSample(later)).toMatchObject({ result: { measurements: { value: 31, completeness: 'partial', reasons: ['sampled_traffic'] } } });
         } finally {
             vi.useRealTimers();
             lifetime.abort();

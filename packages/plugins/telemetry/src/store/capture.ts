@@ -334,13 +334,13 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
   ...createCaptureWorktrees(db, queryPage),
   ...createCostStore(queryPage),
   async readCoverage(partition: string) {
-   const [row] = await db.query<{ physicalRoot: string | null; body: string }>(`
-    SELECT worktree.physicalRoot, detail.body
+   const [row] = await db.query<{ physicalRoot: string | null; at: number; body: string }>(`
+    SELECT worktree.physicalRoot, summary.at, detail.body
     FROM captureSummaries AS summary
     JOIN captureDetails AS detail ON detail.worktree = summary.worktree AND detail.id = summary.id
     LEFT JOIN captureWorktrees AS worktree ON worktree.worktree = summary.worktree
     WHERE summary.kind = 'coverage' AND summary.id = 'coverage' AND summary.worktree = ?`, [partition]);
-   if (row) return { physicalRootIdentity: row.physicalRoot ?? undefined,
+   if (row) return { physicalRootIdentity: row.physicalRoot ?? undefined, lastLossAt: row.at,
     coverage: DatabaseCaptureCoverageV1Schema.parse(JSON.parse(row.body)) };
   },
   async environmentStatus(partition: string) {

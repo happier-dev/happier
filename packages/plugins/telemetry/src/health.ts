@@ -90,7 +90,7 @@ async function projectKeyFlowTraffic(runtime: CaptureRuntime, input: TrafficRead
     }
     const window = { since: input.since, until: input.until };
     const selection = { serviceName: input.serviceName, serviceVersion: input.serviceVersion, measure: input.measure, window };
-    const coverage = await runtime.ingest.readCoverage(worktree);
+    const coverage = await runtime.ingest.readCoverage(worktree, input.since);
     const withCoverage = (measurement: KeyFlowMeasurements): KeyFlowMeasurements => coverage.lostObservations > 0
         ? { ...measurement, completeness: 'unknown', reasons: ['capture_coverage_lost', ...measurement.reasons] } : measurement;
     const analyzed = analyzeKeyFlowEvidence({ ...selection, points: selectedPoints, spans, spanSummary });

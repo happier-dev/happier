@@ -9,8 +9,8 @@ const MAXIMUM_PENDING_CAPTURE_BYTES = OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES;
 export type CaptureCoverage = Readonly<{ lostObservations: number; reason: string | null }>;
 type WorktreeIdentity = Pick<CaptureEvent, 'physicalRootIdentity'>;
 type CaptureStore = 'capture' | 'analytics';
-type PartitionCoverage = Readonly<{ coverage: CaptureCoverage; fullStores?: ReadonlySet<CaptureStore> }> & WorktreeIdentity;
-type CoverageCheckpoint = Omit<PartitionCoverage, 'fullStores'> & { partition: string };
+type PartitionCoverage = Readonly<{ coverage: CaptureCoverage; lastLossAt: number; fullStores?: ReadonlySet<CaptureStore> }> & WorktreeIdentity;
+type CoverageCheckpoint = Omit<PartitionCoverage, 'fullStores' | 'lastLossAt'> & { partition: string };
 const QUOTA_EXCEEDED = 'daemon_database_quota_exceeded';
 const QUOTA_COVERAGE_KEY = 'capture.quotaCoverage';
 
@@ -93,7 +93,8 @@ export function createCaptureIngest(
    const checkpoint = quotaCoverage?.entry(partition);
    const checkpointIsNewer = checkpoint !== undefined &&
     checkpoint.coverage.lostObservations > (retained?.coverage.lostObservations ?? 0);
-   const baseline = checkpointIsNewer ? checkpoint : retained;
+   // A checkpoint keeps no time; everything up to now may be missing.
+   const baseline = checkpointIsNewer ? { ...checkpoint, lastLossAt: Date.now() } : retained;
    if (!baseline) return;
    const current = partitions.get(partition);
    // Native observation loss may arrive while the retained marker is being read.
@@ -121,11 +122,12 @@ export function createCaptureIngest(
   return { lostObservations, reason };
  }
  function addLoss(counts: ReadonlyMap<string, ObservationLoss>, cause: string, fullStore?: CaptureStore) {
+  const lastLossAt = Date.now();
   for (const [partition, { count, physicalRootIdentity }] of counts) {
    const previous = partitions.get(partition);
    // Keep the latest cause last for the aggregate diagnostic view.
    partitions.delete(partition);
-   partitions.set(partition, { physicalRootIdentity: physicalRootIdentity ?? previous?.physicalRootIdentity,
+   partitions.set(partition, { physicalRootIdentity: physicalRootIdentity ?? previous?.physicalRootIdentity, lastLossAt,
     fullStores: fullStore ? new Set([...(previous?.fullStores ?? []), fullStore]) : previous?.fullStores,
     coverage: { lostObservations: (previous?.coverage.lostObservations ?? 0) + count, reason: cause } });
    dirtyPartitions.add(partition);
@@ -181,8 +183,7 @@ export function createCaptureIngest(
    const dirty = [...dirtyPartitions];
    if (dirty.length) await Promise.all(dirty.map(loadCoverage));
    const snapshots = dirty.map(partition => ({ partition, snapshot: partitions.get(partition)! }));
-   const at = Date.now();
-   const markers: CaptureEvent[] = snapshots.map(({ partition, snapshot }) => ({ id: 'coverage', worktree: partition, kind: 'coverage', source: 'capture', at,
+   const markers: CaptureEvent[] = snapshots.map(({ partition, snapshot }) => ({ id: 'coverage', worktree: partition, kind: 'coverage', source: 'capture', at: snapshot.lastLossAt,
     physicalRootIdentity: snapshot.physicalRootIdentity, detail: snapshot.coverage }));
    const changedTraceIds = await write(markers.length ? [...events, ...markers] : events, partitions.size ? () => {
     // A loss arriving while this batch commits belongs to the next snapshot.
@@ -255,8 +256,11 @@ export function createCaptureIngest(
    return false;
   },
   coverage,
-  async readCoverage(partition: string): Promise<CaptureCoverage> {
+  /** With `since`, only a loss that can touch a window starting there counts. */
+  async readCoverage(partition: string, since?: number): Promise<CaptureCoverage> {
    await loadCoverage(partition);
+   const lastLossAt = partitions.get(partition)?.lastLossAt;
+   if (since !== undefined && lastLossAt !== undefined && lastLossAt < since) return { lostObservations: 0, reason: null };
    return coverage(partition);
   },
   storageFull: (partition: string): boolean => (partitions.get(partition)?.fullStores?.size ?? 0) > 0,
