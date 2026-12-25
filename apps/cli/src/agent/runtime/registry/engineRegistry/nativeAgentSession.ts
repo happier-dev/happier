@@ -88,6 +88,7 @@ import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescrip
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { computePendingSessionModeOverrideApplication } from '@/agent/runtime/permissions/modeFromMetadata';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
 import type {
     HostTerminalLaunchRequest,
@@ -1236,7 +1237,11 @@ function buildNativeAgentSessionOpenInputs(
     }
     const permission = input.runtimePreferences.permission;
     const metadataPermission = resolvePermissionIntentFromSessionMetadata(metadata);
-    const sessionMode = input.runtimePreferences.sessionMode;
+    const startMode = input.runtimePreferences.sessionMode;
+    // A choice made since the start: the synchronizers count it as applied and don't send it again.
+    const chosenMode = computePendingSessionModeOverrideApplication({
+        metadata: metadata as Metadata, lastAppliedUpdatedAt: startMode?.updatedAt ?? 0,
+    });
     const launchModelSelection = input.runtimePreferences.modelSelection;
     const modelSelection = buildOptions.admittedModelSelection
         ?? resolvePublicSessionModelSelection({ sessionInput: input, metadata });
@@ -1275,8 +1280,8 @@ function buildNativeAgentSessionOpenInputs(
         ...(metadata.nativeSandbox === undefined ? {} : { nativeSandbox: metadata.nativeSandbox }),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
         mode: {
-            value: sessionMode?.id ?? null,
-            updatedAtMs: sessionMode?.updatedAt ?? 0,
+            value: (chosenMode ? chosenMode.modeId : startMode?.id) || null,
+            updatedAtMs: chosenMode?.updatedAt ?? startMode?.updatedAt ?? 0,
         },
         model: {
             value: modelSelection?.ref.modelId ?? null,

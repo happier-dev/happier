@@ -5,7 +5,7 @@ import { MetadataSchema } from '@happier-dev/session-core/state';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { createSessionActiveModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { applyModelIntentSessionMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
+import { applyAcpSessionModeIntentSessionMetadata, applyModelIntentSessionMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { serializeProviderBindingLaunchHandoffForEnv, HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY } from '@/plugins/runtime/providerBindings/handoff';
 import { applyNativeAgentConfigurationUpdate } from './nativeAgentSession';
@@ -333,5 +333,52 @@ describe('native model selection provenance', () => {
         expect(applyNativeAgentConfigurationUpdate(first.snapshot, { modeId: 'ask' }).snapshot.model).toEqual(first.snapshot.model);
         expect(applyNativeAgentConfigurationUpdate(current, { modelId: 'foreign-model' }).request.model)
             .toMatchObject({ value: 'foreign-model', selectionSource: 'inherited' });
+    });
+});
+
+describe('the Agent mode a reopened conversation gets', () => {
+    it.each([
+        ['chosen since the start', 'build', { modeId: 'plan', updatedAt: 9 }, 'plan'],
+        ['chosen since a start without one', undefined, { modeId: 'plan', updatedAt: 9 }, 'plan'],
+        ['taken back since the start', 'plan', { modeId: '', updatedAt: 9 }, null],
+        ['of the start while nothing newer was chosen', 'plan', undefined, 'plan'],
+    ] as const)('is the one %s', async (_case, startMode, choice, expected) => {
+        for (const writesMetadata of [true, false]) {
+            const contributions = createExternalContributionFixtures(agentId);
+            const opens: AgentSessionOpenRequest[] = [];
+            const plan = await createNativeAgentRuntimeSessionPlanFixture({
+                runtime: { sessions: { open: async request => {
+                    opens.push(request);
+                    return { send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose: async () => undefined };
+                } } },
+                lease: createLease(agentId), backend: contributions.backend, agent: contributions.agent,
+                createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+                sessionInput: buildPluginSessionBindingInput({
+                    credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                    directory: '/tmp/model-choice', backendTarget: { kind: 'backend', backendId: agentId },
+                    ...(startMode ? { sessionModeId: startMode, sessionModeUpdatedAt: 7 } : {}),
+                }),
+            });
+            const session = createNativeSessionClientTestPort('mode-choice', {});
+            const readChosen = () => choice
+                ? applyAcpSessionModeIntentSessionMetadata(session.getMetadataSnapshot() ?? {}, { v: 1, ...choice })
+                : session.getMetadataSnapshot();
+            const created = await plan.config.createSessionRuntime!({
+                directory: '/tmp/model-choice', metadata: {}, machineId: 'machine-1', session, transcriptSession: {},
+                messageBuffer: {}, mcpServers: {}, permissionHandler: {}, getPermissionMode: () => 'default',
+                setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+                // Somebody without the owner's metadata sends the choice with the message only.
+                ...(writesMetadata ? {} : { readConfigurationMetadata: readChosen }),
+            } as never);
+            try {
+                expect(opens[0]!.configuration?.mode?.value).toBe(startMode ?? null);
+                if (writesMetadata && choice) await session.updateMetadata(metadata => (
+                    applyAcpSessionModeIntentSessionMetadata(metadata, { v: 1, ...choice })));
+                await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+                expect(opens[1]!.configuration?.mode?.value).toBe(expected);
+            } finally {
+                await created.operations.resetOrDisposeRuntime();
+            }
+        }
     });
 });

@@ -1245,7 +1245,8 @@ export async function createNativeAgentHostSessionRuntimePlan(params: Readonly<{
                                 await params.createSessionRuntime(
                                     Object.freeze({ ...intent }),
                                     { ...runtimeParams, replacementPersonalModelSelection,
-                                        metadata: runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
+                                        metadata: runtimeParams.readConfigurationMetadata?.()
+                                            ?? runtimeParams.session.getMetadataSnapshot() ?? runtimeParams.metadata },
                                 ),
                             );
                         },

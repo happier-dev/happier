@@ -646,6 +646,8 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   pendingQueueDeliveryTiming?: AccountSettings['sessionPendingQueueDeliveryTiming'];
   permissionHandler: ProviderEnforcedPermissionHandler;
   getPermissionMode: () => PermissionMode;
+  /** Where the chosen Mode and options are read when the Agent is reopened; the Session's metadata by default. */
+  readConfigurationMetadata?: () => Metadata | null;
   getWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
   resolveFreshSessionSystemPrompt?: SessionPromptPlanResolver;
   // Effective thinking/keepalive is host-owned: the session loop's
@@ -3577,6 +3579,7 @@ async function runHostedSessionRuntime(
     pendingQueueDeliveryTiming,
     permissionHandler,
     getPermissionMode: () => permissionHandler.getPermissionMode(),
+    readConfigurationMetadata: () => permissionModeState.readConfigurationMetadata(session),
     getWorkspaceWrites: sessionRoleContext.readWorkspaceWrites,
     resolveFreshSessionSystemPrompt,
     memoryRecallGuidanceEnabled,
