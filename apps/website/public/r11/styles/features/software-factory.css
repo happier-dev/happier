@@ -1,17 +1,5 @@
 
 /* Software Factory only. */
-.ed--software-factory .ed-eco__wall { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: clamp(24px, 2.6vw, 34px) clamp(12px, 1.6vw, 24px); width: 100%; max-width: 1040px; }
-.ed--software-factory .ed-eco__fig { min-width: 0; }
-.ed--software-factory .ed-eco__fig span { white-space: normal; text-wrap: balance; }
-.ed--software-factory .sf-eco-note { max-width: 68ch; margin: 0; text-align: center; font-size: 13.5px; line-height: 1.5; color: var(--fg-3); text-wrap: pretty; }
-@media (max-width: 980px) { .ed--software-factory .ed-eco__wall { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-@media (max-width: 640px) {
-  .ed--software-factory .ed-eco__wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 10px; }
-  .ed--software-factory .ed-eco__fig span { font-size: 12.5px; }
-}
-
-
-
 /* R13 · What drives the factory (#drivers): four top-lit cards (the shared .ed-glass), each with the real thing that starts
    the work and the starter that picks it up. */
 .ed--software-factory .sf-drv { display: grid; gap: 18px; }

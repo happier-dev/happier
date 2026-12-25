@@ -130,6 +130,9 @@
 .ed-head:not(:has(.ed-lede)) { grid-template-columns: minmax(0, 1fr); }
 .ed-head:not(:has(.ed-lede)) h2 { max-width: min(26ch, 780px); }
 .ed-lede { max-width: 40ch; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+/* A link inside running text is underlined: without it, nothing says it can be pressed. */
+.ed :is(.ed-hero__lede, .ed-lede, .ed-spot__text > p, .ed-spot__pts, .ed-tabs__info > p, .ed-qa__a, [data-prose]) a:not([class]) { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; transition: text-decoration-color .2s; }
+.ed :is(.ed-hero__lede, .ed-lede, .ed-spot__text > p, .ed-spot__pts, .ed-tabs__info > p, .ed-qa__a, [data-prose]) a:not([class]):hover { text-decoration-color: currentColor; }
 /* An optional quiet line above a heading (section head, card, spotlight). */
 /* Scoped under .ed so it outranks the card and spotlight paragraph rules (`.ed-cd p`, `.ed-spot__text > p`). */
 .ed .ed-eyebrow { max-width: none; margin: 0 0 10px; font: 400 12px/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-3); }

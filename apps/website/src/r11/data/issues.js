@@ -1259,6 +1259,7 @@ app ──OTLP──▶ Happier collector
           body: 'Agents, MCP clients and scripts call the same Actions as the app; verified webhooks raise attention, and only your configured Actions auto-start work.',
           specs: [
             ['CLI', '<code>happier actions invoke happier.triage/actions/entries/list-v1</code> · <code>happier tasks internal create</code>'],
+            ['Ready queue', '<code>happier tasks internal list --ready --json</code> · claim with <code>transition &lt;task-id&gt; --claim-json</code>'],
             ['Webhooks', 'Signed GitHub, GitLab, Bitbucket, and Azure DevOps webhooks'],
             ['Auto-start', 'Only through an Action you configured'],
           ],

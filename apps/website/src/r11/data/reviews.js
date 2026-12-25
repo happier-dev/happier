@@ -1061,7 +1061,7 @@ export default {
             '<b>Approval for fork and outside contributions.</b> Fork heads and pull requests from outside or unknown authors wait for approval of the captured commit before workspace setup. A new head needs its own approval.',
             '<b>Your account, your verdict.</b> Pick Comment, Approve, or Request changes and select exact findings to post from your connected GitHub account.',
           ],
-          link: { href: '/features/software-factory#pr-arrival', label: 'Connect it to the Software Factory →' },
+          link: { href: '/features/always-on', label: 'Review them while your laptop sleeps →' },
           pic: { html: INCOMING_PR, ar: 1.05, w: 460 },
         },
         {

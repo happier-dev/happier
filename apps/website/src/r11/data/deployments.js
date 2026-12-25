@@ -746,7 +746,7 @@ export default {
         ],
         [
           'Can an agent deploy straight to Production without asking?',
-          'No. In Describe your app auto mode, coding agents build the app, create a preview Environment, and check preview health, Production always stays your step. You also control per-Environment deployers and Ask first / Allowed rules per Action.',
+          'No. In Describe your app auto mode, coding agents build the app, create a preview Environment, and check preview health, and Production stays your step. Elsewhere, Production asks by default, and you can approve one specific trigger or CI access in advance. You also control per-Environment deployers and Ask first / Allowed rules per Action.',
         ],
         [
           'Can coding agents read our production API keys or database passwords?',

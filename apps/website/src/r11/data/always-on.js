@@ -594,7 +594,7 @@ export default {
         ],
         [
           'Can Happier read my code or agent transcripts when a cloud worker wakes a machine?',
-          'The agent and your code run on your machine, not on the worker. The worker routes the trigger, posts a short wake notice and asks your cloud provider to start the machine. On an end-to-end encrypted Account, your transcripts stay encrypted. The exception is a Workflow you choose to have held by Happier: the Home can read what that Workflow needs in order to run it.',
+          'The agent and your code run on your machine, not on the worker. The worker routes the trigger, posts a short wake notice and asks your cloud provider to start the machine. An incoming webhook, such as a new pull request, passes through it on the way. On an end-to-end encrypted Account, your transcripts stay encrypted. The exception is a Workflow you choose to have held by Happier: the Home can read what that Workflow needs in order to run it.',
         ],
         [
           'Do I need a computer of my own?',
