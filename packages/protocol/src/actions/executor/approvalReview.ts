@@ -10,6 +10,11 @@ import { isProjectFiniteActionIdV1 } from '../projectActionIdsV1.js';
 import { admitDeploymentHomeInputV1 } from './deploymentHomeAdmission.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../externalActionApi.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actionIds.js';
+import { projectManagedAgentStartActionInputV1, type ManagedAcquireAgentStartV1 } from '../../machines/managed/agentStartV1.js';
+import { SessionSpawnNewMachineActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { materializeSessionCreationActionInput } from './sessionSpawn.js';
 
 /** Bind a host's completed Confirm to the captured Account, target and normalized intent. */
 export function bindPresentUserActionConfirmationV1(actionId: ActionId, input: unknown, context: ActionExecutorContext,
@@ -112,9 +117,26 @@ export function admitPresentUserConfirmationV1(actionId: ActionId, input: unknow
     requestSurface: context.surface, decidingAccountId: context.runtimeAccountId, decidedAtMs: Date.now() });
 }
 
+/** Whether a new computer received the reviewed Start itself: only that computer and the Preset's own files may differ. */
+export function isReviewedManagedAgentStartV1(reviewed: ManagedAcquireAgentStartV1, actionInput: unknown,
+  binding: ExternalActionExecutionAuthorizationBindingV1,
+  continuation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['managedContinuation']>): boolean {
+  const received = SessionSpawnNewMachineActionInputV2Schema.safeParse(actionInput);
+  if (!received.success) return false;
+  const placement = received.data.sessionPlacement;
+  const expected = projectManagedAgentStartActionInputV1(reviewed, {
+    executionTarget: { serverId: binding.serverIdentityId, machineId: binding.machineId },
+    managedCreation: { homeId: binding.serverIdentityId, managedId: continuation.managedId, controller: continuation.controller },
+    ...(placement?.kind === 'managed' && placement.projectFiles ? { projectFiles: placement.projectFiles } : {}),
+  });
+  // A Start whose author named no creation key takes this signed request's own key on either side of the wire.
+  const keyed = (start: unknown) => materializeSessionCreationActionInput(SESSION_SPAWN_NEW_ACTION_ID_V1, start, { actionRequestId: binding.requestId });
+  return sameStrictJsonValue(keyed(received.data), keyed(expected), { omitUndefinedObjectMembers: true });
+}
+
 /**
- * Recognise a Session delivery as the approved request its host is running. The
- * record holds the one decision; `executing` is its host's single claim.
+ * Recognise a Session delivery, or an approved start that goes on at its new computer, as the approved request its
+ * host is running. The record holds the one decision; `executing` is its host's single claim.
  */
 export function admitDeliveredApprovalV1(actionId: ActionId, input: unknown, context: ActionExecutorContext,
   request: ApprovalRequest | null, isThisHome: (serverId: string) => boolean): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
@@ -126,11 +148,18 @@ export function admitDeliveredApprovalV1(actionId: ActionId, input: unknown, con
   if (origin.caller.kind !== 'session' || caller?.kind !== 'session' || origin.caller.sessionId !== caller.sessionId
     || !context.actionRequestId || origin.requestId !== context.actionRequestId
     || !context.runtimeAccountId || origin.accountId !== context.runtimeAccountId
-    || !isThisHome(origin.serverIdentityId ?? origin.serverId)
-    || !origin.sessionId || origin.sessionId !== context.rpcSessionAuthorization?.sessionId) return null;
+    || !isThisHome(origin.serverIdentityId ?? origin.serverId)) return null;
   const approved = getActionSpec(actionId).inputSchema.safeParse(request.actionArgs);
-  if (!approved.success || computeActionInputApprovalDigestV1(actionId, approved.data)
-    !== computeActionInputApprovalDigestV1(actionId, input)) return null;
+  if (!approved.success) return null;
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  const continuation = context.managedContinuationSessionCreationTag ? binding?.managedContinuation : undefined;
+  if (binding && continuation) {
+    // Home made this computer for the approved request, so the request names its Preset. Everything else has to be equal.
+    if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || binding.actionId !== actionId || binding.accountId !== origin.accountId
+      || binding.requestId !== origin.requestId || continuation.creationRequestId !== origin.requestId
+      || !isReviewedManagedAgentStartV1(approved.data as ManagedAcquireAgentStartV1, input, binding, continuation)) return null;
+  } else if (!origin.sessionId || origin.sessionId !== context.rpcSessionAuthorization?.sessionId
+    || computeActionInputApprovalDigestV1(actionId, approved.data) !== computeActionInputApprovalDigestV1(actionId, input)) return null;
   consumedDeliveredApprovals.add(artifactId);
   return recordPresentUserApprovalV1({ artifactId, actionId, input,
     requestId: origin.requestId, requestSurface: origin.surface, decidingAccountId: request.decision.decidingAccountId ?? origin.accountId,

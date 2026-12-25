@@ -1497,7 +1497,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     // The steps of a Team Preset's start follow the same person's choices, which came with it.
     ...(delegatedPresetStart && invocation?.requesterPolicy?.actionChoices
       ? { actionsSettings: invocation.requesterPolicy.actionChoices.settings } : {}),
-    ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag } : {}),
+    ...(managedSessionCreationTag ? { managedContinuationSessionCreationTag: managedSessionCreationTag,
+      // An approved start goes on here. The executor matches it with the Home's record before it counts.
+      ...(controllerInvocation?.requesterPolicy?.approvedAsk?.actionId === actionId.data
+        ? { deliveredApprovalArtifactId: controllerInvocation.requesterPolicy.approvedAsk.artifactId } : {}) } : {}),
     ...(operationOwnerUpdate ? { operationOwnerUpdate } : {}),
     ...(!admittedAuthorization && !input.machineAdmission && !accountPrincipal && !apiTokenPrincipal
       && !pluginCaller

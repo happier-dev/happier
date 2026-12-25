@@ -1,5 +1,5 @@
 import type { AiLaunchProfile } from '../../profiles/read.js';
-import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
@@ -140,6 +140,15 @@ export function isTeamPresetStartDecidedByRequesterV1(actionId: string, context:
         && readExternalActionRequesterPolicy(actionId, context)?.approvalRequired === false;
 }
 
+/** That start going on at the new computer, which Home made for it and which belongs to the person who started. */
+function isTeamPresetStartOnNewComputerV1(actionId: string, context: ActionExecutorContext): boolean {
+    const root = context.externalActionExecutionAuthorization?.binding;
+    return root !== undefined && 'authentication' in root && root.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && actionId === root.actionId
+        && root.accountId === root.custodianAccountId && !root.sessionActionOrigin && root.managedContinuation?.controller !== undefined
+        && root.managedContinuation.creationRequestId === root.requestId
+        && context.managedContinuationSessionCreationTag !== undefined && context.actionCaller?.kind === 'session';
+}
+
 /**
  * Agent starts admitted once upstream retain that stamp instead of admitting again:
  * - native Workflow leaves keep the depth stamped by materialization;
@@ -147,7 +156,8 @@ export function isTeamPresetStartDecidedByRequesterV1(actionId: string, context:
  *   requester's policy before Home signed the origin. The stamp counts only for
  *   the signed Action and the exact Session caller the origin names;
  * - a Team Preset's start brings the decision of the person's own computer, sealed for this one, and the
- *   depth of the Session that asked. This computer can't read that Session.
+ *   depth of the Session that asked. This computer can't read that Session, and neither does the new computer where
+ *   that same start goes on.
  */
 export function readAdmittedAgentStartV1(actionId: string, context: ActionExecutorContext,
     input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
@@ -157,7 +167,7 @@ export function readAdmittedAgentStartV1(actionId: string, context: ActionExecut
         return context.agentStartWorkDepth === undefined || context.workflowStepComputerFromRun && isUnapprovedWorkForAnotherPersonV1(context)
             ? undefined : { workDepth: context.agentStartWorkDepth };
     }
-    if (isTeamPresetStartDecidedByRequesterV1(actionId, context)) {
+    if (isTeamPresetStartDecidedByRequesterV1(actionId, context) || isTeamPresetStartOnNewComputerV1(actionId, context)) {
         const caller = AgentStartSessionCallerV1Schema.safeParse(context.actionCaller);
         return caller.success ? { workDepth: readAgentStartCallerWorkDepthV1(caller.data) + 1,
             ...(context.workspaceWrites ? { workspaceWrites: context.workspaceWrites } : {}) } : undefined;

@@ -117,6 +117,8 @@ export type AcquireSessionIsolationSandbox = (request: Readonly<{
   enrolledSession?: Readonly<{
     input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
     tag: import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1').SessionCreationTagV1;
+    /** The approved request that this start carries out. */
+    approvedAsk?: NonNullable<ActionExecutorContext['externalRequesterPolicy']>['approvedAsk'];
   }>;
 }>)) => Promise<Readonly<{
   managedCreation: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionManagedCreationV1;

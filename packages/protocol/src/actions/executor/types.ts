@@ -1331,7 +1331,7 @@ export type ActionExecutorContext = Readonly<{
    */
   approvalOrigin?: ApprovalRequestOriginV1 | null;
 
-  /** Record named by a host's delivery of an approved Action to its Session. It grants nothing until admission matches the record. */
+  /** Record named by a host's delivery of an approved Action to its Session or its new computer. It grants nothing until admission matches the record. */
   deliveredApprovalArtifactId?: string;
   /**
    * Exact present-user consent recorded by the common review owner after an
@@ -1457,7 +1457,7 @@ export type ActionExecutorContext = Readonly<{
       approvalProfile: import('../approvalProfiles.js').BoundApprovalProfileV1 | null;
       sessionApprovalConsents: import('../sessionApprovalConsentsV1.js').BoundSessionApprovalConsentsV1;
     }>;
-    /** The Ask this decide call approves: the requester's own Settings still allow its Action. */
+    /** The Ask this decide call approves, or that this start already carries: the requester's own Settings still allow its Action. */
     approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId }>;
     /** Set by the wire ingress after Home authenticated the source Session's completed admission. */
     admittedSessionCollector?: true;

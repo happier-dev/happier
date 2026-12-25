@@ -284,3 +284,58 @@ describe('an Agent’s approved request delivered to its Session', () => {
       changed.request === undefined ? approved : changed.request, isThisHome)).toBeNull();
   });
 });
+
+describe('an Agent’s approved Session start on the computer made for it', () => {
+  const actionId = 'session.spawn_new';
+  const caller = { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } as const;
+  const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+  const start = { directory: { kind: 'managed' }, agentTarget, title: 'Release notes', profileId: 'reviewer',
+    sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'cloud' } };
+  const approved = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2,
+    createdBy: { surface: 'agent', sessionId: caller.sessionId }, requestedSurface: 'agent', summary: 'Start a Session',
+    actionId, actionArgs: start, approval: { flow: 'deferred', result: 'required' },
+    decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller, serverId: 'home', serverIdentityId: 'home',
+      accountId: 'alice', actionId, requestId: 'request' } });
+  const controller = { machineId: 'manager', installationId: 'manager-installation' };
+  const received = { ...start, executionTarget: { serverId: 'home', machineId: 'new-computer' }, sessionPlacement: { kind: 'managed' },
+    managedCreation: { homeId: 'home', managedId: 'managed', controller } };
+  const target = { kind: 'machine', machineId: 'new-computer' } as const;
+  const root = (binding: object = {}) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-proof', binding: {
+    serverIdentityId: 'home', accountId: 'alice', custodianAccountId: 'alice', authentication: { kind: 'terminal', tokenEpoch: 0 },
+    installationId: 'installation', machineId: target.machineId, actionId, requestId: 'request', requestEnvelopeDigest: 'A'.repeat(43), target,
+    managedContinuation: { managedId: 'managed', creationRequestId: 'request', expectedIntentRevision: 0, controller,
+      acquireRequestEnvelopeDigest: 'B'.repeat(43) }, ...binding } });
+  const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', actionCaller: caller,
+    runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'home', actionRequestId: 'request', deliveredApprovalArtifactId: 'start-ask',
+    externalActionExecutionAuthorization: root(), managedContinuationSessionCreationTag: 'creation-tag' };
+  const isThisHome = (serverId: string) => serverId === 'home';
+
+  it('counts the recorded answer once', () => {
+    expect(admitDeliveredApprovalV1(actionId, received, context, approved, isThisHome)).toMatchObject({ artifactId: 'start-ask', actionId,
+      requestId: 'request', decidingAccountId: 'alice' });
+    expect(admitDeliveredApprovalV1(actionId, received, context, approved, isThisHome)).toBeNull();
+  });
+
+  it.each<[string, Partial<{ input: unknown; context: Partial<ActionExecutorContext>; request: ApprovalRequestV2 | null }>]>([
+    ['no record', { request: null }],
+    ...(['open', 'rejected', 'executed', 'failed'] as const).map(status =>
+      [`a request that is ${status}`, { request: { ...approved, status } as ApprovalRequestV2 }] as [string, { request: ApprovalRequestV2 }]),
+    ['a decision no person made', { request: { ...approved, decision: { kind: 'approve', decidedAtMs: 2 } } as ApprovalRequestV2 }],
+    ['another Agent', { input: { ...received, agentTarget: { ...agentTarget, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }],
+    ['another Role', { input: { ...received, profileId: 'author' } }],
+    ['another title', { input: { ...received, title: 'Something else' } }],
+    ['another computer', { input: { ...received, executionTarget: { serverId: 'home', machineId: 'other-computer' } } }],
+    ['another creation in the input', { input: { ...received, managedCreation: { ...received.managedCreation, managedId: 'other' } } }],
+    ['another request', { context: { actionRequestId: 'other', externalActionExecutionAuthorization: root({ requestId: 'other' }) } }],
+    ['a computer made for another request', { context: { externalActionExecutionAuthorization: root({ managedContinuation: {
+      managedId: 'managed', creationRequestId: 'other', expectedIntentRevision: 0, controller, acquireRequestEnvelopeDigest: 'B'.repeat(43) } }) } }],
+    ['another Account', { context: { runtimeAccountId: 'bob', externalActionExecutionAuthorization: root({ accountId: 'bob', custodianAccountId: 'bob' }) } }],
+    ['another asking Session', { context: { actionCaller: { ...caller, sessionId: 'other-session' } } }],
+    ['another start on that computer', { context: { managedContinuationSessionCreationTag: undefined } }],
+  ])('refuses %s', (_name, changed) => {
+    expect(admitDeliveredApprovalV1(actionId, changed.input ?? received,
+      { ...context, deliveredApprovalArtifactId: 'refused-start-ask', ...changed.context },
+      changed.request === undefined ? approved : changed.request, isThisHome)).toBeNull();
+  });
+});

@@ -2407,7 +2407,8 @@ async function prepareOriginalAccountAction(
           if ('ok' in projected) return projected;
           // An Agent's start was already asked about on this person's computer; that answer stays.
           invocation = decided && projected.requesterPolicy
-            ? { ...projected, requesterPolicy: { ...projected.requesterPolicy, approvalRequired: decided.approvalRequired } } : projected;
+            ? { ...projected, requesterPolicy: { ...projected.requesterPolicy, approvalRequired: decided.approvalRequired,
+              ...(decided.approvedAsk ? { approvedAsk: decided.approvedAsk } : {}) } } : projected;
         }
         const controllerCodecMaterial = controllerMaterial
           ?? (isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
@@ -3932,6 +3933,7 @@ function isManagedChildTransportAvailable(params: Readonly<{
 type ManagedChildDispatchParams = Readonly<{
   input: SessionSpawnNewTargetedAuthoringInputV2;
   sessionCreationTag?: import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1').SessionCreationTagV1;
+  approvedAsk?: NonNullable<ActionExecutorContext['externalRequesterPolicy']>['approvedAsk'];
   /** Host-local caller and parent projection only; never a serialized executor context. */
   context?: ActionExecutorContext;
   observeRecordedApprovalExecution?: (args: RecordedApprovalExecutionObservationArgs) => Promise<ActionExecuteResult>;
@@ -3994,6 +3996,9 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     const { managedPresetAcquisition: _preset, managedPresetControllerAccess: _controller, ...launchDefaults } = sessionCreationDefaults;
     invocation = params.sessionCreationTag ? { ...origin, sessionCreationDefaults: launchDefaults } : origin;
   }
+  // The answer that this start already has goes with it; its new computer checks it at the Home.
+  if (params.approvedAsk && params.sessionCreationTag && invocation) invocation = { ...invocation, requesterPolicy: {
+    actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: root.requestId, approvalRequired: true, approvedAsk: params.approvedAsk } };
   const managedChildCodec = isManagedChildFreshCodec(root);
   const reviewedAcquireRoot = root.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
     || (root.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1);

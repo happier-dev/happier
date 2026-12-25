@@ -101,7 +101,8 @@ type ManagedMachineActionAdapterParams = Readonly<{
     serverId: string;
     readGuestHomeHostIdentity?: import('@/machines/managed/acquire').ManagedMachineAcquisitionDriverInput['readGuestHomeHostIdentity'];
     executeSessionStart?: (input: SessionSpawnNewTargetedAuthoringInputV2, context: ActionExecutorContext, machine: ManagedMachineV1,
-        creationTag?: import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1').SessionCreationTagV1) => Promise<ActionExecuteResult>;
+        creationTag?: import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1').SessionCreationTagV1,
+        approvedAsk?: NonNullable<ActionExecutorContext['externalRequesterPolicy']>['approvedAsk']) => Promise<ActionExecuteResult>;
     executeWorkflowStart?: (input: WorkflowRunStartRequestV1, project: WorkflowProjectTargetV1,
         context: ActionExecutorContext, machine: ManagedMachineV1) => Promise<ActionExecuteResult>;
     executeEnvironmentSetup?: (machine: ManagedMachineFullV1, context: ActionExecutorContext, isCurrent: () => Promise<boolean>) => Promise<ActionExecuteResult>;
@@ -442,7 +443,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                         sessionPlacement: { kind: 'managed', projectFiles: source?.projectFiles ?? projectFiles,
                             projectFilesSource: source?.projectFilesSource },
                         managedCreation: { homeId: machine.homeId, managedId: machine.id, controller: machine.controller },
-                    }, continuationContext, machine, enrolledSession.tag);
+                    }, continuationContext, machine, enrolledSession.tag, enrolledSession.approvedAsk);
                     sessionResult = result.ok ? completeSpawnActionResult(result.result) : result;
                     if (!sessionResult.ok) throw ManagedMachineControllerError.fromActionFailure(sessionResult, request.parent.actionId);
                 },

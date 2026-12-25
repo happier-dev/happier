@@ -247,13 +247,16 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     || Boolean(params.context?.causalPermissionAuthority);
   const before = await readRestrictedSpawnBeforeActionSelectionV1(params.context);
   const requestId = params.context?.actionRequestId ?? randomUUID();
+  const approvedAsk = params.context?.approvedActionReplay?.artifactId;
   const invocation = params.context ? readExternalActionRequesterInvocation(params.context) : undefined;
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId,
     // The person's answer, or their "allow", was already given here. The Preset's computer can't ask them again.
     ...(invocation ? { invocation: startsWithoutSignIn && presetCustodian
-      ? { ...invocation, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: false } } : invocation } : {}),
+      ? { ...invocation, requesterPolicy: { actionId: 'session.spawn_new' as const, requestId, approvalRequired: false,
+        // This person's new computer reads the same answer at the Home.
+        ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk, actionId: 'session.spawn_new' as const } } : {}) } } : invocation } : {}),
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),

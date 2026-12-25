@@ -1238,7 +1238,7 @@ resolveServerFeaturesSnapshot?: () =>
               })
             );
           },
-          executeSessionStart: async (input, context, machine, sessionCreationTag) => {
+          executeSessionStart: async (input, context, machine, sessionCreationTag, approvedAsk) => {
             const authorization = context.externalActionExecutionAuthorization;
             if (authorization) {
               if (
@@ -1280,6 +1280,7 @@ resolveServerFeaturesSnapshot?: () =>
                 input,
                 authorization,
                 ...(sessionCreationTag ? { sessionCreationTag } : {}),
+                ...(approvedAsk ? { approvedAsk } : {}),
                 authority: context.authority,
                 context,
                 continuation: {

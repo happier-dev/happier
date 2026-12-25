@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import nacl from 'tweetnacl';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { encodeRequesterCredentials } from '@/persistence';
+import { encodeRequesterCredentials, readSettings, updateSettings } from '@/persistence';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
@@ -74,7 +74,8 @@ import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/mach
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { executeRequesterActionOperationV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
-import { projectManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { createCliPayloadFixture } from '../../../../../packages/cli-common/src/systemTasks/testkit/createCliPayloadFixture';
 
 const boundary = vi.hoisted(() => ({
@@ -152,6 +153,7 @@ const homeId = 'srv_member_acquire_agent_start';
 const homeUrl = 'https://member-home.test';
 const sessionHomeUrl = 'https://session-home.test';
 const controllerServerId = 'controller-session-home';
+const guestServerId = 'guest-session-home';
 const OWNER_MACHINE_ID = 'owner-machine';
 
 function accountToken(sub: string) {
@@ -197,6 +199,8 @@ type AcquireCase = Readonly<{
   homeMadePreset?: true;
   /** Start under the same dispatcher with the owner's delegated Team preset. */
   teamPresetStart?: true;
+  /** The Team preset's new computer is made and joined, so the start goes on there. */
+  computerJoins?: true;
   /** The member's Ask for new computers stands in the calling Session's approval profile, not in their settings. */
   asksInProfile?: true;
   /** The Preset isn't delegated: the member starts it by their own access to its computer. */
@@ -312,6 +316,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
       requesterCredentials: credentials,
       ...(acquire.startPreset || acquire.homeMadePreset || acquire.teamPresetStart ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
       ...(acquire.homeMadePreset ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}),
+      // The calling Session's own Agent is installed on the new computer too.
+      ...(acquire.computerJoins ? { additionalPluginIds: ['happier.agent.codex'] } : {}),
       homeServerIdentityId: homeId,
       ...(acquire.sessionHomeUrl ? { serverUrl: acquire.sessionHomeUrl } : {}),
       accountSettings: { actionsSettingsV1: policyFor(acquire.memberPolicy) },
@@ -392,6 +398,14 @@ async function runMemberAcquire(acquire: AcquireCase) {
   const delegatedPresetContent = sealManagedMachinePresetContentV1({ presetId: 'team-preset', mode: 'plain', content: { v: 1, name: 'Guest',
     launch: { provider: { pluginId: 'acme.project-launch', localId: delegatedComputePlugin().provisionerId },
       schemaVersion: 1, name: 'guest', choices: {} } } });
+  const joinedContent = { ...delegatedPresetContent, content: replaceManagedMachinePresetLaunchNameV1({ presetId: 'team-preset', mode: 'plain',
+    content: delegatedPresetContent.content, launchName: 'guest',
+    reviewedFacts: ManagedConfigurationFactsV1Schema.parse({ launch: { provider: { pluginId: 'acme.project-launch',
+      localId: delegatedComputePlugin().provisionerId }, schemaVersion: 1, name: 'guest', choices: {} }, optionStatus: 'current', prerequisites: [],
+    billing: { location: 'cloud', stoppedBilling: 'unknown' }, retentionCapabilities: { supportedIntents: ['delete'] },
+    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }),
+    nativeResult: { kind: 'bound', resource: { contributionRef: { pluginId: 'acme.project-launch', localId: delegatedComputePlugin().provisionerId },
+      schemaVersion: 1, value: { id: 'vm-1' } } } })! };
   const homeMadeContent = { content: delegatedPresetContent.content, recipients: [] };
   const homeMadeProvider = { pluginId: 'acme.project-launch', localId: delegatedComputePlugin().provisionerId };
   const boundHomeMadeContent = { recipients: [], content: { t: 'plain' as const, v: { v: 1,
@@ -402,6 +416,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
   let managed: ReturnType<typeof ManagedMachineV1Schema.parse> | undefined;
   let retainedPresetContent: ReturnType<typeof sealManagedMachinePresetContentV1>['content'] | undefined;
   let receiverManager: Awaited<ReturnType<typeof createReceivingControllerDaemon>>['manager'] | undefined;
+  /** The new computer, which belongs to the person who started. */
+  let guestManager: typeof receiverManager;
   let controllerMachine: Awaited<ReturnType<typeof createReceivingControllerDaemon>>['machine'] | undefined;
   /** Each Home request with the Account it authenticated as. */
   const homeRequests: string[] = [];
@@ -410,6 +426,42 @@ async function runMemberAcquire(acquire: AcquireCase) {
   >[] = [];
   /** Approval Artifacts by id, with the Account whose Home stored them. */
   const artifacts = new Map<string, Record<string, unknown> & { id: string }>();
+  /** Each computer keeps its own saved Home. The daemons here share one folder, so it holds the one of the computer that works. */
+  const savedHome = (id: string) => ({ id, name: 'Team Home', serverUrl: sessionHomeUrl, webappUrl: sessionHomeUrl,
+    createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact' as const, homeConnectionDescriptor: { v: 1 as const,
+      homeServerIdentityId: homeId, canonicalServerUrl: sessionHomeUrl, revision: 1, endpoints: [{ kind: 'https' as const, url: sessionHomeUrl }] } });
+  /** Home signs the new computer's start from the start it continues, and relays it there. */
+  const startOnNewComputer = async (sent: unknown) => {
+    guestStarts.push(sent);
+    const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(sent)));
+    const root = mints.at(-1);
+    if (!guestManager || !root || !body.managedContinuation) return { status: 503, data: { error: 'unavailable' } };
+    const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
+    const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
+      actionId, envelope: body.envelope, placement: { machineId: 'guest', target: body.envelope.target },
+      principal: { accountId: 'requester', authority: 'account_automation', authentication, sessionActionOrigin: root.sessionActionOrigin },
+      executionAuthorization: { v: 1, token: 'guest-start-root', binding: {
+        accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: homeId, authentication, accountEncryptionMode: 'plain',
+        machineId: 'guest', installationId: controller.installationId, admittedMachineRole: 'manage', actionId,
+        requestId: body.envelope.requestId, target: body.envelope.target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+        sessionActionOrigin: root.sessionActionOrigin, sessionActionSource: root.sessionActionSource,
+        // A Home-made computer has no managing computer to name.
+        managedContinuation: { ...body.managedContinuation, ...(acquire.computerJoins ? { controller } : {}),
+          acquireRequestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(root.envelope) } } } })));
+    const { servers } = await readSettings();
+    if (acquire.computerJoins) await updateSettings(settings => ({ ...settings, servers: { [guestServerId]: savedHome(guestServerId) } }));
+    const result = await guestManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+      params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
+      ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
+      machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
+        installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
+    await updateSettings(settings => ({ ...settings, servers }));
+    homeRelayResults.push(result);
+    const parsed = parseExternalActionDaemonDispatchResult(result);
+    return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
+      : { status: 503, data: { error: 'unavailable' } };
+  };
   if (acquire.asksInProfile) {
     const profile = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: 'Asks for computers',
       actions: { 'machines.managed.acquire': { approvalRequiredSurfaces: ['agent' as const] } } } };
@@ -425,7 +477,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     const account = readRequestAccount(args[1]);
     paths.push(`GET ${path}`);
     homeRequests.push(`${account} GET ${path}`);
-    if ((acquire.startPreset || acquire.homeMadePreset) && path === '/v2/sessions/guest-preset-child') {
+    if ((acquire.startPreset || acquire.homeMadePreset || acquire.computerJoins) && path === '/v2/sessions/guest-preset-child') {
       return account === 'requester' && committedChild
         ? { status: 200, data: { session: committedChild } }
         : { status: 404, data: { error: 'not_found' } };
@@ -562,36 +614,12 @@ async function runMemberAcquire(acquire: AcquireCase) {
           enrollmentInstallation: { machineId: 'guest', installationId: controller.installationId, installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
       }
       if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
-      if (path === '/v1/actions/session.spawn_new') {
-        guestStarts.push(args[1]);
-        const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
-        const root = mints.at(-1);
-        if (!receiverManager || !root) return { status: 503, data: { error: 'unavailable' } };
-        const authentication = { kind: 'terminal' as const, tokenEpoch: 0 };
-        // Home signs the new computer's start from its own row, which names no managing computer.
-        const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(JSON.parse(JSON.stringify({
-          actionId, envelope: body.envelope, placement: { machineId: 'guest', target: body.envelope.target },
-          principal: { accountId: 'requester', authority: 'account_automation', authentication, sessionActionOrigin: root.sessionActionOrigin },
-          executionAuthorization: { v: 1, token: 'guest-start-root', binding: {
-            accountId: 'requester', custodianAccountId: 'requester', serverIdentityId: homeId, authentication, accountEncryptionMode: 'plain',
-            machineId: 'guest', installationId: controller.installationId, admittedMachineRole: 'manage', actionId,
-            requestId: body.envelope.requestId, target: body.envelope.target,
-            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
-            sessionActionOrigin: root.sessionActionOrigin, sessionActionSource: root.sessionActionSource,
-            managedContinuation: { ...body.managedContinuation,
-              acquireRequestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(root.envelope) } } } })));
-        const result = await receiverManager.handleRequest({ method: `guest:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
-          params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, callerAuthority: 'account_automation',
-          ...(root.sessionActionOrigin ? { sessionActionOrigin: root.sessionActionOrigin } : {}),
-          machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'requester', machineId: 'guest',
-            installationId: controller.installationId, role: 'manage', encryptionMode: 'plain' } }, undefined, 'authenticated_home_socket');
-        homeRelayResults.push(result);
-        const parsed = parseExternalActionDaemonDispatchResult(result);
-        return parsed?.kind === 'response' ? { status: 200, data: JSON.parse(parsed.prepared.body) }
-          : { status: 503, data: { error: 'unavailable' } };
-      }
+      if (path === '/v1/actions/session.spawn_new') return await startOnNewComputer(args[1]);
     }
     // The Team preset names its controller Machine.
+    if (acquire.computerJoins && path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+    if (acquire.computerJoins && path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: ManagedGetOutputV1Schema.parse({
+      machine: managed, presetContent: projectManagedMachinePresetForRecipientV1({ ...joinedContent, recipientAccountId: 'requester' }) }) };
     if (path === '/v1/machines/presets/get')
       return { status: 200, data: { kind: 'found', preset: { id: 'team-preset', homeId, revision: 1,
         owner: acquire.delegated ? { kind: 'team', teamId: 'team' } : { kind: 'account', accountId: 'requester' },
@@ -622,10 +650,15 @@ async function runMemberAcquire(acquire: AcquireCase) {
       const step = path.slice('/v1/machines/managed/controller/'.length);
       controllerSteps.push(`${account} ${step}`);
       managed ??= ManagedMachineV1Schema.parse({ id: 'delegated-guest', homeId, custodianAccountId: 'owner',
-        ...(acquire.guestEnrollment ? { enrollmentAccountId: 'requester' } : {}),
-        preset: { id: 'team-preset', revision: 1, contentEncryptionMode: 'plain' }, controller, allocation: 'unsubmitted',
+        ...(acquire.guestEnrollment || acquire.computerJoins ? { enrollmentAccountId: 'requester' } : {}),
+        preset: { id: 'team-preset', revision: 1, contentEncryptionMode: 'plain' }, controller,
+        ...(acquire.computerJoins ? { allocation: 'bound', enrolledMachineId: 'guest' } : { allocation: 'unsubmitted' }),
         creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+      if (acquire.computerJoins && step === 'admit') return { status: 200, data: { machine: managed, presetContent: joinedContent, replayed: true } };
+      if (acquire.computerJoins && step === 'context') return { status: 200, data: { machine: managed, requestId: mints.at(-1)?.envelope.requestId,
+        presetContent: joinedContent, enrollmentInstallation: { machineId: 'guest', installationId: controller.installationId,
+          installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
       if (step === 'admit') return { status: 200, data: { machine: managed, presetContent: delegatedPresetContent, replayed: false } };
       if (step === 'current') return { status: 200, data: { machine: managed } };
       if (step === 'enrollment-context') return { status: 200, data: { machine: managed } };
@@ -656,6 +689,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     // Action API server origin (externalActionDispatcher.ts), as Home delivers it.
     if (path === '/v1/actions/machines.managed.acquire' || acquire.teamPresetStart && path === '/v1/actions/session.spawn_new') {
       const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
+      if (body.managedContinuation) return await startOnNewComputer(args[1]);
       homeRelayed.push(body);
       if (acquire.controllerOffline) {
         const refused = projectExternalActionHttpError('target_unavailable', body.envelope.requestId, undefined, undefined, undefined,
@@ -769,6 +803,9 @@ async function runMemberAcquire(acquire: AcquireCase) {
   /** What Home had seen when each CALL reached the controller. */
   const atDelivery: { homeRequests: number; artifacts: number }[] = [];
   if (acquire.controller === 'owner machine') {
+    // The start goes on from here, so this daemon has to know its own Home.
+    if (acquire.computerJoins) await updateSettings(settings => ({ ...settings,
+      servers: { ...settings.servers, [controllerServerId]: savedHome(controllerServerId) } }));
     const receiver: Awaited<ReturnType<typeof createReceivingControllerDaemon>> = await createReceivingControllerDaemon({ machineId: OWNER_MACHINE_ID, custodianAccountId: 'owner',
       credentials: ownerCredentials, serverId: controllerServerId, serverBaseUrl: 'https://session-home.test',
       homeServerIdentityId: homeId, installationId: controller.installationId, happyHomeDir: h.f.directory,
@@ -803,24 +840,31 @@ async function runMemberAcquire(acquire: AcquireCase) {
       return result;
     };
   }
-  // The computer the Home makes runs its own daemon with its person's sign-in.
-  if (acquire.homeMadePreset) receiverManager = (await createReceivingControllerDaemon({ machineId: 'guest', custodianAccountId: 'requester',
-    credentials, serverId: controllerServerId, serverBaseUrl: 'https://session-home.test', homeServerIdentityId: homeId,
+  // A new computer runs its own daemon with the sign-in of the person who started.
+  if (acquire.homeMadePreset || acquire.computerJoins) guestManager = (await createReceivingControllerDaemon({ machineId: 'guest', custodianAccountId: 'requester',
+    credentials, serverId: acquire.computerJoins ? guestServerId : controllerServerId, serverBaseUrl: 'https://session-home.test', homeServerIdentityId: homeId,
     installationId: controller.installationId, happyHomeDir: h.f.directory, pluginRuntimeController: h.plugin.controller,
     resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) }),
     resolveSessionSpawnDirectTargetTransport: () => ({ ...spawnTransport, machineId: 'guest',
       readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }) }) })).manager;
+  // The Agent's program is there, so nothing is downloaded for it.
+  if (acquire.computerJoins) {
+    vi.stubEnv('HAPPIER_CODEX_PATH', process.execPath);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+  }
   // The daemon listens for Account changes while the computer is being made.
   if (acquire.homeMadePreset) boundary.relay = async () => { throw new Error('No Machine is called over the relay'); };
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
     actionId,
-    requestId: h.operationBase().requestId,
+    // One approval counts once in this process, and its id comes from the request.
+    requestId: acquire.computerJoins ? 'request-team-preset' : h.operationBase().requestId,
     toolCallId: 'tool-acquire',
     input: acquire.homeMadePreset || acquire.teamPresetStart ? {
       creationKey: acquire.teamPresetStart ? 'agent-team-preset-start' : 'agent-home-made-start', directory: { kind: 'managed' },
       sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset', projectFiles: { kind: 'none' } },
+      ...(acquire.computerJoins ? { connectedServicesAuthIntent: { kind: 'native' } } : {}),
       ...(acquire.teamPresetStart ? {} : { agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } } }),
     } : acquire.startPreset ? {
       creationKey: 'agent-preset-start',
@@ -1543,6 +1587,25 @@ it("a member's Agent start with the owner's delegated Team preset waits for the 
   const decided = await run.approve(ask?.id);
   expectOneTeamPresetStart(run);
   expect(decided).toMatchObject({ response: { execution: { ok: true, result: { execution: { errorCode: 'provider_unavailable' } } } } });
+  expect(run.approvals('requester')).toHaveLength(1);
+}, 180_000);
+
+it.each([
+  ["with the owner's delegated Team preset", { ...TEAM_PRESET_START, computerJoins: true }, 'codex'],
+  ['with a preset whose computer the Home makes', { controller: 'member machine', namesController: false, homeMadePreset: true }, 'agent'],
+] as const)("starts an Agent's approved Session on its new computer without asking again there, %s", async (_name, start, agent) => {
+  const run = await runMemberAcquire({ ...start, memberPolicy: 'ask' });
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true,
+    result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } } } });
+  expect(run.guestStarts).toEqual([]);
+  const decided = await Promise.race([run.approve(run.approvals('requester')[0]?.id),
+    // A second question would leave the start waiting for an answer.
+    vi.waitFor(() => { if (run.approvals('requester').length < 2) throw new Error('No second question'); return 'asked again' as const; }, { timeout: 120_000 }).catch(() => new Promise<never>(() => {}))]);
+  expect(decided).not.toBe('asked again');
+  expect(run.guestStarts, JSON.stringify(decided)).toHaveLength(1);
+  // The Agent was settled on the person's own computer: the calling Session's own, or the one the start names.
+  expect(run.guestStarts[0]).toMatchObject({ envelope: { input: { agentTarget: { kind: 'agent', identity: { localId: agent } } } } });
+  expect(run.spawned.map(spawn => spawn.accountId), JSON.stringify([decided, run.homeRelayResults])).toEqual(['requester']);
   expect(run.approvals('requester')).toHaveLength(1);
 }, 180_000);
 
