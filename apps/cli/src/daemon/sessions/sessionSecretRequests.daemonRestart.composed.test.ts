@@ -32,20 +32,22 @@ import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker'
 import { createConfidentialActionInputsExecutor } from '../surfaces/confidentialSecretFill';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import type { TrackedSession } from '../types';
-import { cleanupSessionResources, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
+import { cleanupSessionResources, retireUpstreamAuthorityBeforeProcessStop, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
 import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
+import { createRequesterSessionAccessLossEnd } from './requesterSessionAccessLossEnd';
 import { adoptSessionSecretFiles, createSessionSecretRequestTargetResolver, projectSessionCommandSecretCustody } from './sessionSecretRequests';
 import { mintSessionTrackingKey, type SessionTrackingKey } from './sessionTrackingKey';
+import { createStopSession } from './stopSession';
 
 const sessionId = 'live-session';
 const machineId = 'machine';
 
 /** A Session's own process that outlives the daemon that started it, tracked and recorded by that daemon. */
-async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody'>,
+async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody' | 'requesterWorkAttributionV1'>,
   run: (daemon: Readonly<{ sessions: Map<SessionTrackingKey, TrackedSession>;
     restart(): Promise<Map<SessionTrackingKey, TrackedSession>>;
     /** The Session's own process ends without a daemon to see it. */
-    exit(): Promise<void> }>) => Promise<void>): Promise<void> {
+    exit(): Promise<void>; exited: Promise<unknown> }>) => Promise<void>): Promise<void> {
   await withConfiguredDaemonTestHome({ prefix: 'session-secret-restart-' }, async ({ homeDir }) => {
     const entrypoint = join(homeDir, 'versions', '0.0.1', 'package-dist', 'index.mjs');
     await mkdir(join(entrypoint, '..'), { recursive: true });
@@ -58,7 +60,8 @@ async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody
       await once(child, 'message');
       const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: child.pid!, startedBy: 'daemon',
         happySessionId: sessionId, ...facts,
-        spawnOptions: { directory: homeDir, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } };
+        spawnOptions: { directory: homeDir, backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+          ...(facts.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: facts.requesterWorkAttributionV1 } : {}) } };
       await persistAcceptedSpawnMarker({ trackedSession: tracked,
         deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(homeDir, 'device-key.json') }) });
       await run({ sessions: new Map([[tracked.trackingKey, tracked]]), async restart() {
@@ -66,7 +69,7 @@ async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody
         await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: sessions, credentials: null });
         expect([...sessions.values()].map(session => session.happySessionId)).toEqual([sessionId]);
         return sessions;
-      }, async exit() { child.kill('SIGKILL'); await exited; } });
+      }, async exit() { child.kill('SIGKILL'); await exited; }, exited });
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;
@@ -285,9 +288,11 @@ async function deliverTo(session: TrackedSession): Promise<string> {
   return (delivered as { result: { locator: string } }).result.locator;
 }
 
-it('deletes the secrets an earlier daemon wrote when the Session ends, and only those', async () => {
-  const facts = { commandSecretCustody: projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person' }) };
-  await withLiveSession(facts, async ({ sessions, restart }) => {
+it.each(['the Session ends', "the guest's access ends"] as const)(
+  'deletes the secrets an earlier daemon wrote when %s, and only those', async ending => {
+  const facts = { commandSecretCustody: projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person' }),
+    requesterWorkAttributionV1: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } };
+  await withLiveSession(facts, async ({ sessions, restart, exited }) => {
     const [before] = sessions.values();
     const theirs = [await deliverTo(before!), await deliverTo(before!)];
     // Another running Session whose id begins with this one's.
@@ -301,8 +306,25 @@ it('deletes the secrets an earlier daemon wrote when the Session ends, and only 
     expect(await Promise.all([...theirs, others].map(exists))).toEqual([true, true, true]);
     const session = [...adopted.values()].find(({ happySessionId }) => happySessionId === sessionId)!;
 
-    expect(await cleanupSessionResources({ trackingKey: session.trackingKey, spawnResourceCleanupByKey: cleanup,
-      sessionAttachCleanupByKey: new Map() })).toBe(true);
+    if (ending === 'the Session ends') {
+      expect(await cleanupSessionResources({ trackingKey: session.trackingKey, spawnResourceCleanupByKey: cleanup,
+        sessionAttachCleanupByKey: new Map() })).toBe(true);
+    } else {
+      const stop = createStopSession({ trackedSessionsByKey: adopted, readHostAttachmentState: async () => ({ status: 'absent' }),
+        readTerminalAttachmentInfo: async () => null, waitForTrackedRunnersExit: async () => { await exited; return true; }, retireUpstreamAuthorityBeforeProcessStop: trackingKey =>
+          retireUpstreamAuthorityBeforeProcessStop({ trackingKey, spawnResourceCleanupByKey: cleanup }) });
+      const end = createRequesterSessionAccessLossEnd({ serverId: 'home', happyHomeDir: configuration.happyHomeDir,
+        activeServerDir: configuration.activeServerDir, readSessions: () => adopted.values(), readLiveWorkItems: async () => [{
+          category: 'session', state: 'settled', ownerRef: session, attribution: facts.requesterWorkAttributionV1 }],
+        subscribeLiveWork: () => () => {}, isRequesterAccessCurrent: async () => false, lifetimeSignal: new AbortController().signal,
+        stopSession: (tracked, lifecycleStateReason) => stop(tracked.happySessionId!,
+          { ...(lifecycleStateReason ? { lifecycleStateReason } : {}), expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
+            processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash } }) });
+      other.requesterWorkAttributionV1 = { ...facts.requesterWorkAttributionV1, accountId: 'second-guest' };
+      const outcome = await end({ requesterAccountId: 'guest', machineId, installationId: 'installation',
+        signal: new AbortController().signal, runsEnded: Promise.resolve(true) });
+      expect(outcome).toEqual({ kind: 'settled' });
+    }
     expect(await Promise.all([...theirs, others].map(exists))).toEqual([false, false, true]);
   });
 }, 60_000);
