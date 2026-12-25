@@ -61,7 +61,7 @@ const DiscussionDraftAddressSchema = z.strictObject({
   kind: z.literal('discussion'),
   discussionId: asProtocolZod(DiscussionIdSchema),
   /** The comment being answered where one Discussion holds several people's threads (a public link's guests). */
-  messageId: z.optional(asProtocolZod(DiscussionMessageIdSchema)),
+  messageId: z.optional(DiscussionMessageIdSchema),
 });
 const NewDiscussionDraftAddressSchema = z.strictObject({
   kind: z.literal('newDiscussion'),
