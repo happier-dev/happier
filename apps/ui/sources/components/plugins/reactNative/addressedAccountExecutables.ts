@@ -8,10 +8,13 @@ import type { PluginContributionClientPlatform } from '@happier-dev/protocol/plu
 import { reconcileProjectedPluginUiClientExecutables } from './clientExecutableActivation';
 import { getPluginUiClientExecutableComposition, publishAddressedAccountExecutables } from './clientExecutableContributions';
 import { createPluginUiExecutableModuleHost, type PluginUiExecutableModuleHost } from './executableModuleHost';
+import { createInstalledPluginUiReactNativeRuntimeProjectionSource, type PluginUiReactNativeRuntimeProjectionSource } from './projectionInvalidation';
 
 type AddressedAccount = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     host: PluginUiExecutableModuleHost;
+    /** Declares this Account's Artifacts to the shared byte cache, as AppShell does for the focused one. */
+    artifacts: PluginUiReactNativeRuntimeProjectionSource;
 }>;
 
 const addressedAccounts = new Map<string, AddressedAccount>();
@@ -22,11 +25,12 @@ function openAddressedAccount(lifetime: ServerAccountScopeLifetime): AddressedAc
     if (existing?.lifetime.isCurrent()) return existing;
     const host = createPluginUiExecutableModuleHost();
     const composition = getPluginUiClientExecutableComposition(host);
-    const opened: AddressedAccount = { lifetime, host };
+    const opened: AddressedAccount = { lifetime, host, artifacts: createInstalledPluginUiReactNativeRuntimeProjectionSource() };
     addressedAccounts.set(key, opened);
     const withdraw = publishAddressedAccountExecutables(lifetime.scope, composition);
     lifetime.onRetire(() => {
         withdraw();
+        opened.artifacts.dispose();
         if (addressedAccounts.get(key) === opened) addressedAccounts.delete(key);
         void composition.unload();
     });
@@ -49,6 +53,7 @@ export async function activateAddressedAccountExecutables(input: Readonly<{
     const projection = reader.readAccountUiProjection();
     if (!projection) return;
     const account = openAddressedAccount(accountLifetime);
+    account.artifacts.update({ projection, accountLifetime: account.lifetime, isCurrent: () => account.lifetime.isCurrent() });
     await reconcileProjectedPluginUiClientExecutables({
         // Only Account code: it loads its bytes on first use, and no page of that Home mounts its client code here.
         actionProjection: { projection: {

@@ -292,39 +292,6 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
     }
 });
 
-it("runs an Account Action of one Home while another Home is focused, until that Account's lifetime ends", async () => {
-    const { manifest } = authoredAccountArtifact;
-    const { scope, lifetime, snapshot, retire } = await serveAuthoredAccount();
-    const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
-        await import('@/sync/domains/plugins/availability/projection');
-    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
-    const { createPluginUiProjectedActionResolver } = await import('@/sync/domains/plugins/ui/projection');
-    // AppShell serves the focused Account; this one is only addressed by a page beside it.
-    const focused = await restoreServerAccountForTest({ serverUrl: 'https://focused-home.test',
-        accountId: 'focused-account', serverIdentityId: 'srv_focused_home', activation: 'switch',
-        additionalRequestOrigins: ['https://account-byte-home.test'], configureSocket: configureConnectedServerSocketBoundary,
-        request: answerByteHome });
-    onTestFinished(() => focused.dispose());
-    expect(getActiveServerAccountScope()?.accountId).toBe('focused-account');
-    const { storage } = await import('@/sync/domains/state/storage');
-    storage.getState().applyMachines([createMachineFixture({ id: 'installed-byte-supplier', activeAt: Date.now(),
-        daemonState: pluginArtifactTransferDaemonState })], false, { sourceServerId: scope.serverId });
-    replacePluginAccountAvailabilityProjection({ scope, snapshot });
-    const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
-    if (!projection) throw new Error('Expected selected Account declarations');
-    const run = () => dispatchPluginSurfaceAction({
-        action: { pluginId: manifest.id, localId: 'echo' }, input: { key: 'beside' }, clientAction: {},
-        invocationSurface: 'ui', originSurface: 'ui', actionAccountLifetime: lifetime, pluginUiProjection: projection,
-        resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
-    });
-    expect(await run()).toEqual({ ok: true, result: { key: 'beside', surface: 'ui' } });
-    expect(await run()).toEqual({ ok: true, result: { key: 'beside', surface: 'ui' } });
-    expect(rpcIo.request).toHaveBeenCalledTimes(1);
-    retire();
-    expect(await run()).toMatchObject({ ok: false });
-});
-
 it('publishes a healthy target while unrelated bytes are parked, then withdraws it before a late result', async () => {
     const state = fixture();
     const releases = new Map<number, () => void>();
@@ -535,4 +502,43 @@ it('keeps a current sibling executable when an older target lease revokes and re
         await state.composition.unload();
         expect(state.listeners.size).toBe(0);
     }
+});
+
+// Last: from its declaration on, the shared byte cache accepts declared Artifacts only.
+it("runs an Account Action of one Home while another Home is focused, until that Account's lifetime ends", async () => {
+    const { manifest } = authoredAccountArtifact;
+    const { scope, lifetime, snapshot, retire } = await serveAuthoredAccount();
+    const { readPluginAccountAvailability, replacePluginAccountAvailabilityProjection } =
+        await import('@/sync/domains/plugins/availability/projection');
+    const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    const { createPluginUiProjectedActionResolver } = await import('@/sync/domains/plugins/ui/projection');
+    // AppShell serves the focused Account; this one is only addressed by a page beside it.
+    const focused = await restoreServerAccountForTest({ serverUrl: 'https://focused-home.test',
+        accountId: 'focused-account', serverIdentityId: 'srv_focused_home', activation: 'switch',
+        additionalRequestOrigins: ['https://account-byte-home.test'], configureSocket: configureConnectedServerSocketBoundary,
+        request: answerByteHome });
+    onTestFinished(() => focused.dispose());
+    expect(getActiveServerAccountScope()?.accountId).toBe('focused-account');
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([createMachineFixture({ id: 'installed-byte-supplier', activeAt: Date.now(),
+        daemonState: pluginArtifactTransferDaemonState })], false, { sourceServerId: scope.serverId });
+    replacePluginAccountAvailabilityProjection({ scope, snapshot });
+    // The focused Home's own plugins are the only ones AppShell declares to the byte cache.
+    const { createInstalledPluginUiReactNativeRuntimeProjectionSource } = await import('./projectionInvalidation');
+    const appShellSource = createInstalledPluginUiReactNativeRuntimeProjectionSource();
+    onTestFinished(() => appShellSource.dispose());
+    appShellSource.update({ projection: EMPTY_PLUGIN_UI_PROJECTION, accountLifetime: null, isCurrent: () => true });
+    const projection = readPluginAccountAvailability(scope).readAccountUiProjection();
+    if (!projection) throw new Error('Expected selected Account declarations');
+    const run = () => dispatchPluginSurfaceAction({
+        action: { pluginId: manifest.id, localId: 'echo' }, input: { key: 'beside' }, clientAction: {},
+        invocationSurface: 'ui', originSurface: 'ui', actionAccountLifetime: lifetime, pluginUiProjection: projection,
+        resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
+    });
+    expect(await run()).toEqual({ ok: true, result: { key: 'beside', surface: 'ui' } });
+    expect(await run()).toEqual({ ok: true, result: { key: 'beside', surface: 'ui' } });
+    expect(rpcIo.request).toHaveBeenCalledTimes(1);
+    retire();
+    expect(await run()).toMatchObject({ ok: false });
 });
