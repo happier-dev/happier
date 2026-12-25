@@ -118,6 +118,7 @@ import { buildProviderGatewaySlotMutation, readProviderGatewayModelRoles, readPr
 import { presentProviderGatewayServiceSummary } from '@/providers/connection/gatewayPresentation';
 import { useProviderGatewayConfiguration } from '@/providers/hooks/useProviderGatewayConfiguration';
 import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
+import { readOwnMachines } from '@/sync/store/domains/machines/ownMachines';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -419,6 +420,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             access: 'machine',
         }), `machine:${targetMachineId}`);
     }, [invalidateProbe, mutation, props.connectionId]);
+    // The header's switch for one machine stays that machine's after it was turned off here, so on brings back what off took.
+    const [headerMachineTurnedOff, setHeaderMachineTurnedOff] = React.useState<string | null>(null);
+    const headerMachineKey = `${props.connectionId}:${selectedMachineId}`;
     const enableSelectedMachine = React.useCallback(async () => {
         if (!selectedMachineId) return;
         await setMachineEnabled(selectedMachineId, true);
@@ -1028,7 +1032,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         enabledMachineCount: connection.grants.enabledMachineIds.length,
     });
     const displayError = accountGrantStaleShownAtControl
-        || (gatewayOff && displayFailure?.error.code === 'provider_not_enabled_on_machine')
+        || (gateway !== null && !connection?.grants.accountEnabled && displayFailure?.error.code === 'provider_not_enabled_on_machine')
         ? null : displayFailure?.error ?? null;
     const failureItems = displayError ? (
         <ProviderErrorItems
@@ -1079,7 +1083,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const connectionEnabled = gateway ? !gatewayOff : presentation.enabled;
     const gatewayHeader = gateway !== null || gatewayArriving;
     // A gateway that is on for the Account is on for every one of the person's own machines, not for the selected one alone.
-    const headerMachineId = gatewayHeader ? accountGrantValid ? null : selectedMachineId
+    // One that is off everywhere is turned on the same way, except for somebody else's machine, which needs its own yes.
+    const gatewayHeaderIsAccount = accountGrantValid || (gatewayOff && headerMachineTurnedOff !== headerMachineKey && addressedScope !== null
+        && connection.authorizationError?.code !== 'provider_own_machine_required' && readOwnMachines(addressedScope).some(machine => machine.id === selectedMachineId));
+    const headerMachineId = gatewayHeader ? gatewayHeaderIsAccount ? null : selectedMachineId
         : connection.scope === 'machine' ? selectedMachineId : null;
     const headerEnabled = headerMachineId
         ? connection.grants.enabledMachineIds.includes(headerMachineId)
@@ -1448,6 +1455,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                             busy={headerMachineId ? (!headerEnabled && !machineGrantTargetReady) || mutation.isPending(`machine:${headerMachineId}`)
                                 : mutation.isPending('enable:connection') || mutation.isPending('enable:account')}
                             onValueChange={(next) => {
+                                if (headerMachineId) setHeaderMachineTurnedOff(next ? null : headerMachineKey);
                                 void (headerMachineId ? setMachineEnabled(headerMachineId, next) : setConnectionEnabled(next));
                             }}
                         />}

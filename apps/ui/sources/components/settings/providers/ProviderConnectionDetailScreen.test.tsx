@@ -279,7 +279,7 @@ const [{ Item }, { ItemGroup }] = await Promise.all([
 const { ProviderConnectionDetailScreen } = await import('./ProviderConnectionDetailScreen');
 
 /** Populate the genuine Account HTTP leaf for tests that write saved configuration. */
-function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typeof ProviderConnectionV1Schema.parse>;
+function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typeof ProviderConnectionV1Schema.parse>; machineGrants?: ReturnType<typeof ProviderConnectionsCatalogV1Schema.parse>['machineGrants'];
     catalogSource?: 'manual' | 'probe'; accountApiKeyRef?: string;
     siblingId?: string; writeReceipt?: PromiseLike<void> } = {}) {
     const view = state.connection!;
@@ -302,6 +302,7 @@ function installDetailCatalog(input: { serverId?: string; saved?: ReturnType<typ
             return { respondAfter: input.writeReceipt, body: { status: 'updated', revision, cursor: revision } };
         } } : {}),
         catalog: ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections,
+            machineGrants: input.machineGrants ?? [],
             ...(input.accountApiKeyRef ? { secretBindingsByConnectionId: { [saved.id]: { account: { apiKey: input.accountApiKeyRef } } } } : {}),
         }) });
 }
@@ -945,7 +946,16 @@ describe('ProviderConnectionDetailScreen', () => {
             role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
             deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'machine-b' },
             revision: 3, createdAt: 1, updatedAt: 1 });
-        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        let catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+        expect(await createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            writeCatalog: async (input) => { catalog = input.catalog; return { status: 'updated' }; },
+        })(parseProviderActionRequestV1('providers.connections.enabled.set', { action: 'setEnabled', connectionId: saved.id,
+            scope: 'account', enabled: true }), {})).toMatchObject({ ok: true });
+        catalog = { ...catalog, accountGrants: [], machineGrants: [{ ...catalog.accountGrants[0]!, machineId: 'machine-b',
+            endpointSetFingerprint: 'gateway-endpoints' }] };
         const accountId = 'account-gateway-half-on';
         const serverIdentityId = 'srv_provider_detail';
         const guest = availability === 'enrolled guest';
@@ -958,13 +968,13 @@ describe('ProviderConnectionDetailScreen', () => {
         await account.home.selectHomes([account.serverId]);
         await account.selectMachine(account.serverId, 'machine-a');
         if (guest) recordMachineRequestFailed({ serverId: account.serverId, accountId, machineId: 'machine-a' });
-        // On nowhere yet: the header turns it on for the selected Machine alone.
+        // On for another Machine alone: the header turns it on for the selected one alone.
         state.connection = createProviderConnectionViewFixture({ connectionId: saved.id,
             contributionKey: saved.source.kind === 'contribution' ? saved.source.contributionKey : null,
             revision: saved.revision, displayName: saved.displayName, displayNameMode: saved.displayNameMode, role: saved.role,
             deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null },
             gatewayPlacement: saved.gatewayPlacement,
-            grants: { accountEnabled: false, enabledMachineIds: [], accountState: 'absent',
+            grants: { accountEnabled: false, enabledMachineIds: ['machine-b'], accountState: 'absent',
                 machineState: 'absent', effectiveState: 'absent' },
             managedLocalOption: { targetMachineId: 'machine-a', connectedAccountPurposes: [{ purpose: 'upstream',
                 service: { pluginId: 'happier.connected-account.openai', localId: 'openai' }, required: false }] },
@@ -972,7 +982,7 @@ describe('ProviderConnectionDetailScreen', () => {
             runtime: { health: 'available', modelCount: 3, checkedAt: 1, endpoints: [],
                 gateway: { status: 'idle', reachability: 'not_checked' } },
         });
-        installDetailCatalog({ saved });
+        installDetailCatalog({ saved, machineGrants: catalog.machineGrants });
         const actionId = 'providers.connections.enabled.set';
         const actionPath = `/v1/actions/${actionId}`;
         if (guest) {
@@ -1005,12 +1015,8 @@ describe('ProviderConnectionDetailScreen', () => {
             await act(async () => { await account.publishMachines(account.serverId, machines); });
         }
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-enabled')?.props.disabled).toBe(false));
-        // Not running anywhere reads as off, in the header, beside the one switch.
         expect(screen.findByTestId('provider-connection-enabled')?.props.value).toBe(false);
-        const meta = findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as Array<{ key: string; text: string }>;
-        expect(meta.map(row => [row.key, row.text])).toEqual([['gateway-status', 'settingsProvidersCollection.gateway.statusOff']]);
         expect(screen.findAll(node => typeof node.props.enableOnMachine === 'function')).toHaveLength(0);
-        expect(screen.findByTestId('provider-connection-test')?.props.disabled).toBe(true);
         // The saved hub is machine-b. The header grants only the selected machine-a.
         await act(async () => { await screen.findByTestId('provider-connection-enabled')?.props.onValueChange(true); });
         const enable = { action: 'setEnabled', scope: 'machine', machineId: 'machine-a', enabled: true };
@@ -1026,8 +1032,9 @@ describe('ProviderConnectionDetailScreen', () => {
     });
 
     // The Account's yes holds on every one of the person's own Machines, so there its switch is the Account's.
-    it.each([['machine-a', false], ['machine-a', true], [null, true]] as const)(
-        'turns a gateway off with the displayed scope (selected %s, on for the Account: %s)', async (selectedMachineId, accountOn) => {
+    it.each([['machine-a', false, ['machine-a', 'machine-b']], ['machine-a', false, ['machine-a']],
+        ['machine-a', true, ['machine-a', 'machine-b']], ['machine-a', true, []], [null, true, ['machine-a', 'machine-b']]] as const)(
+        'turns a gateway off with the displayed scope and on again for the same (selected %s, on for the Account: %s, on %j)', async (selectedMachineId, accountOn, onMachines) => {
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const connectionId = 'pc_gateway';
         let catalog = ProviderConnectionsCatalogV1Schema.parse({
@@ -1038,7 +1045,7 @@ describe('ProviderConnectionDetailScreen', () => {
                 deployment: { kind: 'managedLocal' }, gatewayPlacement: { kind: 'machine', machineId: 'machine-b' },
                 revision: 3, createdAt: 1, updatedAt: 1,
             }],
-            machineGrants: ['machine-a', 'machine-b'].map(machineId => ({
+            machineGrants: onMachines.map(machineId => ({
                 v: 1, connectionId, machineId, endpointSetFingerprint: 'gateway-endpoints',
                 connectionSecurityFingerprint: 'machine-security', confirmedAt: 1,
             })),
@@ -1053,8 +1060,9 @@ describe('ProviderConnectionDetailScreen', () => {
         if (accountOn) expect(await execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
             action: 'setEnabled', connectionId, scope: 'account', enabled: true,
         }), {})).toMatchObject({ ok: true });
-        await account.restore({ accountId: `account-gateway-off-${selectedMachineId}-${accountOn}`, catalog,
-            machines: selectedMachineId ? machines : [], waivedActions: ['providers.connections.enabled.set'] });
+        const accountId = `account-gateway-off-${selectedMachineId}-${accountOn}-${onMachines.length}`;
+        await account.restore({ accountId, catalog, machines: selectedMachineId ? machines.map(machine => ({ ...machine, access: {
+            custodian: { accountId, displayName: 'Owner' }, role: 'manage' as const, resourceMode: 'plain' as const, accessState: 'ready' as const } })) : [], waivedActions: ['providers.connections.enabled.set'] });
         await account.home.selectHomes([account.serverId]);
         await account.selectMachine(account.serverId, selectedMachineId);
         const stored = installProviderConnectionsCatalogHttpBoundary({ home: account.home, serverId: account.serverId, catalog });
@@ -1063,13 +1071,16 @@ describe('ProviderConnectionDetailScreen', () => {
             revision: saved.revision, displayName: saved.displayName, displayNameMode: saved.displayNameMode, role: saved.role,
             deployment: { kind: 'managedLocal', targetMachineId: 'machine-b', effects: null },
             gatewayPlacement: saved.gatewayPlacement,
-            grants: { accountEnabled: accountOn, enabledMachineIds: ['machine-a', 'machine-b'], accountState: accountOn ? 'valid' : 'absent',
-                machineState: 'valid', effectiveState: 'valid' },
+            grants: { accountEnabled: accountOn, enabledMachineIds: [...onMachines], accountState: accountOn ? 'valid' : 'absent',
+                machineState: onMachines.length > 0 ? 'valid' : 'absent', effectiveState: 'valid' },
         });
+        const status = () => (findComposite(screen, 'provider-connection-header', 'meta')?.props.meta as Array<{ key: string; text: string }>)
+            .find(row => row.key === 'gateway-status')?.text;
         const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={connectionId} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-enabled')?.props.value).toBe(true));
         expect(screen.findByTestId('provider-connection-enabled')?.props.accessibilityLabel).toBe(accountOn
             ? 'settings.account' : 'settingsProvidersCollection.onMachine(machine=Mac)');
+        expect(status()).not.toBe('settingsProvidersCollection.gateway.statusOff');
         if (accountOn && selectedMachineId) {
             await openAdvanced(screen);
             await waitForHomeGovernance(() => {
@@ -1083,12 +1094,15 @@ describe('ProviderConnectionDetailScreen', () => {
         if (accountOn) {
             confirm.mockResolvedValueOnce(false);
             await turnOff();
-            expect(confirm).toHaveBeenCalledExactlyOnceWith('settingsProvidersCollection.turnOffAccountScope(count=2)', undefined,
+            expect(confirm).toHaveBeenCalledExactlyOnceWith('settingsProvidersCollection.turnOffAccountScope(count=' + onMachines.length + ')', undefined,
                 expect.objectContaining({ destructive: true }));
             expect(stored.writes).toBe(0);
             confirm.mockClear();
         }
 
+        const left = accountOn ? [] : onMachines.filter(id => id !== selectedMachineId);
+        state.connection = { ...state.connection!, grants: { accountEnabled: false, enabledMachineIds: left, accountState: 'absent',
+            machineState: 'absent', effectiveState: 'absent' } };
         await turnOff();
 
         await waitForHomeGovernance(() => expect(stored.writes).toBe(1));
@@ -1096,6 +1110,20 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(stored.catalog.machineGrants).toEqual(!accountOn
             ? catalog.machineGrants.filter(grant => grant.machineId !== selectedMachineId) : []);
         expect(confirm).toHaveBeenCalledTimes(accountOn ? 1 : 0);
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId('provider-connection-enabled')?.props).toMatchObject({ value: false, disabled: false }));
+        await waitForHomeGovernance(() => expect(status() === 'settingsProvidersCollection.gateway.statusOff').toBe(left.length === 0));
+        expect(screen.findByTestId('provider-connection-enabled')?.props.accessibilityLabel).toBe(accountOn
+            ? 'settings.account' : 'settingsProvidersCollection.onMachine(machine=Mac)');
+        await act(async () => { screen.findByTestId('provider-connection-enabled')?.props.onValueChange(true); });
+        if (accountOn) {
+            await waitForHomeGovernance(() => expect(stored.catalog.accountGrants).toEqual([expect.objectContaining({ connectionId })]));
+            expect(run).not.toHaveBeenCalled();
+        } else {
+            await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(
+                expect.objectContaining({ action: 'setEnabled', scope: 'machine', machineId: 'machine-a', enabled: true }), 'machine:machine-a'));
+            expect(stored.catalog.accountGrants).toEqual([]);
+        }
     });
 
     it("says why a gateway can't run on somebody else's Machine and offers no switch there", async () => {

@@ -2754,9 +2754,13 @@ enabled Create with an empty slot map before the Account catalog writes a
 connection or grant. A disabled draft can be saved empty. The app uses the same
 binding decision for Create and for Save when leaving the form.
 
-In 0.3 development, the gateway detail header changes only the selected Machine's
-grant in a Machine view. In the Account view, turning it off confirms how many
-Machines are affected before removing the Account grant and all Machine grants.
+In 0.3 development, the gateway detail header is the Account's switch while the
+gateway is on for the Account, and also while it is off everywhere, unless the
+selected Machine belongs to somebody else. Turning it off confirms how many
+Machines are affected before removing the Account grant and all Machine grants;
+turning it on writes the Account grant again. A gateway that is on for single
+Machines only shows the selected Machine's switch, which changes that grant
+alone and stays while the page is open after it was turned off.
 The individual grants remain editable under **Advanced** while the gateway is
 off. **Runs on** owns runtime placement separately.
 

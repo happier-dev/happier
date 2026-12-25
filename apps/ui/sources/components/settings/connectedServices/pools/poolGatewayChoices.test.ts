@@ -17,11 +17,10 @@ function connection(target = otherPool) {
 const NO_GRANTS = { accountGrants: [], machineGrants: [] };
 describe('pool gateway assignment', () => {
     it('reads whether the gateway is on from the same fact as its page and the rail', () => {
-        const half = buildPoolGatewayChoices({ connections: [connection(pool)], target: pool,
-            accountGrants: [{ connectionId: 'pc_gateway' }], machineGrants: [] });
-        expect(half[0]).toMatchObject({ enabled: true, gatewayOn: false });
+        const off = buildPoolGatewayChoices({ connections: [connection(pool)], target: pool, ...NO_GRANTS });
+        expect(off[0]).toMatchObject({ enabled: true, gatewayOn: false });
         const on = buildPoolGatewayChoices({ connections: [connection(pool)], target: pool,
-            accountGrants: [{ connectionId: 'pc_gateway' }], machineGrants: [{ connectionId: 'pc_gateway' }] });
+            accountGrants: [{ connectionId: 'pc_gateway' }], machineGrants: [] });
         expect(on[0]).toMatchObject({ enabled: true, gatewayOn: true });
     });
     it('uses the contribution vendor slot, presents its replacement and preserves the other vendor', () => {

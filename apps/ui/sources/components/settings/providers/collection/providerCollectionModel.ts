@@ -297,11 +297,11 @@ export function areProviderGatewayDeclarationsKnown(input: Readonly<{
 
 /** Saved identity and admitted bundled declarations suffice; no machine projection is required. */
 /**
- * Gateway availability requires an Account grant and at least one Machine grant.
+ * The Account's yes counts on each of the person's own Machines, a Machine's yes on that one: either turns it on.
  * This describes the gateway overall. A scoped grant switch reads its own grant.
  */
 export function isProviderGatewayOn(grants: Readonly<{ accountEnabled: boolean; enabledMachineCount: number }>): boolean {
-    return grants.accountEnabled && grants.enabledMachineCount > 0;
+    return grants.accountEnabled || grants.enabledMachineCount > 0;
 }
 
 /** `isProviderGatewayOn` from the Account catalog's saved grants. */

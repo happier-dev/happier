@@ -297,21 +297,23 @@ describe('buildProviderCollection', () => {
       ['pc_unset', []],
     ]);
   });
-  it('says a gateway is on only with the Account grant and a Machine grant its header switch writes together', () => {
+  it("says a gateway is on with the Account's yes or a single Machine's", () => {
     const gateway = ProviderConnectionV1Schema.parse({
       v: 1, id: 'pc_on', source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
       role: 'named', displayName: 'Main gateway', displayNameMode: 'custom', deployment: { kind: 'managedLocal' },
       revision: 1, createdAt: 1, updatedAt: 1,
     });
     const off = ProviderConnectionV1Schema.parse({ ...gateway, id: 'pc_off', displayName: 'Second gateway' });
-    // Admitted for the Account but enabled on no machine: it runs nowhere, so it is not "on".
+    // The Account's yes counts on each of the person's own machines, so it needs none beside it.
     const accountOnly = ProviderConnectionV1Schema.parse({ ...gateway, id: 'pc_account_only', displayName: 'Third gateway' });
+    const machineOnly = ProviderConnectionV1Schema.parse({ ...gateway, id: 'pc_machine_only', displayName: 'Fourth gateway' });
     const rows = buildProviderGatewayCollection({ declarationContext: { kind: 'account' },
-      connections: [gateway, off, accountOnly],
+      connections: [gateway, off, accountOnly, machineOnly],
       accountGrants: [{ connectionId: 'pc_on' }, { connectionId: 'pc_account_only' }],
-      machineGrants: [{ connectionId: 'pc_on' }],
+      machineGrants: [{ connectionId: 'pc_on' }, { connectionId: 'pc_machine_only' }],
     });
-    expect(rows.map((row) => [row.connectionId, row.enabled])).toEqual([['pc_on', true], ['pc_off', false], ['pc_account_only', false]]);
+    expect(rows.map((row) => [row.connectionId, row.enabled])).toEqual([['pc_on', true], ['pc_off', false], ['pc_account_only', true],
+      ['pc_machine_only', true]]);
   });
   it('lists found servers that are not connections yet, once per contribution', () => {
     const data = createProviderConnectionsDescribeFixture({
