@@ -4,7 +4,7 @@ import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccou
 import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { isProjectSecretRequirement } from '@/settings/secrets/secretReferenceOverlay';
-import { createProjectAgentNativeLaunchOwner } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
+import { createProjectAgentNativeLaunchOwner, type ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 
@@ -23,6 +23,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   sessionId?: string;
   /** This start, which asks its person about setup steps they haven't agreed to. */
   operation?: ProjectSetupOperationContext;
+  setupAnswers?: ProjectSetupAnswers;
   /** Whether the Session comes back, or one of its Runs starts, with nobody to ask. */
   nobodyToAsk?(): boolean;
   signal: AbortSignal;
@@ -35,6 +36,7 @@ export function createScopedSessionProjectLaunchOwner(input: ScopedSessionProjec
   return createProjectAgentNativeLaunchOwner({
     cwd: input.cwd, ingress: { signal: input.signal },
     ...(input.operation ? { operation: input.operation } : {}),
+    ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
     // Only a start that brought its person's sign-in comes from an App that can answer this computer.
     ...(authorization.binding.sealsRequesterSignIn ? {} : { onlyAgreedSetup: true }),
     ...(input.nobodyToAsk ? { nobodyToAsk: input.nobodyToAsk } : {}),

@@ -14,6 +14,7 @@ import { ProjectTrustMutationRequestV1Schema, ProjectTrustReadRequestV1Schema } 
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInstalledProjectFiniteRuntime';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { prepareProjectAgentLaunch } from '@/workspaces/projectSetup/projectAgentLaunch';
@@ -321,13 +322,15 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
     prepareAgentNativeLaunch: missingCustody.prepareAgentNativeLaunch });
   const scope = { accountId: f.bootstrap.attribution.accountId, machineId: 'machine', sessionId: 'session' };
   let coldOperationId: string | undefined;
+  /** What the people of this Session answered about setup, as the daemon keeps it. */
+  const setupAnswers: ProjectSetupAnswers = new Map();
   const launchWithOperation = async (concurrent = false, afterSettlement = false) => {
     let authorized: Awaited<ReturnType<typeof launch>> | undefined;
     let launchAfterSettlement: (() => Promise<Awaited<ReturnType<typeof launch>>>) | undefined;
     const result = await operationRuntime.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('original-cold-start'),
       sessionId: 'session', rpcContext: ingress, execute: async operation => {
         coldOperationId = operation.operationAcceptance?.operationId;
-        const retained = createRunnerAgentProjectLaunchInvocation({ cwd, signal: operation.signal, sessionId: 'session',
+        const retained = createRunnerAgentProjectLaunchInvocation({ cwd, signal: operation.signal, sessionId: 'session', setupAnswers,
           requester: { bootstrap: f.bootstrap, isCurrent: f.bootstrap.isCurrent }, isCurrent: () => true,
           operation: { ...operation, ...(options.autostart ? { setupAutostart: {
             parent: { actionId: 'session.spawn_new' as const, input: createPreparedSessionStart('original-cold-start') },
@@ -372,6 +375,31 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       const custody = terminalSessions.getCustody(terminalId);
       return custody !== null && matchesTerminalRequesterCustody(custody, { serverId: 'session-home', accountId, machineId: 'machine',
         installationId: f.installation.installationId });
+    },
+    /** A background Run of the Session, started by its person or, over the Session's sharing, by another one. */
+    async startBackgroundRun(from?: Readonly<{ accountId: string }>) {
+      const runs = new AbortController();
+      const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal: runs.signal, sessionId: 'session', isCurrent: () => true, setupAnswers,
+        requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent },
+        executionRun: { runId: 'background-run', read: async () => { throw new Error('Not read here'); }, stop: async () => ({ ok: true }) },
+        resolveRuntime: async context => {
+          const own = await factory({ operationRuntime, terminalSessions }, context);
+          return own && from ? { ...own, accountId: from.accountId } : own;
+        } });
+      onTestFinished(() => run.disposeProjectAgentLaunch());
+      const exec = createStablePluginExecService({ signal: runs.signal, isOccurrenceCurrent: () => true,
+        resolveExecutable: async () => ({ command: '/installed/agent' }), resolvePath: async () => cwd,
+        prepareAgentNativeLaunch: run.prepareAgentNativeLaunch });
+      let settled = false;
+      const launching = authorizePluginExecLaunchForHost(exec, { executable, cwd },
+        { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) }).finally(() => { settled = true; });
+      void launching.catch(() => {});
+      // A Run that asks, or runs the setup, holds the setup's place.
+      await vi.waitFor(() => expect(settled || admission.dependencies().length > 0).toBe(true));
+      if (settled) { await (await launching).release(); return 'started'; }
+      runs.abort();
+      await launching.catch(() => {});
+      return 'asked';
     },
     async launchRun(isForAnotherPerson: boolean) {
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
@@ -1138,6 +1166,22 @@ it.each(['skipped', 'changed', 'agreed but never run'] as const)('brings a Sessi
   const back = await h.launchReopened();
   await back.release();
   expect(h.spawned).toHaveLength(before);
+});
+
+it("asks a Session's Run about setup only when its person hasn't answered for this version there", async () => {
+  const h = await harness({ setup: true, trusted: false });
+  expect(await h.startBackgroundRun()).toBe('asked');
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  await expect.poll(() => h.operation()?.setupReview?.reviewedEffectDigest).toEqual(expect.any(String));
+  await h.decide(h.operation()!.setupReview!.reviewedEffectDigest, true);
+  await (await launching).release();
+  expect(await h.startBackgroundRun()).toBe('started');
+  // Their answer isn't anybody else's.
+  expect(await h.startBackgroundRun({ accountId: 'somebody-else' })).toBe('asked');
+  await h.changeSetup();
+  expect(await h.startBackgroundRun()).toBe('asked');
+  expect(h.spawned).toHaveLength(0);
 });
 
 it("brings another person's Session back after a crash, and starts its Runs, without the setup steps they skipped", async () => {

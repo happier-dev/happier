@@ -7,7 +7,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 
 import type { ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
-import { createProjectAgentNativeLaunchOwner } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
+import { createProjectAgentNativeLaunchOwner, type ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocation/services/exec';
 import { readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -92,6 +92,8 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
     ingress?: RpcHandlerContext;
     /** Original startup/Run occurrence, retained by its existing lifecycle owner. */
     operation?: ProjectSetupOperationContext;
+    /** The daemon's record of what people answered about setup in its Sessions. */
+    setupAnswers?: ProjectSetupAnswers;
     /** Whether this launch brings the Session back with nobody to ask. */
     reopensUnasked?(): boolean;
     /** Exact admitted root and existing executable child port, retained only for this launch. */
@@ -171,6 +173,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             owner ??= createScopedSessionProjectLaunchOwner({ ...await observe('runtime_resolution', () => readProject(signal)),
                 cwd: input.cwd, signal: input.signal, startNames, environment, assertCurrent,
                 ...(input.operation ? { operation: input.operation } : {}),
+                ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
                 // A Run can't put its question to another person. It starts without the steps that wait for one.
                 ...(input.executionRun ? { nobodyToAsk: () => true } : input.reopensUnasked ? { nobodyToAsk: input.reopensUnasked } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}) });
@@ -221,6 +224,7 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
             } }, ingress, cwd: input.cwd,
                 ...(input.setupAutostart ? { setupAutostart: input.setupAutostart } : {}),
                 ...(operation ? { operation } : {}),
+                ...(input.setupAnswers ? { setupAnswers: input.setupAnswers } : {}),
                 ...(input.reopensUnasked ? { nobodyToAsk: input.reopensUnasked } : {}),
                 ...(input.sessionId ? { sessionId: input.sessionId } : {}),
                 async resolveSecretInputs(projectBindings, requirements) {

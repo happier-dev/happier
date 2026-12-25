@@ -17,6 +17,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { ManagedProviderInvocationAccountAuthority } from '@/plugins/runtime/providerBindings/runtimeTypes';
 import { createRunnerIsolationIdentity } from '@/daemon/agentRuntime/runnerIsolationIdentity';
 import { createRunnerAgentProjectLaunchInvocation } from "@/daemon/agentRuntime/runnerAgentProjectLaunch";
+import type { ProjectSetupAnswers } from '@/workspaces/projectSetup/projectAgentNativeLaunch';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from "@happier-dev/protocol/execution/runs/responseSchemas";
 import { getActiveAccountSettingsSnapshot } from "@/settings/accountSettings/activeAccountSettingsSnapshot";
@@ -126,6 +127,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
   readSessionMetadata(sessionId: string): Promise<Record<string, unknown> | null>;
   readLentRunAccounts: import('@/daemon/connectedServices/runs/executionRunMaterialization').ExecutionRunConnectedServicesBridge['readLentRunAccounts'];
 }>): ReturnType<typeof createRunnerDaemonPluginServicesHost> {
+  const setupAnswers: ProjectSetupAnswers = new Map();
   return createRunnerDaemonPluginServicesHost({
     createInvocation: async ({
       sessionId,
@@ -1581,7 +1583,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
                   });
                 };
                 projectLaunchInvocation ??= createRunnerAgentProjectLaunchInvocation({
-                  cwd: invocationContext.cwd, signal, sessionId,
+                  cwd: invocationContext.cwd, signal, sessionId, setupAnswers,
                   ...(runSnapshot ? { executionRun: { runId: correlationId,
                     read: async () => ExecutionRunGetResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_GET)).run,
                     stop: async () => ExecutionRunStopResponseSchema.parse(await callRunControl(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)),

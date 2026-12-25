@@ -23,6 +23,8 @@ import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWor
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { projectTerminalCustody } from '@/terminal/pty/custody';
 
+/** What each person last answered about setup, by Session, Account and folder. */
+export type ProjectSetupAnswers = Map<string, ActionOperationSetupDecision>;
 
 /** An invocation's existing Project IO custody, activated only by an exact native launch. */
 export function createProjectAgentNativeLaunchOwner(input: Readonly<{
@@ -32,6 +34,8 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     sessionId?: string;
     operation?: ProjectSetupOperationContext;
     setupAutostart?: ProjectSetupAutostartContext;
+    /** A Session doesn't ask its person about the same setup version twice, and its Runs follow the answer. */
+    setupAnswers?: ProjectSetupAnswers;
     /** Nobody can answer a question on this start: tools and setup steps its person hasn't agreed to stay out. */
     onlyAgreedSetup?: boolean;
     /** Whether an existing Session comes back, or one of its Runs starts, with nobody to ask. Setup that would still have to be agreed to or run then stays out. */
@@ -165,6 +169,12 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 prepared = { ...current, outcome };
                 return outcome;
             };
+            const answerKey = input.sessionId ? JSON.stringify([input.sessionId, runtime.accountId, baseline.workspace.id]) : undefined;
+            const answered = answerKey && prepared.outcome.kind === 'pendingApproval' ? input.setupAnswers?.get(answerKey) : undefined;
+            if (answered?.reviewedEffectDigest === baseline.reviewedEffectDigest) {
+                decision = answered;
+                await refresh();
+            }
             const operation = input.operation;
             if (needsSetup(prepared)) {
                 if (!operation || !(operation.operationAcceptance?.operationId ?? operation.actionRequestId)) {
@@ -197,6 +207,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                                     if (reviewed.kind !== 'pendingApproval') return null;
                                     if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
                                         decision = selected;
+                                        if (answerKey) input.setupAnswers?.set(answerKey, selected);
                                         return null;
                                     }
                                     return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);

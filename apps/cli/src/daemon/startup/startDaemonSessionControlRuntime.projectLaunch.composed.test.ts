@@ -1484,6 +1484,46 @@ it.each([
   await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('comes-back') });
 }, 120_000);
 
+it("doesn't ask a Run about the setup steps its person already answered in the Session", async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined, {
+    externalActionAccountId: 'requester', ordinaryAccountSession: true,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_native_owner', machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
+  await h.requireSetup('printf must-not-run');
+  let questions = 0;
+  // The person's own start. They choose Skip.
+  h.tracked.projectSetupOperation = { signal: h.signal, actionRequestId: 'start',
+    operationProgress: { update: () => {} }, operationOwnerUpdate: { update: () => {} },
+    operationReview: { async waitForResume(question, { review }) {
+      questions++;
+      expect(await review({ reviewedEffectDigest: question.reviewedEffectDigest, skipForInvocation: true })).toBeNull();
+    } } };
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase('start') })).toMatchObject({ ok: true });
+  expect(await h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', ...h.operationBase('start'), agentLaunchKind: 'exec',
+    launch: { command: '/installed/agent', args: [], cwd: h.cwd, env: {} } })).toMatchObject({ ok: true });
+  expect(questions).toBe(1);
+  await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase('start') });
+  delete h.tracked.projectSetupOperation;
+
+  const acquired = await h.dispatch({ kind: 'execution_run.snapshot.acquire_v1',
+    backendTarget: { kind: 'backend', backendId: h.retainedAgent.agentId } });
+  if (!acquired.ok || acquired.result.kind !== 'execution_run.snapshot') throw new Error('Missing actual Run snapshot');
+  const snapshotId = acquired.result.snapshotId;
+  const runId = randomUUID();
+  expect(await h.dispatch({ kind: 'plugin_services.prepare_v1', ...h.operationBase(runId), executionRunCwd: h.cwd }, snapshotId)).toMatchObject({ ok: true });
+  const launching = h.dispatch({ kind: 'plugin_exec.resolved_agent_launch.authorize_v1', agentLaunchKind: 'exec', ...h.operationBase(runId),
+    launch: { command: '/installed/agent', args: [], cwd: h.cwd, env: {} } }, snapshotId);
+  let settled = false;
+  void launching.then(() => { settled = true; });
+  // A Run that asks holds the setup's place until it is answered.
+  await vi.waitFor(() => expect(settled || h.admission.dependencies().length > 0).toBe(true));
+  const asks = !settled;
+  await h.dispatch({ kind: 'plugin_services.close_v1', ...h.operationBase(runId) }, snapshotId);
+  expect(asks).toBe(false);
+  expect(await launching).toMatchObject({ ok: true });
+}, 120_000);
+
 it('reports the same Project setup readiness through Account, agent and MCP ingress', async () => {
   const loopbackFetch = globalThis.fetch;
   const diagnostic = vi.spyOn(logger, 'debug');
