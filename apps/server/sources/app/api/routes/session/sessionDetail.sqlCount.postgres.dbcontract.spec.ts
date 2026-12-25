@@ -198,8 +198,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 // With no related endpoints there is no collective-access
                 // demand. Real relations retain their qualified current reads.
                 if (!hasManager) expect(measurements[1]!.statements).toBe(measurements[0]!.statements);
-                expect(measurements[2]!.sessionReads).toBe(measurements[1]!.sessionReads);
-                expect(measurements[2]!.sessionRows).toBe(measurements[1]!.sessionRows);
+                // A batch reads the access to a related manager for all its Sessions in a read of its own.
+                expect(measurements[2]!.sessionReads).toBe(measurements[1]!.sessionReads + (hasManager ? 1 : 0));
+                if (!hasManager) expect(measurements[2]!.sessionRows).toBe(measurements[1]!.sessionRows);
             });
         } finally {
             db.$transaction = originalTransaction;
@@ -208,6 +209,25 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             await db.account.delete({ where: { id: owner.id } });
         }
     });
+
+    let restoreCapture = () => {};
+    /** Run once, right after the next request captured its rows: direct access in one statement, any other in a transaction. */
+    function afterCapture(capture: 'statement' | 'transaction', change: () => Promise<void>): void {
+        const { $transaction, $queryRawUnsafe } = db;
+        let captured = false;
+        const observe = { async apply(target: (...args: never[]) => unknown, receiver: unknown, args: unknown[]) {
+            const result: unknown = await Reflect.apply(target, receiver, args);
+            if (!captured) { captured = true; await change(); }
+            return result;
+        } };
+        if (capture === 'transaction') db.$transaction = new Proxy($transaction, observe);
+        else db.$queryRawUnsafe = new Proxy($queryRawUnsafe, observe);
+        restoreCapture = () => {
+            db.$transaction = $transaction;
+            db.$queryRawUnsafe = $queryRawUnsafe;
+            restoreCapture = () => {};
+        };
+    }
 
     it.each(['deleted', 'mode', 'layout', 'owner_privacy', 'withdrawn'] as const)(
         'retains each admitted batch row through %s and applies the change on the next request', async mutation => {
@@ -223,7 +243,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         await db.sessionGrant.create({ data: { principalKind: 'account',
             sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view',
         } });
-        const originalTransaction = db.$transaction;
         try {
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
                 const read = () => app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
@@ -231,17 +250,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     payload: { sessionIds: [session.id, healthy.id], accessProjectionVersion: 1, includeTurns: false } });
                 expect(SessionReadBatchResponseV1Schema.parse((await read()).json()).results.map(row => row.detail?.status)).toEqual([200, 200]);
                 let changed = false;
-                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                    const result: unknown = await Reflect.apply(target, receiver, args);
-                    if (!changed) {
-                        changed = true;
-                        if (mutation === 'deleted') await db.session.delete({ where: { id: session.id } });
-                        else if (mutation === 'owner_privacy') await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
-                        else await db.session.update({ where: { id: session.id }, data: mutation === 'mode' ? { encryptionMode: 'e2ee' }
-                            : mutation === 'layout' ? { metadataLayoutVersion: 0 } : { currentStorageState: 'legacy_external_unknown' } });
-                    }
-                    return result;
-                } });
+                afterCapture('statement', async () => {
+                    changed = true;
+                    if (mutation === 'deleted') await db.session.delete({ where: { id: session.id } });
+                    else if (mutation === 'owner_privacy') await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+                    else await db.session.update({ where: { id: session.id }, data: mutation === 'mode' ? { encryptionMode: 'e2ee' }
+                        : mutation === 'layout' ? { metadataLayoutVersion: 0 } : { currentStorageState: 'legacy_external_unknown' } });
+                });
                 const response = await read();
                 expect(response.statusCode, response.body).toBe(200);
                 const results = SessionReadBatchResponseV1Schema.parse(response.json()).results;
@@ -263,7 +278,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 expect(current[1]?.detail).toMatchObject({ status: 200, body: { session: { id: healthy.id } } });
             });
         } finally {
-            db.$transaction = originalTransaction;
+            restoreCapture();
             await db.session.deleteMany({ where: { accountId: { in: [owner.id, viewer.id] } } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, viewer.id] } } });
         }
@@ -284,7 +299,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
             if (mutation.startsWith('team')) await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, effectiveAt } });
             else await db.sessionGrant.create({ data: { principalKind: 'group', sessionId: session.id, teamGroupId: group.id, effectiveAt } });
         };
-        const originalTransaction = db.$transaction;
         try {
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
                 const read = async () => SessionReadBatchResponseV1Schema.parse((await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
@@ -294,29 +308,25 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 await grant();
                 expect(await read()).toMatchObject({ status: 200 });
                 let changed = false;
-                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                    const result: unknown = await Reflect.apply(target, receiver, args);
-                    if (!changed) {
-                        changed = true;
-                        if (mutation === 'team_grant') await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: session.id } });
-                        if (mutation === 'group_grant') await db.sessionGrant.deleteMany({ where: { principalKind: 'group', sessionId: session.id } });
-                        if (mutation === 'team_membership') await db.teamMembership.delete({ where: { id: membership.id } });
-                        if (mutation === 'group_membership') await db.teamGroupMembership.deleteMany({ where: { teamMembershipId: membership.id } });
-                        if (mutation === 'team_horizon') await db.teamMembership.update({ where: { id: membership.id }, data: { sessionAccessStartsAt: effectiveAt } });
-                        if (mutation === 'group_horizon') await db.teamGroupMembership.updateMany({ where: { teamMembershipId: membership.id }, data: { sessionAccessStartsAt: effectiveAt } });
-                        if (mutation === 'team_archived') await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
-                        if (mutation === 'group_archived') await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
-                        if (mutation === 'membership_suspended') await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
-                        if (mutation === 'viewer_suspended') await db.account.update({ where: { id: viewer.id }, data: { status: 'suspended' } });
-                    }
-                    return result;
-                } });
+                afterCapture('transaction', async () => {
+                    changed = true;
+                    if (mutation === 'team_grant') await db.sessionGrant.deleteMany({ where: { principalKind: 'team', sessionId: session.id } });
+                    if (mutation === 'group_grant') await db.sessionGrant.deleteMany({ where: { principalKind: 'group', sessionId: session.id } });
+                    if (mutation === 'team_membership') await db.teamMembership.delete({ where: { id: membership.id } });
+                    if (mutation === 'group_membership') await db.teamGroupMembership.deleteMany({ where: { teamMembershipId: membership.id } });
+                    if (mutation === 'team_horizon') await db.teamMembership.update({ where: { id: membership.id }, data: { sessionAccessStartsAt: effectiveAt } });
+                    if (mutation === 'group_horizon') await db.teamGroupMembership.updateMany({ where: { teamMembershipId: membership.id }, data: { sessionAccessStartsAt: effectiveAt } });
+                    if (mutation === 'team_archived') await db.team.update({ where: { id: team.id }, data: { archivedAt: new Date() } });
+                    if (mutation === 'group_archived') await db.teamGroup.update({ where: { id: group.id }, data: { archivedAt: new Date() } });
+                    if (mutation === 'membership_suspended') await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
+                    if (mutation === 'viewer_suspended') await db.account.update({ where: { id: viewer.id }, data: { status: 'suspended' } });
+                });
                 expect(await read()).toMatchObject({ status: 200 });
                 expect(changed).toBe(true);
                 expect(await read()).toMatchObject({ status: 404 });
             });
         } finally {
-            db.$transaction = originalTransaction;
+            restoreCapture();
             await db.session.delete({ where: { id: session.id } });
             await db.team.delete({ where: { id: team.id } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, viewer.id] } } });
@@ -336,7 +346,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), encryptionMode: 'plain',
             metadataLayoutVersion: 1, metadata: '{"v":1}', ownerMetadata: '{"t":"plain","v":{"v":1}}' } });
         await db.sessionGrant.create({ data: { principalKind: 'team', sessionId: session.id, teamId: team.id, effectiveAt: new Date() } });
-        const originalTransaction = db.$transaction;
         try {
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
                 const read = async (qualified = false) => SessionReadBatchResponseV1Schema.parse((await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
@@ -349,20 +358,16 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 expect(await read(true)).toEqual({ status: 503, body: { error: 'team_authentication_unavailable' } });
                 vi.stubEnv(feature, '1');
                 let changed = false;
-                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                    const result: unknown = await Reflect.apply(target, receiver, args);
-                    if (!changed) {
-                        changed = true;
-                        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted: [] } } });
-                    }
-                    return result;
-                } });
+                afterCapture('transaction', async () => {
+                    changed = true;
+                    await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: 'restricted', accepted: [] } } });
+                });
                 expect(await read(true)).toMatchObject({ status: 200 });
                 expect(changed).toBe(true);
                 expect(await read(true)).toEqual({ status: 503, body: { error: 'team_authentication_unavailable' } });
             });
         } finally {
-            db.$transaction = originalTransaction;
+            restoreCapture();
             vi.stubEnv(feature, previous);
             await db.session.delete({ where: { id: session.id } });
             await db.team.delete({ where: { id: team.id } });
@@ -387,7 +392,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         } });
         const key = { sessionId: session.id, recipientAccountId: viewer.id };
         await db.sessionDataKeyEnvelope.create({ data: { ...key, encryptedDataKey: Buffer.from('first-key') } });
-        const originalTransaction = db.$transaction;
         try {
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
                 const read = async () => SessionReadBatchResponseV1Schema.parse((await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
@@ -395,20 +399,16 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     payload: { sessionIds: [session.id], accessProjectionVersion: 1, includeTurns: false } })).json()).results[0]?.detail;
                 expect(await read()).toMatchObject({ status: 200, body: { session: { dataEncryptionKey: encodeBase64(Buffer.from('first-key')) } } });
                 let changed = false;
-                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                    const result: unknown = await Reflect.apply(target, receiver, args);
-                    if (!changed) {
-                        changed = true;
-                        await db.sessionDataKeyEnvelope.update({ where: { sessionId_recipientAccountId: key }, data: { encryptedDataKey: Buffer.from('second-key') } });
-                    }
-                    return result;
-                } });
+                afterCapture('statement', async () => {
+                    changed = true;
+                    await db.sessionDataKeyEnvelope.update({ where: { sessionId_recipientAccountId: key }, data: { encryptedDataKey: Buffer.from('second-key') } });
+                });
                 expect(await read()).toMatchObject({ status: 200, body: { session: { dataEncryptionKey: encodeBase64(Buffer.from('first-key')) } } });
-                db.$transaction = originalTransaction;
+                restoreCapture();
                 expect(await read()).toMatchObject({ status: 200, body: { session: { dataEncryptionKey: encodeBase64(Buffer.from('second-key')) } } });
             });
         } finally {
-            db.$transaction = originalTransaction;
+            restoreCapture();
             await db.session.delete({ where: { id: session.id } });
             await db.account.deleteMany({ where: { id: { in: [owner.id, viewer.id] } } });
         }
@@ -424,7 +424,6 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         await db.sessionFollowEdge.create({ data: { sourceSessionId: sessions[0]!.id, destinationSessionId: manager.id,
             sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: sessions[0]!.id }), relation: 'manager',
             managerSourceSessionId: sessions[0]!.id, policyJson: JSON.stringify({ preset: 'important' }) } });
-        const originalTransaction = db.$transaction;
         try {
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
                 const read = async () => SessionReadBatchResponseV1Schema.parse((await app.inject({ method: 'POST', url: '/v2/sessions/read-batch',
@@ -432,14 +431,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     payload: { sessionIds: sessions.map(row => row.id), accessProjectionVersion: 1, includeTurns: false } })).json()).results;
                 expect((await read())[0]?.detail).toMatchObject({ status: 200, body: { session: { manager: { sessionId: manager.id } } } });
                 let revoked = false;
-                db.$transaction = new Proxy(originalTransaction, { async apply(target, receiver, args) {
-                    const result: unknown = await Reflect.apply(target, receiver, args);
-                    if (!revoked) {
-                        revoked = true;
-                        await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: manager.id } });
-                    }
-                    return result;
-                } });
+                afterCapture('transaction', async () => {
+                    revoked = true;
+                    await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: manager.id } });
+                });
                 const results = await read();
                 expect(results.map(row => row.detail?.status)).toEqual([200, 200]);
                 expect(results[0]?.detail).toMatchObject({ status: 200, body: { session: { manager: { sessionId: manager.id } } } });
@@ -449,7 +444,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                 expect(revoked).toBe(true);
             });
         } finally {
-            db.$transaction = originalTransaction;
+            restoreCapture();
             await db.session.deleteMany({ where: { accountId: { in: [viewer.id, foreign.id] } } });
             await db.account.deleteMany({ where: { id: { in: [viewer.id, foreign.id] } } });
         }

@@ -4,7 +4,9 @@ import type { Prisma } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { automationSubjectKeyV1 } from "@happier-dev/protocol/automations/automationSubjectV1";
 import { encodeAutomationSessionLifecycleConfiguration } from "@/app/automations/automationSessionLifecycleConfigurationCodec";
 import { acquireSessionAccountCursorLocksInTx, prepareSessionAccountCursorLocks } from "./acquireSessionAccountCursorLocksInTx";
 import { markSessionProjectionRecipientsChanged } from "./markSessionProjectionRecipientsChanged";
@@ -130,6 +132,29 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         }
     });
 
+    /** Observe real database calls; query results and transaction ownership stay real. */
+    function observeAudience(tx: Tx) {
+        const counts = { resourceLocks: 0, audienceReads: 0 };
+        const observed = new Proxy(tx, { get(target, property, receiver) {
+            const value: unknown = Reflect.get(target, property, receiver);
+            if (property === "$queryRawUnsafe") return (query: string, ...args: unknown[]) => {
+                if (/FROM "Session"[^]*FOR NO KEY UPDATE/.test(query)) counts.resourceLocks += 1;
+                if (query.includes("SessionFollowEdge")) counts.audienceReads += 1;
+                return target.$queryRawUnsafe(query, ...args);
+            };
+            if (property !== "sessionFollowEdge") return value;
+            return new Proxy(target.sessionFollowEdge, { get(delegate, key) {
+                const method: unknown = Reflect.get(delegate, key, delegate);
+                if (key !== "findMany" || typeof method !== "function") return method;
+                return (...args: unknown[]) => {
+                    counts.audienceReads += 1;
+                    return Reflect.apply(method, delegate, args);
+                };
+            } });
+        } });
+        return { observed, counts };
+    }
+
     it("reuses a held Session audience on nested writes while rereading current recipients", async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const session = await db.session.create({ data: {
@@ -137,35 +162,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         } });
         try {
             await inTx(async tx => {
-                let resourceLocks = 0;
-                let audienceReads = 0;
-                // Observe real database calls; query results and transaction ownership stay real.
-                const observed = new Proxy(tx, { get(target, property, receiver) {
-                    const value = Reflect.get(target, property, receiver);
-                    if (property === "$queryRawUnsafe" && typeof value === "function") {
-                        return (...args: unknown[]) => {
-                            if (typeof args[0] === "string" && /FROM "Session".*FOR NO KEY UPDATE/.test(args[0])) resourceLocks += 1;
-                            return Reflect.apply(value, target, args);
-                        };
-                    }
-                    if (property === "sessionFollowEdge") {
-                        return new Proxy(target.sessionFollowEdge, { get(delegate, key) {
-                            const method = Reflect.get(delegate, key, delegate);
-                            if (key !== "findMany" || typeof method !== "function") return method;
-                            return (...args: unknown[]) => {
-                                audienceReads += 1;
-                                return Reflect.apply(method, delegate, args);
-                            };
-                        } });
-                    }
-                    return value;
-                } });
+                const { observed, counts } = observeAudience(tx);
                 for (let index = 0; index < 3; index += 1) {
                     expect(await acquireSessionAccountCursorLocksInTx(observed, [session.id])).toEqual([owner.id]);
                 }
-                expect(resourceLocks).toBe(1);
-                // One fresh read per entry: a reentry can observe this transaction's own writes.
-                expect(audienceReads).toBe(3);
+                // The first entry reads and locks in one statement. Each entry reads afresh: it can observe
+                // this transaction's own writes.
+                expect(counts).toEqual({ resourceLocks: 1, audienceReads: 3 });
                 await tx.session.update({ where: { id: session.id }, data: { seq: { increment: 1 } } });
                 await markAccountChangesForSessionAccounts({ tx, sessionId: session.id, accountIds: [owner.id] });
             }, { isolationLevel: "ReadCommitted" });
@@ -184,31 +187,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         } });
         try {
             await inTx(async tx => {
-                let audienceReads = 0;
-                const observed = new Proxy(tx, { get(target, property, receiver) {
-                    const value = Reflect.get(target, property, receiver);
-                    if (property !== "sessionFollowEdge") return value;
-                    return new Proxy(target.sessionFollowEdge, { get(delegate, key) {
-                        const method = Reflect.get(delegate, key, delegate);
-                        if (key !== "findMany" || typeof method !== "function") return method;
-                        return (...args: unknown[]) => {
-                            audienceReads += 1;
-                            return Reflect.apply(method, delegate, args);
-                        };
-                    } });
-                } });
+                const { observed, counts } = observeAudience(tx);
                 // Nothing held yet: the option must still run the full census and fence.
                 expect(await acquireSessionAccountCursorLocksInTx(observed, [session.id], [], { reuseHeldAudience: true })).toEqual([owner.id]);
-                expect(audienceReads).toBe(1);
+                expect(counts.audienceReads).toBe(1);
                 await expect(db.$queryRaw`
                     SELECT id FROM "Session" WHERE id = ${session.id} FOR NO KEY UPDATE NOWAIT
                 `).rejects.toMatchObject({ code: "P2010", meta: { driverAdapterError: { cause: { originalCode: "55P03" } } } });
                 // The same scope is held: no reread, same admitted audience.
                 expect(await acquireSessionAccountCursorLocksInTx(observed, [session.id], [], { reuseHeldAudience: true })).toEqual([owner.id]);
-                expect(audienceReads).toBe(1);
+                expect(counts.audienceReads).toBe(1);
                 // Without the option a re-entry keeps its fresh read.
                 expect(await acquireSessionAccountCursorLocksInTx(observed, [session.id])).toEqual([owner.id]);
-                expect(audienceReads).toBe(2);
+                expect(counts.audienceReads).toBe(2);
             }, { isolationLevel: "ReadCommitted" });
         } finally {
             await db.session.delete({ where: { id: session.id } });
@@ -351,7 +342,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             db.$transaction = originalTransaction;
             await client.$disconnect();
         });
-        const censusReads = () => statements.filter(({ query }) => /FROM\s+"(?:public"\.")?SessionShare"/.test(query)).length;
+        const censusReads = () => statements.filter(({ query }) => /(?:FROM|JOIN)\s+"(?:public"\.")?SessionShare"/.test(query)).length;
 
         it("reads the lock census once when a transcript write re-enters its held admission", async () => {
             vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
@@ -380,7 +371,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             }
         });
 
-        it("reads no Session row after its own seq update and still stamps a tracked follower unread", async () => {
+        it("reads only who may see a shared Session after its own seq update and still stamps a tracked follower unread", async () => {
             vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "optional");
             const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
             const follower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -400,9 +391,12 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 expect(written.recipientCursors.map(row => row.accountId).sort()).toEqual([owner.id, follower.id].sort());
                 const seqUpdate = statements.findIndex(({ query }) => /UPDATE\s+"(?:public"\.")?Session"\s+SET\s+"seq"/.test(query));
                 expect(seqUpdate).toBeGreaterThanOrEqual(0);
-                const readsAfterOwnWrite = statements.slice(seqUpdate + 1).filter(({ query }) =>
+                const commit = statements.findIndex(({ query }, index) => index > seqUpdate && query === "COMMIT");
+                expect(commit).toBeGreaterThan(seqUpdate);
+                const readsAfterOwnWrite = statements.slice(seqUpdate + 1, commit).filter(({ query }) =>
                     /^\s*SELECT\b/i.test(query) && /FROM\s+"(?:public"\.")?Session"/.test(query));
-                expect(readsAfterOwnWrite.map(({ query }) => query)).toEqual([]);
+                // The message goes to each recipient by their own access, read once for all of them.
+                expect(readsAfterOwnWrite.map(({ query }) => /AS "accountStatus"[^]*FROM "Session" s[^]*FROM "SessionShare" g/.test(query))).toEqual([true]);
                 await expect(db.accountSessionReadState.findUniqueOrThrow({
                     where: { accountId_sessionId: { accountId: follower.id, sessionId: session.id } },
                 })).resolves.toMatchObject({ unreadSince: expect.any(Date), lastViewedSessionSeq: 0 });
@@ -414,14 +408,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
         });
 
         it.each([
-            ["admitted in the transaction", (sessionId: string, accountId: string) => inTx(async tx => {
+            ["admitted in the transaction", 1, (sessionId: string, accountId: string) => inTx(async tx => {
                 await acquireSessionAccountCursorLocksInTx(tx, [sessionId], [accountId]);
                 await tx.session.update({ where: { id: sessionId }, data: { seq: { increment: 1 } } });
             }, { isolationLevel: "ReadCommitted" })],
-            ["prepared before the transaction", (sessionId: string, accountId: string) => inTx(async tx => {
+            ["prepared before the transaction", 0, (sessionId: string, accountId: string) => inTx(async tx => {
                 await tx.session.update({ where: { id: sessionId }, data: { seq: { increment: 1 } } });
             }, { isolationLevel: "ReadCommitted", prepare: () => prepareSessionAccountCursorLocks([sessionId], [accountId]) })],
-        ] as const)("takes one census for a write %s", async (_label, write) => {
+        ] as const)("takes one census for a write %s", async (_label, censusInTransaction, write) => {
             const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
             const recipient = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
             const session = await db.session.create({ data: {
@@ -432,7 +426,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 statements.length = 0;
                 await write(session.id, owner.id);
                 console.info("SESSION_WRITE_CENSUS", _label, censusReads());
-                expect(censusReads()).toBe(1);
+                expect(censusReads(), statements.map(statement => statement.query).join("\n")).toBe(censusInTransaction);
             } finally {
                 await db.session.delete({ where: { id: session.id } });
                 await db.account.deleteMany({ where: { id: { in: [owner.id, recipient.id] } } });
@@ -441,14 +435,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
     });
 
     it.each(["Serializable", "ReadCommitted"] as const)("replays a changed follower audience and fences outgoing, incoming and Archive lifecycle Accounts at %s", async isolationLevel => {
-        const accounts = await Promise.all(Array.from({ length: 6 }, () => db.account.create({
+        const accounts = await Promise.all(Array.from({ length: 5 }, () => db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "plain" },
         })));
         const followerOwner = await db.account.create({ data: {
             id: `000-follow-${randomUUID()}`, publicKey: randomUUID(), encryptionMode: "plain",
         } });
         accounts.push(followerOwner);
-        const [sourceOwner, leadOwner, childOwner, automationOwner, scopeOwner, recipient] = accounts;
+        const [sourceOwner, leadOwner, childOwner, scopeOwner, recipient] = accounts;
+        const roles = ["source", "lead", "child", "scope", "recipient", "follower"];
         try {
             const createSession = (accountId: string) => db.session.create({ data: {
                 accountId, tag: randomUUID(), metadata: "{}", encryptionMode: "plain",
@@ -465,11 +460,14 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 { sourceSessionId: source.id, destinationSessionId: follower.id, relation: 'follower' },
             ].map(edge => ({ ...edge, policyJson: JSON.stringify({ preset: 'important' }),
                 sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: edge.sourceSessionId }) })) });
+            // Only the Session owner's own Automations wait for it.
             const automation = await db.automation.create({ data: {
-                accountId: automationOwner.id, name: "Archive audience", templateCiphertext: "{}", scopeSessionId: scope.id,
+                accountId: sourceOwner.id, name: "Archive audience", templateCiphertext: "{}", scopeSessionId: scope.id,
             } });
             await db.automationTrigger.create({ data: {
-                automationId: automation.id, kind: "sessionLifecycle",
+                automationId: automation.id, kind: "sessionLifecycle", definitionEnvelope: "{}",
+                subjectKind: "session", subjectKey: automationSubjectKeyV1({ kind: "session",
+                    serverId: await getOrCreateServerIdentityId(), sessionId: source.id }),
                 ...encodeAutomationSessionLifecycleConfiguration({
                     kind: "sessionLifecycle", sourceSessionId: source.id,
                     events: ["sessionArchived"], policy: { kind: "everyMatch" },
@@ -482,16 +480,17 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
                 `).toEqual([{ isolation: isolationLevel === "Serializable" ? "serializable" : "read committed" }]);
                 // Each independent contender must observe the actual row fence;
                 // checking a union would hide a missing later audience member.
+                // A waiting Automation can start a Run here, so the lock excludes cursor writers too.
                 // The first attempt's fan-out discovers the newcomer and replays
                 // through Account admission, which never extends its sorted lock set.
+                const unfenced: string[] = [];
                 for (const account of preparations === 2 ? accounts : []) {
-                    await expect(db.$queryRaw`
+                    await db.$queryRaw`
                         SELECT id FROM "Account" WHERE id = ${account.id} FOR UPDATE NOWAIT
-                    `).rejects.toMatchObject({ code: "P2010", meta: { driverAdapterError: { cause: { originalCode: "55P03" } } } });
-                    await expect(db.$queryRaw`
-                        SELECT id FROM "Account" WHERE id = ${account.id} FOR NO KEY UPDATE NOWAIT
-                    `).resolves.toEqual([{ id: account.id }]);
+                    `.then(() => { unfenced.push(roles[accounts.indexOf(account)]!); }, error =>
+                        expect(error).toMatchObject({ code: "P2010", meta: { driverAdapterError: { cause: { originalCode: "55P03" } } } }));
                 }
+                expect(unfenced).toEqual([]);
                 await tx.session.update({ where: { id: source.id }, data: { seq: { increment: 1 } } });
                 await markSessionProjectionRecipientsChanged({ tx, sessionId: source.id });
                 expect(await tx.accountChange.findMany({ where: { sessionId: follower.id },
@@ -517,7 +516,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("P
             expect(preparations).toBe(2);
             expect(await db.accountChange.findMany({ where: { sessionId: follower.id },
                 orderBy: { accountId: 'asc' }, select: { accountId: true, hint: true } }))
-                .toEqual([followerOwner.id, recipient.id].sort().map(accountId => ({ accountId, hint: { followReceiverAvailabilityChanged: false } })));
+                .toEqual([followerOwner.id, recipient.id].sort().map(accountId => ({ accountId, hint: expect.objectContaining({ followReceiverAvailabilityChanged: false }) })));
             expect(await db.account.findUniqueOrThrow({ where: { id: leadOwner.id }, select: { seq: true } }))
                 .toEqual({ seq: 2 });
             expect(await db.accountChange.findMany({ where: { accountId: leadOwner.id }, orderBy: { cursor: 'asc' },

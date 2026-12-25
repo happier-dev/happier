@@ -18,6 +18,7 @@ import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } 
 import { registerMachineDaemonStateHandler } from '@/app/api/socket/machineDaemonStateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { getMachineSocketRoom } from '@/app/api/socketRooms';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { prepareDeploymentAppMachineRevocationInTx } from '@/app/deployments/deploymentAppRevocation';
 
 // Genuine AES-GCM fixture boundary; framing and value encoding stay protocol-owned.
@@ -27,6 +28,8 @@ function encryptFixtureContent(value: unknown, dataKey: Uint8Array): Uint8Array 
     const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(value), 'utf8'), cipher.final()]);
     return packSessionDataKeyBundleV0({ nonce, ciphertext, authTag: cipher.getAuthTag() });
 }
+
+const LOCKS_ACCOUNT = /FROM "Account"[^]*FOR (?:(?:NO KEY )?UPDATE|KEY SHARE)/;
 
 function beforeMachineMutation(before: () => Promise<void>, boundary: 'machine-write' | 'account-serialization' = 'machine-write') {
     const transaction = db.$transaction;
@@ -46,7 +49,7 @@ function beforeMachineMutation(before: () => Promise<void>, boundary: 'machine-w
                     if (property !== '$queryRawUnsafe' || typeof member !== 'function') return member;
                     return (query: string, ...values: unknown[]) => {
                         const pending = Reflect.apply(member, inner, [query, ...values]);
-                        return query.includes('FROM "Account"') && query.endsWith('FOR NO KEY UPDATE')
+                        return LOCKS_ACCOUNT.test(query)
                             ? observeBefore(pending) : pending;
                     };
                 }
@@ -68,6 +71,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
             throw new Error('Run with the disposable PostgreSQL DB-contract harness');
         }
         initDbPostgres(); await db.$connect();
+        await getOrCreateServerIdentityId();
     });
     afterAll(async () => { await shutdownDbClient(); });
 
@@ -194,6 +198,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
     it.each(['replace', 'clear', 'revoke', 'content-key'] as const)('%s commits across a hot Account cursor', async operation => {
         const current = await fixture();
         if (operation === 'clear') await db.machine.update({ where: { id: current.old.id }, data: { replacedByMachineId: current.replacement.id } });
+        // Only the change of a computer's content key to plain needs nothing but the Account's lock.
+        if (operation === 'content-key') await db.account.update({ where: { id: current.account.id }, data: { encryptionMode: 'plain' } });
         const transaction = db.$transaction;
         let peerWrites = 0;
         db.$transaction = new Proxy(transaction, { apply(target, receiver, args: unknown[]) {
@@ -205,7 +211,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                     if (property !== '$queryRawUnsafe') return Reflect.get(inner, property, innerReceiver);
                     return (query: string, ...values: unknown[]) => {
                         const pending = inner.$queryRawUnsafe(query, ...values);
-                        if (!query.includes('FROM "Account"') || !query.includes('FOR NO KEY UPDATE')) return pending;
+                        if (!LOCKS_ACCOUNT.test(query)) return pending;
                         return observeLazyPrismaQuery(pending, () => ({ started() {}, settled() {} }), async () => {
                             if (advanced) return;
                             advanced = true;
@@ -217,7 +223,6 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
             })), ...args.slice(1)]);
         } });
         try {
-            const nextKey = randomBytes(32);
             const response = await current.app.inject({ method: operation === 'clear' ? 'DELETE' : 'POST',
                 url: `/v1/machines/${current.old.id}/${operation === 'replace' || operation === 'clear' ? 'replacement'
                     : operation === 'content-key' ? 'content-key/transition' : 'revoke'}`, headers: current.headers,
@@ -225,9 +230,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                     ? { replacementMachineId: current.replacement.id, confirmActiveOldMachine: true }
                     : { machineId: current.old.id, expected: { dataEncryptionKey: encodeBase64(current.old.dataEncryptionKey!),
                         metadataVersion: current.old.metadataVersion, daemonStateVersion: current.old.daemonStateVersion },
-                        next: { dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: nextKey,
-                            recipientPublicKey: current.binding.contentPublicKey, randomBytes })),
-                            metadata: encodeBase64(encryptFixtureContent({ host: 'new' }, nextKey)), daemonState: null } } }),
+                        next: { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+                            metadata: encodePlainMachineStoredContent({ host: 'new' }), daemonState: null } } }),
             });
             expect(peerWrites).toBe(1);
             expect(response.statusCode, response.body).toBe(200);
@@ -291,16 +295,16 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
     it.each(['replace', 'revoke'] as const)('rechecks legacy-client admission when content becomes plain before %s writes', async operation => {
         const current = await fixture();
         await db.account.update({ where: { id: current.account.id }, data: { encryptionMode: 'plain' } });
-        // Replacement's serializing Account lock must not be held while this
-        // test awaits the peer's terminal Account publication. The route has
-        // already read the encrypted basis before reaching that SQL boundary.
+        // The route's Account lock must not be held while this test awaits the
+        // peer's terminal Account publication. The route has already read the
+        // encrypted basis before reaching that SQL boundary.
         const restore = beforeMachineMutation(async () => {
             expect(await inTx(tx => transitionMachineContentKeyInTx({ tx, accountId: current.account.id, input: {
                 machineId: current.old.id, expected: { dataEncryptionKey: encodeBase64(current.old.dataEncryptionKey!),
                     metadataVersion: current.old.metadataVersion, daemonStateVersion: current.old.daemonStateVersion },
                 next: { dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, metadata: encodePlainMachineStoredContent({ host: 'plain' }), daemonState: null },
             } }))).toMatchObject({ kind: 'committed' });
-        }, operation === 'replace' ? 'account-serialization' : 'machine-write');
+        }, 'account-serialization');
         try {
             const response = await current.app.inject({ method: 'POST',
                 url: `/v1/machines/${current.old.id}/${operation === 'revoke' ? 'revoke' : 'replacement'}`,

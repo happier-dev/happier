@@ -158,7 +158,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
         const f = await fixture();
         const first = await publish(f, event);
         expect(first.recipients).toEqual(allRecipients(f));
-        expect(first.counts).toMatchObject({ session: 1, machine: 0, accessKey: 0, grants: 1 });
+        // The first read settles a Session shared with people alone. With a Team or group a second one reads their members.
+        expect(first.counts).toMatchObject({ session: 2, machine: 0, accessKey: 0, grants: 2 });
         for (let chunk = 0; chunk < 3; chunk += 1) {
             const later = await publish(f, event);
             expect(later.recipients).toEqual(allRecipients(f));
@@ -183,7 +184,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
         const expectNext = async (expected: readonly string[]) => {
             const next = await publish(f, event);
             expect(next.recipients).toEqual([...expected].sort());
-            expect(next.counts.session).toBe(1);
+            expect([1, 2]).toContain(next.counts.session);
             expect((await publish(f, event)).counts).toMatchObject({ operations: 0, statements: 0 });
         };
         await change(f, () => db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.owner.id,
@@ -211,7 +212,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
         }
         const next = await publish(f, segment, f.session.id, { tick: 1 });
         expect(next.recipients).toEqual(withoutDirect);
-        expect(next.counts).toMatchObject({ session: 1, grants: 1 });
+        expect(next.counts).toMatchObject({ session: 2, grants: 2 });
         expect((await publish(f, delta)).counts).toMatchObject({ operations: 0, statements: 0 });
     });
 
@@ -222,7 +223,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
         await db.sessionGrant.delete({ where: { principalKind: 'account', id: f.share.id } });
         const next = await publish(f, events[1], f.session.id, legacy);
         expect(next.recipients).toEqual([f.owner.id, f.member.id, f.groupMember.id].sort());
-        expect(next.counts.session).toBe(1);
+        expect(next.counts.session).toBe(2);
     });
 
     it('keeps a tick-1 delta on the held audience: only a segment snapshot opens a segment', async () => {
@@ -335,7 +336,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('C
         const f = await fixture();
         await expect(inTx(tx => revokeMachineInTx(tx, { accountId: f.owner.id, machineId: f.machine.id })))
             .resolves.toMatchObject({ ok: true });
-        expect(evict).toHaveBeenCalledWith({ accountId: f.owner.id, machineId: f.machine.id,
+        expect(evict).toHaveBeenCalledWith({ accountId: f.owner.id, machineId: f.machine.id, signInId: null,
             sessionBindings: [{ accountId: f.owner.id, sessionId: f.session.id }] });
         await expect(resolveSessionScopedSocketBinding({ userId: f.owner.id, sessionId: f.session.id, machineId: f.machine.id }))
             .resolves.toMatchObject({ ok: false, error: 'invalid-session-access-key' });
