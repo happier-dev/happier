@@ -2774,11 +2774,13 @@ same target and approval policy as the other Action surfaces. The client
 Actions still use the answering device.
 
 History Clear (`happier.database/actions/ui/history/clear`) uses the same
-published `mountId` and selected-database read admission. Its Client Action
-asks for confirmation by default and clears that database's SQL history on the
-answering device while preserving the current draft. A missing or closed mount
-returns `unavailable`. To save a row export on the answering App from a
-Session, pass the CSV or JSON text returned by `happier.database/actions/rows/export`
+published `mountId` and selected-database read admission. The Client Action
+asks for confirmation by default on the UI, Agent, CLI and MCP surfaces.
+Plugin calls ask when a saved Ask setting requires it. The Action clears that
+database's SQL history on the answering device while preserving the current
+draft. A missing or closed mount returns `unavailable`. To save a row export
+on the answering App from a Session, pass the CSV or JSON text returned by
+`happier.database/actions/rows/export`
 to `files.save`. The App asks the person to choose the destination.
 
 When a deployment is missing its writer, the Workbench keeps the staged edits.
