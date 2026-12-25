@@ -5287,6 +5287,21 @@ describe('WorkflowRunContent', () => {
     expect(screen.findByTestId('workflow-run-invocation-result')).toBeNull();
   });
 
+  it('offers no Open result beside the Report that already shows the result', async () => {
+    const definition = createWorkflowDefinitionFixture({
+      finalOutput: { kind: 'result', producer: { blockId: 'step-1', scope: { kind: 'current' } }, path: [] },
+    });
+    const invocation = createWorkflowInvocationIndexFixture({ id: 'answer', lifecycle: 'completed' });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'succeeded' }), definition, invocations: [invocation],
+      finalOutputInvocationId: invocation.id, result: 'All checks passed.', resultLabel: 'All checks passed.',
+      onRunAgain: vi.fn(),
+    });
+    expect(screen.findByTestId('workflow-run-report')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-open-result')).toBeNull();
+    expect(screen.findByTestId('workflow-run-run-again')).not.toBeNull();
+  });
+
   it('opens the document a Run saved instead of the step that saved it', async () => {
     const definition = createWorkflowDefinitionFixture({
       blocks: [{ kind: 'action', id: 'learn', name: 'Write takeaways', actionId: 'artifact.create', input: {} }],

@@ -1405,7 +1405,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             label={t('workflows.run.inspectSteps')}
             size="md"
         />
-    ) : terminalOutcome?.kind === 'open_result' ? (
+    // The Report on this page is the result; only a document it saved is still somewhere else to open.
+    ) : terminalOutcome?.kind === 'open_result' && (runReport === null || runReport.savedArtifactId !== undefined) ? (
         <ToolbarButton
             key="open-result"
             testID={`${testIDPrefix}-open-result`}
