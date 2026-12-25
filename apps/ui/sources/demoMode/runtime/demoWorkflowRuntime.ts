@@ -24,7 +24,7 @@ function page<T>(rows: readonly T[], cursor?: string, limit = rows.length) {
 }
 
 export function registerDemoWorkflow(backend: DemoBackend, demo: DemoStory, clock: DemoClock, player: ReturnType<typeof createTurnPlayer>) {
-    const { workflow: story, checkout, serverId } = demo;
+    const { workflow: story, checkout, serverId, plugins: { machineId } } = demo;
     const { id: definitionId, definition } = story;
     const revision = { headerVersion: 1, bodyVersion: 1 };
     const metadata = { title: story.title, description: story.description };
@@ -32,9 +32,9 @@ export function registerDemoWorkflow(backend: DemoBackend, demo: DemoStory, cloc
     const initial = story.runSteps.at(-1)!;
     const source = { kind: 'saved', definitionId, revision, savedBy: null } as const;
     const accepted = {
-        startedBy: 'user', source, metadata, inputs: {}, machineId: initial.run.machineId,
+        startedBy: 'user', source, metadata, inputs: {}, machineId,
         executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
-        workspaceTarget: { project: { machineId: initial.run.machineId, directory: checkout.root, checkoutRootPath: checkout.root } },
+        workspaceTarget: { project: { machineId, directory: checkout.root, checkoutRootPath: checkout.root } },
         origin: { kind: 'direct' },
     } satisfies WorkflowRunAcceptedContextV1;
     const runs = new Map<string, { step: Step; accepted: WorkflowRunAcceptedContextV1 }>([[initial.run.id, { step: initial, accepted }]]);

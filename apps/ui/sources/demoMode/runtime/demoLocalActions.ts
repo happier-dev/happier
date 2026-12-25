@@ -71,7 +71,7 @@ export function registerDemoLocalActions(backend: DemoBackend, scope: ServerAcco
             || (context.expectedAccountId && context.expectedAccountId !== scope.accountId)
             || (context.runtimeAccountId && context.runtimeAccountId !== scope.accountId)) return demoUnavailableResult();
         const mounted = createActionExecutor({
-            scopeAction: ({ actionId, input, context }) => {
+            scopeAction: async ({ actionId, input, context }) => {
                 if (actionId !== 'file.view.preference.set') return invokeScopeAction(actionId, input, context, options?.scopeActionOwner);
                 const requested = ScopeActionInputSchemas[actionId].parse(input);
                 const state = storage.getState();
@@ -102,7 +102,7 @@ export function registerDemoLocalActions(backend: DemoBackend, scope: ServerAcco
                         return openMaterializedNewSessionDraft(draftId, lifetime, context.signal);
                     }
                     const append = AppShellActionInputSchemas[actionId].parse(input);
-                    if (append.discussionSource && !areServerProfileIdentifiersEquivalent(append.discussionSource.serverId, scope.serverId)) {
+                    if ('discussionSource' in append && append.discussionSource && !areServerProfileIdentifiersEquivalent(append.discussionSource.serverId, scope.serverId)) {
                         return { status: 'unavailable' };
                     }
                     return appendToActiveSessionDraft(append, lifetime, Date.now(), context.signal);

@@ -143,7 +143,7 @@ export function createUiDeploymentWorkspaceMachineReader(account: LazyActionAcco
 type AuthoredEnvironmentCreateInput = z.infer<(typeof DeploymentActionInputSchemasV1)[typeof DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1]> | DeploymentEnvironmentCreateIntentInputV1;
 
 function creationMachine(input: AuthoredEnvironmentCreateInput) {
-    return input.controllerMachineId ?? input.firstTargetLink?.machines[0]?.machineId;
+    return input.controllerMachineId ?? ('firstTargetLink' in input ? input.firstTargetLink?.machines[0]?.machineId : undefined);
 }
 
 /** Recover this issued native request's retained result without replaying its effect. */
@@ -446,7 +446,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
         // Prepared content already names its admitted controller. Only authored
         // previews need the canonical retained-child metadata selection.
-        if (!('contentArtifactId' in input) && input.preview) {
+        if (!('contentArtifactId' in input) && 'preview' in input && input.preview) {
             const preview = input.preview;
             return resolveDeploymentPreviewExecutionMachineIdV1(input, {
                 listEnvironments: query => storage('deployments.environments.list', query, context),

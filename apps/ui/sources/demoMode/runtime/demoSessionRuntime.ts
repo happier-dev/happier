@@ -7,7 +7,7 @@ import { SessionPermissionRespondInputSchema } from '@happier-dev/protocol/actio
 import { buildSessionPermissionRespondRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { projectSessionSummaryV1, type SessionStatusActionResultV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { composeSessionReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
-import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { isSessionSpawnNewHomeActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionMessageMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@happier-dev/agents';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -173,6 +173,7 @@ export function createDemoSessionRuntime(story: DemoStory, clock: DemoClock, sti
     function register(backend: DemoBackend): void {
         backend.registerAction(SESSION_SPAWN_NEW_ACTION_ID_V1, input => {
             const value = SessionSpawnNewActionInputV2Schema.parse(input);
+            if (isSessionSpawnNewHomeActionInputV2(value)) return demoUnavailableResult();
             const { executionTarget, directory, agentTarget, initialInput } = value;
             const agentId = agentTarget && !agentTarget.definitionId
                 ? readAgentRoutingIdForContributionIdentity(demoAgentRoutingIds, agentTarget.identity) : null;
@@ -195,7 +196,7 @@ export function createDemoSessionRuntime(story: DemoStory, clock: DemoClock, sti
                 metadata: JSON.stringify({ v: 1, bot: { kind: 'bot' }, agentPresentation: { agentId },
                     ...(value.title ? { summary: { text: value.title, updatedAt: now } } : {}) }),
                 ownerMetadata: { t: 'plain', v: { v: 1, workspace: { ...workspace,
-                    path: directory.kind === 'path' ? directory.path : story.checkout.root, machineId: executionTarget.machineId, flavor: agentId },
+                    path: directory?.kind === 'path' ? directory.path : story.checkout.root, machineId: executionTarget.machineId, flavor: agentId },
                 } },
                 agentState: null, agentStateVersion: 0,
             };

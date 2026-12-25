@@ -435,7 +435,7 @@ export function useProjectServicePlacementObservation(serviceName: string, manag
     : startPending ? destinationMachineId
       ? t('localServices.row.startingOn', { machine: destinationName })
       : t('localServices.rowStatus.starting')
-    : !active ? null : unknown ? t(starting ? 'localServices.actions.failure.outcomeUnknown' : 'projectServices.moveUnknown')
+    : !active ? null : unknown ? starting ? t('localServices.actions.failure.outcomeUnknown', {}) : t('projectServices.moveUnknown')
     : phase === 'stopping' ? t('localServices.rowStatus.stopping')
     : phase === 'stopped' ? t('localServices.rowStatus.stopped')
     : phase === 'copying' ? t('projectWorkers.copying', { machine: destinationName })

@@ -745,7 +745,7 @@ function readDefinitionToggle(sets: readonly WorkflowTriggerSetV1[]) {
     const switchable = sets.filter(set => set.triggers.length > 0 && !set.turnOffPending && !set.contentLost
         && set.legacy?.lockedReason !== 'review_required');
     const off = switchable.every(isWorkflowLibraryTriggerSetOff);
-    const targets = switchable.filter(set => isWorkflowLibraryTriggerSetOff(set) === off).flatMap(set => {
+    const targets = switchable.filter(set => isWorkflowLibraryTriggerSetOff(set) === off).flatMap((set): { automationId: string; triggerId: typeof set.triggers[number]['id'] | null }[] => {
         if (set.triggers.some(trigger => trigger.enabled)) return [{ automationId: set.automationId, triggerId: null }];
         return set.triggers.length === 1 ? [{ automationId: set.automationId, triggerId: set.triggers[0]!.id }] : [];
     });

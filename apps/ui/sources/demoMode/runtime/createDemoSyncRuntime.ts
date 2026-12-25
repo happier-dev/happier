@@ -174,7 +174,14 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
             const state = storage.getState();
             if (areAccountSettingsScopesEqual(state.settingsScope, expectedSettingsScope)) state.applySettingsLocal(delta);
         },
-        themeProfileCardRedo: { read: nothing, retain: () => false },
+        applyOwnAccountSetting: (scope, change) => {
+            const state = storage.getState();
+            if (!areAccountSettingsScopesEqual(state.settingsScope, scope)) return false;
+            state.applySettingsLocal(change(state.settings, state.settings));
+            return true;
+        },
+        prefetchInitialChangesCursor: subscribeStatic,
+        onEmbedScopeCommitted: noop,
         reconfigureAuthoringMemoryForAccountMode: noop,
         projectAccountRowsOwnerFor: nothing,
         getAcceptedExternalSessionTailCursor: nothing,

@@ -3160,7 +3160,7 @@ function readReleaseLessDeclarationDigest(
     response: PluginAccountAvailabilityIntentReadResponseV1,
     machineId: string | undefined,
     machineInstallationId?: string,
-): string | null {
+): PluginUiArtifactDigestV1 | null {
     if (response.machineDeclarations !== undefined) {
         return response.machineDeclarations.find(entry => entry.machineId === machineId
             && (machineInstallationId === undefined || entry.machineInstallationId === machineInstallationId))

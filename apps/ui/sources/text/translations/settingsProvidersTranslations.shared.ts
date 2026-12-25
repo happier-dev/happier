@@ -36,7 +36,7 @@ export function withProviderSharedFields<T extends {
     readonly detail: Readonly<Record<string, unknown>>;
     readonly models: Readonly<Record<string, unknown>>;
     readonly status: Readonly<Record<string, string>>;
-    readonly errors: Readonly<Record<string, string>>;
+    readonly errors: Readonly<Record<string, unknown>> & Readonly<Record<'genericDescription' | 'genericTitle' | 'notEnabledOnMachineDescription' | 'notEnabledOnMachineTitle' | 'notFoundDescription' | 'notFoundTitle', string>>;
 }, Parts extends {
     providerAvailabilityTranslations: typeof providerAvailabilityTranslations[keyof typeof providerAvailabilityTranslations];
     providerLinkTranslations: typeof providerLinkTranslations[keyof typeof providerLinkTranslations];
