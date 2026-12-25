@@ -110,7 +110,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         statements.length = 0;
         const result = await inReadSnapshot(tx => authorizeTeamCredentialUsageSubjectInTx(tx, adminId, {
             subject: { kind: 'home' },
-            window: '7d',
+            startMs: Date.UTC(2026, 11, 1), endMs: Date.UTC(2026, 11, 8), granularity: 'day', costMode: 'reported',
         }, { authenticationAuthority: 'present_user', authenticationEvidence: [] }));
         expect(result).toMatchObject({ ok: true, resourceIds: null, directUsePossible: false });
         // Bounded existence checks only (LIMIT 1), never full-table scans of all resources or grants.
@@ -143,7 +143,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
         try {
             const updated = await inReadSnapshot(tx => authorizeTeamCredentialUsageSubjectInTx(tx, adminId, {
                 subject: { kind: 'home' },
-                window: '7d',
+                startMs: Date.UTC(2026, 11, 1), endMs: Date.UTC(2026, 11, 8), granularity: 'day', costMode: 'reported',
             }, { authenticationAuthority: 'present_user', authenticationEvidence: [] }));
             expect(updated).toMatchObject({ ok: true, resourceIds: null, directUsePossible: true });
         } finally {

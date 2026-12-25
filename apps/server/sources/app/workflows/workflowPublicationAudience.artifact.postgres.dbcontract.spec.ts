@@ -5,6 +5,7 @@ import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automa
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { markAutomationChangedTx } from '@/app/automations/automationCrudService';
+import type { AutomationMutationPublication } from '@/app/automations/automationSharedWorkflowSummaries';
 import { resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
 import { acquireWorkflowPublicationLocksInTx } from './acquireWorkflowPublicationLocksInTx';
 import { getWorkflowPublicationAudienceInTx } from './workflowPublicationAudience';
@@ -69,7 +70,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow Artifa
                 ? await tx.automation.update({ where: { id: automationId }, data: { triggers: { create: trigger } }, include: { triggers: true, assignments: true } })
                 : await tx.automation.create({ data: { id: automationId, accountId: ownerId, workflowDefinitionId: workflowId,
                     name: 'Approved check', templateCiphertext: 'private definition', triggers: { create: trigger } }, include: { triggers: true, assignments: true } });
-            await markAutomationChangedTx(tx, { accountId: ownerId, automationId, publication: { previous, current } });
+            await markAutomationChangedTx(tx, { accountId: ownerId, automationId, publication: { previous, current } as AutomationMutationPublication });
         });
         expect(await db.automationTrigger.findUnique({ where: { id: triggerId }, select: { automationId: true } }))
             .toEqual({ automationId });
@@ -95,7 +96,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow Artifa
             const current = await tx.automation.update({ where: { id: automation.id },
                 data: { workflowDefinitionId: replacementId }, include: { triggers: true, assignments: true } });
             await markAutomationChangedTx(tx, { accountId: ownerId, automationId: automation.id,
-                publication: { previous: automation, current } });
+                publication: { previous: automation, current } as AutomationMutationPublication });
         });
         for (const account of before) {
             expect((await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq)
