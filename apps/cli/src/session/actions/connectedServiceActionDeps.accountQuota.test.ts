@@ -75,7 +75,7 @@ it.each([
     if (path === '/v4/connect/qualified/credential') return respond({ ref: account, authenticationModeId: 'browser-session',
       revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
       content: sealQualifiedConnectedAccountContentEnvelope(mode === 'plain'
-        ? { kind: 'credential', accountMode: 'plain', payload: credentialPayload }
+        ? { kind: 'credential', accountMode: 'plain', payload: credentialPayload, randomBytes: nacl.randomBytes }
         : { kind: 'credential', accountMode: 'e2ee', material: encryption, writePolicy, payload: credentialPayload, randomBytes: nacl.randomBytes }),
       metadata: {} });
     if (path === usagePath) {
@@ -88,7 +88,7 @@ it.each([
     if (write && path === `${usagePath}/sources/resolve`) return respond({ source, recordId: write.recordId,
       providerAccountId: write.recordKey.accountSubjectId, fetchedAt: write.fetchedAt, staleAfterMs: write.staleAfterMs });
     if (write && path === `${usagePath}/record`) return respond({ content: write.payloadMode === 'plain_json_v1'
-      ? { t: 'plain', v: write.snapshot } : { t: 'encrypted', c: write.sealedPayload.ciphertext },
+      ? { t: 'plain', v: write.snapshot } : { t: 'encrypted', c: write.sealedPayload?.ciphertext },
       metadata: { fetchedAt: write.fetchedAt, staleAfterMs: write.staleAfterMs, status: 'ok' }, sources: [source] });
     return baseAdapter(config);
   };
@@ -96,7 +96,7 @@ it.each([
     expect(new URL(String(url)).pathname).toBe('/exa.seat_management_pb.SeatManagementService/GetUserStatus');
     const body = options?.body instanceof Uint8Array ? new TextDecoder().decode(options.body) : options?.body;
     expect(body).toContain(providerCredential);
-    return Response.json({ userStatus: { userId: 'observed-user', planStatus: { dailyQuotaRemainingPercent: 70 } } });
+    return undici.Response.json({ userStatus: { userId: 'observed-user', planStatus: { dailyQuotaRemainingPercent: 70 } } });
   });
   const context = { surface, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const } };
   const machine = vi.fn(async () => { throw new Error('Account quota has no Machine'); });
