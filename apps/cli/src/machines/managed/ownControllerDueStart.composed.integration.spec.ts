@@ -1000,7 +1000,11 @@ describe('own-controller cold Restricted enrollment', () => {
         deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: false });
       expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
     };
+    // The Home counts a computer as online while its connection stands; no connection runs in this test.
+    const homeSeesComputer = async (active: boolean) =>
+      await db.machine.update({ where: { id: placement.machineId }, data: { active, lastActiveAt: new Date() } });
     // Stop while the task waits and the computer works on the Run: it hears of it and takes the task back.
+    await homeSeesComputer(true);
     await startOver();
     await runHere();
     await answerWait();
@@ -1022,6 +1026,29 @@ describe('own-controller cold Restricted enrollment', () => {
     await nothingLeftToRun(stoppedSession.id);
     await worker.stop();
     updates.mockRestore();
+    // Stop while only the computer's connection is away: the Home ends the Run at once, so the computer's next read of it
+    // is refused. Once connected again it knows that nothing is left to do, and an unused computer can go to sleep.
+    await startOver();
+    await runHere();
+    await answerWait();
+    const cutOffReports = vi.fn();
+    const cutOff = createInstalledRestrictedWorkflowFirstStartWorker({ ...firstStart, canStart: () => true, reportResult: cutOffReports, reportError: cutOffReports });
+    onTestFinished(() => cutOff.stop());
+    await cutOff.catchUp();
+    const { session: cutOffSession } = await firstTask(new Promise(() => {}));
+    await vi.waitFor(async () => expect(await db.workflowRunInvocation.count({ where: { runId: placement.runId, lifecycle: 'admitting' } })).toBe(0),
+      { timeout: 20_000, interval: 25 });
+    await homeSeesComputer(false);
+    await personStops();
+    const endedByHome = { state: 'cancelled', errorCode: null, workflowCustodyState: 'settled' };
+    expect(await readRunRow()).toMatchObject(endedByHome);
+    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'unknown', items: [] });
+    await cutOff.catchUp();
+    expect(await cutOff.liveWorkProducer!.read()).toEqual({ coverage: 'complete', items: [] });
+    expect(cutOffReports.mock.calls).toEqual([[expect.objectContaining({ message: expect.stringContaining('present_user_required') })]]);
+    expect(await readRunRow()).toMatchObject(endedByHome);
+    await nothingLeftToRun(cutOffSession.id);
+    await cutOff.stop();
     // Stop while the computer is off: the Home takes the task back itself, so the Session finds nothing when it wakes.
     await startOver();
     await runHere();
