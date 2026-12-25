@@ -466,6 +466,17 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(postedModes()).toEqual(['queued_user_input_only']);
     });
 
+    it('continues another person\u2019s turn in their name while the queued message waits for helpers', async () => {
+      const input = fixture({ runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: 90, runtimeActivityRevision: 3 },
+        [storedInput(guestAccountId)]);
+      const read = http.get.getMockImplementation()!;
+      http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
+        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
+      expect(await continueSessionAfterUsageLimitReset({ ...input, pendingQueueDeliveryTiming: 'after_runtime_idle' })).toEqual({ status: 'continued' });
+      expect(admitted).toHaveBeenCalledOnce();
+      expect(http.post).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['several people worked on the turn', [storedInput(ownerAccountId), storedInput(guestAccountId, 5)]],
       ['nothing says whom the turn worked for', []],
@@ -762,13 +773,13 @@ describe('continueSessionAfterUsageLimitReset', () => {
     createNativeAgentSessionOperations(native, sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: { agent: { id: 'claude' } } as AgentSessionRuntimeContext, cwd: '/repo', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
-      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: undefined },
+      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
     }).subscribeRuntimeEvents(event => {
       if (event.kind === 'turn-failed') failed = event;
     });
     publish({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 90, turnId: 'interrupted-turn', startedBy: 'provider' });
     publish({ kind: 'turn-failed', sequence: 2, sessionId, emittedAtMs: 100, turnId: 'interrupted-turn', diagnostic: {
-      code: 'usage_limit', severity: 'error', details: { v: 1, source: 'usage_limit', usageLimit, runtimeAuthClassification } } });
+      code: 'usage_limit', severity: 'error', details: JSON.parse(JSON.stringify({ v: 1, source: 'usage_limit', usageLimit, runtimeAuthClassification })) } });
     // What other people see of the failure never names the provider's organization or account.
     expect(JSON.stringify(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failed!.diagnostic, occurredAt: 100 })))
       .not.toMatch(/org-1|acct-1/u);
@@ -776,7 +787,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     let now = 110;
     const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => now, recover: async () => ({ status: 'waiting' }),
       continueAfterUsageLimitReset: async intent => await continueAccountQualifiedSessionAfterUsageLimitReset({
-        continuation: { ...input, recovery: { ...recovery, issueFingerprint: intent.attemptId, runtimeAuthRecoveryAttemptId: intent.attemptId },
+        continuation: { ...input, recovery: { ...recovery, issueFingerprint: intent.attemptId!, runtimeAuthRecoveryAttemptId: intent.attemptId! },
           nowMs: now, isCurrent: () => scheduler.isCurrentUsageLimitContinuation(intent) },
         classification: intent.classification, readActiveBinding: () => undefined,
         readAccount: async () => {
@@ -874,6 +885,47 @@ describe('continueSessionAfterUsageLimitReset', () => {
     const input = fixture();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
+  });
+
+  describe('while helpers of the stopped turn still work', () => {
+    const helpersWork = { runtimeActivityState: 'active', runtimeActivityActiveCount: 2, runtimeActivityObservedAt: 90, runtimeActivityRevision: 3 } as const;
+    const noHelpers = { ...helpersWork, runtimeActivityState: 'idle', runtimeActivityActiveCount: 0 } as const;
+    const queued = (kind: 'enqueue' | 'steer_if_active') => ({ localId: 'waiting-message', status: 'queued', createdAt: 95, requestedAction: { v: 1, kind } });
+    const withQueue = (session: Partial<RawSessionRecord>, pending: readonly unknown[]) => {
+      const input = fixture(session);
+      const read = http.get.getMockImplementation()!;
+      http.get.mockImplementation(async (url: string) => url.endsWith('/pending') ? { status: 200, data: { pending } } : read(url));
+      return input;
+    };
+
+    it('goes on although a message waits for the helpers, once', async () => {
+      const input = { ...withQueue(helpersWork, [queued('enqueue')]), pendingQueueDeliveryTiming: 'after_runtime_idle' as const };
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      expect(http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.requestedAction])).toEqual([
+        [undefined, { v: 1, kind: 'send_now' }], [undefined, { v: 1, kind: 'send_now' }]]);
+      expect(new Set(http.post.mock.calls.map(([, body]) => body.localId)).size).toBe(1);
+    });
+
+    it.each([
+      ['the helpers are done', noHelpers, [queued('enqueue')], 'after_runtime_idle'],
+      ['messages don\u2019t wait for helpers', helpersWork, [queued('enqueue')], 'after_foreground_ready'],
+      ['the message may join the helpers\u2019 work', helpersWork, [queued('steer_if_active')], 'after_runtime_idle'],
+      ['the Session is stopped', { ...helpersWork, active: false }, [queued('enqueue')], 'after_runtime_idle'],
+      ['nothing is queued', helpersWork, [], 'after_runtime_idle'],
+    ] as const)('leaves the start to the Home when %s', async (_case, session, pending, pendingQueueDeliveryTiming) => {
+      await continueSessionAfterUsageLimitReset({ ...withQueue(session, pending), pendingQueueDeliveryTiming });
+      expect(postedModes()).toEqual(['continuation_if_no_queued_user_input']);
+    });
+
+    it('goes on after an account switch, too', async () => {
+      withQueue(helpersWork, [queued('enqueue')]);
+      const result = await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: 'interrupted-turn', resumePromptMode: 'standard',
+        pendingQueueDeliveryTiming: 'after_runtime_idle', resolveInterruption: () => 'provider_failed_turn',
+      })({ sessionId, attemptId: 'switch', action: 'hot_applied', switchReason: 'automatic_runtime_failure' });
+      expect(result).toMatchObject({ status: 'enqueued' });
+      expect(postedModes()).toEqual([undefined]);
+    });
   });
 
   it('honors continuation turned off during an owned usage-limit wait', async () => {

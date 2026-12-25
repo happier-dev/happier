@@ -5,7 +5,7 @@ import fastify from 'fastify';
 import { io } from 'socket.io-client';
 import { afterAll, afterEach, assert, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getUsageQueryKey, normalizeUsageQuery, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { resolveUsagePageAccountingReads, resolveUsagePageAggregation, UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { resolveUsagePageAccountingReads, resolveUsagePageAggregation, UsageQueryBatchResultSchema, type UsageQueryBatchResult } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { buildCurrentCliClientCompatibilitySocketAuth } from '@/api/clientCompatibility/cliClientCompatibility';
 import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/sessions/runtime/activity/transport';
@@ -853,7 +853,8 @@ describe('CLI Usage Session evidence demand', () => {
                             : [...projectUsageSessionEvidenceStream(delivered, false)].map(frame => Buffer.from(JSON.stringify(frame) + '\n'));
                         return { status: response.statusCode, headers, data: Readable.from(data) };
                     });
-                    const read = () => readCliUsageDetail({ queries: [activity, work], accounting: deliveredAccounting,
+                    const accounting = deliveredAccounting.flatMap(row => 'ok' in row ? [] : [row]);
+                    const read = () => readCliUsageDetail({ queries: [activity, work], accounting,
                         credentials: { token: 'token', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'http://usage-batch.test',
                         accountEncryptionMode: 'plain', allowPrivateRead: true, nowMs: 200,
                         resolveHeaders: () => ({ Authorization: 'Bearer token' }),
@@ -1117,13 +1118,13 @@ describe('CLI Usage Session evidence demand', () => {
         });
         async function compose(selectedFields: UsageRecapPrivateComposeInput['selectedFields'], options: {
             fullCalendar?: boolean;
-            previous?: ReturnType<typeof resolveUsagePageAggregation>;
+            previous?: UsageQueryBatchResult;
         } = {}) {
             const input = UsageRecapPrivateComposeInputSchema.parse({ query, selectedFields });
             let frame: {
                 accountingActivity: ReturnType<typeof projectUsageRecordedActivity>;
                 detail: Awaited<ReturnType<typeof readCliUsageDetail>>;
-                batch: ReturnType<typeof resolveUsagePageAggregation>;
+                batch: UsageQueryBatchResult;
                 retained?: ReturnType<typeof composeUsageRecap>;
             } | undefined;
             const result = await executeUsageAction(USAGE_PRIVATE_RECAP_ACTION_IDS.compose, input, {

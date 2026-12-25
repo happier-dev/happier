@@ -172,7 +172,6 @@ describe('provider-account usage startup activation', () => {
         await hydrateProviderAccountUsageStoreFromConnectedServiceInventory({
           accounts, credentials: { token: 'token', encryption: null }, store: createProviderAccountUsageStore(), nowMs: 1_000,
           api: {
-            getAccountEncryptionMode: async () => 'plain',
             listAccounts: async () => {
               inventories++;
               if (inventories <= 12 && inventories % 2 === 0) inventoryChanged?.();

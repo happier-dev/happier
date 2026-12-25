@@ -13,6 +13,7 @@ import { sanitizeConnectedServiceRuntimeFailureClassification } from '@/daemon/c
 import { resolveRuntimeAuthFailureSourceProfile } from '@/daemon/connectedServices/runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry,
   type ConnectedServiceAuthGroupSwitchState } from '@/daemon/connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 
 
@@ -75,7 +76,7 @@ describe('routeSessionUsageLimitRecoverySwitchAccountNow', () => {
         connectedService: { serviceId, profileId: 'primary', groupId: 'happier' },
       } })), request: { sessionId: 'session-1', provider: 'claude' },
       notifyRuntimeAuthFailure: async (body) => ({ ok: true, result: await handleConnectedServiceRuntimeAuthFailureForSession({
-        getChildren: () => [{ startedBy: 'daemon', happySessionId: 'session-1', pid: 123, spawnOptions: { directory: '/project',
+        getChildren: () => [{ trackingKey: legacyPidSessionTrackingKey(123), startedBy: 'daemon', happySessionId: 'session-1', pid: 123, spawnOptions: { directory: '/project',
           connectedServices: { v: 2, bindingsByServiceId: { [serviceId]: {
             source: 'connected', selection: 'group', profileId: 'primary', groupId: 'happier',
           } } },

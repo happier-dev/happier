@@ -145,17 +145,17 @@ describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
   });
 
   it('finishes empty startup hydration without an Account encryption mode request', async () => {
-    const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
+    const currentnessRequest = vi.fn(async () => ({ status: 200, data: {} }));
     const result = await hydrateProviderAccountUsageStoreFromCurrentSources({
       sources: [],
       resolveRecordIdForSource: async () => null,
-      api: { getAccountEncryptionMode, readProviderAccountUsageRecord: async () => null },
+      api: { currentnessRequest, readProviderAccountUsageRecord: async () => null },
       credentials: { token: 'token', encryption: null },
       store: createProviderAccountUsageStore(),
       nowMs: 1_000,
     });
     expect(result).toEqual({ hydratedRecordIds: [], dispositions: [] });
-    expect(getAccountEncryptionMode).not.toHaveBeenCalled();
+    expect(currentnessRequest).not.toHaveBeenCalled();
   });
 
   it('withdraws an actually refused exact source while preserving accepted siblings and recovers on the next read', async () => {

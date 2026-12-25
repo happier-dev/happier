@@ -1187,8 +1187,8 @@ it('polls actual group members through shared inventory without expanding every 
   // MCP sign-in; none adds an account or executable demand to this fixture.
   expect(listAccountsForServices.mock.calls[0][0]).toContainEqual(service);
   expect(listAccounts).not.toHaveBeenCalled();
-  for (const group of groups) for (const member of group.members) expect(accountUsageStore.resolveBySource({
-    serviceId, profileId: member.connectedAccountId, bindingKind: 'group_member', groupId: group.ref.groupId,
+  for (const [index, group] of groups.entries()) for (const member of [index * 2, index * 2 + 1]) expect(accountUsageStore.resolveBySource({
+    serviceId, profileId: `account-${member}`, bindingKind: 'group_member', groupId: group.ref.groupId,
     groupGeneration: group.generation,
   })).not.toBeNull();
   expect(accountUsageStore.resolveBySource({ serviceId, profileId: 'account-39', bindingKind: 'group_member', groupId: 'group-0', groupGeneration: 1 })).toBeNull();
@@ -2048,7 +2048,7 @@ function createQuotaCoordinatorFixture(input: Omit<QuotaCoordinatorOptions, 'api
   if (!api.getAccountEncryptionMode || api.getAccountEncryptionCurrentness) return new ConnectedServiceQuotasCoordinator(input);
   return new ConnectedServiceQuotasCoordinator({ ...input, api: {
     ...api,
-    getAccountEncryptionCurrentness: async ({ signal } = {}) => {
+    getAccountEncryptionCurrentness: async ({ signal }: Readonly<{ signal?: AbortSignal }> = {}) => {
       const mode = await api.getAccountEncryptionMode?.({ refresh: true, signal });
       if (mode !== 'plain' && mode !== 'e2ee') throw new AccountEncryptionCurrentnessUnavailableError();
       return mode === 'e2ee'
@@ -2743,8 +2743,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
   it('preserves provider window labels, fractional allowance and disabled status in qualified quota projection', () => {
     const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
       profile: { ref: { service: { pluginId: 'happier.agent.antigravity', localId: 'antigravity-account' }, accountId: 'selected' },
-        status: 'connected', authenticationModeId: 'oauth-personal', revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuv',
-        configurationReady: true, configurationRevision: null, providerIdentity: { accountId: 'selected-google-id' }, displayName: 'Selected', scopes: [] },
+        providerIdentity: { accountId: 'selected-google-id' }, displayName: 'Selected' },
       quota: { observedAtMs: 1_000_000, limits: [
         { id: 'fraction-only', label: 'Provider group · arbitrary-window', remainingPct: 25, utilizationPct: 75,
           windowDurationMs: 18_000_000, modelId: 'spark', scope: 'session', unit: 'tokens', confidence: 'derived',
@@ -2782,15 +2781,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     const snapshot = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
       profile: {
         ref: { service: { pluginId: 'acme.novel.accounts', localId: 'work-cloud' }, accountId: 'account-a' },
-        status: 'connected',
-        authenticationModeId: 'manual',
-        revisionSemantics: 'revisioned',
-        credentialRevision: 'csr_abcdefghijklmnopqrstuv',
-        configurationReady: true,
-        configurationRevision: null,
         providerIdentity: { accountId: 'provider-account-a' },
         displayName: 'Novel Work',
-        scopes: [],
       },
       quota: {
         observedAtMs: 1_000_000,
@@ -4008,7 +4000,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     };
     let credentialContent: ReturnType<typeof sealQualifiedConnectedAccountContentEnvelope>;
     if (accountMode === 'plain') {
-      credentialContent = sealQualifiedConnectedAccountContentEnvelope({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ...credentialInput, accountMode });
+      credentialContent = sealQualifiedConnectedAccountContentEnvelope({ ...credentialInput, accountMode });
     } else {
       if (!material) throw new Error('Expected E2EE quota fixture material');
       credentialContent = sealQualifiedConnectedAccountContentEnvelope({
@@ -4382,7 +4374,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
             registry: new ConnectedServiceRuntimeRegistry(), trackedSessions: new Map(), getRequester: () => null,
             resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
           admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester',
-            credentials: { token: credentials.token } }, boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir },
+            credentials: { token: credentials.token } }, provenRequest: { request: {} }, boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir },
             context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice',
               machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
               verifyMachineAdmissionCurrent: async () => current } });

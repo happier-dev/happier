@@ -591,7 +591,7 @@ describe('native usage daemon lifetime', () => {
         const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
         const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
-            watchFile: () => () => {}, watchTopologyDirectory: () => {} });
+            watchFile: () => () => {}, watchTopologyDirectory: () => () => {} });
         const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
         const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
             capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
@@ -614,7 +614,8 @@ describe('native usage daemon lifetime', () => {
             const path = new URL(url).pathname;
             if (path === '/v2/sessions/lookup-by-tags') {
                 lookups++;
-                const found = claims.filter(claim => body.matchExternalIdentity === true && body.tags.includes(claim.externalIdentityTag));
+                const { matchExternalIdentity, tags } = body as Readonly<{ matchExternalIdentity?: boolean; tags: readonly string[] }>;
+                const found = claims.filter(claim => matchExternalIdentity === true && tags.includes(claim.externalIdentityTag));
                 return { status: 200, data: {
                     sessions: found.map(claim => createSessionRecordFixture({ id: claim.sessionId })),
                     externalIdentities: found,

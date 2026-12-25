@@ -137,7 +137,7 @@ describe('sessionUsageLimitRecoveryControlRouter', () => {
     [{ meterId: 'weekly', remainingPct: 0 }, null],
     [{ meterId: 'weekly', remainingPct: 40, resetAtMs: 1_700_000_120_000 }, 1_700_000_060_000],
   ])('arms a Claude wait from the current windows and scalar reset (%j)', async (window, expected) => {
-    const { provider: _legacyProvider, ...base } = createUsageLimitIssue({ retryAfterMs: 1_000 });
+    const base = createUsageLimitIssue({ retryAfterMs: 1_000 });
     const issue = {
       ...base, agentId: 'claude',
       usageLimit: { ...base.usageLimit, allWindows: [window] },

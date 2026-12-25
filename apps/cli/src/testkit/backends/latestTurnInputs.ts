@@ -2,8 +2,8 @@ import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/s
 
 export function createTurnInputFixture(overrides: Partial<SessionMessageV1> = {}) {
   const seq = overrides.seq ?? 1;
-  return { id: `input-${seq}`, seq, localId: `asked-${seq}`, messageRole: 'user', createdAt: 1, updatedAt: 1,
-    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work on it.' } } }, ...overrides };
+  return { id: `input-${seq}`, seq, localId: `asked-${seq}`, messageRole: 'user' as const, createdAt: 1, updatedAt: 1,
+    content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Work on it.' } } }, ...overrides };
 }
 
 export function createLatestTurnProjectionFixture(sessionId: string, turnId: string, inputs: readonly Readonly<{ seq: number }>[] = [{ seq: 1 }]) {

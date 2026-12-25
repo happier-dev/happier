@@ -22,6 +22,7 @@ import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport'
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveNativeUsageAccountingIdentity } from '@/usage/collector/nativeUsageAccountingIdentity';
+import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
 import { createNativeUsageCaptureStoreFixture } from '@/usage/collector/nativeUsageCaptureStore.testkit';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import {
@@ -120,7 +121,7 @@ it.each(['unchanged source', 'held row'] as const)('wakes native Usage on legacy
             registerLiveStreamRelayRoutes: () => {}, updateDaemonState: async () => 'published' as const,
             updateMachineMetadata: async () => 'published' as const, emitExternalSessionTranscriptUpdate: () => {},
             sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
-            listPendingRequesterSessionBootstraps: async () => [],
+            listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
             getPeerMediationMachineRpcHandlerManager: () => rpc,
         };
         let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
@@ -141,6 +142,7 @@ it.each(['unchanged source', 'held row'] as const)('wakes native Usage on legacy
                 beforeShutdown: async () => {}, requestShutdown: () => {}, directPeerServerLifecycle: null,
                 directTransferRegistryHost: createCliRegistryHostV1(), connectedServiceRefreshLoopHandle: null,
                 connectedServiceQuotasLoopHandle: null,
+                daemonServerWorkScheduler: createDaemonServerWorkScheduler({ budget: createDaemonServerWorkBudget({ maxConcurrentWrites: 1 }) }),
                 migrateLegacySessionState: async () => {
                     migrationStarted.resolve();
                     await releaseMigration.promise;
@@ -158,11 +160,13 @@ it.each(['unchanged source', 'held row'] as const)('wakes native Usage on legacy
             expect(requests).toEqual([{ count: 0, coverageOnly: true }, { count: 0, coverageOnly: true }]);
             expect((await store.read()).sources[0]?.pending).toHaveLength(held ? 1 : 0);
 
-            const beforeBackfill = passes;
             releaseMigration.resolve();
-            await vi.waitFor(() => expect(passes).toBeGreaterThan(beforeBackfill));
-            expect((await store.read()).sources[0]?.pending).toHaveLength(0);
-            expect(accepted).toEqual(held ? [{ link: { sessionId: linkedSession, externalIdentityTag }, total: 5 }] : []);
+            await vi.waitFor(() => expect(backfillComplete).toBe(true));
+            // Sending held rows doesn't count as this computer's work, so only its result shows the wake.
+            await vi.waitFor(async () => {
+                expect((await store.read()).sources[0]?.pending).toHaveLength(0);
+                expect(accepted).toEqual(held ? [{ link: { sessionId: linkedSession, externalIdentityTag }, total: 5 }] : []);
+            });
             if (!held) expect(requests).toHaveLength(2);
         } finally {
             releaseMigration.resolve();

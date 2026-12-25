@@ -437,7 +437,7 @@ describe('settlement notice admission and arrival cost', () => {
         expect(caller.signal.aborted).toBe(terminal === 'outcome_unknown');
         const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
         // The notice says why in words, so nobody has to open the run to learn that the disk is missing.
-        if (terminal === 'backup_repository_missing') expect(notice?.body).toContain(readDeploymentFailureRecoveryV1(terminal).remedy);
+        if (terminal === 'backup_repository_missing') expect(notice && 'body' in notice ? notice.body : undefined).toContain(readDeploymentFailureRecoveryV1(terminal).remedy);
         if (terminal === 'backup_failed' || terminal === 'backup_repository_missing') expect(notice).toMatchObject({ recoveryChoices: [
           { actionId: 'deployments.backups.run', input: { ...retryTarget,
             expectedRevision: environment.environment.revision, configRevision: 1 } },

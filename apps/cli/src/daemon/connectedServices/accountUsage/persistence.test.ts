@@ -114,7 +114,7 @@ describe('provider account usage persistence scheduler', () => {
             await scheduler.flush(1_000);
 
             expect(post).toHaveBeenCalledOnce();
-            const sealed = SealedProviderAccountUsageSnapshotV1Schema.parse(post.mock.calls[0]?.[1]?.sealedPayload);
+            const sealed = SealedProviderAccountUsageSnapshotV1Schema.parse((post.mock.calls[0]?.[1] as Readonly<{ sealedPayload?: unknown }>).sealedPayload);
             expect(openSealedProviderAccountUsageSnapshot({ material: { type: 'contentRoot', contentRoot }, sealed })).toEqual(snapshot);
         } finally { scheduler.dispose(); }
     });

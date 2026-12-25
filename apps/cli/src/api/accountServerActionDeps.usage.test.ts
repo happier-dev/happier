@@ -25,6 +25,7 @@ import fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply }
 import tweetnacl from 'tweetnacl';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, createActionExecutor, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
   EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { enforceExternalActionResponseEnvelopeLimitV1, ExternalActionHttpErrorSchema, EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1035,11 +1036,12 @@ describe('CLI and MCP personal usage Account transport', () => {
   });
 
   it('carries a typed Home Accounting refusal through signed private Recap Compose, Export and approved Deliver', async () => {
-    const refusal = ExternalActionHttpErrorSchema.parse({ error: 'credential_scope_denied',
+    const refusal = { error: 'credential_scope_denied',
       details: { reason: 'environment_not_granted' }, failureCause: {
         phase: USAGE_QUERY_ACTION_ID_V1, errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403,
       },
-    });
+    } as const;
+    expect(ExternalActionHttpErrorSchema.parse(refusal)).toEqual(refusal);
     const app = fastify();
     const origin = 'http://usage-recap-refusal.test';
     const keys = tweetnacl.sign.keyPair();
@@ -2813,7 +2815,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       serverIdentityId: 'home', serverHttpBaseUrl: 'http://usage.test', externalActionMachineRequestPrivateKey: signer.secretKey,
       externalActionMachineInstallationId: 'installation',
       resolveServerFeaturesSnapshot: () => compact
-        ? { status: 'ready', features: { features: { usage: { compactBatch: { enabled: true } } }, capabilities: {} } }
+        ? { status: 'ready', features: FeaturesResponseSchema.parse({ features: { usage: { compactBatch: { enabled: true } } }, capabilities: {} }) }
         : undefined });
     const query = normalizeUsageQuery({ machines: ['selected'], includeComparison: false });
     const result = UsageQueryBatchResultSchema.parse(await deps.usageActions!.query({ queries: Array.from({ length: count }, (_, index) => normalizeUsageQuery({ ...query, period: { startMs: index, endMs: index + 100 } })) }, { surface: 'api',

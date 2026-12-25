@@ -64,7 +64,7 @@ function buildUsageInput(params: Readonly<{
         observationAuthorizationFingerprint: 'fp-1',
       }),
       authorizeDestination: async () => ({ ok: true as const }),
-      resolveCredential: async () => ({ ok: false as const, error: createProviderErrorV1('provider_credential_missing') }),
+      resolveCredential: async () => ({ ok: false as const, error: createProviderErrorV1('provider_secret_missing') }),
     },
     admitSource: params.admitSource ?? (async () => ({ ok: true as const })),
     client: {
