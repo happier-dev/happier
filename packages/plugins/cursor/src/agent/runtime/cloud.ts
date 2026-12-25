@@ -1,4 +1,4 @@
-import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   AgentInputImageUnavailableError,
   createCloudTurnRuntime,
@@ -23,7 +23,7 @@ import { readCursorCloudModels, type CursorCloudModelParameter } from './cloudMo
 import { readCursorCloudFrames } from './cloudStream.js';
 
 type TerminalRun = Readonly<{ status: string; text?: string; git?: unknown }>;
-type Run = { path: string; id: string; turnId: string; agentId: string; text: string; ended: boolean };
+type Run = { path: string; id: string; turnId: string; agentId: string; text: string; ended: boolean; streamFailure?: string };
 
 const agentId = AGENT_DEFINITION.id;
 const terminalStatuses = new Set(['FINISHED', 'ERROR', 'CANCELLED', 'EXPIRED']);
@@ -176,7 +176,14 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       messageId: run.id + ':pull-requests', text: ['Agent pull requests', ...pullRequests].join('\n'), turnId });
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
-    else emit({ kind: 'turn-failed', diagnostic: problem('cursor_cloud_run_failed', 'The Cursor Cloud run ended. Open the Agent in Cursor for details.'), ...scope });
+    else {
+      const failure = end.status === 'ERROR' ? run.streamFailure : undefined;
+      if (failure) emit({ kind: 'transcript-message-committed', role: 'assistant',
+        messageId: `${run.id}:failure`, text: failure, turnId });
+      emit({ kind: 'turn-failed', diagnostic: problem('cursor_cloud_run_failed', end.status === 'EXPIRED'
+        ? 'The Cursor Cloud run expired.'
+        : failure || 'The Cursor Cloud run failed. Open the Agent in Cursor for details.'), ...scope });
+    }
     // The reading that found the end stops with its turn; the usage belongs to the Session.
     const signal = turn.signalFor();
     try {
@@ -372,7 +379,13 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
               } else if (frame.type === 'result' && frame.payload.runId === run.id) {
                 end = readTerminalRun(frame.payload.status, frame.payload.text, frame.payload.git);
                 if (end) break;
-              } else if (frame.type === 'error' || frame.type === 'done') {
+              } else if (frame.type === 'error') {
+                if (typeof frame.payload.message === 'string') {
+                  observed.streamFailure = redactBugReportSensitiveText(frame.payload.message).trim();
+                }
+                // The stream's error is only diagnostic context until the run confirms failure.
+                break;
+              } else if (frame.type === 'done') {
                 break;
               }
             }

@@ -25,7 +25,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   async function openFixture(
-    outcome: 'success' | 'stalled' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
+    outcome: 'success' | 'stalled' | 'failed-with-stream-error' | 'unfinished' | 'ambiguous' | 'refused' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
     { modelId, modelCatalogStatus = 200, modeId = null, thinking, inputFiles, submitRefusal, resume }:
       { modelId?: string; modelCatalogStatus?: number; modeId?: string | null; thinking?: string;
         inputFiles?: AgentSessionRuntimeContext['session']['services']['inputFiles'];
@@ -88,6 +88,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
             runs: [{ id: 'run-one', usage: { inputTokens: 7, outputTokens: 3, cacheWriteTokens: 0, cacheReadTokens: 0, totalTokens: 10 } }],
           } : path.endsWith('/usage?runId=run-two') ? { runs: [] }
           : path.endsWith('/runs/run-one') && outcome === 'unfinished' ? { ...run('run-one'), status: vendorRun.status, result: vendorRun.result }
+          : path.endsWith('/runs/run-one') && outcome === 'failed-with-stream-error' ? { ...run('run-one'), status: 'ERROR' }
           : path.endsWith('/runs/run-one') && outcome === 'stalled' ? { ...run('run-one'), status: 'FINISHED', result: 'Recovered stalled reply' }
           : path.endsWith('/runs/run-two') ? { ...run('run-two'), status: 'FINISHED', result: 'Recovered final reply' } : undefined;
         if (!payload) throw new Error('Unexpected public vendor path ' + path);
@@ -108,6 +109,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
             yield encoder.encode(status);
             await cancelStreamFinished;
             yield encoder.encode(frame('result', { runId: 'run-one', status: outcome === 'cancel' ? 'CANCELLED' : 'FINISHED' }, 'end'));
+            return;
+          }
+          if (outcome === 'failed-with-stream-error') {
+            yield encoder.encode(status + frame('error', { code: 'repository_unavailable', message: 'Cursor lost access to this repository' }, 'run-error') + frame('done', {}));
             return;
           }
           const first = frame('assistant', { text: 'Hello 🌍' }, 'opaque~first');
@@ -424,6 +429,20 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         .toMatchObject([{ turnId: 'first', text: 'The answer after the quiet time' }]);
       expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'first' }]);
       expect(calls.filter(([method, path]) => method === 'GET' && path.endsWith('/runs/run-one'))).toHaveLength(5);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('preserves the stream reason when Cursor confirms the run failed', async () => {
+    const { session, events, send } = await openFixture('failed-with-stream-error');
+    try {
+      await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
+      cloudProviderConformance.terminal(events, 'first', 'turn-failed');
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', turnId: 'first',
+        diagnostic: expect.objectContaining({ message: 'Cursor lost access to this repository' }) }));
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', turnId: 'first',
+        role: 'assistant', text: 'Cursor lost access to this repository' }));
     } finally {
       await session.dispose();
     }

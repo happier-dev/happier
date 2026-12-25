@@ -1,4 +1,4 @@
-import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   buildAgentProviderAuthDiagnostic,
   createCloudTurnRuntime,
@@ -92,18 +92,25 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
       messageId: result.assistant.messageId, text: result.assistant.text, turnId: scope.turnId } as const : undefined;
     const code = result.failure?.code;
     const safeCode = code && /^[a-z][a-z0-9_-]{0,80}$/.test(code) ? code : 'kilo_cloud_turn_failed';
+    const reason = result.failure?.message;
+    const failureMessage = reason ? redactBugReportSensitiveText(reason).trim() : '';
     const terminal = result.status === 'completed'
       ? { kind: 'turn-complete', ...scope } as const
-      : { kind: 'turn-failed', diagnostic: issue(safeCode, 'Kilo Cloud did not complete this turn.'), ...scope } as const;
-    return { message, terminal };
+      : { kind: 'turn-failed', diagnostic: issue(safeCode, failureMessage || 'Kilo Cloud did not complete this turn.'), ...scope } as const;
+    const messages = message ? [message] : [];
+    if (result.status !== 'completed' && failureMessage) {
+      messages.push({ kind: 'transcript-message-committed', role: 'assistant',
+        turnId: scope.turnId, messageId: `${scope.agentTurnId}:failure`, text: failureMessage });
+    }
+    return { messages, terminal };
   }
 
   /** Asks Kilo how the turn ended and, if it did, publishes the answer and the end. */
   async function finish(transport: Awaited<ReturnType<typeof cli>>, observation: Observation) {
     const result = await settle(transport, observation);
     if (!observation.settled) return result;
-    const { message, terminal } = terminalEvents(observation, observation.settled);
-    if (message) emit(message);
+    const { messages, terminal } = terminalEvents(observation, observation.settled);
+    for (const message of messages) emit(message);
     emit(terminal);
     return result;
   }
@@ -130,8 +137,9 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
         const result = observation.settled ?? await settle(await cli(turn.signalFor(signal)), observation);
         if (!result) return { status: 'unavailable', diagnostic: observationUnavailable };
         if (!observation.settled) return { status: 'replay', events: [], nextCursor: after };
-        const { message, terminal } = terminalEvents(observation, result);
-        return { status: 'replay', events: message ? [stamp(message)] : [], nextCursor: observation.receipt.messageId, terminalTurn: stamp(terminal) };
+        const { messages, terminal } = terminalEvents(observation, result);
+        return { status: 'replay', events: messages.map(message => stamp(message)),
+          nextCursor: observation.receipt.messageId, terminalTurn: stamp(terminal) };
       } catch (error) {
         return { status: 'unavailable', diagnostic: isPluginError(error)
           ? { ...issue(error.code, error.message), details: error.details } : observationUnavailable };

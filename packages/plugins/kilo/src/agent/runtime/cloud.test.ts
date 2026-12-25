@@ -315,7 +315,7 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     const { activation, sessions, context, run } = await fixture();
     const receipt = { cloudAgentSessionId: taskId, messageId };
     run.mockResolvedValueOnce(cliOutput({ ...receipt, status: 'running' }, 2))
-      .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'failed', failure: { code: 'agent_failed' } }, 3));
+      .mockResolvedValueOnce(cliOutput({ ...receipt, status: 'failed', failure: { retryable: false, code: 'agent_failed', message: 'The model became unavailable' } }, 3));
     const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
     assert.ok(runtimeDescriptorV1);
     const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
@@ -328,6 +328,9 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
       expect(run.mock.calls[0]?.[0].args).toEqual(['--pure', 'cloud', 'result', '--session-id', taskId, '--message-id', messageId]);
       await session.readCloudTranscript!({ after: null, signal: context.signal });
       cloudProviderConformance.terminal(events, 'turn', 'turn-failed');
+      expect(events.at(-1)).toMatchObject({ diagnostic: { code: 'agent_failed', message: 'The model became unavailable' } });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', turnId: 'turn',
+        role: 'assistant', text: 'The model became unavailable' }));
     } finally {
       await session.dispose();
       await activation.dispose();

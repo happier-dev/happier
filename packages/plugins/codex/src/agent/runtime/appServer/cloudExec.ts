@@ -1,4 +1,4 @@
-import { isPluginError, PluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   type createCloudTurnRuntime,
   describeCloudInputCustodyUnknown,
@@ -164,7 +164,12 @@ export function createCodexCloudSession(
           emit({ kind: 'turn-complete', turnId });
         } else if (event.type === 'turn.failed') {
           terminal = true;
-          emit({ kind: 'turn-failed', turnId, diagnostic: diagnostic('provider_request_rejected', 'The Codex Cloud turn failed. Open the thread in Codex for details.') });
+          const reason = readObject(event.error)?.message;
+          const message = typeof reason === 'string' ? redactBugReportSensitiveText(reason).trim() : '';
+          if (message) emit({ kind: 'transcript-message-committed', role: 'assistant',
+            turnId, messageId: `${turnId}:cloud-failure`, text: message });
+          emit({ kind: 'turn-failed', turnId,
+            diagnostic: diagnostic('provider_request_rejected', message || 'The Codex Cloud turn failed. Open the thread in Codex for details.') });
         }
       };
       let failure: PluginDiagnosticData | null = null;

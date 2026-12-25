@@ -108,6 +108,26 @@ function createExecFixture(count = 1, gitOrigin?: string) {
 }
 
 describe('Codex Cloud Session Exec boundary', () => {
+  it('preserves the provider reason for a failed Cloud turn', async () => {
+    const fixture = createExecFixture();
+    const { session, events } = await fixture.open();
+    try {
+      const sent = session.send(input);
+      await vi.waitFor(() => expect(fixture.spawn).toHaveBeenCalledOnce());
+      fixture.children[0]!.emit(threadStarted, turnStarted, {
+        type: 'turn.failed', error: { message: 'The selected model is unavailable' },
+      });
+      fixture.children[0]!.exit({ kind: 'exit', exitCode: 1 });
+      await expect(sent).resolves.toEqual({ status: 'admitted' });
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-failed', turnId: 'turn',
+        diagnostic: { code: 'provider_request_rejected', message: 'The selected model is unavailable' } });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', turnId: 'turn',
+        role: 'assistant', text: 'The selected model is unavailable' }));
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it('declares Cloud Resume by ID when the resolver opens a Cloud descriptor for that ID', async () => {
     const fixture = createExecFixture();
     expect(fixture.request.runtimeDescriptorV1).toMatchObject({ agent: { source: 'cloud', providerSessionId: threadId } });
