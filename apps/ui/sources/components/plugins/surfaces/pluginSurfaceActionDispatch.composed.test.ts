@@ -4654,14 +4654,17 @@ describe('Account Action placement through the executable dispatcher', () => {
         } finally { controller.abort(); release(); accountBrowserRelay.enabled = false; }
     });
 
-    it('runs an Account Action that only the page\'s own computer describes', async () => {
+    it.each([
+        { asks: 'any host', invokingUi: undefined },
+        { asks: 'the invoking App', invokingUi: true as const },
+    ])('runs an Account Action that only the page\'s own computer describes ($asks)', async ({ invokingUi }) => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { publishMachineActivityForTest } = await import('@/dev/testkit/harness/machinePresence');
         const lifetime = clientAccountLifetime();
         const identity = { pluginId: 'acme.placement', localId: 'read' };
         // A computer's own projection names its origin and carries no stamp of the App.
-        const action = { ...createClientTargetAction({ identity, accountPlacement: true }),
+        const action = { ...createClientTargetAction({ identity, accountPlacement: true, invokingUi }),
             executionOrigin: clientActionExecutionOrigin(identity.pluginId) };
         const received: unknown[] = [];
         const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-client-action',

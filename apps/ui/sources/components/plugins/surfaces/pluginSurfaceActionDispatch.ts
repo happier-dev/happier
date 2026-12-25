@@ -3273,7 +3273,7 @@ async function executeContributedAction(
                     activeOwnHostedUi: isActivePressedAction(input, identity, input.hostAction?.context, action),
                     // A portable Account custody id is outside the admitting Machine's occurrence namespace.
                     expectedContributorOccurrenceId: portableMachinePlacement ? undefined : action.occurrenceId,
-                    ...(portableMachinePlacement || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
+                    ...(portableMachinePlacement || sourceMachineId || isActionSessionReadSetV1(action.sessionTarget) ? { useSelectedHost: true as const } : {}),
                     signal: input.signal ?? new AbortController().signal,
                     context: contributedRelayContext(context, input.invocationSurface ?? 'ui', authority),
                     executeLocal: () => { throw new PluginError({ code: 'plugin_surface_account_action_unavailable' }); } });
@@ -3292,9 +3292,10 @@ async function executeContributedAction(
     // A selected file stays with the runtime that opened it until the admitted Machine child consumes it.
     const sourceMachineId = readPluginUiContributionMachineId(projectedAction);
     const accountOrigin = readPluginUiAccountExecutableOrigin(projectedAction);
-    if (projectedAction.execution.target === 'account' && !projectedAction.execution.invokingUi && !input.actionFile
+    // An Action that prefers the invoking App still runs on its computer when only that computer has the plugin.
+    if (projectedAction.execution.target === 'account' && !input.actionFile
         && !input.readObservation && (!accountOrigin && sourceMachineId
-            || accountOrigin && !input.resourceCaller && !resolveClientContributedActionSelection(input, identity, projectedAction)
+            || accountOrigin && !projectedAction.execution.invokingUi && !input.resourceCaller && !resolveClientContributedActionSelection(input, identity, projectedAction)
             && !await resolvesAccountActionLocally({ accountScope: accountOrigin, action: identity,
                 execution: projectedAction.execution, input: settlement.input, context: input.hostAction?.context ?? {} }))) {
         if (input.resourceCaller?.sessionId && isActionSessionReadSetV1(projectedAction.sessionTarget)) {

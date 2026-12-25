@@ -31,20 +31,20 @@ export function resolveCurrentContributedAction(readProjection: () => PluginUiPr
 }
 
 function resolveDeclaredContributedAction(action: PluginUiActionProjection | null): CurrentContributedAction | null {
-    if (action && ('hostAccountOrigin' in action || action.execution.target === 'account' && action.execution.invokingUi)) {
+    const machineOrigin = action ? readPluginUiContributionOrigin(action) : null;
+    if (action && ('hostAccountOrigin' in action || !machineOrigin && action.execution.target === 'account' && action.execution.invokingUi)) {
         const origin = readPluginUiAccountExecutableOrigin(action);
         const accountRegistration = resolvePluginUiClientActionRegistration({ action, platform: resolvePluginUiClientExecutablePlatform() });
         if (!origin || !accountRegistration || accountRegistration.registration.accountLifetime?.isCurrent() === false
             || accountRegistration.registration.lifecycle.signal.aborted || !accountRegistration.registration.lifecycle.isCurrent()) return null;
         return Object.freeze({ kind: 'account', action, origin, accountRegistration });
     }
-    const origin = action ? readPluginUiContributionOrigin(action) : null;
-    if (!action || !origin || origin.phase !== 'current' || origin.interactionEnabled !== true) return null;
+    if (!action || machineOrigin?.phase !== 'current' || machineOrigin.interactionEnabled !== true) return null;
     // A Machine can publish its new declaration before AppShell registers its executable.
     if (action.execution.target === 'client' && !resolvePluginUiClientActionRegistration({
         action, platform: resolvePluginUiClientExecutablePlatform(),
     })) return null;
-    return Object.freeze({ kind: 'machine', action, origin });
+    return Object.freeze({ kind: 'machine', action, origin: machineOrigin });
 }
 
 /** Wait for AppShell discovery, then borrow its exact lazy activation without starting another. */

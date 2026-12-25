@@ -3120,8 +3120,9 @@ to its own runtime occurrence. The Machine projection can guide placement.
 An Account Action that uses the invoking UI declares `execution.invokingUi: true`;
 `accountActionPlacement.ts` keeps that invocation on the invoking host so its UI
 capability reaches the handler. Headless hosts still run the same Account Action
-without UI. Client-only Actions already declare `execution.target: 'client'` and
-need no additional field. This optional Account execution declaration is an
+without UI. A plugin that only one computer has installed still runs there, called
+from that computer's page. Client-only Actions already declare
+`execution.target: 'client'` and need no additional field. This optional Account execution declaration is an
 unreleased 0.3 author-contract extension: matching Protocol, SDK, plugin and UI
 readers reload together; older strict development readers reject it. Omission
 retains the existing relay behavior. No wire epoch or persisted format changes.
