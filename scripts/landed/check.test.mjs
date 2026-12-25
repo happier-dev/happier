@@ -437,6 +437,19 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   assert.match(green.page, /\*\*tests\*\*: green/u);
 });
 
+test('a file with cases that ran and cases that were skipped ran in part, and does not wait for another turn', async t => {
+  const { commit, file, write, tests } = await repositoryWithTests(t);
+  file('one', "it('is one', () => expect(value).toBe(1)); it.skip('is two', () => expect(value).toBe(2));");
+  commit('test: add one', 'TWO');
+  const open = await tests();
+  assert.match(open.page, /NOT COMPLETE at [^\n]*\n  - at this commit: 1 of 1 test files run, 1 of them in part, 0 errors\n/u);
+  assert.match(open.page, /not run: tests of packages\/a: ran in part, some of its cases are skipped: src\/one\.test\.ts/u);
+  assert.doesNotMatch(open.page, /wait for their turn/u);
+  write('notes.md', 'x\n');
+  commit('docs: note', 'THREE');
+  assert.equal(Object.values((await tests()).ran)[0], open.sha, 'it runs again when something near it changes');
+});
+
 test('a test file whose own command fails is named with what that command said, without addresses', async t => {
   const { commit, file, tests } = await repositoryWithTests(t);
   const says = 'echo "reading $0"; echo "ERROR: the template is in use" >&2; echo "DETAIL: at postgres://me:secret@10.0.0.7:5432/x" >&2; exit 1';
@@ -511,12 +524,14 @@ test('a start file that no longer loads is a failure of the change since it last
     process.exitCode = ${Number(status === 'failed')};`);
   starts('passed');
   commit('feat: add start files', 'TWO');
-  assert.match((await tests()).page, /green at [^\n]*all 2 start files load/u);
+  assert.match((await tests()).page, /green at [^\n]*\n(?:  - [^\n]*\n)*  - all 2 start files load\n/u);
 
   write('packages/a/src/value.ts', 'export const other = 1;\n');
   starts('failed');
   commit('refactor: rename the value', 'THREE');
   const red = await tests();
+  assert.match(red.page, /start files that do not load: 1\n/u);
+  assert.doesNotMatch(red.page, /start files load/u, 'one sentence about them, not two');
   assert.deepEqual(Object.values(red.failures).map(({ file, text, known, by }) => [file, text, known, by.lane]), [['packages/a/src/value.ts', 'apps/server/main.ts does not load: packages/a/src/value.ts: no export', true, 'THREE']]);
 
   starts('passed', "throw new Error('out of memory');");
@@ -567,8 +582,9 @@ test('says apart what was read at this commit, what at an older one and what nev
   const types = render({ types: { sha: 'new', packages: { 'packages/a': { sha: 'new' }, 'packages/b': { sha: 'old1' }, 'packages/c': { sha: 'old1' }, 'packages/d': { sha: 'old2' }, 'packages/e': {} },
     failures: { a: error('packages/a/x.ts', 'packages/a'), b: error('packages/b/x.ts', 'packages/b'), c: error('packages/b/y.ts', 'packages/c') } } }, { restart: 'R' });
   assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 2 errors \(old1: 2 packages, 2 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
-  const tests = render({ tests: { sha: 'before', at: 'new', files: 10, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') },
+  const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, files: 10, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') },
     open: { 'packages/a/z.test.ts': { reason: 'wait for the next rounds', next: 'round', at: Date.now() - 5 * 3_600_000 } } } }, { restart: 'R' });
+  assert.doesNotMatch(tests, /start files/u);
   assert.match(tests, /tests\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 10 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n  - never run: 8 test files\n  - 1 wait for their turn, the longest since [^\n]* \(5 hours\)\n/u);
 });
 

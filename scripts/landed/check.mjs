@@ -417,10 +417,10 @@ export async function tests({ entry, sha, tell }) {
   const chosen = due.slice(0, TESTS_PER_ROUND);
   const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
   const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next, at: open[file]?.at ?? Date.now() }; };
-  Object.assign(entry, { at: sha, files: files.filter(file => TEST.test(file)).length, ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
+  Object.assign(entry, { at: sha, notes: [], files: files.filter(file => TEST.test(file)).length, ran: Object.fromEntries(Object.entries(entry.ran ?? {}).filter(([file]) => known.has(file))) });
   // Through enough files nearly every test is reached. Those far away are a number, a list of them would never get shorter.
   const later = due.slice(TESTS_PER_ROUND);
-  leave(later.filter(file => failed.includes(file) || changed.includes(file) || open[file]), 'wait for the next rounds', 'round');
+  leave(later.filter(file => failed.includes(file) || changed.includes(file) || open[file] && open[file].next !== 'part'), 'wait for the next rounds', 'round');
   // A failure is somebody's only when the same file ran before, or did not exist.
   const before = new Set(listed(entry.sha));
   const from = file => entry.ran?.[file] ?? (before.has(file) ? null : entry.sha);
@@ -462,6 +462,7 @@ export async function tests({ entry, sha, tell }) {
         if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
         seen.add(file);
         delete open[file];
+        if (suite.assertionResults.some(({ status }) => !['passed', 'failed'].includes(status))) leave([file], 'ran in part, some of its cases are skipped', 'part');
         if (!red.length && suite.status === 'failed') red.push({ fullName: 'does not load', failureMessages: [suite.message] });
         for (const { fullName, failureMessages } of red) {
           failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${cause(failureMessages?.[0] ?? '')}` });
@@ -487,7 +488,7 @@ export async function tests({ entry, sha, tell }) {
       ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
       : launch(sha, one.folder, command(one), { minutes: one.kind === 'slow' ? 15 : 45 })));
   }
-  Object.assign(entry, { sha, notRun: [], notes: [...entry.startsLoaded?.sha === sha ? [`all ${entry.startsLoaded.count} start files load`] : [], `${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
+  Object.assign(entry, { sha, notRun: [], notes: [`${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
   tell();
 }
 
@@ -616,21 +617,23 @@ function apart(name, entry, newest) {
   const [what, done] = name === 'types' ? ['packages', 'read'] : ['test files', 'run'];
   const readAt = name === 'types' ? new Map(Object.entries(entry.packages ?? {}).filter(([, one]) => one.sha).map(([folder, one]) => [folder, one.sha])) : new Map(Object.entries(entry.ran ?? {}));
   const all = name === 'types' ? Object.keys(entry.packages ?? {}).length : entry.files;
-  if (!all) return [];
   const errors = Map.groupBy(Object.entries(entry.failures), ([key, { folder, file }]) => key.startsWith('start file ') ? 'start' : readAt.get(name === 'types' ? folder : file));
   const wrong = sha => errors.get(sha)?.length ?? 0;
+  const starts = wrong('start') ? [`start files that do not load: ${wrong('start')}`] : entry.startsLoaded?.sha === newest ? [`all ${entry.startsLoaded.count} start files load`] : [];
+  if (!all) return starts;
   const older = [...Map.groupBy([...readAt.values()].filter(sha => sha !== newest), sha => sha)].map(([sha, { length }]) => [sha, length]).sort((a, b) => b[1] - a[1]);
   const sum = i => older.reduce((total, one) => total + (i ? one[1] : wrong(one[0])), 0);
   const never = all - readAt.size;
   const unread = name === 'types' ? Object.keys(entry.packages).filter(folder => !readAt.has(folder)) : [];
   const turns = Object.values(entry.open ?? {}).filter(({ next }) => next === 'round');
+  const inPart = Object.entries(entry.open ?? {}).filter(([file, { next }]) => next === 'part' && readAt.get(file) === newest).length;
   const since = Math.min(...turns.map(({ at }) => at ?? Date.now()));
   return [
-    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length} of ${all} ${what} ${done}, ${wrong(newest)} errors`,
+    `at this commit: ${[...readAt.values()].filter(sha => sha === newest).length} of ${all} ${what} ${done}${inPart ? `, ${inPart} of them in part` : ''}, ${wrong(newest)} errors`,
     ...older.length ? [`at older commits: ${sum(1)} ${what}, ${sum(0)} errors (${older.map(([sha, number]) => `${sha.slice(0, 11)}: ${number} ${what}, ${wrong(sha)} errors`).join('; ')})`] : [],
     ...never ? [`never ${done}: ${never} ${what}${unread.length ? ` (${unread.slice(0, 5).join(', ')}${unread.length > 5 ? ', ...' : ''})` : ''}${wrong(undefined) ? `, ${wrong(undefined)} errors seen before a check of them ended` : ''}`] : [],
     ...turns.length ? [`${turns.length} wait for their turn, the longest since ${clock(since)} (${Math.floor((Date.now() - since) / 3_600_000)} hours)`] : [],
-    ...wrong('start') ? [`start files that do not load: ${wrong('start')}`] : [],
+    ...starts,
   ];
 }
 
