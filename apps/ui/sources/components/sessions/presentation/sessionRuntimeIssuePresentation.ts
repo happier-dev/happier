@@ -188,6 +188,11 @@ function resolveSessionStartupFailureCause(
     if (code === EXECUTION_RUN_TOOL_REFUSED) return t('runs.runDetails.toolRefused');
     const startupRecovery = presentSessionStartupFailureRecovery([code]);
     if (startupRecovery) return startupRecovery.cause;
+    // The Machine's own read of the Home went unanswered. With a cause, ECONNREFUSED can be the Agent's own server instead.
+    if (code === 'server_unreachable' || (code === 'ECONNREFUSED' && !failureCause)
+        || (code === 'preparation_pending' && failureCause?.code !== 'encryption-material-unavailable' && !failureCause?.preparationCause)) {
+        return t('workflows.readState.storageBody');
+    }
     if (code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) return t('errors.workspaceFolderMissing');
     if (code === SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED) return t('session.startFailure.cause.backend_disabled');
     if (code === 'broker_unavailable') {
@@ -313,6 +318,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         const reason = raw?.trim() ?? '';
         const generic = !reason || reason === code || reason === failureCause?.code
             || reason === 'Session launch failed' || reason === 'Failed to spawn session'
+            || reason === 'Agent native Session construction failed'
+            || reason === 'Agent runner exited before native Session startup completed'
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
         return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }

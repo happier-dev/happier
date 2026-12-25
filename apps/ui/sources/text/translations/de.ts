@@ -9307,7 +9307,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             'Happier erreicht den Daemon auf diesem Rechner nicht. Er ist womöglich offline, startet noch oder ist vom Server getrennt.',
         launchStillPendingTitle: 'Start läuft noch',
         launchStillPendingBody:
-            'Happier hat die neue Session noch nicht bestätigt. Deine Startanfrage ist weiterhin gespeichert. Versuche es erneut, um denselben Start fortzusetzen, ohne eine doppelte Session anzulegen.',
+            'Happier hat die neue Session noch nicht bestätigt. Ein neuer Versuch legt keine zweite an.',
         launchApprovalTitle: 'Session erstellen',
         launchApprovalBody:
             'Wartet auf deine Freigabe. Die Session startet, sobald sie freigegeben ist, und deine Nachricht bleibt hier.',

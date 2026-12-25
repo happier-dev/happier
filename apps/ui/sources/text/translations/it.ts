@@ -9597,7 +9597,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       "Happier non riesce a raggiungere il daemon su questa macchina. Potrebbe essere offline, in avvio o disconnesso dal server.",
     launchStillPendingTitle: "L’avvio è ancora in corso",
     launchStillPendingBody:
-      "Happier non ha ancora confermato la nuova sessione. La richiesta di avvio è ancora salvata. Riprova per continuare lo stesso avvio senza creare una sessione duplicata.",
+      "Happier non ha ancora confermato la nuova sessione. Se riprovi, non ne verrà creata una seconda.",
     launchApprovalTitle: "Crea sessione",
     launchApprovalBody:
       "In attesa della tua approvazione. La sessione parte appena viene approvata e il tuo messaggio resta qui.",

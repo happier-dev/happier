@@ -9359,7 +9359,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       "Happier no puede comunicarse con el daemon en esta máquina. Puede estar sin conexión, iniciándose o desconectado del servidor.",
     launchStillPendingTitle: "El inicio sigue en curso",
     launchStillPendingBody:
-      "Happier aún no ha confirmado la nueva sesión. La solicitud de inicio sigue guardada. Vuelve a intentarlo para continuar el mismo inicio sin crear una sesión duplicada.",
+      "Happier aún no ha confirmado la nueva sesión. Si lo vuelves a intentar, no se creará una segunda.",
     launchApprovalTitle: "Crear sesión",
     launchApprovalBody:
       "Esperando tu aprobación. La sesión empieza en cuanto se apruebe, y tu mensaje se queda aquí.",

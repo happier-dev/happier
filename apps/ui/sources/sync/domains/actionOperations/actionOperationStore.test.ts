@@ -1235,4 +1235,25 @@ describe('Inbox work items', () => {
         expect(rows()).toEqual([['shop-3', 1], ['blog-1', 1]]);
         expect(count()).toBe(2);
     });
+
+    it('drops failed Session starts once a later start on that Machine succeeds', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const start = (operationId: string, settledAt: number, state: 'failed' | 'succeeded' = 'failed', machineId = 'machine-a') => operation({
+            operationId, actionId: 'session.spawn_new', scope: { accountId: 'account-a', machineId }, state, startedAt: settledAt - 5, settledAt,
+            ...(state === 'failed' ? { error: { errorCode: 'spawn_failed', error: 'Failed' } } : {}),
+        });
+        const rows = () => selectors.selectInbox(store.getSnapshot())
+            .map(entry => [entry.operation.snapshot.operationId, entry.attempts?.length]);
+
+        merge(store, [start('first', 200), start('second', 300), start('elsewhere', 250, 'failed', 'machine-b')]);
+        expect(rows()).toEqual([['second', 2], ['elsewhere', 1]]);
+
+        merge(store, [start('third', 400, 'succeeded')]);
+        expect(rows()).toEqual([['elsewhere', 1]]);
+        expect(selectors.selectInboxSummary(store.getSnapshot()).count).toBe(1);
+
+        merge(store, [start('fourth', 500)]);
+        expect(rows()).toEqual([['fourth', 1], ['elsewhere', 1]]);
+    });
 });

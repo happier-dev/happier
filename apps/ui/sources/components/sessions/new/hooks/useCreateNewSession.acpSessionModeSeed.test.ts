@@ -1909,6 +1909,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     });
 
     let handleCreateSession: null | (() => Promise<void>) = null;
+    let startFailureLine: unknown = null;
     const machineEnvPresence: UseMachineEnvPresenceResult = {
       isPreviewEnvSupported: false,
       isLoading: false,
@@ -1946,6 +1947,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       } as any);
 
       handleCreateSession = hook.handleCreateSession as () => Promise<void>;
+      startFailureLine = hook.startFailureLine;
       return React.createElement('View');
     }
 
@@ -1969,12 +1971,10 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         SessionSpawnNewInputV2Schema.parse(request.params);
       }
     }
-    expect(modalAlertSpy).toHaveBeenCalledWith(
-      'session.startFailure.title',
-      'newSession.actionMethodUnavailable',
-      // The refusal alert keeps its Technical details action (e5c68e969e6).
-      expect.arrayContaining([expect.objectContaining({ text: 'approvals.technicalDetails' })]),
-    );
+    // The refusal keeps its Technical details action (e5c68e969e6), on the line above the composer.
+    expect(startFailureLine).toMatchObject({ text: 'newSession.actionMethodUnavailable',
+      secondaryAction: { label: 'approvals.technicalDetails' } });
+    expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(await TokenStorage.removeCredentialsForServerUrl(
       activeServer.serverUrl,
       { serverId: activeServer.serverId },

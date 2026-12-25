@@ -20,6 +20,7 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     launchPreparationFailure: UseCreateNewSessionResult['launchPreparationFailure'];
     providerLaunchError: UseCreateNewSessionResult['providerLaunchError'];
     agentLaunchRefusal: UseCreateNewSessionResult['agentLaunchRefusal'];
+    startFailureLine: UseCreateNewSessionResult['startFailureLine'];
     profileLaunchFailure: UseCreateNewSessionResult['profileLaunchFailure'];
     retryProviderLaunch: UseCreateNewSessionResult['retryProviderLaunch'];
     useOwnAccountForThisStart: UseCreateNewSessionResult['useOwnAccountForThisStart'];

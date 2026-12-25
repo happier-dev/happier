@@ -60,6 +60,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
             const { draftId } = failure;
             return {
                 text: failure.message,
+                wrapText: true,
                 color: theme.colors.text.primary,
                 dotColor: theme.colors.state.danger.foreground,
                 transitionKey: `failed:${failure.message}`,

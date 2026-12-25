@@ -9198,7 +9198,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       "Happier nie może połączyć się z demonem na tej maszynie. Może być offline, w trakcie uruchamiania lub odłączony od serwera.",
     launchStillPendingTitle: "Uruchamianie nadal trwa",
     launchStillPendingBody:
-      "Happier nie potwierdził jeszcze nowej sesji. Żądanie uruchomienia jest nadal zapisane. Spróbuj ponownie, aby kontynuować to samo uruchomienie bez tworzenia duplikatu sesji.",
+      "Happier nie potwierdził jeszcze nowej sesji. Ponowna próba nie utworzy drugiej.",
     launchApprovalTitle: "Utwórz sesję",
     launchApprovalBody:
       "Czeka na Twoją zgodę. Sesja ruszy, gdy tylko zostanie zatwierdzona, a Twoja wiadomość zostaje tutaj.",

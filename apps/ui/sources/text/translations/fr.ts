@@ -9184,7 +9184,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       "Happier n’arrive pas à joindre le daemon sur cette machine. Il est peut-être hors ligne, en cours de démarrage, ou déconnecté du serveur.",
     launchStillPendingTitle: "Lancement toujours en cours",
     launchStillPendingBody:
-      "Happier n’a pas encore confirmé la nouvelle session. Ta demande de lancement est toujours enregistrée. Réessaie pour continuer le même lancement sans créer de session en double.",
+      "Happier n’a pas encore confirmé la nouvelle session. Réessayer n’en créera pas une deuxième.",
     launchApprovalTitle: "Créer la session",
     launchApprovalBody:
       "En attente de ton approbation. La session démarre dès qu’elle est approuvée, et ton message reste ici.",

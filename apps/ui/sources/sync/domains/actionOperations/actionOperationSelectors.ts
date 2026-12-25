@@ -94,6 +94,11 @@ export function readActionOperationEnvironmentId(snapshot: Pick<ActionOperationS
     return domain && 'environmentId' in domain ? domain.environmentId : null;
 }
 
+/** A later success of the same work item answers its earlier failures: the Environment is deployed, the Session did start. */
+function isAnsweredByLaterSuccess(snapshot: ActionOperationSnapshotV1): boolean {
+    return snapshot.actionId === 'session.spawn_new' || readActionOperationEnvironmentId(snapshot) !== null;
+}
+
 /**
  * One work item: the same Action on the same Machine, Session, Environment and Workflow cause. Its repeated failures are one
  * Needs you row ("Failed 3×", UI refinements ruling 2026-11-21), counted once by the Inbox and its badge.
@@ -308,8 +313,8 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     let previousDeploymentTargetLinks: readonly ActionOperationProjection[] = EMPTY_OPERATIONS;
     let previousDeploymentTargetLinksState: ActionOperationStoreSnapshot | null = null;
     let previousDeploymentTargetLinkQuery: DeploymentTargetLinkOperationQuery | null = null;
-    let previousEnvironmentSuccessesState: ActionOperationStoreSnapshot | null = null;
-    let previousEnvironmentSuccesses: ReadonlyMap<string, number> = new Map();
+    let previousWorkItemSuccessesState: ActionOperationStoreSnapshot | null = null;
+    let previousWorkItemSuccesses: ReadonlyMap<string, number> = new Map();
     let previousInboxState: ActionOperationStoreSnapshot | null = null;
     let previousInbox: readonly InboxActionOperationEntry[] = EMPTY_INBOX_OPERATIONS;
     let previousActivitySummaryState: ActionOperationStoreSnapshot | null = null;
@@ -696,24 +701,24 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         });
     };
 
-    /** When each Environment's work item last succeeded. A dismissed success still settled its earlier failures. */
-    const readEnvironmentSuccesses = (state: ActionOperationStoreSnapshot): ReadonlyMap<string, number> => {
-        if (state === previousEnvironmentSuccessesState) return previousEnvironmentSuccesses;
+    /** When each work item whose success answers its failures last succeeded. A dismissed success still settled its earlier failures. */
+    const readWorkItemSuccesses = (state: ActionOperationStoreSnapshot): ReadonlyMap<string, number> => {
+        if (state === previousWorkItemSuccessesState) return previousWorkItemSuccesses;
         const successes = new Map<string, number>();
         for (const operation of state.operationsByKey.values()) {
             const { snapshot } = operation;
-            if (snapshot.state !== 'succeeded' || readActionOperationEnvironmentId(snapshot) === null) continue;
+            if (snapshot.state !== 'succeeded' || !isAnsweredByLaterSuccess(snapshot)) continue;
             const key = readActionOperationWorkItemKey(operation);
             successes.set(key, Math.max(successes.get(key) ?? 0, snapshot.settledAt ?? snapshot.createdAt));
         }
-        previousEnvironmentSuccessesState = state;
-        previousEnvironmentSuccesses = successes;
+        previousWorkItemSuccessesState = state;
+        previousWorkItemSuccesses = successes;
         return successes;
     };
 
     const isSettledByLaterSuccess = (state: ActionOperationStoreSnapshot, operation: Pick<ActionOperationProjection, 'serverId' | 'snapshot'>): boolean =>
-        readActionOperationEnvironmentId(operation.snapshot) !== null
-        && (readEnvironmentSuccesses(state).get(readActionOperationWorkItemKey(operation)) ?? 0) > (operation.snapshot.settledAt ?? operation.snapshot.createdAt);
+        isAnsweredByLaterSuccess(operation.snapshot)
+        && (readWorkItemSuccesses(state).get(readActionOperationWorkItemKey(operation)) ?? 0) > (operation.snapshot.settledAt ?? operation.snapshot.createdAt);
 
     const selectInbox = (state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[] => {
         if (state === previousInboxState) return previousInbox;

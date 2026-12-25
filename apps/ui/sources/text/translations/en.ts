@@ -9772,7 +9772,7 @@ const enNewSession = {
     'Happier can’t reach the daemon on this machine. It may be offline, still starting, or disconnected from the server.',
   launchStillPendingTitle: 'Launch still in progress',
   launchStillPendingBody:
-    'Happier hasn’t confirmed the new session yet. Your launch request is still saved. Retry to continue the same launch without creating a duplicate session.',
+    'Happier hasn’t confirmed the new session yet. Retrying won’t create a second one.',
   launchApprovalTitle: 'Create session',
   launchApprovalBody:
     'Waiting for your approval. The session starts once it’s approved, and your message stays here.',

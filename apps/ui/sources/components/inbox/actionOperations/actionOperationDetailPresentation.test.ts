@@ -95,6 +95,16 @@ describe('action operation detail presentation', () => {
         expect(detail.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'pool-request' }));
     });
 
+    it('says a start failed because the Home did not answer, with the machine code under Technical details', () => {
+        const detail = projectActionOperationDetail(operation({ actionId: 'session.spawn_new', state: 'failed', settledAt: 2_000,
+            error: { errorCode: 'spawn_failed', error: 'spawn_failed' },
+            result: { type: 'error', code: 'spawn_failed', retryable: true,
+                launchError: { kind: 'launch_error', code: 'ECONNREFUSED', message: 'Home identity probe returned 503' } },
+        }), 'available');
+        expect(detail.failure?.reason).toBe(t('workflows.readState.storageBody'));
+        expect(detail.failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'ECONNREFUSED' }));
+    });
+
     it('shows retained Setup command failure evidence through the shared failure presenter', () => {
         const detail = projectActionOperationDetail(operation({ actionId: 'machines.setup.apply', state: 'failed',
             requestId: 'setup-request', settledAt: 2_000,

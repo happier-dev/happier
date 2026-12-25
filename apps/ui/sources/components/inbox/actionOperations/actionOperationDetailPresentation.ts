@@ -8,6 +8,7 @@ import { isActionOperationTerminal, type ActionOperationObservation } from '@/sy
 import { canRequestActionOperationStop, describeActionOperationStatusLabel, readProjectCommandStepExitCode } from './actionOperationPresentation';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import { readSessionSpawnNewFailure } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
@@ -260,12 +261,15 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const isolation = snapshot.actionId === MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1
         ? MachineAgentIsolationSetResultV1Schema.safeParse(unwrapResult(snapshot)) : null;
     const isolationStatus = isolation?.success && isolation.data.kind === 'failed' ? isolation.data.status : undefined;
+    const refusedStart = snapshot.actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(snapshot.result) : null;
+    const launchCode = refusedStart && 'launchError' in refusedStart ? refusedStart.launchError?.code : undefined;
     return {
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
-            : describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason),
+            : describeMachineRestartBlockedFailure(errorCode, unwrapResult(snapshot)) ?? (scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason, { spawnCodePlacement: 'details' }) ?? reason),
         technicalLines: own?.original
             ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]
+            : launchCode ? [...presented.technicalDetails, { key: 'launch-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: launchCode }]
             : presented.technicalDetails,
         ...(recoveryAction ? { recoveryAction } : {}),
     };

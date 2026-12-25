@@ -101,7 +101,9 @@ import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExe
 import { bindPluginUiNewSessionPostCreateActionV1 } from '@happier-dev/protocol/plugins/ui';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { alertActionFailure, formatActionFailureDetails, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { alertActionFailure, formatActionFailureDetails, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
+import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { randomUUID } from '@/platform/randomUUID';
 import { startManagedMachinePrewarm } from '../modules/managedMachinePrewarm';
 import {
@@ -357,6 +359,7 @@ type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
+    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean }>
     | Readonly<{ kind: 'profile'; profileId: string; message: string; profile: AIBackendProfile | null }>
 );
 
@@ -436,7 +439,7 @@ function buildLaunchErrorScopeKey(
         params.agentType,
         resolveBackendTargetKeyV2(backendTarget),
         normalizeLaunchScopePart(params.selectedProfileId),
-        ...(kind === 'preparation' || kind === 'agent' || kind === 'connectedAccount' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
+        ...(kind === 'preparation' || kind === 'agent' || kind === 'start' || kind === 'connectedAccount' ? [params.draftScope?.serverId, params.draftScope?.accountId, params.draftId] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -646,6 +649,8 @@ export function useCreateNewSession(params: Readonly<{
     launchPreparationFailure: 'target_changed' | null;
     providerLaunchError: ProviderErrorV1 | null;
     agentLaunchRefusal: AgentLaunchRefusal | null;
+    /** Why the last start from this composer failed, for the line above it. */
+    startFailureLine: AgentSessionStartBlockLine | null;
     profileLaunchFailure: Readonly<{ profileId: string; message: string }> | null;
     retryProviderLaunch: () => void;
     useOwnAccountForThisStart: (() => void) | undefined;
@@ -1659,6 +1664,16 @@ export function useCreateNewSession(params: Readonly<{
                 newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
                 return Promise.resolve(false);
             }) as typeof Modal.confirm,
+        };
+        // A failed start says why above the composer that still holds the text; a dialog only where that composer has moved on.
+        const showStartFailure = (failure: Parameters<typeof alertActionFailure>[0], retryable: boolean) => {
+            const scopeKey = buildLaunchErrorScopeKey(current, undefined, 'start');
+            if (launchOutlivesSurfaceRef.current || presentedSessionHref || !mountedRef.current || failure.code === DEMO_UNAVAILABLE
+                || scopeKey !== buildLaunchErrorScopeKey(latestParamsRef.current, undefined, 'start')) {
+                alertActionFailure(failure, launchDialogs.alert);
+                return;
+            }
+            setLaunchFailure({ kind: 'start', failure, retryable, scopeKey });
         };
         const launchRouter = {
             replace: (path: unknown, options?: Record<string, unknown>) => {
@@ -2999,11 +3014,11 @@ export function useCreateNewSession(params: Readonly<{
                         href => current.router.push(href), launchDialogs.alert,
                         requestId)) {
                         const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);
-                        alertActionFailure({ ...startFailureTitle(failure.errorCode), reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details'),
+                        showStartFailure({ ...startFailureTitle(failure.errorCode), reason: resolveSessionSpawnNewResultFailureMessage(spawnFailure, undefined, 'details'),
                             code: failure.errorCode, failureCause: failure.failureCause,
                             context: spawnFailureContext,
                             requestId,
-                        }, launchDialogs.alert);
+                        }, spawnFailure.retryable);
                     }
                     current.setIsCreating(false);
                     return;
@@ -3035,19 +3050,22 @@ export function useCreateNewSession(params: Readonly<{
                     // presented Session already says it on its first message.
                     if (!launcherLeftForDestination) {
                         const purpose = readSessionStartOwnAccountRecoveryV1(actionResult.details);
-                        if (purpose && submittedLaunch.isSubmittedDraftShown()
-                            && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature) {
+                        const offersOwnAccount = purpose && submittedLaunch.isSubmittedDraftShown()
+                            && readLaunchIntent(latestParamsRef.current) === submittedIntent.signature;
+                        if (offersOwnAccount) {
                             setLaunchFailure({ kind: 'connectedAccount', purpose, intent: submittedIntent.signature,
                                 scopeKey: buildLaunchErrorScopeKey(current, resolvedTargetServerId, 'connectedAccount') });
                         }
                         const machine = current.selectedMachine?.id === spawnInput.executionTarget.machineId
                             ? current.selectedMachine : undefined;
-                        alertActionFailure({ ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
+                        const failure = { ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details', machine && {
                             accessClass: machine.accessClass, displayName: readDisplayedMachineName(machine),
                         }),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
                             failureCause: actionResult.failureCause, context: spawnFailureContext,
-                        }, launchDialogs.alert);
+                        };
+                        if (offersOwnAccount) alertActionFailure(failure, launchDialogs.alert);
+                        else showStartFailure(failure, true);
                     }
                     current.setIsCreating(false);
                     return;
@@ -3060,12 +3078,11 @@ export function useCreateNewSession(params: Readonly<{
                     });
                     submittedLaunch.attempt(launchAttempt);
                     if (!launcherLeftForDestination) {
-                        launchDialogs.alert(
-                            t('common.error'),
-                            resolveSessionSpawnNewResultFailureMessage(actionResult.result,
-                                readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
-                                    ?? launchAttempt.attemptId),
-                        );
+                        showStartFailure({ title: t('newSession.launchStillPendingTitle'),
+                            reason: resolveSessionSpawnNewResultFailureMessage(actionResult.result, undefined, 'details'),
+                            code: 'pending', requestId: readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId
+                                ?? launchAttempt.attemptId,
+                        }, true);
                     }
                     current.setIsCreating(false);
                     return;
@@ -3509,7 +3526,7 @@ export function useCreateNewSession(params: Readonly<{
             // A thrown launch failure reads as its typed refusal's copy, or else the start-failure sentence;
             // exception text ("Failed to fetch") and codes stay behind Technical details, never in the body.
             const failure = normalizeActionExecutorThrownError(error);
-            alertActionFailure({
+            showStartFailure({
                 ...startFailureTitle(failure.errorCode),
                 reason: error instanceof NewSessionInstructionsPreparationError
                     ? t('bots.create.documentFailed')
@@ -3518,7 +3535,7 @@ export function useCreateNewSession(params: Readonly<{
                         { spawnCodePlacement: 'details' }),
                 code: failure.errorCode, requestId: failure.requestId,
                 failureCause: failure.failureCause, context: readSafeFailureDetails(failure.details),
-            }, launchDialogs.alert);
+            }, true);
             latestParamsRef.current.setIsCreating(false);
         } finally {
             try {
@@ -3551,11 +3568,23 @@ export function useCreateNewSession(params: Readonly<{
     const profileLaunchFailure = React.useMemo(() => visibleLaunchFailure?.kind === 'profile'
         ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message } : null, [visibleLaunchFailure]);
     const retryProviderLaunch = React.useCallback(() => {
-        if (readCurrentLaunchFailure(launchFailure, latestParamsRef.current)?.kind !== 'provider') {
-            return;
-        }
+        const kind = readCurrentLaunchFailure(launchFailure, latestParamsRef.current)?.kind;
+        if (kind !== 'provider' && kind !== 'start') return;
         void handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
+    const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
+        if (visibleLaunchFailure?.kind !== 'start') return null;
+        const { failure, retryable } = visibleLaunchFailure;
+        const { code } = failure;
+        const details = code ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
+            onPress: () => showActionFailureDetails({ code, failureCause: failure.failureCause,
+                context: { ...failure.context, ...(failure.requestId ? { requestId: failure.requestId } : {}) } }) } : undefined;
+        const uncertain = code !== null && isActionOutcomeUnknownErrorCodeV1(code);
+        const retry = retryable && !uncertain
+            ? { label: t('common.retry'), testID: 'new-session-start-failure-retry', onPress: retryProviderLaunch } : undefined;
+        return { text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
+            ...(retry ? { action: retry, secondaryAction: details } : { action: details }) };
+    }, [retryProviderLaunch, visibleLaunchFailure]);
 
     const retryWithOwnAccount = React.useCallback(() => {
         const current = latestParamsRef.current;
@@ -3660,7 +3689,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineCreation: 'send', retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         releaseFailedCreationThen, cancelManagedMachineCreation };
 }

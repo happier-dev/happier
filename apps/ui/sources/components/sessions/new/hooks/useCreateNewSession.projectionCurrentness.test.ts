@@ -809,7 +809,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             });
             expect(readSpawnAttemptCustodyState(scope)).toEqual({ status: 'missing' });
             expect(settlements).toEqual([{ status: 'rejected' }]);
-            expect(alert).toHaveBeenCalled();
+            // Said above the composer while it is still this Account's; after a sign-out only a dialog can.
+            expect(alert.mock.calls.length > 0 || hook.getCurrent().startFailureLine !== null).toBe(true);
             expect(hook.params.promptStore.getPrompt()).toBe('Keep this launch draft');
         } finally {
             alert.mockClear(); lockSpy.mockRestore(); locks.restore(); await hook.unmount();
@@ -2793,10 +2794,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(onStartAnother).not.toHaveBeenCalled();
             expect(promptStore.getPrompt()).toBe('Keep this authored prompt');
             // The refusal keeps its typed cause beside the localized explanation (e5c68e969e6).
-            expect(vi.mocked(Modal.alert)).toHaveBeenCalledExactlyOnceWith(t('session.startFailure.title'),
-                expect.stringContaining(t('bots.create.documentFailed')), expect.any(Array));
-            vi.mocked(Modal.alert).mock.calls[0]?.[2]?.find(button => button.text === t('approvals.technicalDetails'))?.onPress?.();
-            expect(vi.mocked(Modal.alert).mock.calls[1]?.[1]).toContain('action_failed');
+            const line = hook.getCurrent().startFailureLine;
+            expect(line?.text).toContain(t('bots.create.documentFailed'));
+            expect(vi.mocked(Modal.alert)).not.toHaveBeenCalled();
+            line?.secondaryAction?.onPress();
+            expect(vi.mocked(Modal.alert)).toHaveBeenCalledExactlyOnceWith(t('approvals.technicalDetails'), expect.stringContaining('action_failed'));
             expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
                 input: 'Keep this authored prompt', sessionName: 'Build helper', instructionsDraft,
                 selectedMachineId: 'm1', selectedPath: '/tmp', agentType: reopened.agentType, agentTarget, permissionMode: 'default',

@@ -4936,6 +4936,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         handOffLaunchToBackground,
         providerLaunchError,
         agentLaunchRefusal,
+        startFailureLine,
         profileLaunchFailure,
         retryProviderLaunch,
         useOwnAccountForThisStart,
@@ -5364,10 +5365,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,
                 }), wrapText: true }
-                : teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
+                : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
         [isCreating, temporaryComputerLaunchActive, launchPresentation, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
-            agentLaunchRefusal, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
+            agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
@@ -5404,7 +5405,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!connectionStatus && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.composerBanners.promptLink.chooseFolder'), onPress: () => requestComposerPicker('folder') } };
-        if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal)) return connectionStatus;
+        if (connectionStatus?.recovery === 'machine' || !launchStatus.line || (connectionStatus && !agentLaunchRefusal && !startFailureLine)) return connectionStatus;
         return launchStatus.line.kind === 'blocked'
             ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
                 dotColor: theme.colors.state.warning.foreground, isPulsing: false,
@@ -5412,7 +5413,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [agentLaunchRefusal, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
+    }, [agentLaunchRefusal, startFailureLine, cloudAccountMissing, cloudAccountPickerKey, cloudUi, connectionStatus, crewFolderNotice,
         launchStatus.line, openCloudAccountPicker, requestComposerPicker, theme, translateCloud]);
     const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;

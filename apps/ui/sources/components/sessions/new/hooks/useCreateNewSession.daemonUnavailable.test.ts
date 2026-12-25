@@ -530,6 +530,20 @@ function alertRetry(modalAlertSpy: Awaited<ReturnType<typeof setupHarness>>['mod
   return retry!;
 }
 
+type StartFailureLine = Readonly<{ text: string; action?: { label: string; onPress: () => void }; secondaryAction?: { label: string; onPress: () => void } }>;
+
+/** The failed start's own line above the composer, with what it offers beside the reason. */
+function readStartFailure(launch: Readonly<{ startFailureLine: StartFailureLine | null }>) {
+  const line = launch.startFailureLine;
+  if (!line) throw new Error('The composer says nothing about the failed start.');
+  const press = (label: string) => {
+    const offered = [line.action, line.secondaryAction].find(action => action?.label === label);
+    if (!offered) throw new Error(`${label} is not offered.`);
+    offered.onPress();
+  };
+  return { text: line.text, openDetails: () => press('approvals.technicalDetails'), retry: () => press('common.retry') };
+}
+
 async function setupApprovalAttachmentLaunch(askOnUi = true) {
   let phase = 'restore Account';
   const observedHttpPaths: string[] = [];
@@ -1182,15 +1196,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       targetServerId: context.scope.serverId, allowedTargetServerIds: [context.scope.serverId], permissionMode: 'read-only' });
     const hook = await renderHook(() => context.useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(context.modalAlertSpy.mock.calls.at(-1)?.[0]).toBe('session.startFailure.title');
-    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(launchMessage);
-    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('workspace_preparation_failed');
-    expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).not.toContain('spawn_failed');
-    const buttons = context.modalAlertSpy.mock.calls.at(-1)?.[2] as
-      ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
-    const technical = buttons?.find(button => button.text === 'approvals.technicalDetails');
-    expect(technical).toBeDefined();
-    await act(async () => { technical?.onPress?.(); });
+    expect(context.modalAlertSpy).not.toHaveBeenCalled();
+    const failure = readStartFailure(hook.getCurrent());
+    expect(failure.text).toContain(launchMessage);
+    expect(failure.text).not.toContain('workspace_preparation_failed');
+    expect(failure.text).not.toContain('spawn_failed');
+    await act(async () => { failure.openDetails(); });
     const details = context.modalAlertSpy.mock.calls.at(-1);
     expect(details?.[0]).toBe('approvals.technicalDetails');
     expect(details?.[1]).toContain('spawn_failed');
@@ -1223,10 +1234,9 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const hook = await renderHook(() => useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     // The typed refusal's own sentence leads; its code stays behind Technical details.
-    const [, body, buttons] = modalAlertSpy.mock.calls.at(-1)!;
-    expect(body).toBe(reason);
-    const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
-    technical!.onPress!();
+    const failure = readStartFailure(hook.getCurrent());
+    expect(failure.text).toBe(reason);
+    failure.openDetails();
     expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
     await hook.unmount();
   });
@@ -2898,13 +2908,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       expect(context.sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
       expect(context.sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].creationKey).toBe(buildManualSessionCreationKey(requestId));
       expect(spawnActionObservation.mock.calls[0]?.[1]?.actionRequestId).toBe(requestId);
-      expect(context.modalAlertSpy).toHaveBeenCalledTimes(1);
-      const message = context.modalAlertSpy.mock.calls[0]?.[1];
+      const failure = readStartFailure(hook.getCurrent());
+      const message = failure.text;
       expect(message).toContain(code);
       expect(message).toContain('purpose_binding');
       expect(message).toContain('unreachable');
-      const buttons = context.modalAlertSpy.mock.calls[0]?.[2] as ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
-      buttons?.find(button => button.text === 'approvals.technicalDetails')?.onPress?.();
+      failure.openDetails();
       expect(context.modalAlertSpy.mock.calls.at(-1)?.[0]).toBe('approvals.technicalDetails');
       expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(requestId);
       expect(context.modalAlertSpy.mock.calls.at(-1)?.[1]).toContain(code);
@@ -2952,7 +2961,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
       await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
       expect(hook.getCurrent().isCreating).toBe(false);
       expect(settlement).toHaveBeenCalledWith({ status: 'rejected' });
-      expect(context.modalAlertSpy).toHaveBeenCalledTimes(1);
+      expect(readStartFailure(hook.getCurrent()).text).not.toBe('');
       expect(attempts.mock.calls.at(-1)?.[0]).toBeNull();
       expect(context.sessionSpawnNewActionBoundarySpy).not.toHaveBeenCalled();
       expect(terminalResultAtDraftRelease).toMatchObject({ type: 'error', code: 'spawn_failed', retryable: false,
@@ -3327,8 +3336,8 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         expect(context.modalAlertSpy).not.toHaveBeenCalled();
       } else {
         expect(router.replace).not.toHaveBeenCalled();
-        const [, message] = context.modalAlertSpy.mock.calls[0] ?? [];
-        expect(message).toBe(resolveSessionSpawnNewResultFailureMessage({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }, userAttemptId));
+        const message = readStartFailure(hook.getCurrent()).text;
+        expect(message).toBe(resolveSessionSpawnNewResultFailureMessage({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' }));
         expect(message).not.toContain('newSession.failedToStart');
       }
     } finally {
@@ -3580,11 +3589,14 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
     expect(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0]).not.toHaveProperty('initialPrompt');
     expect(router.replace).not.toHaveBeenCalled();
-    expect(modalAlertSpy).toHaveBeenCalledWith(
-      'common.error',
-      expect.stringContaining('newSession.launchStillPendingBody'),
-      undefined,
-    );
+    // Said once above the composer, without the request id: that stays behind Technical details.
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    const failure = readStartFailure(hook.getCurrent());
+    expect(failure.text).toBe('newSession.launchStillPendingBody');
+    await act(async () => { failure.retry(); });
+    await vi.waitFor(() => expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(2));
+    expect((sessionSpawnNewActionBoundarySpy.mock.calls[1]?.[0] as any)?.creationKey).toBe(creationKey);
+    expect(hook.getCurrent().startFailureLine).toBeNull();
 
     await hook.unmount();
   });
@@ -3641,19 +3653,16 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     });
     await flushHookEffects({ runOnlyPendingTimers: true });
 
-    const failureAlerts = modalAlertSpy.mock.calls.filter((call) => call[0] === 'session.startFailure.title');
-    expect(failureAlerts).toHaveLength(1);
-    const [, body, buttons] = failureAlerts[0]!;
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    const failure = readStartFailure(hook.getCurrent());
+    const body = failure.text;
     // One human sentence: no exception text, error code or technical field inlined.
     expect(String(body)).toContain(launch.body);
     for (const raw of ['Failed to fetch', 'spawn adapter rejected', 'spawn_failed', 'workspace_preparation_failed', 'action_failed']) {
       expect(String(body)).not.toContain(raw);
     }
-    const technical = (buttons as Array<{ text?: string; onPress?: () => void }>).find((button) => button.text === 'approvals.technicalDetails');
-    expect(technical).toBeDefined();
-    modalAlertSpy.mockClear();
-    technical!.onPress!();
-    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining(launch.code), undefined);
+    failure.openDetails();
+    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining(launch.code));
     expect(String(modalAlertSpy.mock.calls[0]?.[1])).not.toContain('Failed to fetch');
 
     await hook.unmount();

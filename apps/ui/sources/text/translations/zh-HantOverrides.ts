@@ -7869,7 +7869,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             'Happier 無法連線到此機器上的守護程序。它可能離線、仍在啟動，或與伺服器中斷連線。',
         launchStillPendingTitle: '工作階段仍在啟動',
         launchStillPendingBody:
-            'Happier 尚未確認新的工作階段。啟動要求仍已儲存。請重試以繼續同一次啟動，不會建立重複的工作階段。',
+            'Happier 尚未確認新的工作階段。重試不會建立第二個。',
         launchApprovalTitle: '建立工作階段',
         launchApprovalBody:
             '正在等待你的核准。核准後工作階段即會開始，你的訊息會保留在這裡。',
