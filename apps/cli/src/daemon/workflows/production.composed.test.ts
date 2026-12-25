@@ -1435,10 +1435,10 @@ describe('production workflow coordinator', () => {
   });
   it.each(['complete', 'boundary_resume', 'boundary_resume_denied', 'stop_during_preparation', 'pause_during_preparation', 'capacity', 'pause_after_first_input'] as const)('releases multiple already-admitted inputs without re-listing their accepted API authority (%s)', async outcome => {
     const controller = new AbortController();
+    const readSession = vi.mocked(axios.get).getMockImplementation()!;
     if (outcome === 'stop_during_preparation' || outcome === 'pause_during_preparation') {
-      const read = vi.mocked(axios.get).getMockImplementation()!;
       vi.mocked(axios.get).mockImplementation(async (...args) => {
-        const result = await read(...args);
+        const result = await readSession(...args);
         // Native Session readiness is an HTTP boundary beneath real preparation.
         if (args[0].includes('/v2/sessions/')) {
           if (outcome === 'pause_during_preparation') boundary.requestControl('pause_requested');
@@ -1534,6 +1534,15 @@ describe('production workflow coordinator', () => {
     // authored capacity visibility is not another control/permission owner.
     if (outcome === 'capacity') expect(snapshotReadsAtInput[0]).toBe(1);
     if (outcome === 'pause_after_first_input') expect(boundary.rowById(inputs[0])?.index.lifecycle).toBe('completed');
+    if (outcome !== 'pause_during_preparation') return;
+    // Resume sends each step to the existing Session exactly once.
+    vi.mocked(axios.get).mockImplementation(readSession);
+    await boundary.execute({ operation: 'resume', runId, expectedRevision: boundary.run().revision });
+    await expect(coordinate({ runId, attempt: 0, expectedRevision: boundary.run().revision,
+      workflowResumeRequestedRevision: boundary.run().revision, acceptedEnvelope, accountCurrentness: witness,
+      signal: controller.signal })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(inputs).toHaveLength(2);
+    expect(new Set(inputs).size).toBe(2);
   });
 
   it('continues the existing boundary past an observed completed native input without replaying it', async () => {

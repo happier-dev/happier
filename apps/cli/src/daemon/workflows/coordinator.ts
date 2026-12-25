@@ -2959,6 +2959,9 @@ async function executeCodeBlock(
   const resolvedInputs = await Promise.all(
     block.input.map((ref) => resolveWorkflowValueReference(ref, runtime)),
   );
+  // Other steps ask Home through their `admitting` fact. Code goes straight to
+  // `running`, so a Pause that came during preparation is read here.
+  await reconcileAdmissionRefusal(context);
   const ownedConnection = !context.deps.codeModeConnection && context.deps.action && actionContext
     ? createWorkflowCodeModeConnection({
         executor: context.deps.action.executor,
@@ -4367,7 +4370,17 @@ async function executeStepBlock(
           } catch (error) {
             // A lost transition response is ambiguous. Do not dispatch on the
             // strength of a subsequent read that merely says `admitting`.
-            await reconcileAdmissionRefusal(context);
+            try {
+              await reconcileAdmissionRefusal(context);
+            } catch (boundary) {
+              // The Session was being brought back when the Pause came. No input left yet, so
+              // Resume starts this step instead of looking for an input nobody sent.
+              if (boundary instanceof WorkflowControlBoundary && boundary.state === 'paused'
+                && admitted.lifecycle === 'admitting' && !durableExecution) {
+                admitted = await context.deps.store.commitFact({ key, lifecycle: 'pending' });
+              }
+              throw boundary;
+            }
             throw error;
           }
         }

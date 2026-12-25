@@ -205,6 +205,35 @@ describe('workflow built-in Action approval holds', () => {
     expect(result).toMatchObject({ state: 'succeeded', finalOutput: { outcome: 'continue', data: 42 } });
   });
 
+  it('starts no Code step after a Pause that came while it was being prepared, and starts it once after Resume', async () => {
+    const workspace = { machineId: 'machine', directory: process.cwd(), checkoutRootPath: process.cwd() };
+    let control: 'running' | 'pause_requested' = 'running';
+    let starts = 0;
+    const durable = createInMemoryWorkflowCoordinatorStore();
+    const store = { ...durable, readControl: async () => control,
+      commitFact: async (fact: Parameters<typeof durable.commitFact>[0]) => {
+        if (fact.lifecycle === 'running' && durable.records.get(fact.key)?.blockKind === 'code') starts++;
+        return await durable.commitFact(fact);
+      } };
+    let pauseOnce = true;
+    const coordinator = createTestWorkflowCoordinator({ store,
+      executeStep: async () => { throw new Error('Authored Code has no Agent step'); },
+      resolveWorkspace: async () => {
+        if (pauseOnce) { pauseOnce = false; control = 'pause_requested'; }
+        return { ok: true, workspace };
+      } });
+    const run = { runId: 'code-pause', inputs: {}, executionTarget: { kind: 'session' as const },
+      authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+      definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+        kind: 'code', id: 'answer', code: 'return { outcome: "continue", data: 42 };', timeoutMs: 10_000, input: [],
+      }], finalOutput: { kind: 'result', producer: { blockId: 'answer', scope: { kind: 'current' } }, path: [] } }) };
+    expect(await coordinator.run(run)).toEqual({ state: 'paused' });
+    expect(starts).toBe(0);
+    control = 'running';
+    expect(await coordinator.run(run)).toMatchObject({ state: 'succeeded', finalOutput: { outcome: 'continue', data: 42 } });
+    expect(starts).toBe(1);
+  });
+
   it.each([
     { placement: 'root', selected: undefined, native: false, waived: false, held: false },
     { placement: 'root', selected: 'builtin:apply-safe', native: false, waived: false, held: false },
