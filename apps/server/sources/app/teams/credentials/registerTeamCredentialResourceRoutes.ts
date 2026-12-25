@@ -1212,7 +1212,7 @@ export function registerTeamCredentialResourceRoutes(
         const presence = await getMachineDaemonPresenceInventory({
             accountId: request.userId,
             io: app.machineDaemonPresence,
-            machineIds: eligibleTargets.flatMap(target => target.availability === 'update_required' ? [] : [target.machineId]),
+            machineIds: eligibleTargets.map(target => target.machineId),
         });
         return reply.send(TeamCredentialSourceCandidateListOutputV1Schema.parse({
             candidates: result.candidates,

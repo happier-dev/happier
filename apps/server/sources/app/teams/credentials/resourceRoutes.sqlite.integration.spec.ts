@@ -3094,7 +3094,11 @@ describe("Team credential resource routes (SQLite integration)", () => {
                     ...(viewer.id === custodian.id ? { brokerPresentation: { selectedTarget: { machineId: online.id, availability: "offline" } } } : {}),
                 });
             }
+            const offerable = async () => (await listSources()).json().brokerPresentation.eligibleTargets
+                .find((target: { machineId: string }) => target.machineId === online.id)?.availability;
+            expect(await offerable()).toBe("offline");
             app.machineDaemonPresence = connectedPresence;
+            expect(await offerable()).toBe("update_required");
             const outdated = await post("/v1/teams/credential-resources/get", custodian.id, { resourceId: resource.id });
             expect(outdated.json()).toMatchObject({ readiness: { kind: "update_required" }, recoveryAction: "update_required" });
         } finally {
