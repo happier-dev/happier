@@ -28,6 +28,7 @@ export const NAMES_IN_EVERY_LANGUAGE: ReadonlyArray<string> = [
     'systemd', 'Tab', 'Tailscale', 'Tailscale Funnel', 'Tailscale Serve', 'Tmux', 'tmux', 'Tokyo Night', 'ubuntu',
     'vCPU', 'Web', 'Webhook', 'Windows', 'Windows Terminal', 'WorkOS', 'X-API-Key', 'X-Tenant: engineering',
     'xi-api-key', 'Zen', 'Formula', 'ssh.service (Debian, Ubuntu)', 'sshd.service (Fedora, RHEL)', 'Teams Workflows',
+    'CLIProxyAPI', 'ripgrep', 'Zellij',
 ];
 
 /** Words a language really has: loanwords the App uses in it, and words spelled as in English. */
