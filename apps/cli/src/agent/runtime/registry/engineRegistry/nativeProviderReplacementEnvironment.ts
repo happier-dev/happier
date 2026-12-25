@@ -8,6 +8,8 @@ export function projectNativeProviderReplacementEnvironment(
     bootstrap: PluginSessionBindingInput['bootstrap'],
     previousBinding: ProviderBindingLaunchHandoffV1 | undefined,
     overlay: SessionEnvOverlayV1,
+    /** Names the person's own process still holds: the next open decides on them anew. */
+    ownNames: readonly string[] = [],
 ): PluginSessionBindingInput['bootstrap'] {
     const previousKeys = previousBinding?.sessionBindingMetadata?.runtimeBindingBasis?.agentSupport.authIsolation.ownedEnvKeys ?? [];
     const previousHome = previousBinding?.materialization.kind === 'configFile' ? previousBinding.materialization.nativeHome : undefined;
@@ -16,6 +18,7 @@ export function projectNativeProviderReplacementEnvironment(
         ...(previousHome ? [{ name: previousHome.environmentKey, value: previousHome.ordinaryRoot, source: 'provider' as const }] : []), ...overlay]);
     const newKeys = Object.keys(next.environment);
     const assigned = new Set(newKeys.map(name => name.toUpperCase()));
+    const own = new Set(ownNames.map(name => name.toUpperCase()));
     return {
         ...bootstrap,
         environmentVariables: {
@@ -23,7 +26,8 @@ export function projectNativeProviderReplacementEnvironment(
             ...next.environment,
         },
         unsetEnvironmentVariables: normalizeUnsetEnvKeys([
-            ...(bootstrap.unsetEnvironmentVariables ?? []), ...previousKeys, ...next.unsetEnvKeys,
+            ...[...(bootstrap.unsetEnvironmentVariables ?? []), ...previousKeys].filter(name => !own.has(name.toUpperCase())),
+            ...next.unsetEnvKeys,
         ].filter(name => !assigned.has(name.toUpperCase()))),
     };
 }

@@ -2398,6 +2398,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     resolvedLateProviderBindingHandoff = providerBindingHandoff;
                 }
                 if (replaceLaunchBinding) {
+                    const signInNames = sessionInputForOpen.bootstrap.source === 'terminal' ? readProviderNamesOfPickedLaunch([params.agent], {}) : [];
+                    const presetNames = resolvedLateEnvironment?.presetEnvironmentVariableNames ?? [];
                     let successor: Awaited<ReturnType<NonNullable<typeof params.prepareProviderBindingReplacement>>> | undefined;
                     if (selectedProviderConnectionId !== null) {
                         if (!params.prepareProviderBindingReplacement) {
@@ -2420,7 +2422,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     sessionInputForOpen = {
                         ...sessionInputForOpen,
                         runtimePreferences: { ...sessionInputForOpen.runtimePreferences, modelSelection: successorSelection },
-                        bootstrap: projectNativeProviderReplacementEnvironment(sessionInputForOpen.bootstrap, launchHandoff, successor?.environmentOverlay ?? []),
+                        bootstrap: projectNativeProviderReplacementEnvironment(sessionInputForOpen.bootstrap, launchHandoff, successor?.environmentOverlay ?? [],
+                            // A Preset with a sign-in of its own keeps the terminal's away, as at its start.
+                            signInNames.some(name => presetNames.includes(name)) ? [] : signInNames),
                     };
                     launchHandoff = successor?.handoff;
                     resolvedLateProviderBindingHandoff = launchHandoff;

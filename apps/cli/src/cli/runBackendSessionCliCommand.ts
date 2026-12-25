@@ -1042,6 +1042,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               : {}),
             sensitiveEnvironmentVariableNames:
               claimed.sensitiveEnvironmentVariableNames,
+            ...(selectedProfile && profileEnvOverlay
+              ? { presetEnvironmentVariableNames: profileEnvOverlay.readProfileEnvironmentNames(selectedProfile) } : {}),
             ...(claimed.transcriptSecretValues ? { transcriptSecretValues: claimed.transcriptSecretValues } : {}),
           });
         };

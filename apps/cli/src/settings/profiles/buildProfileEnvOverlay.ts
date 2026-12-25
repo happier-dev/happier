@@ -49,6 +49,12 @@ export function resolveProfilePermissionModeSeed(profile: AIBackendProfile | Lau
   return isPermissionMode(trimmed) ? trimmed : null;
 }
 
+/** Every name the Preset sets itself or asks its person for. */
+export function readProfileEnvironmentNames(profile: AIBackendProfile | LaunchProfileV2): string[] {
+  return [...(isLaunchProfileV2(profile) ? profile.extraEnvironmentVariables : profile.environmentVariables),
+    ...(profile.envVarRequirements ?? [])].map(({ name }) => name);
+}
+
 export async function buildProfileEnvOverlay(params: Readonly<{
   agentId: string;
   backendTarget?: BackendTargetRefV2Input;

@@ -1496,8 +1496,9 @@ describe('runBackendSessionCliCommand', () => {
       });
     runSessionCommandSpy.mockImplementation(
       async (_backendId: string, options: any) => {
-        options = await resolveLateSessionCommandOptions(options);
-        expect(options.environmentVariables).toMatchObject({
+        const late = await options.resolveLateEnvironment({ sessionId: 'session-1' });
+        expect(late.presetEnvironmentVariableNames).toEqual(['ANTHROPIC_AUTH_TOKEN', 'OWN_GATEWAY_TOKEN']);
+        expect(late.environmentVariables).toMatchObject({
           OWN_GATEWAY_TOKEN: 'prompted-secret',
           ANTHROPIC_AUTH_TOKEN: 'prompted-secret',
           HAPPIER_SESSION_PROFILE_ID: 'own-gateway',
