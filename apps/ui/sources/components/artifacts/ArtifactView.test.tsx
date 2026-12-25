@@ -33,6 +33,7 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { loadPendingOutboxForSession } from '@/sync/domains/state/pendingOutboxPersistence';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -190,6 +191,9 @@ async function serveReviewHome(route: (request: ServedHomeRequest) => Response |
     if (!scope) throw new Error('The Review Home must be applied');
     return { served, scope };
 }
+
+/** What happens to a reviewer in a new round reads as a line of its own under its name, beside its Agent and model chip. */
+function asSentence(words: string) { return `${words.charAt(0).toUpperCase()}${words.slice(1)}`; }
 
 function reviewDetailResponse(artifact: DecryptedArtifact) {
     if (typeof artifact.body !== 'string') throw new Error('Review fixture must have its opened body');
@@ -593,8 +597,8 @@ describe('Artifact composed view reads', () => {
             // The Session reviewer has the name the Review page gives it: its Agent.
             expect(confirmation.getTextContent()).toContain(resolveAgentCatalogTitle('claude'));
             expect(confirmation.getTextContent()).not.toContain('session.collaboration.discussion.participants.session');
-            expect(text).toContain('reviewWalkthrough.detail.startsFresh');
-            expect(text).toContain('reviewWalkthrough.detail.continuesSession');
+            expect(text).toContain(asSentence('reviewWalkthrough.detail.startsFresh'));
+            expect(text).toContain(asSentence('reviewWalkthrough.detail.continuesSession'));
             expect(text).toContain('reviewWalkthrough.detail.askedAgain');
             expect(text).toContain('reviewWalkthrough.detail.optional');
             expect(confirmation.findByTestId('review-start-cost-consent')).not.toBeNull();
@@ -846,9 +850,9 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(confirmation!.findByTestId(`review-new-round:reviewer:${run.runId}`)).not.toBeNull());
             expect(reads).toBe(1);
             expect(starts).toHaveLength(0);
-            expect(JSON.stringify(confirmation.tree.toJSON())).toContain(mode === 'session'
+            expect(JSON.stringify(confirmation.tree.toJSON())).toContain(asSentence(mode === 'session'
                 ? 'reviewWalkthrough.detail.continuesSession' : mode === 'saved-work' ? 'reviewWalkthrough.detail.continuesSavedWork'
-                : 'reviewWalkthrough.detail.startsFresh');
+                : 'reviewWalkthrough.detail.startsFresh'));
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
             try {
@@ -1643,6 +1647,46 @@ describe('Artifact composed view reads', () => {
             expect(served.requests.some(request => request.path === '/v1/artifacts/document')).toBe(true);
         } finally { await screen.unmount(); }
     });
+    // A round that starts writes the Review: leaving the page then would cancel that start and report it as failed.
+    it('keeps an opened Review page while its next revision is read', async () => {
+        const round = (ordinal: number, reviewerId: string, name: string) => ({ ordinal, state: 'completed', startedAt: ordinal,
+            finishedAt: ordinal + 1, reviewerIds: [reviewerId], reviewerDisplayNames: { [reviewerId]: name }, runs: [] });
+        const first = round(1, 's0:r0', 'Claude');
+        const revision = (version: number, rounds: unknown[]): DecryptedArtifact => ({ id: 'document', title: 'Started Review',
+            isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'document', title: 'Started Review' },
+            body: JSON.stringify({ v: 1, rounds }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
+            headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        let current = revision(1, [first]);
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(current, 'owner'));
+        let nextRead: ReturnType<typeof createDeferred<void>> | undefined;
+        const { served } = await setup('document', undefined, false, request => {
+            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(current));
+            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
+            if (request.path !== '/v1/artifacts/read') return undefined;
+            const read = () => artifacts.handle(request.path, { method: request.method,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })!;
+            return nextRead ? nextRead.promise.then(read) : read();
+        }, true);
+        const reads = () => served.requests.filter(request => request.path === '/v1/artifacts/read').length;
+        const screen = await renderScreen(<OpenView id="document" />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail')).not.toBeNull());
+            await screen.pressByTestIdAsync('review-detail:tab:runs');
+            expect(screen.findByTestId('review-detail:run:s0:r0')).not.toBeNull();
+
+            const readsBefore = reads();
+            nextRead = createDeferred<void>();
+            current = revision(2, [first, round(2, 's1:r0', 'Codex')]);
+            artifacts.replaceStoredRow(createPlainArtifactHttpFixture(current, 'owner'));
+            await act(async () => { getStorage().getState().updateArtifact({ ...current, body: undefined }); });
+            await vi.waitFor(() => expect(reads()).toBeGreaterThan(readsBefore));
+            expect(screen.findByTestId('review-detail:run:s0:r0'), 'the page stays on the tab the person chose').not.toBeNull();
+
+            await act(async () => { nextRead!.resolve(); });
+            await vi.waitFor(() => expect(screen.findByTestId('review-detail:run:s1:r0')).not.toBeNull());
+        } finally { nextRead?.resolve(); await screen.unmount(); }
+    });
     it('opens a Review as its Review page, never its stored rounds as a document', async () => {
         await setup('document');
         const rounds = [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['s0:r0', 's0:r1'],
@@ -1827,8 +1871,11 @@ describe('Artifact composed view reads', () => {
                 expect.objectContaining({ pathname: '/new', params: expect.objectContaining({ draftId: expect.any(String) }) })));
             // Navigation is the OS boundary; the draft and the accepted-findings prompt stay real.
             const opened = reviewDestinationNavigation.push.mock.calls.at(-1)![0];
+            // The field holds the person's request; each finding travels as its own card.
             expect(createNewSessionComposerDocumentOwner({ scope,
-                ref: { kind: 'newSession', instanceId: opened.params.draftId } }).read().document.text).toContain('Sealed explanation native-first');
+                ref: { kind: 'newSession', instanceId: opened.params.draftId } }).read().document.text).toBeTruthy();
+            expect(JSON.stringify(readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })?.composerAttachmentSeeds))
+                .toContain('Sealed explanation native-first');
             expect(await loadPendingOutboxForSession('native-fix-session', scope)).toHaveLength(1);
         } finally { await screen.unmount(); }
     });
@@ -1915,8 +1962,9 @@ describe('Artifact composed view reads', () => {
                     expect(screen.findByTestId('review-question-answer:retained-question')).toBeNull();
                 });
             } else {
-                expect(screen.findByTestId('review-question-answer:retained-question')).toBeNull();
-                expect(screen.findByTestId('review-findings-follow-up-unavailable')).not.toBeNull();
+                // A finished background reviewer answers too, on the Machine it ran on (`ReviewDetailHost.askReviewer.test`).
+                expect(screen.findByTestId('review-question-answer:retained-question')).not.toBeNull();
+                expect(screen.findByTestId('review-findings-follow-up-unavailable')).toBeNull();
             }
             const readsBeforeActivity = reads.length;
             await screen.pressByTestIdAsync('review-detail:tab:activity');
