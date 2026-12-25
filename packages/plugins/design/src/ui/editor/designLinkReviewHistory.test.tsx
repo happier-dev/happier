@@ -73,15 +73,15 @@ describe('designLinkReviewHistory', () => {
     });
 
     it('names the sticker a guest left on a previous link', () => {
-        const [, sticker] = buildDesignCommentParts({ text: 'Look', expressions: [
+        const [text, sticker] = buildDesignCommentParts({ text: 'Look', expressions: [
             { kind: 'pack_asset', packId: 'party', version: '1', assetId: 'cat', label: 'Party cat' },
         ] });
         const [thread] = projectHistoricalLinkReviewMessages('disc-old-1', [{
             id: 'm1', createdAt: 1_700_000_000_000, replyTo: null,
             producer: { v: 1, kind: 'public_share_guest', shareId: 'old-share-1' },
-            content: { parts: [sticker!], publicReview: { name: 'Jules Roche' } },
+            content: { parts: [text!, sticker!], publicReview: { name: 'Jules Roche' } },
         }]);
-        expect(thread!.messages[0]!.text).toContain('Party cat');
+        expect(thread!.messages[0]!.text).toBe('Look :Party cat:');
     });
 
     it('loads previous link reviews via public-review-discussions while skipping active discussion IDs', async () => {

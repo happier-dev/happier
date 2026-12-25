@@ -128,7 +128,8 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Dis
     }
     const parts: DiscussionMessagePartV1[] = [];
     const trimmed = draft.text.trim();
-    if (trimmed) parts.push({ t: 'text', text: trimmed });
+    // Readers join the parts as they are; without this space a sticker's name runs into the last word.
+    if (trimmed) parts.push({ t: 'text', text: draft.expressions?.length ? `${trimmed} ` : trimmed });
     for (const [index, expression] of (draft.expressions ?? []).entries()) {
         const key = expression.kind === 'pack_asset'
             ? `pack:${expression.packId}:${expression.version}:${expression.assetId}`

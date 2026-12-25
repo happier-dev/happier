@@ -31,6 +31,9 @@ describe('discussion composer document', () => {
         const parts = projectDiscussionEntryParts([attachment], 'person');
         expect(parts).toEqual([{ t: 'expression', attachment }]);
         expect(buildDiscussionContent('', [], undefined, [], parts ?? []).parts).toEqual([{ t: 'expression', attachment }]);
+        // Every reader joins the parts as they are, so the word and the sticker need their space here.
+        expect(buildDiscussionContent('Next version', [], undefined, [], parts ?? []).parts)
+            .toEqual([{ t: 'text', text: 'Next version ' }, { t: 'expression', attachment }]);
     });
     it('keeps authored attachment occurrences and emits one payload for every retained tray root', () => {
         const attachment = { kind: 'folder' as const, id: '093862e6-2d88-4dc2-9b29-3b365460f83c', name: 'Sources', entries: [], directories: ['empty'] };

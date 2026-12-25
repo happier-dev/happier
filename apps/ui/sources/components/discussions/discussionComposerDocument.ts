@@ -170,6 +170,8 @@ export function buildDiscussionContent(
 ): DiscussionTextMessageContentV1 {
     const parts: DiscussionTextMessageContentV1['parts'][number][] = [];
     let offset = 0;
+    // Readers join the parts as they are; without this space a sticker's name runs into the last word.
+    if (/\S$/u.test(text) && entries.some(entry => entry.t === 'expression')) text += ' ';
     for (const mention of parseComposerStructuredInputMentionsForText(mentions, text).mentions) {
         const reference = readDiscussionMentionParticipant(mention);
         let participant: DiscussionParticipantRefV1 | null = null;
