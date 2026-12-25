@@ -26,7 +26,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { deriveEd25519KeyPair, ED25519_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/ed25519';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
+import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, isActionAboutSessionV1, projectExternalActionMachineRuntimeDemandV1, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -50,7 +50,7 @@ import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION
   DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_REFERENCE_READ_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { isProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
-import { PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1, readProjectSetupSetChildRpcEffectV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
+import { PROJECT_SETUP_SET_ACTION_ID_V1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1, readProjectSetupSetChildRpcEffectV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ProjectSetupSetInputV1Schema, isProjectSetupSetChildInputV1 } from '@happier-dev/protocol/projects/projectSetupSetV1';
 import type { RecordedApprovalExecutionObservationArgs } from '@/session/actions/createCliActionExecutorHarness';
 export { mintExternalActionExecutionAuthorization, type ExternalActionAuthorizationHttpResult } from './externalActionAuthorizationHttp';
@@ -1059,16 +1059,11 @@ type OriginalActionPlacement = ReturnType<typeof resolveActionExecutionPlacement
 
 /** Placement can parse authored input before the Action executor is entered. */
 export function resolveOriginalAccountActionPlacement(
-  spec: Pick<ReturnType<typeof getActionSpec>, 'id' | 'approvalPolicy' | 'cli' | 'executionPlacement' | 'executionPlacementForInput'>,
+  spec: Pick<ReturnType<typeof getActionSpec>, 'executionPlacement' | 'executionPlacementForInput'>,
   input: unknown,
   context: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>,
-): Readonly<{ ok: true; placement: OriginalActionPlacement; requesterAppReview?: true }> | ActionExecuteFailure {
+): Readonly<{ ok: true; placement: OriginalActionPlacement }> | ActionExecuteFailure {
   try {
-    // Standalone MCP delegates Worker Script review to the requester App.
-    if (context.surface === 'mcp' && spec.id === PROJECT_SCRIPT_RUN_ACTION_ID_V1
-      && requiresRequesterAppReview(spec, input, context.actionCaller, context.surface)) {
-      return { ok: true, placement: 'client', requesterAppReview: true };
-    }
     return { ok: true, placement: resolveActionExecutionPlacementForInput(spec, input, context.actionCaller, context.surface ?? 'cli') };
   } catch (error) {
     if (error instanceof z.core.$ZodError) return actionInputValidationFailure(error);
@@ -1081,10 +1076,9 @@ export function resolveOriginalAccountMachineActionProof(
   actionId: ActionId,
   input: unknown,
   context: Pick<ActionExecutorContext, 'actionCaller' | 'surface' | 'externalActionTarget'>,
-): Readonly<{ ok: true; required: boolean; requesterAppReview?: true }> | ActionExecuteFailure {
+): Readonly<{ ok: true; required: boolean }> | ActionExecuteFailure {
   const placement = resolveOriginalAccountActionPlacement(getActionSpec(actionId), input, context);
   if (!placement.ok) return placement;
-  if (placement.requesterAppReview) return { ok: true, required: false, requesterAppReview: true };
   try {
     return { ok: true, required: requiresOriginalAccountMachineActionProof(actionId, input, context, placement.placement) };
   } catch (error) {

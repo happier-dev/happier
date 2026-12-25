@@ -1471,7 +1471,6 @@ export function createDaemonControlApp({
                   authority,
                 },
                 localRootInvocation: { caller: { kind: 'host' }, surface, authority },
-                ...(proof?.requesterAppReview ? { localRootRequesterAppReview: true } : {}),
                 surface,
                 currentMachineId: machineId,
                 currentServerId: externalActionApi.currentServerId,

@@ -372,15 +372,6 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
     ...(id === 'projects.prepare' ? { approvalPolicy: { uiConfirmation: 'policy' as const, rpcConfirmation: true as const },
       executionPlacementForInput: (input: unknown) => isProjectSetupTrustRequestV1(id, input) ? 'account' as const : 'machine' as const } : {}),
     ...(id === 'projects.compute.exec' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
-    ...(id === 'projects.script.run' ? {
-      approvalPolicy: { requesterAppReview: (input: unknown) => {
-        const script = PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.script.run'].safeParse(input);
-        if (!script.success) return false;
-        const { workspace, selection, choice } = script.data;
-        return selection.kind === 'named' && choice?.kind === 'workers' && choice.destination.kind === 'machine'
-          && choice.destination.machineId !== workspace.machineId;
-      } },
-    } : {}),
     originalExecution: { accountRoot: 'allowed',
       ...(isRequesterProjectExecutionActionV1(id) ? { machineAdmission: 'requester_use' as const } : {}) },
     title: PROJECT_ACTION_COPY[id][0],

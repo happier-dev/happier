@@ -28,6 +28,7 @@ import { assertProjectReceivingPlacement, isReceivingMachineEligibleInPool } fro
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
 import { PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import type { ActionExecuteResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ProjectCommandSourceV1, ProjectMemoryDemandV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -348,6 +349,7 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         const nativeExecutionSignal = () => nativeOperation ? AbortSignal.any([signal, nativeOperation.signal]) : signal;
         const admission = ingress.machineAdmission;
         if (!admission || !ingress.verifyMachineAdmissionCurrent) return failure('machine_admission_required');
+        const replayHome = readVerifiedDaemonReplayHome(args.context);
         const retainedRequester = admittedTeardown && runtime.requesterIdentity?.kind !== 'unknown'
             ? runtime.requesterIdentity?.requester : undefined;
         // Retained ingress authenticates the SOURCE transport. Native attribution belongs
@@ -358,7 +360,9 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
         } else if (admission.machineId !== runtime.machineId
             || !await isServerProfileHomeIdentity(runtime.serverId, request.input.workspace.serverId)
             || args.context.serverId && args.context.serverId !== runtime.serverId
-                && args.context.serverId !== request.input.workspace.serverId) return failure('target_mismatch');
+                && args.context.serverId !== request.input.workspace.serverId
+                // An approved request keeps the asking computer's name for the Home; the replay carries the verified Home itself.
+                && !(replayHome && await isServerProfileHomeIdentity(runtime.serverId, replayHome))) return failure('target_mismatch');
         const requesterRefusal = admittedTeardown ? null : readProjectRuntimeRequesterBindingRefusal(authorityRuntime, { ...ingress, signal });
         if (requesterRefusal) return requesterRefusal;
         if (runtime.serverId !== request.input.workspace.serverId) runtime = { ...runtime, serverId: request.input.workspace.serverId };

@@ -340,13 +340,14 @@ export function createCliProjectActionDeps(
       }
       context.signal?.throwIfAborted();
       if (originalAccount) {
-        if (context.surface !== 'cli' || !context.actionRequestId
+        const { surface } = context;
+        if ((surface !== 'cli' && surface !== 'mcp') || !context.actionRequestId
           || (context.runtimeAccountId && context.runtimeAccountId !== homeAccountId)) {
           return executionRunActionFailure('admission_unavailable');
         }
         const execution = await dispatchOriginalAccountAction({ actionId, input: parsed.data, requestId: context.actionRequestId,
           target: { kind: 'machine', machineId }, credentials: params.credentials!, authority: context.authority,
-          invocation: { caller: { kind: 'host' }, surface: 'cli', authority: context.authority ?? 'account_automation' },
+          invocation: { caller: { kind: 'host' }, surface, authority: context.authority ?? 'account_automation' },
           serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
           ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
           ...(params.isCredentialCurrent ? { isCurrent: params.isCredentialCurrent } : {}),

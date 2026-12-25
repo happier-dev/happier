@@ -1153,11 +1153,11 @@ describe('daemon Session Account authority', () => {
 
 
   it.each([
-    { surface: 'agent', selection: { kind: 'named', name: 'qa-one' }, expected: 'approval_canceled' },
-    { surface: 'mcp', selection: { kind: 'named', name: 'qa-one' }, expected: 'approval_canceled' },
+    { surface: 'agent', selection: { kind: 'named', name: 'qa-one' }, expected: 'RPC_FORBIDDEN' },
+    { surface: 'mcp', selection: { kind: 'named', name: 'qa-one' }, expected: 'RPC_FORBIDDEN' },
     { surface: 'agent', selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'qa-one' } }, expected: 'primary_only' },
     { surface: 'mcp', selection: { kind: 'native', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'qa-one' } }, expected: 'primary_only' },
-  ] as const)('handles exact Worker $selection.kind Script on $surface without minting an origin Machine root', async ({ surface, selection, expected }) => {
+  ] as const)('asks Home, not an open App, for a $selection.kind Script on another computer through $surface', async ({ surface, selection, expected }) => {
     const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { session: ownedSessionRecord({}, token) } });
     const input = {
@@ -1187,16 +1187,14 @@ describe('daemon Session Account authority', () => {
     expect(await execute({ ...operation, actionId: 'projects.script.run', input, surface },
       { sessionId: 'bob-session', isCurrent: async () => true }))
       .toMatchObject({ ok: false, errorCode: expected });
-    expect(prepareExternalActionAuthorization).not.toHaveBeenCalled();
+    expect(deliveries).toEqual([]);
     if (selection.kind === 'native') {
-      expect(deliveries).toEqual([]);
+      expect(prepareExternalActionAuthorization).not.toHaveBeenCalled();
       return;
     }
-    // The daemon projects both Agent and Session-scoped MCP as the authenticated Session agent.
-    expect(deliveries).toMatchObject([{ method: RPC_METHODS.UI_ACTION_EXECUTE, principalAccountId: 'alice',
-      request: { actionId: 'projects.script.run', input,
-        context: { surface: 'agent', authority: 'account_automation',
-          actionCaller: { kind: 'session', sessionId: 'bob-session' } } } }]);
+    // Home answers whether this person may use that computer; its refusal reaches the Agent and nothing runs.
+    expect(prepareExternalActionAuthorization).toHaveBeenCalledOnce();
+    expect(prepareExternalActionAuthorization.mock.calls).toMatchObject([[{ operation: { actionId: 'projects.script.run', input } }]]);
   });
 
   it.each([

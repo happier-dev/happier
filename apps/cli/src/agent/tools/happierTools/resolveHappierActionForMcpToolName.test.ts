@@ -33,6 +33,16 @@ describe('resolveHappierActionForMcpToolName', () => {
 });
 
 describe('resolveProviderPermissionForHappierAction', () => {
+  it('keeps a read-only Agent from running a script on another computer, whatever the person allowed', () => {
+    const input = { workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
+      selection: { kind: 'named', name: 'test' }, choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } } };
+    for (const call of [{ toolName: 'mcp__happier__projects_script_run', input },
+      { toolName: 'mcp__happier__action_execute', input: { actionId: 'projects.script.run', input } }]) {
+      expect(resolveProviderPermissionForHappierAction({ ...call, permissionMode: 'read-only' }))
+        .toMatchObject({ decision: 'denied', actionId: 'projects.script.run' });
+    }
+  });
+
   it('delegates confirmation for every recognized Happier Action to the shared Action executor', () => {
     expect(resolveProviderPermissionForHappierAction({
       toolName: 'mcp__happier__session_list',

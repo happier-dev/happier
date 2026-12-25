@@ -540,7 +540,7 @@ describe('standalone MCP client Action admission', () => {
   it.each([
     { focus: 'unbound', defaultSessionId: null },
     { focus: 'unrelated Session', defaultSessionId: 'cmcpworkerreviewunrelated01' },
-  ])('delivers a standalone MCP Worker Script proposal to the requester App with $focus focus', async ({ defaultSessionId }) => {
+  ])('lets Home, not an open App, decide on a standalone MCP script for another computer ($focus focus)', async ({ defaultSessionId }) => {
     const accountId = 'script-requester';
     const machineId = 'source-machine';
     const focusedMachineId = 'other-session-machine';
@@ -554,10 +554,12 @@ describe('standalone MCP client Action admission', () => {
     };
     const features = FeaturesResponseSchema.parse({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: 'srv_script_review' } } });
+    const requests: string[] = [];
     const home = createServer((request, response) => {
       request.resume();
       response.setHeader('content-type', 'application/json');
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
+      requests.push(`${request.method} ${path}`);
       if (path === '/v1/features' || path === '/v1/features/authenticated') response.end(JSON.stringify(features));
       else if (path === '/v1/account/encryption/currentness') response.end(JSON.stringify({
         mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
@@ -618,9 +620,9 @@ describe('standalone MCP client Action admission', () => {
         arguments: { actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input } }));
       const text = result.content.find(entry => entry.type === 'text');
       expect(result.isError).toBe(true);
-      expect(text?.type === 'text' ? JSON.parse(text.text) : null).toMatchObject({ errorCode: 'approval_canceled' });
-      expect(reviews).toEqual([expect.objectContaining({ actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input,
-        context: expect.objectContaining({ surface: 'mcp', authority: 'account_automation' }) })]);
+      expect(text?.type === 'text' ? JSON.parse(text.text) : null, JSON.stringify(requests)).toMatchObject({ errorCode: 'access_denied' });
+      expect(requests).toContain(`GET /v1/machines/${machineId}`);
+      expect(reviews).toEqual([]);
       expect(executeOriginalAccountAction).not.toHaveBeenCalled();
     } finally {
       await client.close(); await mcp.close(); await app.close();

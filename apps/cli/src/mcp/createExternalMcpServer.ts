@@ -367,7 +367,6 @@ export function createExternalMcpServer(params: Readonly<{
             }
             if (!builtInActionId.success || !builtInSpec || (
               executionPlacement !== 'client'
-              && !placement?.requesterAppReview
               && !linkedSourceSession
               && !(hasDeclaredActionDaemonIngress(builtInSpec, 'cli')
                 && (!workflowActionId.success || executionPlacement !== 'account')
@@ -398,15 +397,13 @@ export function createExternalMcpServer(params: Readonly<{
               rawInput: input,
               target: requestedTarget ?? (params.machineId ? { kind: 'machine', machineId: params.machineId } : undefined),
               currentMachineId: params.machineId ?? '',
-              ...(placement?.requesterAppReview ? { requesterAppReview: true } : {}),
               ...(linkedSourceSession && sessionId && !requestedTarget ? { selectedSessionId: sessionId } : {}),
               context: { actionCaller: context?.actionCaller, surface: toolSurface },
             });
             if (reconciliation.kind === 'rejected') return reconciliation.execution;
             // The same ingress owner selects explicit parsed Session targets.
-            // Requester App reviews keep the Account delivery route.
             // A primary-target clear addresses the client, not the old cursor.
-            const target = executionPlacement !== 'client' || placement?.requesterAppReview || reconciliation.target?.kind === 'session'
+            const target = executionPlacement !== 'client' || reconciliation.target?.kind === 'session'
               || context?.externalActionTarget || actionId === 'session.target.primary.set' || !sessionId
               ? reconciliation.target : { kind: 'session' as const, sessionId };
             const result = await requestDaemonSignedRootActionExecution({

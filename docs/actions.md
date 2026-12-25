@@ -5806,12 +5806,12 @@ An Agent or MCP tool can propose a portable Script
 with `selection: { kind: 'named', name: '<declaration>' }` and one exact Worker
 Machine. Use the declaration name even when it wraps a detected Make target.
 A detected native selection with an explicit Worker returns `primary_only`
-before requesting Machine authorization. The requester's answering App presents that
-Script, source checkout and Worker for confirmation. Only the App's confirmed
-invocation can acquire a new Account root and submit the Run. The proposal
-carries no Machine root. The person's direct CLI and admitted Workflow steps
-use their existing approval profile. A Workflow keeps its accepted Machine,
-and replay uses the recorded decision without opening another prompt.
+before requesting Machine authorization. The person's approval setting for the
+Action decides, as it does on the source computer: allowed runs, Ask saves an
+approval that names the Script, source checkout and Worker and can be answered
+later, and off refuses. No App has to be open. Home still decides whether the
+requester may use that Worker. A Workflow keeps its accepted Machine, and replay
+uses the recorded decision without opening another prompt.
 Exact-daemon finite approval replay retains the signed original envelope in
 the existing approval origin and restores it with the original requester root;
 it does not reconstruct protected ciphertext from the reviewed input. That

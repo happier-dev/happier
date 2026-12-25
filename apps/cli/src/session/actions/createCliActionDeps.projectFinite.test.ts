@@ -154,6 +154,58 @@ describe('Project finite Actions through exact Machine transport', () => {
     expect(http).not.toHaveBeenCalled();
     expect(transport).not.toHaveBeenCalled();
   });
+  it.each(['cli', 'mcp'] as const)('runs a script the person allowed for %s with their own sign-in, and not when it is off', async surface => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester', tokenEpoch: 1,
+      provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    const input = { workspace, selection: { kind: 'named' as const, name: 'check' }, choice: { kind: 'primary' as const } };
+    const pending = { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'reviewed' };
+    const machine = ExternalActionMachineBootstrapV1Schema.parse({ id: workspace.machineId, installationId: 'source-installation',
+      kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    const reply = (data: unknown) => ({ status: 200, data, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+    // Only Home HTTP is substituted; policy, original admission and envelope binding stay real.
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption')) return reply({ mode: 'plain', updatedAt: 1 });
+      if (url.endsWith('/v1/account/encryption/currentness')) return reply({
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+      if (url.endsWith('/v1/machines')) return reply([machine]);
+      if (url.endsWith(`/v1/machines/${machine.id}`)) return reply({ machine: { ...machine,
+        installationPublicKey: Buffer.from(installation.publicKey).toString('base64') } });
+      throw new Error(`Unexpected Home read: ${url}`);
+    });
+    const invocations: unknown[] = [];
+    const posts = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+      expect(envelope).toMatchObject({ target: { kind: 'machine', machineId: machine.id }, input });
+      if (url === `https://home.test${bindExternalActionExecutionAuthorizationHttpPathV1('projects.script.run')}`) return reply(
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-authorization', binding: {
+          accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 1 },
+          serverIdentityId: 'srv_finite_home', machineId: machine.id, installationId: machine.installationId,
+          accountEncryptionMode: 'plain', actionId: 'projects.script.run', requestId: envelope.requestId, target: request.envelope.target,
+          requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+          workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(envelope.requestId!),
+            sourceWorkspaceRefId: workspace.workspaceId, source: { actorAccountId: 'requester', custodianAccountId: 'requester',
+              machineId: machine.id, installationId: machine.installationId, role: 'manage', encryptionMode: 'plain' } } } }));
+      expect(url).toBe('https://home.test/v1/actions/projects.script.run');
+      invocations.push(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization!,
+        purpose: { kind: 'external_action' }, machineId: machine.id, installationId: machine.installationId!,
+        installationPrivateKey: installation.secretKey, serverIdentityId: 'srv_finite_home', includeInvocation: true })?.invocation);
+      return reply(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.script.run', requestId: envelope.requestId,
+        execution: { ok: true, result: pending } }));
+    });
+    const run = (settings: object) => createCliActionExecutor({ token,
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' }, serverId: workspace.serverId,
+      serverIdentityId: workspace.serverId, serverHttpBaseUrl: 'https://home.test', sessionId: 'cli-global', mode: 'plain', ctx: null,
+      actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, ...settings }) },
+    }).execute('projects.script.run', input, { surface, authority: 'account_automation', actionRequestId: 'allowed-script' });
+    expect(await run({ actions: { 'projects.script.run': { disabledSurfaces: [surface] } } })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(posts).not.toHaveBeenCalled();
+    const allowed = await run({ approvalWaivedSurfaces: { 'projects.script.run': [surface] } });
+    expect(allowed, JSON.stringify(allowed)).toEqual({ ok: true, result: pending });
+    // The computer learns where the call came from, so it applies the same setting and no more authority.
+    expect(invocations).toEqual([expect.objectContaining({ caller: { kind: 'host' }, surface, authority: 'account_automation' })]);
+  });
   it('retains the admitted signed origin’s deferred approval instead of rejecting it as a native output', async () => {
     const receipt = { kind: 'approval_request_created' as const, artifactId: 'target-finite-ask', actionId: 'projects.prepare' };
     vi.spyOn(machineTransport, 'callExactMachineRpc').mockResolvedValue(receipt);

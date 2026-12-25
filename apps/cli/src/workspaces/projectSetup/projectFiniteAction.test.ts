@@ -28,6 +28,8 @@ import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerProjectFiniteRpcHandlers } from '@/rpc/handlers/projects/registerProjectFiniteRpcHandlers';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createNativeSessionDeleteAction } from '@/daemon/sessions/sessionDeleteAction';
 import { createManagedSessionDirectories } from '@/session/creation/managedSessionDirectories';
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
@@ -716,6 +718,52 @@ describe('authenticated finite Project Action owner', () => {
                 try { process.kill(helperPid, 'SIGKILL'); } catch { /* Already proven absent on success. */ }
             }
         }
+    });
+
+    it.each([['this Home', 'srv_finiteHome'], ['another Home', 'srv_otherHome']] as const)(
+        'runs a script approved on a computer that has another name for the Home only at %s', async (_name, askedAtHome) => {
+        await withTempDir('finite-replay-home-', async home => {
+            const scope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+            const profileId = 'local-finite-profile';
+            const serverId = 'srv_finiteHome';
+            try {
+                scope.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: profileId });
+                reloadConfiguration();
+                await seedTestServerProfile({ id: profileId, homeId: serverId, serverUrl: 'https://home.example' });
+                const h = await harness(undefined, null, 'machine', ownerToken, profileId, serverId);
+                h.waiveSetupApproval();
+                let stored = ApprovalRequestV2Schema.parse({ v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
+                    createdBy: { surface: 'mcp' }, requestedSurface: 'mcp', actionId: 'projects.script.run',
+                    actionArgs: { workspace: h.address, selection: { kind: 'native',
+                        source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'check' } } },
+                    summary: 'Run check', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
+                    executionOriginV1: { v: 1, authority: 'account_automation', surface: 'mcp', caller: { kind: 'host' },
+                        serverId: 'asking-profile', serverIdentityId: askedAtHome, accountId: 'owner', machineId: 'machine',
+                        target: { kind: 'machine', machineId: 'machine' }, actionId: 'projects.script.run', requestId: 'asked-script' } });
+                const executor = createActionExecutor({
+                    approvalsGet: async () => structuredClone(stored),
+                    approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+                    isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({
+                        accountId: 'owner', machineId: 'machine', serverId: profileId,
+                        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'machine', serverIdentityId: serverId }),
+                        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: h.runtime.credentials! }),
+                        isAccountCurrent: async () => true, listAccountApiTokens: async () => ({ tokens: [] }),
+                    }),
+                    projectAction: createFiniteActionWithCapturedRequester(h.runtime, h.context),
+                });
+                const result = await executor.replayApprovedApprovalRequest({ artifactId: 'asked-script-approval', callerAuthority: 'present_user' },
+                    { signal: new AbortController().signal });
+                if (askedAtHome !== serverId) {
+                    expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale', details: { reason: 'home_changed' } });
+                    expect(h.spawned).toHaveLength(0);
+                    return;
+                }
+                expect(stored, JSON.stringify({ result, execution: stored.execution })).toMatchObject({ status: 'executed', execution: { ok: true } });
+                await expect.poll(() => h.spawned.length).toBe(1);
+                h.spawned[0]!.pty.exit(0);
+                await h.operationRuntime.runner.retireProjectFiniteOperations();
+            } finally { scope.restore(); reloadConfiguration(); }
+        });
     });
 
     it('admits portable Home script and prepare through the real finite owner and refuses invalid bindings', async () => {

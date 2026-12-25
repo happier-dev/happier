@@ -138,8 +138,6 @@ export function reconcileExternalActionTarget(input: Readonly<{
   currentMachineId: string;
   /** Exact Session already selected by the requesting host. Never read from Action input. */
   selectedSessionId?: string;
-  /** Original ingress selected delivery to the requester App before effect admission. */
-  requesterAppReview?: true;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
@@ -190,8 +188,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
   }
 
   const isExecutionRun = input.actionId.startsWith('execution.run.');
-  const executionPlacement = input.requesterAppReview ? 'client'
-    : resolveActionExecutionPlacementForInput(spec, parsed.data, input.context?.actionCaller, input.context?.surface ?? 'api');
+  const executionPlacement = resolveActionExecutionPlacementForInput(spec, parsed.data, input.context?.actionCaller, input.context?.surface ?? 'api');
   const canDeriveSessionTarget = executionPlacement === 'session' || executionPlacement === 'client' || isExecutionRun;
   // `action.invoke` is machine-placed so account- and machine-scoped
   // contributions can run without a Session. Its nested plugin input is never

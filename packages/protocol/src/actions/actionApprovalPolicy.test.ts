@@ -12,6 +12,7 @@ import {
 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from './projectActionIdsV1.js';
+import { readProjectManifestDocument } from '../workspaces/projectSetup/projectManifestDocument.js';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1 } from './operations/actionIdsV1.js';
 import { requiresPresentUserExecutionAuthorityForActionInputV1 } from './decisionAuthority.js';
 import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -887,20 +888,48 @@ describe('isApprovalRequiredByActionsSettings', () => {
     }
   });
 
-  it('requires requester App review for a named script on another Worker without Session context', async () => {
+  it.each(['mcp', 'agent'] as const)('follows the person\'s own choice for a named script on another of their computers through %s', async surface => {
+    const actionId = PROJECT_SCRIPT_RUN_ACTION_ID_V1;
     const input = {
       workspace: { serverId: 'home', machineId: 'source', workspaceId: 'checkout', rootPath: '/checkout' },
       selection: { kind: 'named', name: 'test' },
       choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'worker' } },
     };
-    const executor = createActionExecutor({ clientActionExecute: async request => {
-      expect(request).toMatchObject({ actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, input });
-      return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled' };
-    } });
-    const result = await executor.execute(PROJECT_SCRIPT_RUN_ACTION_ID_V1, input, {
-      serverId: 'home', surface: 'mcp', authority: 'account_automation',
-    });
-    expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    const operation = { version: 1, actionId, operationId: 'script-run', revision: 1, state: 'accepted',
+      scope: { accountId: 'requester', machineId: 'worker' }, title: 'Run the test script', createdAt: 1, cancellation: 'supported' };
+    const run = async (settings: object) => {
+      const projectAction = vi.fn(async () => ({ operation }));
+      const clientActionExecute = vi.fn(async () => ({ ok: false as const, errorCode: 'unavailable', error: 'noClient' }));
+      const saved: unknown[] = [];
+      // The source computer's Project file and worker choice, read before the question is saved.
+      const executor = createActionExecutor({ projectAction, clientActionExecute,
+        projectDefinitionAction: async () => ({
+          definition: { basis: { kind: 'present', hash: '0'.repeat(64) }, document: readProjectManifestDocument(
+            JSON.stringify({ version: 1, scripts: { test: { execution: 'portable', source: { kind: 'native', tool: 'make', file: 'Makefile', target: 'test' } } } })) },
+          detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] }, importCandidates: [],
+        }),
+        projectWorkerAction: async ({ actionId: read }) => read === 'projects.worker.preferences.get'
+          ? { status: 'ready', revision: 1, provenance: 'saved', preference: { enabled: true, destination: input.choice.destination,
+            unavailable: 'fail', allowAdHoc: false, scriptOverrides: {} } }
+          : { eligible: true, load: { kind: 'unknown' }, candidate: { serverId: 'home', machineId: 'worker' }, explanation: 'load_unknown' },
+        approvalsCreate: async ({ request }) => { saved.push(request); return { artifactId: 'script-approval' }; } });
+      const result = await executor.execute(actionId, input, { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'requester',
+        surface, authority: 'account_automation', actionsSettings: normalizeActionsSettingsV1({ v: 1, ...settings }) });
+      // Nobody has to have the App open.
+      expect(clientActionExecute).not.toHaveBeenCalled();
+      return { result, runs: projectAction.mock.calls.length, saved };
+    };
+    const allowed = await run({ approvalWaivedSurfaces: { [actionId]: [surface] } });
+    expect(allowed.result, JSON.stringify(allowed.result)).toMatchObject({ ok: true, result: { operation: { operationId: 'script-run' } } });
+    expect(allowed).toMatchObject({ runs: 1, saved: [] });
+    const asked = await run({ actions: { [actionId]: { approvalRequiredSurfaces: [surface] } } });
+    expect(asked.result, JSON.stringify(asked.result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'script-approval' } });
+    // The question names the script, the computer it runs on and the checkout it comes from.
+    expect(asked).toMatchObject({ runs: 0, saved: [{ status: 'open', actionId, actionArgs: input,
+      summary: expect.stringMatching(/test.*worker.*checkout.*source/s) }] });
+    const off = await run({ actions: { [actionId]: { disabledSurfaces: [surface] } } });
+    expect(off.result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+    expect(off).toMatchObject({ runs: 0, saved: [] });
   });
 
   it.each(['cli', 'workflow'] as const)('uses the normal Ask policy for a Worker Script admitted through %s', async origin => {

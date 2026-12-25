@@ -11,6 +11,8 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+
 import { createAccountServerActionDeps } from './accountServerActionDeps';
 
 const homeId = 'srv_replay_home';
@@ -34,7 +36,7 @@ const probes = {
   usage: { actionId: 'usage.prices.get', input: {}, path: '/v1/actions/usage.prices.get' },
 } as const;
 
-async function replay(probe: Readonly<{ actionId: string; input: unknown; path: string; surface?: 'ui' }>, options: Readonly<{
+async function replay(probe: Readonly<{ actionId: string; input: unknown; path: string; surface?: 'ui'; machine?: true }>, options: Readonly<{
   originHome?: string;
   originProfile: string;
   transportHome?: string;
@@ -51,7 +53,8 @@ async function replay(probe: Readonly<{ actionId: string; input: unknown; path: 
     app.setNotFoundHandler(async (_, reply) => reply.code(501).send());
     const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
     try {
-      const credentials = { token: 'fixture-token', encryption: null };
+      const credentials = { token: probe.machine ? `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature` : 'fixture-token',
+        encryption: null };
       const surface = probe.surface ?? 'cli';
       let request = ApprovalRequestV2Schema.parse({
         v: 2, status: 'approved', createdAtMs: 1, updatedAtMs: 2,
@@ -62,11 +65,14 @@ async function replay(probe: Readonly<{ actionId: string; input: unknown; path: 
         executionOriginV1: {
           v: 1, authority: 'present_user', surface, caller: { kind: 'host' },
           serverId: options.originProfile, serverIdentityId: options.originHome, accountId: 'owner',
-          machineId, actionId: probe.actionId, requestId: 'fixture-ask',
+          machineId, target: { kind: 'machine', machineId }, actionId: probe.actionId, requestId: 'fixture-ask',
         },
       });
       const executor = createActionExecutor({
         ...createUnavailableActionTransportDeps(),
+        ...(probe.machine ? createCliActionDeps({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain', ctx: null,
+          serverId: receiverProfile, serverIdentityId: options.transportHome ?? homeId, serverHttpBaseUrl: endpoint,
+          machineActionDirectTargetTransport: { machineId, invoke: async () => { throw new Error('Unexpected Machine call'); } } }) : {}),
         ...createAccountServerActionDeps({
           token: credentials.token, credentials, serverId: receiverProfile,
           serverIdentityId: options.transportHome ?? homeId, serverHttpBaseUrl: endpoint,
@@ -116,6 +122,16 @@ it.each([
   const { request, requests } = await replay(probe, { originProfile: creatorProfile, originHome: homeId });
   expect(request).toMatchObject({ status: 'failed', execution: { errorCode: 'server_target_mismatch' } });
   expect(requests).toEqual([]);
+});
+
+it("opens a stored input that names the Home as the asking computer does", async () => {
+  const probe = { actionId: 'machines.replacement.set', machine: true, path: `/v1/machines/${machineId}/replacement`,
+    input: { machineId, replacementMachineId: 'new-machine', serverId: creatorProfile } } as const;
+  const same = await replay(probe, { originProfile: creatorProfile, originHome: homeId });
+  expect(same.requests, JSON.stringify(same.request)).toContain(probe.path);
+  const other = await replay({ ...probe, input: { ...probe.input, serverId: 'somebody-elses-profile' } }, { originProfile: creatorProfile, originHome: homeId });
+  expect(other.request).toMatchObject({ status: 'failed', execution: { errorCode: 'server_target_mismatch' } });
+  expect(other.requests).toEqual([]);
 });
 
 it('keeps a legacy origin on the saved-profile operand check', async () => {
