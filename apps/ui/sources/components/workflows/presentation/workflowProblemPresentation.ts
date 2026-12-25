@@ -36,7 +36,7 @@ import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/w
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
-import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, presentActionExecutionFailure, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
  * The one place a Workflow failure becomes something a person can read.
@@ -512,7 +512,10 @@ function describeMachinePoolRefusal(code: string): string | undefined {
 
 /** A known private-read reason from the metadata owner uses the same presentation as an Action failure. */
 export function describeWorkflowOperationProblem(code: WorkflowOperationErrorCodeV1): WorkflowProblemPresentation {
-    return present(code, workflowProblemShape(code));
+    const problem = present(code, workflowProblemShape(code));
+    if (code !== 'requester_account_material_unavailable') return problem;
+    const message = resolveActionExecutionFailureMessage({ ok: false, errorCode: code, error: code }, problem.message);
+    return { ...problem, message: message ?? problem.message };
 }
 
 export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{

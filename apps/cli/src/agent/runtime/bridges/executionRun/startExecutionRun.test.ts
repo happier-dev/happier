@@ -1,6 +1,9 @@
 import { bindHeldWorkflowRun } from '@/persistence';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { attachLaunchSecretReferenceOverlayProviderError, LaunchSecretReferenceOverlayError } from '@/settings/secrets/secretReferenceOverlay';
 import { request } from 'node:http';
 import { readRoleInlineInstructionsV1, roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1192,6 +1195,52 @@ describe('startExecutionRun', () => {
         enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
         executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
       })).rejects.toMatchObject(refusal);
+      expect(runs.size).toBe(0);
+    } finally {
+      await voiceAgentManager.dispose();
+    }
+  });
+
+  it.each(['attached guest', 'held Workflow', 'readable Settings'] as const)('explains an unavailable Saved Secret for %s', async origin => {
+    const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+    const workflow = origin === 'held Workflow';
+    const settingsWithheld = origin !== 'readable Settings';
+    const runs = new Map<string, ExecutionRunState>();
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Unused Voice boundary'); } });
+    try {
+      const started = startExecutionRun({
+        params: {
+          sessionId: workflow ? null : 'session_1', intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_BACKEND_ID },
+          instructions: 'Use the selected key.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+          runClass: 'bounded', ioMode: 'request_response',
+          ...(workflow ? { requesterWorkAttributionV1: attribution,
+            projectLaunchContext: { requester: { bootstrap: { attribution, settingsWithheld: true } } } as never,
+          } : {}),
+          accountSettings: projectProtectedSessionRunSettings({ settings: accountSettingsParse({}),
+            ...(origin === 'attached guest' ? { settingsWithheld: true } : {}) }),
+          secretReferenceOverlay: { v: 1, bindings: { ANTHROPIC_API_KEY: { ref: 'happier:shared-secret:v1:selected-key', revision: 1 } } },
+        },
+        parentProvider: TEST_BACKEND_ID, sendAcp: async () => {}, streamedTranscriptSession: null,
+        createRuntime: createProvisioningRuntime, getNowMs: () => 1, budgetRegistry: null, runs, controllers: new Map(),
+        enqueueMarkerWrite: async () => {}, writeActivityMarker: async () => {}, finishRun: async () => {},
+        executeBoundedRun: async () => {}, send: async () => ({ ok: true }), voiceAgentManager,
+        admitSecretReferenceOverlay: async () => {
+          throw attachLaunchSecretReferenceOverlayProviderError(workflow
+            ? new SavedSecretOperationAdmissionError({ reason: 'reference_unavailable', reference: 'selected-key' })
+            : new LaunchSecretReferenceOverlayError('reference_unavailable', 'launch'));
+        },
+      });
+      if (settingsWithheld) {
+        await expect(started).rejects.toMatchObject({
+          errorCode: 'requester_account_material_unavailable', effectAttempted: false,
+          details: { executionRunStart: { runCreation: 'noRunCreated' } },
+          failureCause: { phase: 'requester.settings', nativeErrorReason: 'requester_settings_withheld' },
+        });
+      } else {
+        await expect(started).rejects.toMatchObject({
+          code: 'provider_secret_unavailable', details: { providerError: { action: 'retry' } },
+        });
+      }
       expect(runs.size).toBe(0);
     } finally {
       await voiceAgentManager.dispose();

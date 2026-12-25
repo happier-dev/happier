@@ -234,6 +234,11 @@ describe('workflowProblemPresentation', () => {
             code: null, message, repair: 'none', repairLabel: null,
         });
     });
+    it('guides a failed Workflow to the computer that can read its Account settings', () => {
+        expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'requester_account_material_unavailable' }))
+            .toMatchObject({ code: 'requester_account_material_unavailable',
+                message: 'errors.requesterAccountMaterialUnavailable', repair: 'none', repairLabel: null });
+    });
     it('explains missing requester custody without offering an automatic retry', () => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false,
             errorCode: 'requester_custody_unavailable', error: 'requester_custody_unavailable' });

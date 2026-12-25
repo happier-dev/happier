@@ -1,3 +1,5 @@
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
@@ -2642,6 +2644,18 @@ describe('workflow coordinator', () => {
     expect(started).toEqual(['verify', 'inspect-services', 'stop-services']);
     await expect(coordinator.run(request)).resolves.toEqual({ state: 'failed', reason: 'backup_verification_failed' });
     expect(started).toEqual(['verify', 'inspect-services', 'stop-services']);
+  });
+
+  it('settles a detached step refused because its requester Settings were withheld', async () => {
+    const failure = createRequesterSettingsUnavailableError('saved_secret', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
+    const coordinator = createWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace,
+      executeStep: async () => ({ kind: 'failed', code: failure.errorCode, failureCause: failure.failureCause }),
+    });
+    await expect(coordinator.run({ runId: 'withheld-settings', definition: definition([step('ask')]),
+      inputs: {}, executionTarget, authorization }))
+      .resolves.toEqual({ state: 'failed', reason: 'requester_account_material_unavailable' });
   });
 
   it('collects definitive member failures but keeps unresolved effects actionable', async () => {

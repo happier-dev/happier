@@ -1,4 +1,8 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
+import { SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
+import { LaunchSecretReferenceOverlayError } from '@/settings/secrets/secretReferenceOverlay';
 import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { readRequesterRoleOverridesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createExecutionRunHeldChildJobs } from '@/agent/executionRuns/controllers/heldChildJobs';
@@ -513,23 +517,23 @@ async function startAdmittedExecutionRunInWorkspace(
   }
   const ingress = args.params.projectLaunchContext?.ingress;
   const executionAuthorization = args.params.requesterExecutionAuthorization ?? admittedAuthorization ?? ingress?.callerInputAuthorization;
+  const requesterAccountId = executionAuthorization?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId
+    ?? args.params.requesterWorkAttributionV1?.accountId;
+  // The captured Session/Machine reader is the local requester's source only
+  // when the admission did not identify a different Account.
+  const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
+  const resolveSnapshot = args.resolveAccountSettingsSnapshot;
+  const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
+  const requesterBootstrap = bootstrap && (!requesterAccountId || bootstrap.attribution.accountId === requesterAccountId)
+    ? bootstrap : undefined;
+  const requesterOperation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
+    ?? requesterBootstrap?.savedSecretOperationContext;
   try {
     const roleId = args.params.roleId ?? resolveExecutionRunImplicitRoleIdV1(args.params.intent);
     const frozenRole = args.params.resolvedRole ?? (roleId
       ? readSessionRolesV1(args.params.roleSessionMetadata)?.sessionRoles[roleId] : undefined);
-    const requesterAccountId = executionAuthorization?.binding.accountId ?? ingress?.machineAdmission?.actorAccountId
-      ?? args.params.requesterWorkAttributionV1?.accountId;
-    // The captured Session/Machine reader is the local requester's source only
-    // when the admission did not identify a different Account.
-    const foreign = requesterAccountId !== undefined && requesterAccountId !== args.runtimeAccountId;
-    const resolveSnapshot = args.resolveAccountSettingsSnapshot;
-    const bootstrap = ingress?.requesterSessionBootstrap ?? args.params.projectLaunchContext?.requester?.bootstrap;
-    const requesterBootstrap = bootstrap && (!requesterAccountId || bootstrap.attribution.accountId === requesterAccountId)
-      ? bootstrap : undefined;
     const readRequesterOperation = async () => {
-      const operation = readRequesterAccountActionContext(executionAuthorization)?.savedSecretOperationContext
-        ?? requesterBootstrap?.savedSecretOperationContext;
-      if (operation || foreign || !resolveSnapshot?.readOperationContext) return operation;
+      if (requesterOperation || foreign || !resolveSnapshot?.readOperationContext) return requesterOperation;
       await resolveSnapshot({ signal: args.params.signal });
       return resolveSnapshot.readOperationContext() ?? undefined;
     };
@@ -771,6 +775,14 @@ async function startAdmittedExecutionRunInWorkspace(
       initialSecretReferenceEnvironment =
         await args.admitSecretReferenceOverlay();
     } catch (error) {
+      if ((error instanceof LaunchSecretReferenceOverlayError || error instanceof SavedSecretOperationAdmissionError)
+        && error.reason === 'reference_unavailable'
+        && (args.params.accountSettings?.settingsWithheld === true || requesterOperation?.settingsWithheld || requesterBootstrap?.settingsWithheld)) {
+        throw markExecutionRunStartFailure(
+          createRequesterSettingsUnavailableError('saved_secret', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1),
+          'noRunCreated',
+        );
+      }
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
   }

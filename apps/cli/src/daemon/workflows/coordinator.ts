@@ -1,3 +1,4 @@
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -952,6 +953,11 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
         return new WorkflowLeafFailure('failed', code, true);
       }
       if (code === WORKFLOW_STEP_PREPARATION_FAILED) {
+        return new WorkflowLeafFailure('failed', code, true);
+      }
+      if (record.blockKind === 'step' && record.failureCause?.phase === 'requester.settings'
+        && record.failureCause.nativeErrorReason === REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1) {
+        // This Run keeps its admitted settings custody. A different computer requires a new start.
         return new WorkflowLeafFailure('failed', code, true);
       }
       if (isAdmittedReachRefusal(record)) {
