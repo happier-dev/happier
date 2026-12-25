@@ -1437,7 +1437,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       modeId={modeId ?? undefined} rasterMedia={props.rasterMedia} repoTokenModes={props.repoTokenModes}
       resolveAsset={props.resolveAsset} fonts={props.fonts}
       nodeId={activeFrameId === exportPlacement.frameId ? selectedId ?? undefined : undefined}
-      renderExports={props.renderExports} onIssue={({ issue, viewportId }) => {
+      renderExports={props.renderExports} implement={implementButton(exportPlacement.frameId, 'dce-btn primary sm')} onIssue={({ issue, viewportId }) => {
         const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(issue.frameId));
         if (ownerPage && ownerPage !== pageId) viewPage(ownerPage);
         select(issue.frameId, [issue.nodeId], viewportId);
@@ -1688,7 +1688,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     setSheet(null);
     setImproveSetup(props.keepImproving?.setup(navFrameId));
   } : undefined;
-  const detailsFoot = (props.onImplement || keepImproving) && navFrameId ? (
+  const implementButton = (frameId: string, className: string) => props.onImplement ? (
+    <button type="button" className={className} disabled={implementing} aria-busy={implementing} onClick={() => {
+      setImplementing(true);
+      void props.onImplement!(frameId)
+        .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'))))
+        .finally(() => setImplementing(false));
+    }}><DesignIcon name="implement" />{say('plugins.design.text.implement', 'Implement')}{variantInView?.frameId === frameId ? ` #${variantInView.index}` : ''}</button>
+  ) : null;
+  const detailsFoot = chrome === 'details' && (props.onImplement || keepImproving) && navFrameId ? (
     <div className="dce-dfoot">
       {/* The card's own order: Refine leads, Implement ends, and the rarer actions wait in "…" (Design Lab r8 · improve 1b). */}
       {props.onRefine ? <button type="button" className="dce-btn secondary" onClick={() => { void props.onRefine?.(); }}><DesignIcon name="sparkle" />{say('plugins.design.ui.refine', 'Refine')}</button> : null}
@@ -1697,12 +1705,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         keepImproving ? { icon: 'improve', text: say('plugins.design.ui.keepImproving', 'Keep improving…'), detail: say('plugins.design.ui.judgedRoundsOnAnyModel', 'Judged rounds on any model, in the background'), onPress: keepImproving } : null,
         props.onRegenerate ? { icon: 'regenerate', text: say('plugins.design.ui.regenerate', 'Regenerate'), onPress: props.onRegenerate } : null,
       ]} />
-      {props.onImplement ? <button type="button" className="dce-btn primary" disabled={implementing} aria-busy={implementing} onClick={() => {
-        setImplementing(true);
-        void props.onImplement!(navFrameId)
-          .catch(error => props.onEditError?.(errorMessage(error, say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'))))
-          .finally(() => setImplementing(false));
-      }}><DesignIcon name="implement" />{say('plugins.design.text.implement', 'Implement')}{variantInView ? ` #${variantInView.index}` : ''}</button> : null}
+      {implementButton(navFrameId, 'dce-btn primary')}
     </div>
   ) : null;
 
@@ -2337,7 +2340,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         ) : null}
       </div>
       )}
-      {chrome === 'details' ? detailsFoot : null}
+      {detailsFoot}
       {improveSheet}
       {librarySave}
       {assetImport}

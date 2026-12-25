@@ -2,7 +2,7 @@ import { flushSync } from 'react-dom';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
-import { prepareMix } from '../actions/designMixActions.js';
+import { designImplementMessage, prepareMix } from '../actions/designMixActions.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
@@ -357,12 +357,20 @@ export async function mountDesignPage(context: RenderContext) {
     async function sendToAgent(opened: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, frameId: string,
         retained?: DesignPanelCandidateSelection['retainedDraft']) {
         const frame = opened.work.frames[frameId];
-        if (!sessionId || !frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
+        if (!frame) throw new Error(say('plugins.design.ui.thisDesignFrameCouldNot', 'This Design frame could not be sent to the Session.'));
+        const destination = { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
+            frameRevision: retained?.baseFrameRevision ?? frame.frameRevision };
+        if (!sessionId) {
+            // Studio has no Session of its own: the person picks the project in New Session and sends it there.
+            const { text, attachments } = designImplementMessage({ destination, variants: [] }, { work: opened.work, frame },
+                { version: `This is revision ${opened.revision.bodyVersion}.` });
+            await hostApi.openNewSession({ prompt: text, attachments }, options);
+            return;
+        }
         const handoff = await deliverToAgent({
             sessionId, idempotencyKey: globalThis.crypto.randomUUID(), variants: [],
             ...(retained ? { draftFrame: frame } : {}),
-            destination: { ref: { serverId, artifactId: opened.artifactId }, revision: opened.revision, frameId,
-                frameRevision: retained?.baseFrameRevision ?? frame.frameRevision },
+            destination,
         });
         showOutcome(handoff.outcome);
     }
@@ -670,7 +678,7 @@ export async function mountDesignPage(context: RenderContext) {
                         await displayed.write(ref, saved, { ...options, round: input.round }, 'refined', originalRevision);
                     },
                 } : {}),
-                ...(frameId ? { onImplement: (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) =>
+                ...(frameId || !sessionId && !frozen && !signedInLink ? { onImplement: (saved: Pick<DesignArtifactEditorOpened, 'artifactId' | 'revision' | 'work'>, id: string) =>
                     sendToAgent(saved, id),
                 } : {}),
                 ...(sourceId ? { readProjectLibrary: () => breakpointReadsForOpen.readProjectLibrary(sourceId) } : {}),

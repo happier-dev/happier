@@ -293,6 +293,40 @@ it('does not send a revision while background removal is still saving', async ()
     expect(handoffs).toHaveLength(1);
 });
 
+it('hands a frame opened in Studio to a new Session from Export / Code', async () => {
+    const { root, context, work, artifact, discussions } = studioFixture(1440);
+    Object.values(work.frames)[0]!.layerTree = importDesignHtml('<h1>Autumn sale</h1>');
+    const openNewSession = vi.fn(async (_request: { prompt?: string; attachments?: readonly { value: { value: unknown } }[] }) => {});
+    await act(() => mountDesignPageFixture({
+        ...context, launchInput: { artifactId: 'work' },
+        hostApi: {
+            openNewSession, replacePageLocation: async (subPath: string) => ({ subPath }),
+            async watchResource() { return { dispose() {} }; },
+            async readResource() { throw new PluginError({ code: 'plugin_resource_unavailable' }); },
+            async executeAction(id: string) {
+                if (id === 'artifact.get') return { artifact: { ...artifact, body: JSON.stringify(work) } };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main />' };
+                throw new Error(id);
+            },
+        },
+    }));
+    const button = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === label);
+    await act(async () => button('Export / Code')!.click());
+    expect(button('Implement')).toBeDefined();
+    await act(async () => button('Implement')!.click());
+    expect(openNewSession).toHaveBeenCalledOnce();
+    const request = openNewSession.mock.calls[0]![0];
+    const frame = Object.values(work.frames)[0]!;
+    expect(request.prompt).toContain('Build the attached design');
+    // The design itself travels with the request, pinned to the revision on screen.
+    expect(request.attachments?.[0]?.value.value).toMatchObject({
+        destination: { ref: { artifactId: 'work' }, revision: artifact.revision, frameId: frame.frameId, frameRevision: frame.frameRevision },
+        bundle: { destination: expect.anything() },
+    });
+});
+
 it('retries the same revision after a typed package transfer failure', async () => {
     const { root, context, work, artifact, discussions, retry } = studioFixture(1440);
     const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [], fontFaces: [] });

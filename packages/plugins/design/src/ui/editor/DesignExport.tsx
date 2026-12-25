@@ -126,12 +126,13 @@ export const DESIGN_EXPORT_CSS = `
 .dce-sheet .dce-xp > .acts .dce-btn.icon .t{display:none}
 `;
 
-function DownloadMenu({ files, download }: {
+function DownloadMenu({ files, download, tone = 'primary' }: {
   files: readonly CodeFile[];
+  tone?: 'primary' | 'secondary';
   download(file: CodeFile): Promise<void>;
 }) {
   return (
-    <DesignMenu label={say('plugins.design.ui.downloadFiles', 'Download files')} triggerLabel={say('plugins.design.ui.download', 'Download')} triggerClassName="dce-btn primary sm" menuClassName="dce-dlmenu" align="end"
+    <DesignMenu label={say('plugins.design.ui.downloadFiles', 'Download files')} triggerLabel={say('plugins.design.ui.download', 'Download')} triggerClassName={`dce-btn ${tone} sm`} menuClassName="dce-dlmenu" align="end"
       trigger={<><DesignIcon name="drop" size={14} />{say('plugins.design.ui.download', 'Download')}</>}>
       {(close) => files.map(file => (
         <button key={file.name} type="button" role="menuitem" className="dce-mi2" onClick={() => { close(); void download(file); }}>
@@ -148,7 +149,7 @@ function DownloadMenu({ files, download }: {
  * size and revision it was read at. A failed read leaves the Work as it is and offers Try again in place.
  */
 export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewportId, viewportSize, nodeId, scopeName, revision,
-  readCode, presentFailure, download, scope, layout }: {
+  readCode, presentFailure, download, implement, scope, layout }: {
   frameId: string;
   frameTitle?: string;
   modeId?: string;
@@ -161,6 +162,8 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
   readCode: DesignCanvasEditorProps['readCode'];
   presentFailure?: DesignCanvasEditorProps['presentExportFailure'];
   download?(file: CodeFile): Promise<void>;
+  /** The button that hands this frame to a Session. */
+  implement?: ReactNode;
   scope?: ReactNode;
   /** Places the code and its actions; Export puts the actions in its shared footer. */
   layout?(body: ReactNode, actions: ReactNode): ReactNode;
@@ -245,7 +248,8 @@ export function DesignCodeSection({ frameId, frameTitle, modeId, modeName, viewp
       <span className="dim">{say('plugins.design.ui.eachFileIsReadAt', 'Each file is read at this revision')}</span>
       <span className="sp" />
       <button type="button" className="dce-btn secondary sm" disabled={code === null} onClick={copy}>{say('plugins.design.ui.copy', 'Copy')}</button>
-      {download ? <DownloadMenu files={CODE_DOWNLOADS} download={download} /> : null}
+      {download ? <DownloadMenu files={CODE_DOWNLOADS} download={download} tone={implement ? 'secondary' : 'primary'} /> : null}
+      {implement}
     </>
   );
   return layout ? layout(body, actions) : <div className="dce-xcode">{body}<div className="dce-xacts">{actions}</div></div>;
@@ -312,7 +316,7 @@ function ChecksStrip({ checks, run, busy }: { checks?: DesignLintChecksV1; run?:
 }
 
 export function DesignExport({ work, placement, modeId, revision, readCode, presentFailure, rasterMedia, repoTokenModes, resolveAsset, fonts,
-  renderExports, nodeId, onIssue, canFixAlt, onFixAlt, onUndo }: {
+  renderExports, nodeId, implement, onIssue, canFixAlt, onFixAlt, onUndo }: {
   work: DesignWorkV1;
   placement: DesignFramePlacement;
   modeId?: string;
@@ -325,6 +329,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
   resolveAsset?: DesignCanvasEditorProps['resolveAsset'];
   fonts?: DesignCanvasEditorProps['fonts'];
   renderExports?: DesignRenderExports;
+  implement?: ReactNode;
   onIssue(item: DesignExportIssue): void;
   canFixAlt?(frameId: string): boolean;
   onFixAlt?(item: DesignExportIssue, alt: string): void;
@@ -553,7 +558,7 @@ export function DesignExport({ work, placement, modeId, revision, readCode, pres
     return shell(
       <DesignCodeSection frameId={frameId} frameTitle={placement.title} revision={revision} viewportId={viewport.id}
         viewportSize={`${viewport.width} × ${viewport.height}`} modeId={modeId} modeName={modeName}
-        nodeId={codeScope === 'selection' ? nodeId : undefined} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode}
+        nodeId={codeScope === 'selection' ? nodeId : undefined} scopeName={nodeName} readCode={readCode} presentFailure={presentFailure} download={downloadCode} implement={implement}
         scope={nodeId ? <Segmented name={say('plugins.design.ui.codeScope', 'Code scope')} value={codeScope}
           options={[['selection', say('plugins.design.ui.selection', 'Selection')], ['frame', say('plugins.design.ui.frame', 'Frame')]]} onPick={setCodeScope} /> : null}
         layout={(body, actions) => paneBody(<div className="dce-xcode">{body}</div>, actions)} />,

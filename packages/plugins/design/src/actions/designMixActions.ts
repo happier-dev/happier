@@ -38,6 +38,7 @@ const mixReference = z.strictObject({
     destination: pinnedFrame,
     variants: z.array(variantReference),
 });
+type MixReferences = z.infer<typeof mixReference> & Readonly<{ intentNotes?: z.infer<typeof intentNotes> }>;
 const authoredVariants = z.array(variantReference.extend({ instruction }));
 const intentNote = z.string().trim().min(1).optional();
 const intentNotes = z.strictObject({
@@ -248,6 +249,26 @@ const implementFields = [
     { path: 'intentNotes', title: { key: 'plugins.design.text.designNotes', fallback: 'Design notes' } },
 ];
 
+/** What a Session gets to build a design: the request and the pinned design, with its content when that fits a message. */
+export function designImplementMessage(references: MixReferences, composed: Readonly<{ work: DesignWorkV1; frame: DesignFrameV1 }>,
+    words: Readonly<{ version: string; instructions?: string }>, draftFrame?: DesignFrameV1) {
+    const attachment = {
+        value: { ...references, bundle: { destination: buildDesignHandoffBundle(composed.work, draftFrame ?? composed.frame) } },
+        key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
+            JSON.stringify(references), ...(draftFrame ? [JSON.stringify(draftFrame)] : []),
+        ]),
+        presentation: { label: 'Design selection', icon: 'preview' as const },
+    };
+    const inline = ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success;
+    // An already-saved frame can be opened by its exact revision.
+    const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
+    return {
+        inline,
+        text: ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', words.version, words.instructions].filter(Boolean).join('\n\n'),
+        attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }],
+    };
+}
+
 export const designMixActions = {
     [ids.mixApply]: {
         ...defineDesignAccountAction(ids.mixApply, { key: 'plugins.design.actions.mix.apply', fallback: 'Apply Design mix' }, applyInput, true, async (input, context): Promise<JsonValue> => {
@@ -290,31 +311,20 @@ export const designMixActions = {
                 variants: input.variants.map(({ instruction: _instruction, ...variant }) => variant),
                 ...(input.intentNotes === undefined ? {} : { intentNotes: input.intentNotes }),
             };
-            const bundle = { destination: buildDesignHandoffBundle(composed.work, input.draftFrame ?? composed.frame) };
-            const attachment = {
-                value: { ...references, bundle },
-                key: computeCanonicalDomainSeparatedDigest('design.mix.attachment.v1', [
-                    JSON.stringify(references), ...(input.draftFrame ? [JSON.stringify(input.draftFrame)] : []),
-                ]),
-                presentation: { label: 'Design selection', icon: 'preview' },
-            };
-            const inline = ProtocolComposerAttachmentAuthorValueV1Schema.safeParse(attachment).success;
+            const { bodyVersion } = input.destination.revision;
+            const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.`
+                : input.variants.length ? `This is revision ${bodyVersion} with parts from other designs mixed in.` : `This is revision ${bodyVersion}.`;
+            const { inline, text, attachments } = designImplementMessage(references, composed, { version, instructions: authoredInstructions(input) }, input.draftFrame);
             if (!inline && input.draftFrame) {
                 refuse('attachment_too_large', 'This draft is too large to attach.');
             }
             if (!inline && input.variants.length) {
                 refuse('design_mix_apply_first', 'Apply this Mix before sending it to the agent.');
             }
-            // An already-saved frame can be opened by its exact revision.
-            const value = inline ? attachment : { ...attachment, value: { ...references, bundleStatus: 'attachment_limit' } };
-            const { bodyVersion } = input.destination.revision;
-            const version = input.draftFrame ? `This is an unsaved round, drawn from revision ${bodyVersion}.`
-                : input.variants.length ? `This is revision ${bodyVersion} with parts from other designs mixed in.` : `This is revision ${bodyVersion}.`;
-            const text = ['Build the attached design in this project’s code. The design is the reference, so leave it as it is.', version, authoredInstructions(input)].filter(Boolean).join('\n\n');
             const request = parsePluginHostActionInvocation(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
                 v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
                 delivery: 'send', idempotencyKey: input.idempotencyKey,
-                input: { text, attachments: [{ attachmentLocalId: DESIGN_MIX_ATTACHMENT_ID, value }] },
+                input: { text, attachments },
             });
             const result = await context.services.actions.execute(request.actionId, request.input, { signal: context.signal });
             return projectNativeJsonValueForTransport(result);
