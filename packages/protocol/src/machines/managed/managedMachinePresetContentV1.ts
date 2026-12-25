@@ -188,7 +188,7 @@ export type ManagedMachinePresetContentSealParamsV1 =
 
 export type ManagedMachinePresetContentSealV1 = Readonly<{
   content: ManagedMachinePresetStoredContentV1;
-  recipients: readonly ManagedMachinePresetRecipientV1[];
+  recipients: ManagedMachinePresetRecipientV1[];
 }>;
 
 const EncryptedPayloadV1Schema = lazyZodSchema(() => z.strictObject({
