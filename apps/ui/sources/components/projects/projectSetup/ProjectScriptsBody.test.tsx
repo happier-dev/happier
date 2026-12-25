@@ -39,6 +39,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
 import { openExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createProjectSetupReviewFixture } from '@/dev/testkit/fixtures/projectSetupReview';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -2210,19 +2211,44 @@ describe('ProjectScriptsBody setup row', () => {
       .toMatchObject({ operationId: 'setup-1' }));
   });
 
-  it('opens the same setup review from a compact host and prepares from it', async () => {
-    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
+  it('asks once with the commands when Run is pressed on a Setup row whose review is closed', async () => {
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) } };
+    const screen = await render('page', 'scripts.setup.run');
+    shared.responses['projects.prepare'] = { kind: 'success', reviewedEffectDigest: 'a'.repeat(64) };
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup.run'); });
+    await vi.waitFor(() => expect(shared.calls.some((call) => call.actionId === 'projects.prepare')).toBe(true));
+    expect(showModal.mock.calls.filter(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toHaveLength(1);
+  });
+
+  it.each(['default', 'Ask'] as const)('opens the same setup review from a compact host and prepares from it (%s)', async (choice) => {
+    if (choice === 'Ask') shared.actionSettings = { 'projects.prepare': { approvalRequiredSurfaces: ['ui'] } };
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [],
+      setupReadiness: { kind: 'unprepared', reviewedEffectDigest: 'a'.repeat(64) },
+      setupReview: createProjectSetupReviewFixture(['yarn install --changed-since'], 'a'.repeat(64)) };
     const screen = await render('widget', 'scripts.setup');
     expect(screen.findByTestId('scripts.setup.review')).toBeNull();
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup'); });
-    await vi.waitFor(() => expect(screen.findByTestId('scripts.setup.review')).toBeTruthy());
+    // The review shows the commands that the answer names, not an earlier reading of the file.
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('yarn install --changed-since'));
     shared.responses['projects.prepare'] = { kind: 'success', reviewedEffectDigest: 'a'.repeat(64) };
     await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.run'); });
-    await vi.waitFor(() => expect(showModal.mock.calls.some(([config]) =>
-      config.chrome?.testID === 'actions.confirmation-review.modal')).toBe(true));
     await vi.waitFor(() => expect(shared.calls.find((call) => call.actionId === 'projects.prepare')?.input)
-      .toMatchObject({ workspace, phase: 'setup' }));
+      .toMatchObject({ workspace, phase: 'setup', expectedEffectDigest: 'a'.repeat(64), consentScope: 'thisTime' }));
+    // Run in the review of the commands is the person's one decision; nothing asks again.
+    expect(showModal.mock.calls.some(([config]) => config.chrome?.testID === 'actions.confirmation-review.modal')).toBe(false);
     await vi.waitFor(() => expect(textOf(screen, 'scripts.setup')).not.toContain('projects.scripts.setup.pending'));
+  });
+
+  it('says so on the Setup row when the computer refuses to start the setup', async () => {
+    shared.inspection = { definition: presentDefinition(withSetup), detection, importCandidates: [] };
+    const screen = await render('widget', 'scripts.setup');
+    await act(async () => { await screen.pressByTestIdAsync('scripts.setup'); });
+    shared.failures['projects.prepare'] = { ok: false, errorCode: 'machine_offline', error: 'machine_offline' };
+    try {
+      await act(async () => { await screen.pressByTestIdAsync('scripts.setup.review.run'); });
+      await vi.waitFor(() => expect(textOf(screen, 'scripts.setup.refused')).toContain('projects.scripts.run.refused'));
+    } finally { delete shared.failures['projects.prepare']; }
   });
 
   it('says the Setup row waits for the person once its review is open, in the needs-you tone', async () => {

@@ -165,7 +165,7 @@ function answerOwnMachineActions(homeId: string, accountId: string, serverIdenti
         } });
     }
 }
-function ownFiniteRelayRequests(actionId: keyof typeof PROJECT_FINITE_ACTION_RPC_METHODS_V1) {
+function ownFiniteRelayRequests(actionId: keyof typeof PROJECT_FINITE_ACTION_RPC_METHODS_V1, answered = false) {
     return homes.requestsFor(`/v1/actions/${actionId}`).map(record => {
         const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(record.input);
         expect(request.executionAuthorization).toBeDefined();
@@ -173,7 +173,8 @@ function ownFiniteRelayRequests(actionId: keyof typeof PROJECT_FINITE_ACTION_RPC
             machineId: request.machineId, target: request.envelope.target,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope) });
         expect(request.executionAuthorization?.binding.accountId).toBe(request.executionAuthorization?.binding.custodianAccountId);
-        expect(request.executionAuthorization?.requesterAccountContext).toBeUndefined();
+        // Only the person's own answer travels sealed to their own computer.
+        expect(request.executionAuthorization?.requesterAccountContext !== undefined).toBe(answered);
         expect(request.executionAuthorization?.managedFiniteWake).toBeUndefined();
         return { ...record, input: request.envelope };
     });
@@ -1136,7 +1137,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         } finally { await act(async () => screen.unmount()); disposeExecutor(); }
     }));
 
-    it('asks for the required setup approval in place from the reviewed This time control and releases a declined answer', async () => {
+    it('asks for the required setup approval in place when Run is pressed before any review and releases a declined answer', async () => {
         await homes.requireUiApproval(requesterHomeId, 'projects.prepare');
         const { useProjectScriptsController } = await import('@/components/projects/projectSetup/useProjectScriptsController');
         const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
@@ -1153,7 +1154,7 @@ describe('Project finite delivery through the default UI Action host', () => {
         try {
             await vi.waitFor(() => expect(controller.getCurrent().ready).toBe(true));
             const question = holdNativeConfirmation();
-            act(() => { deciding = controller.getCurrent().prepare('reviewed-setup-effect', 'thisTime').then(result => {
+            act(() => { deciding = controller.getCurrent().prepare().then(result => {
                 settled = true;
                 return result;
             }); });
@@ -1471,7 +1472,7 @@ describe('Project finite delivery through the default UI Action host', () => {
             await act(async () => {
                 await controller.getCurrent().prepare(reviewedEffectDigest, consentScope);
             });
-            expect.soft(ownFiniteRelayRequests('projects.prepare')).toEqual([expect.objectContaining({ serverUrl, token: requesterToken,
+            expect.soft(ownFiniteRelayRequests('projects.prepare', consentScope === 'thisTime')).toEqual([expect.objectContaining({ serverUrl, token: requesterToken,
                 input: expect.objectContaining({ target: { kind: 'machine', machineId: 'source' }, input: { workspace, phase: 'setup',
                     ...(consentScope === 'thisTime' ? { expectedEffectDigest: reviewedEffectDigest, consentScope } : {}) },
             }) })]);

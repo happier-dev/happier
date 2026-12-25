@@ -367,8 +367,10 @@ export function useProjectScriptsController(
           phase: 'setup',
           ...(skipForInvocation ? { skipForInvocation: true } : {}),
           ...(expectedEffectDigest ? { expectedEffectDigest } : {}),
-          ...(expectedEffectDigest && consentScope && consentScope !== 'skip' ? { consentScope } : {}),
-        });
+          // Only a held run can be remembered; before one exists, the answer counts for this run.
+          ...(expectedEffectDigest && consentScope === 'thisTime' ? { consentScope } : {}),
+        // Run in the review of exactly these commands is the person's one decision.
+        }, expectedEffectDigest && consentScope ? { confirmed: true } : undefined);
       });
       if (!result) return null;
       if ('kind' in result && result.kind === 'pendingApproval') {

@@ -31,6 +31,8 @@ export function useProjectSetupReviewDecision(
   workspace: WorkspaceAddressV1,
   controller: ProjectScriptsController,
   operation: ReturnType<typeof useProjectSetupRun>,
+  /** The person opened the review themselves, before any run is held. */
+  opened = false,
 ) {
   const consent = controller.consent;
   const held = operation?.snapshot.setupReview;
@@ -40,13 +42,24 @@ export function useProjectSetupReviewDecision(
     target?.kind === 'projectCommand' ? target.machineId : workspace.machineId,
   );
   const { prepare } = controller;
-  const digest = consent?.reviewedEffectDigest ?? held?.reviewedEffectDigest;
+  // The commands and their digest come from one reading, so the answer names exactly what is on screen.
+  // Until it is there, or when it can't be had, Run asks as it does from the closed row.
+  const [read, setRead] = React.useState<Awaited<ReturnType<NonNullable<typeof controller.client>['inspect']>>['setupReview']>();
+  const reads = opened && !consent && !held ? controller.client : null;
+  React.useEffect(() => {
+    if (!reads) return;
+    let current = true;
+    void reads.inspect({ kind: 'setup' }).then(value => { if (current) setRead(value.setupReview); }, () => undefined);
+    return () => { current = false; setRead(undefined); };
+  }, [reads]);
+  const shown = consent ?? held ?? (reads ? read : undefined);
+  const digest = shown?.reviewedEffectDigest;
   const run = React.useCallback((scope: ProjectSetupScope) => { void prepare(digest, scope); }, [digest, prepare]);
   return {
     reviewing: consent !== null || Boolean(held),
     machine,
     pending: controller.pendingKeys.setup === true,
-    reviewedEffect: consent?.reviewedEffect ?? held?.reviewedEffect,
+    reviewedEffect: consent?.reviewedEffect ?? held?.reviewedEffect ?? (reads ? read?.reviewedEffect : undefined),
     // What the person picked, else what the review was held with: the card and the page read one choice.
     scope: controller.reviewScope ?? consent?.consentScope ?? held?.consentScope ?? DEFAULT_PROJECT_SETUP_SCOPE,
     setScope: controller.setReviewScope,

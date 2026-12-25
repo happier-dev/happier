@@ -249,8 +249,10 @@ export function ProjectSharedSetupUpdateView(props: Readonly<{
   const name = props.sourceName ?? t('projects.scripts.layers.sharedUnnamed');
   // What will run once the person takes the update, each line naming its layer (lab "After the change").
   const after = change?.kind === 'changed' ? change.after : null;
-  const afterLines = React.useMemo(() => after ? listProjectSetupEffect(after.effectiveManifest ?? EMPTY_MANIFEST, undefined,
-    { layerOf: readProjectSetupLayers(after, props.sourceName).layerOf, services: true }) : [], [after, props.sourceName]);
+  // The commands and the digest the answer names come from the same reading.
+  const afterEffect = change?.kind === 'changed' ? change.setupReview?.reviewedEffect : undefined;
+  const afterLines = React.useMemo(() => after ? listProjectSetupEffect(after.effectiveManifest ?? EMPTY_MANIFEST, afterEffect,
+    { layerOf: readProjectSetupLayers(after, props.sourceName).layerOf, services: true }) : [], [after, afterEffect, props.sourceName]);
 
   let content: React.ReactNode;
   if (!snapshot || snapshot.kind === 'initial') {

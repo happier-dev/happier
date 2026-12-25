@@ -965,7 +965,9 @@ function SetupRow(
   const { theme } = useUnistyles();
   const phone = useDeviceType() === 'phone';
   const steps = props.manifest.workspace?.setup?.length ?? 0;
-  const review = useProjectSetupReviewDecision(props.workspace, props.controller, props.operation);
+  const [open, setOpen] = React.useState(false);
+  const review = useProjectSetupReviewDecision(props.workspace, props.controller, props.operation,
+    props.compact ? props.controller.setupReviewOpen : !props.operation && (props.controller.setupReviewOpen || open));
   const reviewMachine = review.machine;
   const stop = props.controller.setupStop;
   const output = useProjectCommandOutputOpener(props.operation);
@@ -981,7 +983,6 @@ function SetupRow(
   const stopping = stop.pending || stop.stopRequested;
   const stepCount = t('projects.scripts.setup.steps', { count: steps });
   // The review is the approval prompt: while it is on screen, held or opened by the person, Setup waits for them.
-  const [open, setOpen] = React.useState(false);
   const expanded = props.compact
     ? props.controller.setupReviewOpen
     : props.controller.setupReviewOpen || reviewing || open;
@@ -1141,6 +1142,15 @@ function SetupRow(
           />
         )}
       </ExpandableItem>
+      {props.controller.failure?.key === 'setup' ? (
+        <SurfaceStateCard
+          testID={`${props.testID}.refused`}
+          size="line"
+          kind="unavailable"
+          title={t('projects.scripts.run.refused')}
+          diagnosticCode={props.controller.failure.code}
+        />
+      ) : null}
       {failed && !reviewing && props.operation ? (
         <View style={styles.setupBanner}>
           <ProjectSetupFailedBanner operation={props.operation} machineName={reviewMachine.machineName} testID={props.testID} />

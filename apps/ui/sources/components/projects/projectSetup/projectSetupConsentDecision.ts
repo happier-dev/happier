@@ -58,7 +58,8 @@ export async function decideProjectSharedSetupUpdate(input: ProjectSharedSetupUp
       preparation: { kind: 'notRequired', reviewedEffectDigest: readiness.reviewedEffectDigest } };
     if (readiness.kind === 'current') return { kind: 'accepted', setup,
       preparation: { kind: 'success', reviewedEffectDigest: readiness.reviewedEffectDigest } };
-    const preparation = await client.prepare({ phase: 'setup', expectedEffectDigest: reviewedEffectDigest });
+    // Accepting this update in its review is the person's one decision.
+    const preparation = await client.prepare({ phase: 'setup', expectedEffectDigest: reviewedEffectDigest }, { confirmed: true });
     return { kind: 'accepted', setup, preparation };
   } catch (error) {
     const code = (error instanceof HappyError ? error.code : readRpcErrorCode(error)) ?? 'project_setup_review_unavailable';
