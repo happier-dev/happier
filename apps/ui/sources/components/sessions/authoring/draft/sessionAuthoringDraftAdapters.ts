@@ -1130,7 +1130,13 @@ export function buildSessionServerStartSpawnDraftV1FromAuthoringDraft(
 
 /** What the authored Session chose, without where it runs: a Workflow names its place itself. */
 export function buildWorkflowSelectionFromAuthoringDraft(params: SessionServerStartSpawnDraftFromAuthoringParams): WorkflowStepExecutionSelection {
-    return buildWorkflowSelectionFromServerStartSpawnDraftV1(resolveSessionAuthoringSpawnInput(params));
+    const { permissionMode, connectedServices, ...selection } = resolveSessionAuthoringSpawnInput(params);
+    const fields = SessionServerStartSpawnDraftV1Schema.shape;
+    return buildWorkflowSelectionFromServerStartSpawnDraftV1({
+        ...selection,
+        permissionMode: fields.permissionMode.parse(permissionMode),
+        connectedServices: fields.connectedServices.parse(connectedServices),
+    });
 }
 
 /** Read-only model picking uses the same selected setup as ordinary Session authoring. */

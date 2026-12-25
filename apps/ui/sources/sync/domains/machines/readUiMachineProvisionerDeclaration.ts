@@ -1,5 +1,6 @@
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -11,6 +12,6 @@ export function readUiMachineProvisionerDeclaration(provider: PluginContribution
     const descriptor = contributes?.machineProvisioners?.find(candidate => candidate.id === provider.localId)
         ?? BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.descriptor;
     if (!descriptor) return null;
-    const inputHints = contributes?.actions?.find(action => action.id === descriptor.actions.options)?.inputHints;
+    const inputHints = normalizePluginActionInputHintsV2(contributes?.actions?.find(action => action.id === descriptor.actions.options)?.inputHints);
     return { descriptor, ...(inputHints ? { inputHints } : {}) };
 }

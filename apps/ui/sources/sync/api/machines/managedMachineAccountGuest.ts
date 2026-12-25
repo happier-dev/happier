@@ -2,6 +2,7 @@ import { applyManagedMachineEnrollmentPolicies, ManagedMachineControllerError } 
 import { readHostReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { decodeBase64 } from '@/encryption/base64';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectManagedAgentStartActionInputV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ManagedControllerContextOutputV1Schema,
     type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -75,12 +76,12 @@ export async function completeUiManagedAccountGuest(params: Readonly<{
     if (!params.input.agentStart) return machine;
     if (!port) throw new ManagedMachineControllerError('enrollment_retired');
     const result = await port.invoke({ action: 'session.spawn_new', role: 'session.spawn_new',
-        input: projectManagedAgentStartActionInputV1(params.input.agentStart, {
+        input: projectNativeJsonValueForTransport(projectManagedAgentStartActionInputV1(params.input.agentStart, {
             executionTarget: { serverId: params.context.serverId ?? machine.homeId, machineId: machine.enrolledMachineId },
             managedCreation: { homeId: machine.homeId, managedId: machine.id,
                 ...(machine.controller ? { controller: machine.controller } : {}) },
             ...(params.normalizer?.presetProjectFiles ? { projectFiles: params.normalizer.presetProjectFiles } : {}),
-        }), invocationServices });
+        })), invocationServices });
     if (!result.ok) throw new ManagedMachineControllerError(result.errorCode);
     const spawn = SessionSpawnNewActionResultV1Schema.safeParse(result.result);
     if (!spawn.success) throw new ManagedMachineControllerError('invalid_action_output');

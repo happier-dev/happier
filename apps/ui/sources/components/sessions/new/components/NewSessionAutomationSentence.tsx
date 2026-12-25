@@ -41,7 +41,7 @@ type NewSessionAutomationWhen = (TimeChoice & Readonly<{ hour: number; minute: n
 
 type SentenceWord = 'runThisPrompt' | 'followUp' | 'at' | 'in' | 'everyHour' | 'everyDay' | 'everyWeekday' | 'everyWeek'
     | 'once' | 'onEvent' | 'newSession' | 'thisSession' | 'notForCloud' | 'thenSend' | 'thenSendPlaceholder'
-    | 'writePromptFirst' | 'add' | 'openEditor' | 'needsAgent' | 'needsMachine' | 'editorCannotOpen';
+    | 'writePromptFirst' | 'add' | 'openEditor' | 'needsAgent' | 'needsMachine' | 'needsCloudRuns' | 'editorCannotOpen';
 const word = (key: SentenceWord): string => t(`workflows.triggers.composerSentence.${key}`);
 
 const REPEATS: readonly NewSessionAutomationRepeat[] = ['hourly', 'daily', 'weekdays', 'weekly', 'once'];
