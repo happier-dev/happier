@@ -142,6 +142,7 @@ import { useFeatureDecision } from "@/hooks/server/useFeatureDecision";
 import { useMaterializedTemporaryComputerSessionRecovery } from "@/components/sessions/shell/useMaterializedTemporaryComputerSessionRecovery";
 import { useMachineAgent } from "@/agents/machineAgents/useMachineAgents";
 import { useEventCallback } from "@/hooks/ui/useEventCallback";
+import { createDeferredOnce } from '@/modal/async/createDeferredOnce';
 import { Modal } from "@/modal";
 import { useSessionModelUnarm } from "@/providers/session/useSessionModelUnarm";
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from "@/sync/ops/actions/resolveActionExecutionFailureMessage";
@@ -486,6 +487,14 @@ function readCanonicalOutboundHandoffForLocalId(
 /** The admission half of the reader above, for callers that only ask that. */
 function hasCanonicalOutboundHandoffForLocalId(sessionId: string, localId: string | null): boolean {
     return readCanonicalOutboundHandoffForLocalId(sessionId, localId) !== 'absent';
+}
+
+/** One press of the model picker: `taken` says whether the Session holds that model once its computer has answered. */
+type ModelChoice = Readonly<{ taken: Promise<boolean>; settle: (taken: boolean) => void }> & { carried: boolean };
+
+function createModelChoice(): ModelChoice {
+    const { promise: taken, resolve: settle } = createDeferredOnce<boolean>();
+    return { taken, settle, carried: false };
 }
 
 type ComposerSemanticDraftCurrentnessSnapshot = Readonly<{
@@ -1126,7 +1135,13 @@ export function useSessionComposerController({
         activeSelection?: ProviderBoundModelRef | null;
     }> | null>(null);
     // The newest press, and whether a message already left with it. Only its own answer settles it.
-    const modelChoiceRef = React.useRef<{ carried: boolean } | null>(null);
+    const modelChoiceRef = React.useRef<ModelChoice | null>(null);
+    const replaceModelChoice = React.useCallback((next: ModelChoice | null) => {
+        modelChoiceRef.current?.settle(false);
+        modelChoiceRef.current = next;
+    }, []);
+    // A message that waits for that answer: no message can carry the choice, and the old model must not answer it.
+    const [modelChoiceHoldsSend, setModelChoiceHoldsSend] = React.useState(false);
     const [modelTransitionFailure, setModelTransitionFailure] = React.useState<Readonly<{
         sessionId: string;
         scopeKey: string;
@@ -1251,9 +1266,9 @@ export function useSessionComposerController({
         ? visibleLocalModelTransitionActionRequired.activeSelection
         : null;
     React.useEffect(() => {
-        modelChoiceRef.current = null;
+        replaceModelChoice(null);
         setModelTransitionActionRequired(null);
-    }, [sessionAccountScopeKey, sessionId]);
+    }, [replaceModelChoice, sessionAccountScopeKey, sessionId]);
     React.useEffect(() => {
         if (!modelTransitionActionRequired || modelTransitionActionRequired.exactRestart) return;
         if (
@@ -4324,9 +4339,8 @@ export function useSessionComposerController({
         });
     }, [agentId, canSelectModel, composerOptionsInput, sessionId, session.active]);
 
-    // Resolves whether the Session took the model (applied, armed for the next message, or awaiting
-    // its restart), so a card's option value is written only for a model the Session holds.
-    const publishModelSelection = React.useCallback(async (
+    const requestModelSelection = React.useCallback(async (
+        choice: ModelChoice,
         ref: PersonalSessionModelRef | null,
         modelOptionsContext?: SessionModelOptionsContext,
         binding?: QualifiedConnectedAccountPurposeBindingV1,
@@ -4339,8 +4353,7 @@ export function useSessionComposerController({
         const intentBaselineUpdatedAt = durableModelSelectionIntentUpdatedAt;
         const input = readSelectableModelActionInput(ref, modelOptionsContext, binding);
         if (!input) return false;
-        const choice = { carried: false };
-        modelChoiceRef.current = choice;
+        replaceModelChoice(choice);
         const requested = ref ?? (providerAgentTargetKey
             ? { agentTargetKey: providerAgentTargetKey, providerConnectionId: null, modelId: 'default' } : null);
         if (session.active === true && requested) {
@@ -4430,7 +4443,22 @@ export function useSessionComposerController({
         sessionId,
         sessionRouteServerId,
         readSelectableModelActionInput,
+        replaceModelChoice,
     ]);
+    // Resolves whether the Session took the model (applied, armed for the next message, or awaiting
+    // its restart), so a card's option value is written only for a model the Session holds.
+    const publishModelSelection = React.useCallback(async (
+        ref: PersonalSessionModelRef | null,
+        modelOptionsContext?: SessionModelOptionsContext,
+        binding?: QualifiedConnectedAccountPurposeBindingV1,
+    ): Promise<boolean> => {
+        const choice = createModelChoice();
+        try {
+            const taken = await requestModelSelection(choice, ref, modelOptionsContext, binding);
+            choice.settle(taken);
+            return taken;
+        } finally { choice.settle(false); }
+    }, [requestModelSelection]);
     const publishTeamCredentialModelSelection = React.useCallback(async (
         teamCredentialModel: TeamCredentialProviderModelSelectionV1,
     ): Promise<boolean> => {
@@ -4463,7 +4491,7 @@ export function useSessionComposerController({
             : undefined;
         if (admitted === null) return false;
         // This press replaces a choice that is still waiting for its answer.
-        modelChoiceRef.current = null;
+        replaceModelChoice(null);
         try {
             const result = await actionExecutor.execute('session.model.set', buildExistingSessionModelActionInput({
                 sessionId,
@@ -6729,7 +6757,7 @@ export function useSessionComposerController({
             setModelTransitionFailure(null);
             if (visibleLocalModelTransitionActionRequired?.unanswered) {
                 // Nobody has taken this choice yet, so it is gone at the press.
-                modelChoiceRef.current = null;
+                replaceModelChoice(null);
                 setModelTransitionActionRequired(null);
             }
             setUnarmRoutePending(true);
@@ -6739,7 +6767,17 @@ export function useSessionComposerController({
                     alertComposerActionResultFailure(result);
                 }
             }).finally(() => setUnarmRoutePending(false));
-        }, [presentUnavailableModelTransition, unarmSessionModel, visibleLocalModelTransitionActionRequired?.unanswered]);
+        }, [presentUnavailableModelTransition, replaceModelChoice, unarmSessionModel, visibleLocalModelTransitionActionRequired?.unanswered]);
+        // A computer or Home that is known to be away gives no answer to wait for.
+        const modelChoiceUnreachable = homeNotice !== null || machineReachability === 'unreachable';
+        const refuseHeldModelChoice = useEventCallback(() => {
+            replaceModelChoice(null);
+            setModelTransitionActionRequired(null);
+            presentUnavailableModelTransition({ errorCode: 'owner_unavailable' });
+        });
+        React.useEffect(() => {
+            if (modelChoiceHoldsSend && modelChoiceUnreachable) refuseHeldModelChoice();
+        }, [modelChoiceHoldsSend, modelChoiceUnreachable, refuseHeldModelChoice]);
         // The picker is built before this hook resolves the Agent's own account, so its heading reads it here.
         const sessionNativeSourceLabel = sessionConnectedServicesAuthSwitch.nativeSourceLabel;
         const existingSessionModelPickerWithNativeSource = React.useMemo(() => existingSessionModelPicker !== undefined ? (
@@ -7536,7 +7574,7 @@ export function useSessionComposerController({
                 canSendNextQueued={canChooseComposerSendActions}
                 armedRouteContinuation={armedRouteContinuation}
                 onUnarmRoute={armedRouteContinuation && hasWriteAccess ? unarmRoute : null}
-                unarmRoutePending={unarmRoutePending}
+                unarmRoutePending={unarmRoutePending || (isComposerSending && !modelChoiceHoldsSend)}
                 composeAgentPickerOptions={embedded ? undefined : composeAgentPickerOptionsWithRoles}
                 inputPresentation={embeddedComposerControlsOnly ? 'controlsOnly' : undefined}
                 {...(embeddedComposerControls ? {
@@ -8218,22 +8256,20 @@ export function useSessionComposerController({
                             return;
                         }
 
-                        // The message carries a model choice its computer has not answered yet.
+                        // A model choice its computer has not answered yet. The message carries it, unless the choice
+                        // changes the source or has no form in a message ("Automatic", one exact account).
+                        const unansweredModelRef = visibleLocalModelTransitionActionRequired?.unanswered
+                            && (outboundDestination.kind === 'sessionAgent' || outboundDestination.kind === 'armedRouteContinuation')
+                            ? visibleLocalModelTransitionActionRequired.requestedSelection : null;
+                        const carriedModelRef = unansweredModelRef === null || outboundDestination.kind !== 'sessionAgent'
+                            || isTeamCredentialProviderModelPickerValue(unansweredModelRef) || 'source' in unansweredModelRef
+                            || (unansweredModelRef.providerConnectionId === null && unansweredModelRef.modelId === 'default')
+                            ? null : unansweredModelRef;
                         const withUnansweredModelChoice = (meta: Record<string, unknown> | null | undefined) => {
-                            const unanswered = visibleLocalModelTransitionActionRequired?.unanswered
-                                && outboundDestination.kind === 'sessionAgent' ? visibleLocalModelTransitionActionRequired : null;
-                            if (!unanswered) return meta;
-                            const ref = unanswered.requestedSelection;
-                            if (isTeamCredentialProviderModelPickerValue(ref) || 'source' in ref
-                                || (ref.providerConnectionId === null && ref.modelId === 'default')) {
-                                // A message has no form for "Automatic" or for one exact account.
-                                setModelTransitionActionRequired(null);
-                                presentUnavailableModelTransition({ errorCode: 'owner_unavailable' });
-                                return meta;
-                            }
+                            if (!carriedModelRef) return meta;
                             if (modelChoiceRef.current) modelChoiceRef.current.carried = true;
                             return mergeMessageMetaOverrides(meta,
-                                withSessionMessageModelSelectionV1(null, { v: 1, updatedAt: nowServerMs(), ref }));
+                                withSessionMessageModelSelectionV1(null, { v: 1, updatedAt: nowServerMs(), ref: carriedModelRef }));
                         };
 
                         // Native permission feedback carries the guidance text. Send payloads that also
@@ -8381,8 +8417,16 @@ export function useSessionComposerController({
                             return;
                         }
 
+                        const awaitedModelChoice = unansweredModelRef && !carriedModelRef && !nativeFeedback ? modelChoiceRef.current : null;
                         let homeKeepsMessage = false;
                         const ensureReadyForComposerSend = async () => {
+                            if (awaitedModelChoice) {
+                                if (!redirectTargets && trimmedText) showSentMessage(sentMessage, { text: trimmedText });
+                                setModelChoiceHoldsSend(true);
+                                const taken = await awaitedModelChoice.taken;
+                                if (composerPresentationMountedRef.current) setModelChoiceHoldsSend(false);
+                                if (!taken || !outboundAccountLifetime.isCurrent()) return false;
+                            }
                             if (isEmbedWindowContext() && outboundDestination.kind === 'sessionAgent' && !isSessionActive && resumeEligibility === 'unknown') {
                                 // The owner's computer starts an encrypted chat from the waiting message, so a visitor's message goes straight to Home's queue.
                                 homeKeepsMessage = session.encryptionMode !== 'plain';

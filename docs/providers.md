@@ -1592,8 +1592,12 @@ the next prompt rather than steering the active turn through the previous model.
 A pick counts from the press: until its runner answers, the composer shows it as
 armed and an ordinary message carries it as its own model selection, so a computer
 that is away applies it when it returns. With no answer and no message sent, the
-composer takes the pick back and says that the model was not changed. "Automatic"
-and one exact connected account have no message form; Send then says so instead.
+composer takes the pick back and says that the model was not changed. Another
+source, "Automatic" and one exact connected account have no message form: Send then
+waits for the answer to that pick, so the earlier model never answers in its place.
+Meanwhile it stands in the conversation as sent, and the composer is free for the next text.
+Without a yes, or when the computer or Home is known to be away, it returns to the
+composer, which says that the model was not changed.
 A definite native apply refusal settles the prompt that triggered the model
 change with `session_model_transition_apply_failed`. The transition owner
 restores the incumbent intent if it still owns the selection. Pending can then

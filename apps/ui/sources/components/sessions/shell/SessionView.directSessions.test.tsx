@@ -6643,12 +6643,92 @@ describe('SessionView (direct sessions)', () => {
       expect((await mountSessionModelPicker(screen)).props.selected).toEqual(before);
     });
 
-    it('says at Send that a choice no message can carry was not changed', async () => {
-      const { screen } = await chooseWithoutAnswer({ ...before, modelId: 'default' });
-      await send(screen, 'answer now');
-      expect(sentMeta()).toMatchObject({ modelSelectionV1: { ref: { modelId: before.modelId } } });
-      expect((await mountSessionModelPicker(screen)).props.notes)
-        .toEqual([expect.stringContaining('session.providerBinding.modelChangeUnavailableTitle')]);
+    describe.each([
+      ['Automatic', { ...before, modelId: 'default' }],
+      ['another source', { ...before, providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'gpt-5.6-luna' }],
+    ] as const)('and no message can carry it: %s', (_name, ref) => {
+      async function sendWhileUnanswered() {
+        featureEnabledState.providers = true;
+        const chosenWithoutAnswer = await chooseWithoutAnswer(ref);
+        const { screen } = chosenWithoutAnswer;
+        await act(async () => { findAgentInput(screen).props.onChangeText('only for the new model'); });
+        await act(async () => { void findAgentInput(screen).props.onSend(); });
+        await settleDirectSessionView();
+        return chosenWithoutAnswer;
+      }
+      const staysUnsent = (screen: Awaited<ReturnType<typeof renderSessionView>>) => {
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(readComposerText(findAgentInput(screen))).toBe('only for the new model');
+      };
+
+      it('holds the message until the computer has taken the choice', async () => {
+        const { screen, answer } = await sendWhileUnanswered();
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(storage.getState().sessionPending.s1?.messages).toEqual([expect.objectContaining({ text: 'only for the new model' })]);
+        expect(findAgentInput(screen).props).toMatchObject({ isSending: true, unarmRoutePending: false });
+        await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
+        await waitForHomeGovernance(() => expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1));
+        expect(readComposerText(findAgentInput(screen))).toBe('');
+      });
+
+      it('sends what stood there at Send, once, and keeps what is typed while it waits', async () => {
+        const { screen, answer } = await sendWhileUnanswered();
+        const typed = `${readComposerText(findAgentInput(screen))}and a later thought`;
+        await act(async () => { findAgentInput(screen).props.onChangeText(typed); });
+        await act(async () => { void findAgentInput(screen).props.onSend(); });
+        await settleDirectSessionView();
+        await answer(SessionModelTransitionResultV1Schema.parse({ ok: true, status: 'armed', activeSelection: before, requestedSelection: ref }));
+        await waitForHomeGovernance(() => expect(syncSubmitMessageSpy).toHaveBeenCalled());
+        await settleDirectSessionView();
+        expect(syncSubmitMessageSpy).toHaveBeenCalledTimes(1);
+        expect(syncSubmitMessageSpy.mock.calls[0]![0]).toMatchObject({ message: { v: { content: { text: 'only for the new model' } } } });
+        expect(readComposerText(findAgentInput(screen))).toBe('and a later thought');
+      });
+
+      it('puts the message back before what was typed meanwhile when the computer did not take the choice', async () => {
+        const { screen, answer } = await sendWhileUnanswered();
+        await act(async () => { findAgentInput(screen).props.onChangeText('and a later thought'); });
+        await answer(noAnswer());
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(readComposerText(findAgentInput(screen))).toMatch(/^only for the new model\s+and a later thought$/);
+        expect(storage.getState().sessionPending.s1?.messages ?? []).toEqual([]);
+      });
+
+      it('keeps the message and says so when the computer did not take the choice', async () => {
+        const { screen, answer } = await sendWhileUnanswered();
+        await answer(noAnswer());
+        staysUnsent(screen);
+        expect(findAgentInput(screen).props.isSending).toBe(false);
+        expect((await mountSessionModelPicker(screen)).props.notes)
+          .toEqual([expect.stringContaining('session.providerBinding.modelChangeUnavailableTitle')]);
+      });
+
+      it('says so at Send, without waiting, when the computer is known to be away', async () => {
+        storageState.machines['machine-1'] = createMachineFixture({ id: 'machine-1', active: false, activeAt: 1 });
+        const { screen } = await sendWhileUnanswered();
+        staysUnsent(screen);
+        expect(findAgentInput(screen).props.isSending).toBe(false);
+        expect((await mountSessionModelPicker(screen)).props.notes)
+          .toEqual([expect.stringContaining('session.providerBinding.modelChangeUnavailableTitle')]);
+      });
+
+      it('stops waiting when the Home stops answering meanwhile', async () => {
+        const { screen } = await sendWhileUnanswered();
+        expect(findAgentInput(screen).props.isSending).toBe(true);
+        await act(async () => { storage.setState({ endpointStatus: 'offline' }); });
+        await settleDirectSessionView();
+        staysUnsent(screen);
+        expect(findAgentInput(screen).props).toMatchObject({ isSending: false, armedRouteContinuation: null });
+        await act(async () => { storage.setState({ endpointStatus: 'online' }); });
+      });
+
+      it('keeps the message when the person takes the choice back meanwhile', async () => {
+        const { screen } = await sendWhileUnanswered();
+        await act(async () => { findAgentInput(screen).props.onUnarmRoute(); });
+        await settleDirectSessionView();
+        staysUnsent(screen);
+        expect(findAgentInput(screen).props).toMatchObject({ isSending: false, armedRouteContinuation: null });
+      });
     });
   });
 

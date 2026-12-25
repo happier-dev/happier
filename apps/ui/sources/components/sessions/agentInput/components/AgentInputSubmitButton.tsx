@@ -255,7 +255,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
             accessibilityLabel={t('session.agentContinuation.routeUnarm', { source: readArmedRouteContinuationLabel(props.armedRouteContinuation) })}
             tooltip={t('session.agentContinuation.routeUnarm', { source: readArmedRouteContinuationLabel(props.armedRouteContinuation) })}
             tooltipPlacement="top"
-            disabled={props.unarmRoutePending === true || props.isSending === true}
+            disabled={props.unarmRoutePending === true}
             onPress={props.onUnarmRoute}
         />
     ) : null;
