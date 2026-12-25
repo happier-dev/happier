@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
     publishPresentationNotice,
     readPresentationNotice,
+    readPresentationNotices,
     retirePresentationNotice,
     shouldSchedulePresentationNoticeRetirement,
 } from './presentationNotices';
@@ -24,5 +25,16 @@ describe('presentation notice lifetime', () => {
         expect(readPresentationNotice()).toBe(next);
         retirePresentationNotice(next.key);
         expect(readPresentationNotice()).toBeNull();
+    });
+
+    it('keeps an Undo beside a plain message, until the next notice with a control takes its place', () => {
+        const undo = { key: 'archived', message: 'Archived', severity: 'info', undo: { label: 'Undo', run: () => {} } } as const;
+        const plain = { key: 'copied', message: 'Copied', severity: 'info' } as const;
+        publishPresentationNotice(undo);
+        publishPresentationNotice(plain);
+        expect(readPresentationNotices()).toEqual([undo, plain]);
+        const next = { ...undo, key: 'deleted' };
+        publishPresentationNotice(next);
+        expect(readPresentationNotices()).toEqual([plain, next]);
     });
 });
