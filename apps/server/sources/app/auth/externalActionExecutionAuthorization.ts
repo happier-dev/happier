@@ -4183,7 +4183,7 @@ function isAccountActionHttpOperation(actionId: string,
     if (actionId === 'review.get') {
         // Its sealed record and header are asked for in the query, so a flag arrives here as text. The Action's own binder
         // writes the request to compare with; the Review route still decides what this requester may read.
-        const review = getActionSpec(actionId).inputSchema.safeParse(Object.fromEntries(Object.entries(input)
+        const review = getActionSpec(actionId).inputSchema.safeParse(Object.fromEntries(Object.entries(input ?? {})
             .map(([name, value]) => [name, value === 'true' ? true : value])));
         if (!review.success) return false;
         const request = bindHomeDomainActionHttpRequestV1(actionId, review.data);

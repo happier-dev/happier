@@ -276,6 +276,7 @@ describe('admitted read-root requester reads', () => {
                     `review.get ${JSON.stringify(include)}`).not.toBeNull();
                 expect(await mintAndVerify(reviewGet, 'POST', `${request.path.split('?')[0]}?extra=true`, request.body,
                     { extra: 'true', ...request.body as object }), 'an undeclared query is refused').toBeNull();
+                expect(await mintAndVerify(reviewGet, 'POST', request.path), 'a request without a body is refused').toBeNull();
                 expect(await mintAndVerify(reviewGet, 'POST', '/v1/reviews/list', { limit: 1 }, { limit: 1 }),
                     'review.get reads one Review, never the list').toBeNull();
             }
