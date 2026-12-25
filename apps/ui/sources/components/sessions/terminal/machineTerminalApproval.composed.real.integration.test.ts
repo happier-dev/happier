@@ -904,6 +904,26 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 .toMatchObject({ ok: true, result: { ok: true } });
             expect(readSessionTerminalWorkspaceForScope(projectScopeId)?.tabs.flatMap(tab => tab.terminals)
                 .some(member => member.id === failedMemberId)).toBe(false);
+            // A Project tab's script: a program holding the person's sign-in may not stop it, the person's one yes may.
+            const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+            const question = createModalModuleMock({ confirmResult: true }).spies.confirm;
+            const nativeConfirm = vi.spyOn(Modal, 'confirm').mockImplementation(question);
+            context.onTestFinished(() => { nativeConfirm.mockRestore(); });
+            const scriptMember = { id: crypto.randomUUID(), target: { kind: 'workspace_shell' as const, workspace,
+                launch: { kind: 'package_script' as const, runTargetId: 'dev' } } };
+            await act(async () => {
+                expect(dispatchSessionTerminalWorkspaceCommand(projectScopeId, { type: 'open', terminal: scriptMember })).toBe(true);
+            });
+            const script = await startScript(buildProjectTerminalKey(scope, workspace, scriptMember.id), ownCustody);
+            const byProgram = await executor.execute('machines.terminal.close', { serverId: learned.id, machineId: machine.id,
+                terminalId: script.terminalId }, { ...uiContext, authority: 'account_automation', actionRequestId: crypto.randomUUID() });
+            expect(byProgram, JSON.stringify(byProgram)).not.toMatchObject({ ok: true, result: { ok: true } });
+            expect(script.ended()).toBe(false);
+            const byPerson = await executor.execute('session.terminals.close', { scopeId: projectScopeId, terminalId: scriptMember.id },
+                { ...uiContext, actionRequestId: crypto.randomUUID() });
+            expect(byPerson, JSON.stringify(byPerson)).toMatchObject({ ok: true, result: { ok: true } });
+            expect(question).toHaveBeenCalledTimes(1);
+            expect(script.ended()).toBe(true);
             return;
         }
         const member = { id: 'embedded', target: { kind: 'workspace_shell' as const } };

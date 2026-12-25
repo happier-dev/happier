@@ -58,7 +58,6 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
     let batchConfirmed = false;
     const actionContext = () => ({ ...invocation, serverId,
         ...(accountId ? { expectedAccountId: accountId } : {}), bypassApprovals: false, actionRequestId: randomUUID(),
-        ...(batchConfirmed ? { presentUserConfirmation: { actionId: 'machines.terminal.close' as const } } : {}),
         ...(input.signal ? { signal: input.signal } : {}) });
     try {
         const resolvedList = await Promise.all(
@@ -189,7 +188,7 @@ export async function closeOwnedSessionTerminals(input: Readonly<{
             if (!isCurrent()) return 'terminal_scope_unavailable';
             let outcome;
             if (project) {
-                const result = await execute('machines.terminal.close', { serverId, machineId: terminal.machineId,
+                const result = await (batchConfirmed ? execute.confirmed : execute)('machines.terminal.close', { serverId, machineId: terminal.machineId,
                     terminalId: terminal.terminalId }, actionContext());
                 if (!result.ok) return result.errorCode ?? result.error;
                 const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
