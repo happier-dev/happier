@@ -738,6 +738,12 @@ describe('a new Bot\'s first-run seed while it is pending', () => {
         expect([sent?.isHostInput, typed?.isHostInput]).toEqual([true, false]);
     });
 
+    it('reads a waiting change of manager as Happier\u2019s own quiet line', () => {
+        const [row] = resolvePendingMessagesPresentation([pendingMessage({
+            localId: 'manager-notice:child:relation-2:detached', text: 'You were detached from your manager.' })]).rows;
+        expect(row?.isHostInput).toBe(true);
+    });
+
     it('leaves an ordinary message the person typed as their own', () => {
         const [row] = resolvePendingMessagesPresentation([pendingMessage({
             pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked' })]).rows;

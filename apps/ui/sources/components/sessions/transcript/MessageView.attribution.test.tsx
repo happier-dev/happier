@@ -1136,6 +1136,20 @@ describe('MessageView Account attribution', () => {
             expect(screen.findHostByTestId('transcript-account-attribution:continuation')?.props.accessibilityLabel).toBe(sentBy);
         });
 
+        it('shows that a Session was detached from its manager as a quiet line, never as the person\u2019s words', async () => {
+            const { UserMessageBubble } = await import('./UserMessageBubble');
+            const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
+            const screen = await renderScreen(
+                <MessageView sessionId="transcript" serverId={home.id} metadata={null} message={{
+                    ...authoredMessage(home.id, 'manager-notice', { accountId: 'viewer-a', firstName: 'Alice' }),
+                    localId: 'manager-notice:transcript:relation-2:detached', text: 'You were detached from your manager.',
+                }} />,
+            );
+            expect(screen.getTextContent()).toContain('You were detached from your manager.');
+            expect(screen.findAllByType(UserMessageBubble)).toHaveLength(0);
+            expect(screen.findHostByTestId('transcript-account-attribution:manager-notice')).toBeNull();
+        });
+
         it.each([
             ['another person\u2019s Agent', 'account-alice', 'message.accountActorSentBy(name=Alice)'],
             ['the viewer\u2019s own host', 'viewer-a', undefined],

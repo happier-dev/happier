@@ -51,6 +51,18 @@ export function isContinuationLocalId(localId: string | null | undefined): boole
   return localId?.startsWith(CONTINUATION_LOCAL_ID_PREFIX) === true;
 }
 
+const MANAGER_NOTICE_LOCAL_ID_PREFIX = 'manager-notice:';
+
+/** A Session is told once per change that another Session now manages it, or that none does. */
+export function deriveManagerNoticeLocalId(notice: Readonly<{ sessionId: string; version: string | number; managerSessionId: string | null }>): PendingLocalId {
+  return PendingLocalIdSchema.parse(`${MANAGER_NOTICE_LOCAL_ID_PREFIX}${notice.sessionId}:${notice.version}:${notice.managerSessionId ?? 'detached'}`);
+}
+
+/** Words Happier itself sent into a Session: nobody typed them, whatever the record says of its author. */
+export function isHostSentLocalId(localId: string | null | undefined): boolean {
+  return isContinuationLocalId(localId) || localId?.startsWith(MANAGER_NOTICE_LOCAL_ID_PREFIX) === true;
+}
+
 const ACTION_REQUEST_LOCAL_ID_PREFIX = 'action-request:';
 
 export function deriveActionRequestPendingLocalId(requestId: string): PendingLocalId {

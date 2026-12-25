@@ -1,6 +1,7 @@
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveManagerNoticeLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
@@ -47,7 +48,7 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
   // Pending's existing idempotency handles duplicate observations of this
   // owner revision, including an acknowledgement lost before cursor publication.
   const version = input.revision === undefined ? rawSession.metadataVersion : `relation-${input.revision}`;
-  const localId = `manager-notice:${rawSession.id}:${version}:${managerSessionId ?? 'detached'}`;
+  const localId = deriveManagerNoticeLocalId({ sessionId: rawSession.id, version, managerSessionId });
   const message = managerSessionId
     ? `Your immediate manager is now Session ${managerSessionId}. The final answer of each of your turns reaches that Session by itself. Send it a message (${SESSION_MESSAGE_SEND_ACTION_ID_V1}) only for something it must know earlier, and only if your permissions allow it. Your role, permissions and mode are unchanged.`
     : `You were detached from immediate manager Session ${metadata.lastNotifiedManagerSessionId}. You no longer report to that Session. Your role, permissions and mode are unchanged.`;
