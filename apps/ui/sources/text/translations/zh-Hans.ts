@@ -10145,6 +10145,7 @@ export const zhHans: TranslationStructure = {
     },
     machineDeleted: "机器已删除",
     machineDeletedBody: "运行此会话的机器已删除，会话已停止。",
+    machineNoLongerAvailable: '你已无法再使用这台电脑。',
     accessWithdrawn: "访问权限已撤销",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `对 ${machine} 的访问权限已撤销。`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `你对 ${machine} 的访问权限被撤销时，此会话已停止。`,

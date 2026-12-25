@@ -7,7 +7,7 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
-import { isSessionMachineAccessRemoved, isSessionMachineMissing, useSessionMachineAccessRemoved } from './sessionMachineAccessRemoved';
+import { isSessionMachineAccessRemoved, isSessionMachineMissing, useMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from './sessionMachineAccessRemoved';
 
 const serverId = 'server-a';
 const initial = getStorage().getState();
@@ -36,13 +36,23 @@ describe('isSessionMachineAccessRemoved', () => {
         it.each([
             ['access is gone', ['machine-b'], 'idle', true],
             ['access is back', ['machine-a', 'machine-b'], 'idle', false],
-            ['the list is not settled', ['machine-a'], 'loading', true],
+            // Access can be back since the record was written: a list that is still being read is no answer.
+            ['the list is not read yet', ['machine-b'], 'loading', false],
+            ['the slow list already names it', ['machine-a'], 'loading', false],
         ] as const)('decides from the list when %s', (_case, listed, status, removed) => {
             applyList(listed, status);
             const session = endedSession(recorder, 'machine_access_withdrawn');
             expect(isSessionMachineAccessRemoved({ session })).toBe(removed);
             expect(isSessionMachineAccessRemoved({ session: buildSessionListRenderableFromSession(session), serverId })).toBe(removed);
         });
+    });
+
+    it('takes the record alone for a reader whose list can never name the computer', () => {
+        applyList(['machine-b'], 'loading');
+        const session = { ...endedSession('home', 'machine_access_withdrawn'), ownerMetadataView: null };
+        expect(isSessionMachineAccessRemoved({ session: { ...session, access: null } })).toBe(true);
+        // The person's own Session, whose details have not arrived yet, waits for them.
+        expect(isSessionMachineAccessRemoved({ session: { ...session, access: undefined } })).toBe(false);
     });
 
     it('calls the computer missing only when a settled list lacks it', () => {
@@ -76,6 +86,20 @@ describe('isSessionMachineAccessRemoved', () => {
         expect(renders).toBe(settled);
         await act(async () => { applyList(['machine-a', 'machine-b', 'machine-c']); });
         expect(hook.getCurrent()).toBe(false);
+        await hook.unmount();
+    });
+
+    it('follows a stopped Session\'s computer out of the settled list and back, without a recorded end', async () => {
+        applyList(['machine-a']);
+        const session = { ...endedSession('home', 'machine_access_withdrawn'), lifecycleStateReason: undefined };
+        const hook = await renderHook(() => [useSessionMachineListing(session, serverId), useMachineMissing(serverId, 'machine-a')]);
+        expect(hook.getCurrent()).toEqual(['listed', false]);
+        await act(async () => { applyList(['machine-b']); });
+        expect(hook.getCurrent()).toEqual(['missing', true]);
+        await act(async () => { applyList(['machine-b'], 'loading'); });
+        expect(hook.getCurrent()).toEqual(['unread', false]);
+        await act(async () => { applyList(['machine-a', 'machine-b']); });
+        expect(hook.getCurrent()).toEqual(['listed', false]);
         await hook.unmount();
     });
 });

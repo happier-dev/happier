@@ -10995,6 +10995,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     machineDeleted: "Машина удалена",
     machineDeletedBody: "Сессия остановилась, когда машину, на которой она работала, удалили.",
+    machineNoLongerAvailable: 'Этот компьютер вам больше недоступен.',
     accessWithdrawn: "Доступ отозван",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `Доступ к ${machine} отозван.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Эта сессия остановилась, когда ваш доступ к ${machine} был отозван.`,

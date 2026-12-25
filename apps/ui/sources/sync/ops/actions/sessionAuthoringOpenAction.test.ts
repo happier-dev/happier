@@ -78,6 +78,11 @@ describe('source Session authoring Action', () => {
             metadata: { path: '/repo', host: 'dev', machineId: 'source-machine',
                 ...(withdrawn ? { lifecycleState: 'stopped' as const, lifecycleStateReason: 'machine_access_withdrawn' as const } : {}) } });
         storage.getState().applySessions([source]);
+        // The Home's list was read and no longer names the withdrawn computer.
+        if (withdrawn) {
+            storage.getState().applyMachines([], true, { sourceServerId: scope.serverId });
+            storage.getState().markMachineListSettled(scope.serverId);
+        }
         const result = await openSessionAuthoringDraft({
             input: { sourceSession: { serverId: scope.serverId, sessionId: source.id }, replay: { type: 'latest' } },
             context: { surface: 'ui', serverId: scope.serverId, runtimeAccountId: scope.accountId },

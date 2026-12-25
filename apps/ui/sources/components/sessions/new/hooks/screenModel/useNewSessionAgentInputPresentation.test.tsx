@@ -8,6 +8,8 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import type { ImperativeRouter } from 'expo-router';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { canAttemptMachineSpawn, resolveMachineSpawnReadiness, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 
@@ -198,6 +200,12 @@ describe('useNewSessionAgentInputPresentation', () => {
         expect(hook.getCurrent().connectionStatus).toMatchObject({
             text: 'newSession.machineUnavailableStatus', isPulsing: false, recovery: 'machine',
         });
+        // The Home's settled list lacks the chosen computer: that is no passing state, and the line says so.
+        await act(async () => {
+            getStorage().getState().applyMachines([createMachineFixture({ id: 'm2', storageMode: 'plain' })], true, { sourceServerId: 'srv' });
+            getStorage().setState(state => ({ machineListStatusByServerId: { ...state.machineListStatusByServerId, srv: 'idle' } }));
+        });
+        expect(hook.getCurrent().connectionStatus).toMatchObject({ text: 'session.machineNoLongerAvailable', recovery: 'machine' });
         selectedMachineId = null;
         readiness = resolveMachineSpawnReadiness({ scope, selectedMachineId, machine });
         await hook.rerender();

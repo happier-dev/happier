@@ -8878,6 +8878,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
             resuming: '正在恢復...',
             resumeFailed: '無法恢復工作階段',
+            machineNoLongerAvailable: '你已無法再使用這台電腦。',
             resumeOutcomeUnknown: '無法確認是否已恢復',
             mcpAppRerun: '在這個工作階段重新執行原本的工具，即可重新開啟應用程式。',
             resumeConversationUnavailable: '此對話已無法重新開啟。「繼續」會依據其記錄開始新的工作階段。',

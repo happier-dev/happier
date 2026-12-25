@@ -25,6 +25,7 @@ import { createNewSessionLinkedFilesActionChip } from '@/components/sessions/age
 import { canAttemptMachineSpawn, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveMachineDestinationPurposeEligibility, describeMachineDestinationWorkerFacts } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { describeMachineOwnerShareRequired, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -120,6 +121,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     const presenceTargets = React.useMemo(() => [{ serverId: params.targetServerId,
         machineIds: params.selectedMachine ? [params.selectedMachine.id] : [] }], [params.targetServerId, params.selectedMachine?.id]);
     const selectedMachineReachability = useMachinePresenceSnapshot(readPresenceMachines, readReachability, presenceTargets);
+    const selectedMachineMissing = useMachineMissing(params.targetServerId, params.selectedMachineId);
     const selectedMachineReadinessStatus = params.selectedMachineSpawnReadiness?.status;
     const selectedMachineKeyPending = params.selectedMachine?.access?.reason === 'recipient_key_pending';
     const ownerShareRefusal = params.selectedMachine?.access?.reason === MACHINE_OWNER_SHARE_REQUIRED
@@ -167,7 +169,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         };
         if (!params.selectedMachine || selectedMachineReachability === 'unknown') {
             return {
-                text: t('newSession.machineUnavailableStatus'),
+                text: t(selectedMachineMissing ? 'session.machineNoLongerAvailable' : 'newSession.machineUnavailableStatus'),
                 color: params.theme.colors.state.danger.textForeground,
                 dotColor: params.theme.colors.state.danger.foreground,
                 isPulsing: false,
@@ -194,6 +196,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         ownerShareRefusal,
         wakeDescription,
         selectedMachineReachability,
+        selectedMachineMissing,
         selectedMachineReadinessStatus,
         selectedMachineKeyPending,
         selectedMachineLabel,

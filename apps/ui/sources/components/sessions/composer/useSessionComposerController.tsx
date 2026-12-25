@@ -194,7 +194,7 @@ import { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutatio
 import { applyPermissionModeSelection } from "@/sync/domains/permissions/permissionModeApply";
 import { t, tLoose } from "@/text";
 import { translateUsageLimitRecoveryPresentationKey } from "@/components/sessions/usageLimitRecovery/translateUsageLimitRecoveryPresentationKey";
-import { isSessionMachineMissing, useSessionMachineAccessRemoved } from "@/components/sessions/access/sessionMachineAccessRemoved";
+import { isSessionMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from "@/components/sessions/access/sessionMachineAccessRemoved";
 import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { trackMessageSent } from "@/track";
 import { randomUUID } from "@/platform/randomUUID";
@@ -1647,6 +1647,7 @@ export function useSessionComposerController({
     const creationManagedMachine = sessionRouteServerId && creationManagedRef
         ? creationMarkInventory.machinesByServerId[sessionRouteServerId]?.find(row => row.id === creationManagedRef.managedId) : undefined;
     const sessionMachineAccessRemoved = useSessionMachineAccessRemoved(session, sessionRouteServerId);
+    const sessionMachineListing = useSessionMachineListing(session, sessionRouteServerId);
     // Reconnect and the existing exact Home AccountChange edge reread native
     // observations; this does not submit Start or introduce a consumer timer.
     const socketConnectionGeneration = useSocketStatus().lastConnectedAt;
@@ -5156,6 +5157,7 @@ export function useSessionComposerController({
         providerName,
         machineName,
         machineAccessRemoved: sessionMachineAccessRemoved,
+        machineListing: sessionMachineListing,
     });
     const inactiveUi = runtimeDisplayState.inactiveUi;
     const bottomNotice = runtimeDisplayState.bottomNotice;

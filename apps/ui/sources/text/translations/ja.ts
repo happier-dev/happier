@@ -10767,6 +10767,7 @@ localTailscale: {
     },
     machineDeleted: "マシンが削除されました",
     machineDeletedBody: "マシンが削除されたため、このセッションは停止しました。",
+    machineNoLongerAvailable: 'このコンピューターは利用できなくなりました。',
     accessWithdrawn: "アクセスが取り消されました",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されました。`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `${machine} へのアクセスが取り消されたため、このセッションは停止しました。`,

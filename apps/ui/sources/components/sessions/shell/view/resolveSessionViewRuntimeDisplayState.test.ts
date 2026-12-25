@@ -43,6 +43,7 @@ function resolveRuntime(overrides: Partial<RuntimeInput>) {
         providerName: 'Muse',
         machineName: 'NLDW4',
         machineAccessRemoved: false,
+        machineListing: 'listed',
         ...overrides,
     });
 }
@@ -95,6 +96,17 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         const session = createSessionFixture({ active: false, lifecycleStateReason: 'machine_deleted' });
         expect(resolveNotice({ session, isMachineReachable: false, machineReachability: 'unreachable' }))
             .toEqual(expect.objectContaining({ title: 'Machine deleted' }));
+    });
+
+    it.each(['OpenCode', 'Muse'])('says that the computer is gone, not that %s lacks support, when no end was recorded', (providerName) => {
+        const session = createSessionFixture({ id: 'gone-computer', active: false });
+        expect(resolveNotice({ session, providerName, machineListing: 'missing', machineReachability: 'unknown' })).toEqual({
+            title: t('session.inactiveNotResumableNoticeTitle'), body: t('session.machineNoLongerAvailable') });
+        // While the list is still being read nothing is known to be wrong yet.
+        expect(resolveNotice({ session, providerName, machineListing: 'unread', machineReachability: 'unknown' })).toBeNull();
+        // Access is back: only then is the Agent's own support the reason.
+        expect(resolveNotice({ session, providerName })?.body)
+            .toBe(t('session.inactiveNotResumableNoticeBody', { provider: providerName }));
     });
 
     it('names removed access, not missing Agent support, when only the Home could record the end', () => {

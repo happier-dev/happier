@@ -252,6 +252,7 @@ import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgent
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { buildNewSessionLaunchStatus } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
 import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
+import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 import type { NewSessionInstructionsCreationModel, NewSessionScreenModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
@@ -5108,6 +5109,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // The getting-started owner's "this Home has a machine" fact (unknown stays `null`): the composer's
     // machine and folder chips and status line read it to ask where to run before any machine exists (58d AF1).
     const hasMachine = useHasMachineForGettingStartedGuidance();
+    const selectedMachineMissing = useMachineMissing(targetServerId ?? null, selectedMachineId);
     const createAdmission = resolveNewSessionCreateAdmission([
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
         teamCredentialModelRequirement,
@@ -5117,6 +5119,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             hasMachine,
             needsFolder: launchDirectoryKind !== 'managed' && !selectedPath.trim(),
             newComputer: managedMachineSelection !== null,
+            machineMissing: selectedMachineMissing,
             placedPresetReason: managedPlacementPreset && !managedMachineSelection
                 ? t('newSession.reviewPresetToStart', { name: managedPlacementPresetRecord.state.value?.name ?? t('managedMachines.picker.newMachine') })
                 : null,

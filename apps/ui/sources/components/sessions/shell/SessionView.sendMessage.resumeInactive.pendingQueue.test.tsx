@@ -2733,6 +2733,22 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         }
     });
 
+    it('keeps a Session with an old withdrawal usable while the computer list is still being read, and says so once it is read', async () => {
+        setMachineOnline(true);
+        const screen = await renderSessionView();
+        try {
+            await act(async () => {
+                storage.getState().applyMachines([], true, { sourceServerId: runtime.serverId });
+                storage.setState(state => ({ machineListStatusByServerId: { ...state.machineListStatusByServerId, [runtime.serverId]: 'loading' } }));
+                updateSession({ active: false, lifecycleStateReason: 'machine_access_withdrawn' });
+            });
+            expect(screen.findByTestId('session-requester-access-removed')).toBeNull();
+            expect(screen.findByTestId('session-requester-continue-elsewhere')).toBeNull();
+            await act(async () => { storage.getState().markMachineListSettled(runtime.serverId); });
+            expect(screen.findByTestId('session-requester-access-removed')).toBeTruthy();
+        } finally { await screen.unmount(); }
+    });
+
     it('says that access was withdrawn when a send is refused during the last turn, and takes the draft along to a new Session', async () => {
         setMachineOnline(true);
         updateSession({ active: true, presence: 'online', agentStateVersion: 1 });

@@ -7,6 +7,7 @@ import { isVoiceConversationHistorySessionMetadata } from '@/voice/persistence/v
 import { LruMap } from '@/utils/cache/lruMap';
 import { readSessionListShellCacheMaxEntriesFromEnv } from '../sessionListShellCacheConfig';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
+import type { SessionMachineListing } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import type { SessionViewExternalControlFooter } from './resolveSessionViewExternalControlFooter';
 
 export type SessionViewRuntimeDisplayState = Readonly<{
@@ -34,6 +35,8 @@ type Input = Readonly<{
     providerName: string;
     machineName: string;
     machineAccessRemoved: boolean;
+    /** What the Home's computer list says about this Session's computer (`useSessionMachineListing`). */
+    machineListing: SessionMachineListing;
 }>;
 
 const SESSION_VIEW_RUNTIME_DISPLAY_STATE_CACHE = new LruMap<string, SessionViewRuntimeDisplayState>({
@@ -54,6 +57,7 @@ function buildCacheKey(input: Input): string {
         input.session.archivedAt != null ? 1 : 0,
         input.session.lifecycleStateReason ?? null,
         input.machineAccessRemoved,
+        input.machineListing,
         input.session.metadata?.lifecycleState ?? null,
         isVoiceConversationHistorySessionMetadata(input.session.metadata),
         input.session.presence ?? '',
@@ -91,7 +95,8 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         isSessionActive: input.isSessionActive,
         lifecycleState: input.session.metadata?.lifecycleState,
         localLaunchStarting: input.localLaunchStarting,
-        isResumable: input.isResumable,
+        // Whether an Agent can resume is read from its computer: until the list is read, a no is no verdict yet.
+        isResumable: input.isResumable === false && input.machineListing === 'unread' ? null : input.isResumable,
         isMachineOnline: input.machineReachability === 'unknown' ? null : input.isMachineReachable,
         isArchived: input.session.archivedAt != null,
         allowInputWhileInactive: input.allowInputWhileInactive,
@@ -108,7 +113,8 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
         : inactiveUi.noticeKind === 'not-resumable'
         ? {
             title: t('session.inactiveNotResumableNoticeTitle'),
-            body: t('session.inactiveNotResumableNoticeBody', { provider: input.providerName }),
+            body: input.machineListing === 'missing' ? t('session.machineNoLongerAvailable')
+                : t('session.inactiveNotResumableNoticeBody', { provider: input.providerName }),
         }
         : inactiveUi.noticeKind === 'machine-offline'
             ? {

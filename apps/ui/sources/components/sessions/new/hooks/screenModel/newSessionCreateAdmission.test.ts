@@ -77,6 +77,9 @@ describe('resolveNewSessionTargetRequirement', () => {
             .toEqual({ ready: false, reason: 'newSession.noPathSelected' });
         expect(resolveNewSessionTargetRequirement({ ready: false, hasTarget: true, hasMachine: true, needsFolder: false, translate }))
             .toEqual({ ready: false, reason: 'newSession.machineUnavailableStatus' });
+        // The same words as the status line once the Home no longer names that computer.
+        expect(resolveNewSessionTargetRequirement({ ready: false, hasTarget: true, hasMachine: true, needsFolder: false, machineMissing: true, translate }))
+            .toEqual({ ready: false, reason: 'session.machineNoLongerAvailable' });
         expect(resolveNewSessionTargetRequirement({ ready: true, hasTarget: true, hasMachine: true, needsFolder: false, translate }).ready)
             .toBe(true);
     });

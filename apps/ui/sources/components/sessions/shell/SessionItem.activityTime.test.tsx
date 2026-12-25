@@ -244,9 +244,11 @@ describe('SessionItem activity time', () => {
     });
 
     it.each([
-        ['the runner', { metadata: { path: '/repo', host: 'host', lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' } }],
-        ['the Home', { lifecycleStateReason: 'machine_access_withdrawn' }],
+        ['the runner', { metadata: { path: '/repo', host: 'host', machineId: 'lost-machine', lifecycleState: 'stopped', lifecycleStateReason: 'machine_access_withdrawn' } }],
+        ['the Home', { metadata: { path: '/repo', host: 'host', machineId: 'lost-machine' }, lifecycleStateReason: 'machine_access_withdrawn' }],
     ] as const)('shows the access-withdrawal cause %s recorded on an ended Session row', async (_recorder, recorded) => {
+        storageModule.storage.getState().applyMachines([], true, { sourceServerId: 'server_a' });
+        storageModule.storage.getState().markMachineListSettled('server_a');
         const session = createSessionFixture({ id: 'withdrawn-row', active: false, ...recorded });
         const rowViewModel = createSessionItemRowViewModel({ session, serverId: 'server_a' });
         const screen = await renderScreen(<ArchiveProgressSessionItem session={session} rowViewModel={rowViewModel}
