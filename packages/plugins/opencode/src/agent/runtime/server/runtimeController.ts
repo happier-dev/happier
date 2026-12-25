@@ -2031,15 +2031,65 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
   };
 
+  /** When this process resumed the Session, until it has read what an earlier one launched. */
+  let earlierLaunchesBeforeMs: number | null = null;
+  /** A resumed Session's process knows nothing of the children its predecessor launched; their calls are in the history. */
+  const restoreEarlierLaunches = async (parentSessionId: string): Promise<void> => {
+    const resumedAtMs = earlierLaunchesBeforeMs;
+    if (resumedAtMs === null) return;
+    const history = await client.sessionMessages({ sessionId: parentSessionId });
+    if (state.disposed || state.providerSessionId !== parentSessionId) return;
+    earlierLaunchesBeforeMs = null;
+    // The message that resumed the Session can already be here: its turn is this process's own.
+    const messages = history.filter(message => classifyOpenCodeMessageForProjection(message).createdAtMs < resumedAtMs);
+    const lastTurnStart = messages.findLastIndex(message => classifyOpenCodeMessageForProjection(message).kind === 'user_transcript');
+    for (const [index, message] of messages.entries()) {
+      const parts = asRecord(message)?.parts;
+      for (const rawPart of Array.isArray(parts) ? parts : []) {
+        const part = readOpenCodeToolPart(rawPart);
+        const childSessionId = part && readOpenCodeNativeChildSessionId(part);
+        if (!part?.nativeChildLaunch || !childSessionId) continue;
+        const key = readOpenCodeToolCallKey(part);
+        const isAcknowledgement = isOpenCodeBackgroundLaunchAcknowledgement(part);
+        // Only the last turn can hold a foreground call that its process left unanswered.
+        if (nativeToolParts.has(key) || (!isAcknowledgement && index < lastTurnStart)) continue;
+        state.currentTurnPublishedToolCallKeys.add(key);
+        if (!isAcknowledgement && isTerminalOpenCodeToolPartStatus(part.state.status)) {
+          nativeToolParts.set(key, part);
+          await publishOpenCodeToolPartRuntimeEvents({
+            part, state, scope: params.scope, publishRuntimeEvent,
+            mcpProjection: params.mcpProjection, mcpToolPolicy: params.mcpToolPolicy,
+          });
+          continue;
+        }
+        // The turn that waited for a foreground call is gone, so only the child can answer it, as for a background one.
+        state.publishedLaunchAcknowledgementKeys.add(key);
+        nativeToolParts.set(key, isAcknowledgement ? part : { ...part, state: { ...part.state, status: 'completed',
+          metadata: { ...asRecord(part.state.metadata), background: true } } });
+        if (!providerNativeChildSessions.has(childSessionId)) {
+          providerNativeChildSessions.set(childSessionId, { info: { id: childSessionId, parentID: parentSessionId },
+            status: 'running', attentionAbortController: new AbortController() });
+        }
+      }
+    }
+  };
+
   /** V1 has no inventory of children: ask for each one this Session still shows as running. */
-  const readRunningNativeChildren = (children: typeof providerNativeChildSessions) => Promise.all(
+  const readRunningNativeChildren = async (children: typeof providerNativeChildSessions) => (await Promise.all(
     [...children].filter(([, child]) => child.status === 'running').map(async ([childSessionId, child]) => {
-      const activity = readStatusType(await client.sessionStatus({ sessionId: childSessionId }));
-      return { info: child.info, status: activity === 'busy' || activity === 'retry'
-        ? 'running' as const
-        : readOpenCodeNativeChildOutcome(await client.sessionMessages({ sessionId: childSessionId }), dialect) };
+      try {
+        const activity = readStatusType(await client.sessionStatus({ sessionId: childSessionId }));
+        return [{ info: child.info, status: activity === 'busy' || activity === 'retry'
+          ? 'running' as const
+          : readOpenCodeNativeChildOutcome(await client.sessionMessages({ sessionId: childSessionId }), dialect) }];
+      } catch (error) {
+        // One child that can't be read must not keep the others on "running".
+        params.ctx.logger.warn('opencode_child_read_failed', { childSessionId });
+        params.ctx.logger.debug('[OpenCodeServer] child Session read failed (non-fatal)', { error });
+        return [];
+      }
     }),
-  );
+  )).flat();
 
   const refreshProviderNativeChildSessions = async (
     expectedChildSessionId?: string,
@@ -2047,6 +2097,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
   ): Promise<void> => {
     const parentSessionId = state.providerSessionId;
     if (!parentSessionId || !params.ctx.sessions.current.subagents) return;
+    if (!expectedChildSessionId) await restoreEarlierLaunches(parentSessionId);
     const requestedChild = expectedChildSessionId ? providerNativeChildSessions.get(expectedChildSessionId) : undefined;
     const reconnectChildren = expectedChildSessionId ? undefined : new Map(providerNativeChildSessions);
     const inventory = await client.sessionChildInventory({
@@ -2838,6 +2889,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
       await happierAuthoredProviderUserMessageIds.hydrate();
       handledPermissionRequestKeys.clear();
       retireNativeChildren();
+      earlierLaunchesBeforeMs = request.kind === 'resume' ? Date.now() : null;
       abortPendingPermissionDecisions('OpenCode provider session reset');
       pendingPermissionRequestKeys.clear();
       handledQuestionRequestKeys.clear();

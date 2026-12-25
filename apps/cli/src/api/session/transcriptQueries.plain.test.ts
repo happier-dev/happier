@@ -17,6 +17,8 @@ import { logger } from '@/ui/logger'
 import { buildAcpAgentMessageEnvelope } from './acpMessageEnvelope'
 import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity'
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1'
+import { createRuntimeTranscriptProjector } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent'
+import { getSessionCommittedTranscriptLocalIds } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline'
 import {
   fetchCommittedTranscriptLocalIdBaseline,
   fetchEarliestCommittedUserMessageLocalId,
@@ -102,6 +104,38 @@ describe('transcriptQueries (plaintext envelopes)', () => {
       expect(localIds.has(identity.callLocalId)).toBe(true);
       expect(localIds.has(identity.resultLocalId)).toBe(false);
     }
+  });
+
+  // The Session's own process restarts while a background Agent works: the next process still has to answer the launch.
+  it.each(['plain', 'e2ee'] as const)('lets a later process answer only the unanswered launches of a %s Session', async encryptionMode => {
+    const resultRow = (toolCallId: string, output: unknown, seq: number) => {
+      const localId = createAcpToolIdentity({ sessionId: 's1', turnId: null, sidechainId: null, toolCallId }).resultLocalId;
+      const payload = buildAcpAgentMessageEnvelope({ provider: 'opencode', body: { type: 'tool-result', callId: toolCallId, output, id: localId } });
+      return SessionMessageV1Schema.parse({ id: `row-${seq}`, seq, localId, sidechainId: null, messageRole: 'event', createdAt: 500, sourceCreatedAt: 100 + seq,
+        content: encryptionMode === 'plain' ? { t: 'plain', v: payload }
+          : { t: 'encrypted', c: encodeBase64(encrypt(queryParams.encryptionKey, queryParams.encryptionVariant, payload)) } });
+    };
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+      messages: [resultRow('open', { status: 'async_launched', output: 'launched' }, 1), resultRow('answered', { status: 'completed', output: 'Done' }, 2)],
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    } } as AxiosResponse);
+    const enqueueAgentMessageCommitted = vi.fn(async (..._args: unknown[]) => ({ persisted: true, delivered: true }));
+    const session = { sessionId: 's1', enqueueAgentMessageCommitted } as unknown as Parameters<ReturnType<typeof createRuntimeTranscriptProjector>>[0]['session'];
+    await fetchCommittedTranscriptLocalIdBaseline({
+      ...(encryptionMode === 'plain' ? { token: 't', sessionId: 's1', encryptionMode } : queryParams),
+      localIds: getSessionCommittedTranscriptLocalIds(session),
+    });
+    const project = createRuntimeTranscriptProjector();
+    for (const toolCallId of ['answered', 'open', 'open']) {
+      await expect(project({ session, provider: 'opencode', event: {
+        kind: 'tool-result', sessionId: 's1', toolCallId, sequence: 1, emittedAtMs: 900, output: { status: 'completed', output: 'Child words' },
+      } })).resolves.toEqual({ projected: true, kind: 'tool-result' });
+    }
+    // Home takes a second write of one row as a revision only when it keeps the row's creation time.
+    expect(enqueueAgentMessageCommitted.mock.calls.map(([, body, opts]) => [body, opts])).toEqual([
+      [expect.objectContaining({ callId: 'open', output: { status: 'completed', output: 'Child words' } }),
+        expect.objectContaining({ createdAt: 101, updatedAt: 900 })],
+    ]);
   });
 
   it.each(['plain', 'e2ee'] as const)('observes persisted holder byte coverage with its Home sequence in a %s Session', async encryptionMode => {

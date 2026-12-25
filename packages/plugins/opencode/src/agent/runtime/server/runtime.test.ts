@@ -1797,6 +1797,65 @@ describe('createOpenCodeServerRuntime', () => {
       output: status === 'completed' ? 'Child words' : expect.stringMatching(/recorded no result[\s\S]*Child words/) })]);
   });
 
+  it.each([
+    { dialect: 'v1', launch: 'background', child: 'ended', status: 'completed' },
+    { dialect: 'v2', launch: 'background', child: 'ended', status: 'completed' },
+    { dialect: 'v1', launch: 'background', child: 'left no result', status: 'aborted' },
+    { dialect: 'v2', launch: 'background', child: 'left no result', status: 'aborted' },
+    { dialect: 'v1', launch: 'foreground', child: 'left no result', status: 'aborted' },
+    { dialect: 'v1', launch: 'background', child: 'still runs', status: null },
+  ] as const)('answers a $dialect $launch launch of an earlier Session process whose child $child', async ({ dialect, launch, child, status }) => {
+    const observations: unknown[] = [];
+    const { ctx } = createContextFixture({ onSubagentObservation: async (value) => { observations.push(value); return value; } });
+    const client = createClientFixture();
+    let running = child === 'still runs';
+    let ended = child === 'ended';
+    const info = { id: 'earlier-child', parentID: 'ses-1' };
+    client.sessionStatus.mockImplementation(async () => ({ type: running ? 'busy' : 'idle' }));
+    if (dialect === 'v2') client.sessionChildInventory.mockResolvedValue([{ info, status: ended ? 'completed' : null }]);
+    client.sessionMessages.mockImplementation(async input => input.sessionId === info.id ? [{
+      info: { id: 'child-answer', sessionID: info.id, role: 'assistant', time: ended ? { created: 1, completed: 2 } : { created: 1 }, ...(ended ? { finish: 'stop' } : {}) },
+      parts: [{ id: 'child-text', sessionID: info.id, messageID: 'child-answer', type: 'text', text: 'Child words' }],
+    }] : [
+      { info: { id: 'parent-user', sessionID: 'ses-1', role: 'user', time: { created: 1 } }, parts: [{ id: 'p', type: 'text', text: 'Go' }] },
+      { info: { id: 'parent-answer', sessionID: 'ses-1', role: 'assistant', time: { created: 1 } }, parts: [{
+        type: 'tool', id: 'launch-part', sessionID: 'ses-1', messageID: 'parent-answer', callID: 'earlier-launch', tool: 'task',
+        state: launch === 'background'
+          ? { status: 'completed', input: { prompt: 'Work' }, output: 'launched', metadata: { sessionId: info.id, background: true, status: 'running' } }
+          : { status: 'running', input: { prompt: 'Work' }, metadata: { sessionId: info.id } },
+      }] },
+      // The message that resumed the Session, and what its own turn has already launched.
+      { info: { id: 'new-user', sessionID: 'ses-1', role: 'user', time: { created: Date.now() } }, parts: [{ id: 'n', type: 'text', text: 'Go on' }] },
+      { info: { id: 'new-answer', sessionID: 'ses-1', role: 'assistant', time: { created: Date.now() } }, parts: [{
+        type: 'tool', id: 'new-launch-part', sessionID: 'ses-1', messageID: 'new-answer', callID: 'new-launch', tool: 'task',
+        state: { status: 'running', input: { prompt: 'Work' }, metadata: { sessionId: 'new-child' } },
+      }] },
+    ]);
+    const runtime = createOpenCodeServerRuntime({
+      ctx, directory: '/repo', happierSessionId: 'happy-session-1', baseUrl: 'http://127.0.0.1:49196', client, dialect,
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection,
+    }) as RuntimeWithProviderEvents;
+    const events: OpenCodeRuntimeEvent[] = [];
+    runtime.subscribeRuntimeEvents(event => { events.push(event); });
+    await runtime.openSession({ kind: 'resume', providerSessionId: 'ses-1' });
+    const connect = () => runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+    const launchEvents = () => events.filter(event => (event.kind === 'tool-call' || event.kind === 'tool-result') && event.toolCallId === 'earlier-launch');
+    await connect();
+    await connect();
+    expect(observations.at(-1)).toEqual(expect.objectContaining({ observationId: info.id, status: status ?? 'running' }));
+    expect(observations).not.toContainEqual(expect.objectContaining({ observationId: 'new-child' }));
+    if (status === null) {
+      expect(launchEvents()).toEqual([]);
+      running = false;
+      ended = true;
+      await runtime.handleProviderEvent({ payload: { type: 'session.idle', properties: { sessionID: info.id } } });
+    }
+    expect(launchEvents()).toEqual([expect.objectContaining({ kind: 'tool-result', output: expect.objectContaining({
+      status: status ?? 'completed',
+      output: status === 'aborted' ? expect.stringMatching(/recorded no result[\s\S]*Child words/) : 'Child words',
+    }) })]);
+  });
+
   it.each(['completed', 'error'] as const)('recovers only the exact pending native launch from passive history (%s)', async (status) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();

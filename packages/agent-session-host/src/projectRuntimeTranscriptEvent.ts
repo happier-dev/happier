@@ -29,7 +29,7 @@ import { hasAcceptedEphemeralSendOutcome } from './ephemeralSendOutcome.js';
 import type { ACPMessageData, ACPProvider } from './sessionMessageTypes.js';
 import type { StreamedTranscriptFlushSummary } from './streamedTranscriptWriter/index.js';
 import { carryHolderReplayRange, getHolderReplayCommit, type HolderReplayCommit } from './sessionHolderReplayPosition.js';
-import { getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
+import { getCommittedLaunchCreationTimes, getSessionCommittedTranscriptLocalIds } from './committedTranscriptLocalIdBaseline.js';
 import type { CommittedTranscriptAdmission } from './transcriptPort.js';
 import {
   carriesLiveToolOutput,
@@ -309,7 +309,14 @@ export function createRuntimeTranscriptProjector(): (
       const pendingCall = event.kind === 'tool-call' || event.kind === 'tool-result'
         ? pendingCalls.get(buildRuntimeToolLocalId(event, 'tool-call'))
         : undefined;
-      const toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResultCreatedAtMs;
+      let toolRowCreatedAtMs = event.kind === 'tool-call' ? pendingCall?.createdAtMs : pendingCall?.provisionalResultCreatedAtMs;
+      if (event.kind === 'tool-result' && !pendingCall && event.turnId === undefined) {
+        // An earlier process of this Session launched the call; its stored row says whether an answer is still owed.
+        const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
+        const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
+        toolRowCreatedAtMs = getCommittedLaunchCreationTimes(committedLocalIds).get(resultLocalId);
+        if (toolRowCreatedAtMs === undefined && committedLocalIds.has(resultLocalId)) return { projected: true, kind: event.kind };
+      }
       const result = await projectRuntimeTranscriptEventNow({ ...params,
         ...(toolRowCreatedAtMs === undefined ? {} : { toolRowCreatedAtMs }),
       }, cancellationMarker);
@@ -320,7 +327,15 @@ export function createRuntimeTranscriptProjector(): (
         });
       } else if (result.projected && event.kind === 'tool-result') {
         if (pendingCall && isAsyncSubAgentLaunchToolResult(event.output)) pendingCall.provisionalResultCreatedAtMs ??= event.emittedAtMs;
-        else pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
+        else {
+          pendingCalls.delete(buildRuntimeToolLocalId(event, 'tool-call'));
+          if (!pendingCall && event.turnId === undefined && !isAsyncSubAgentLaunchToolResult(event.output)) {
+            const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
+            const resultLocalId = buildRuntimeToolLocalId(event, 'tool-result');
+            committedLocalIds.add(resultLocalId);
+            getCommittedLaunchCreationTimes(committedLocalIds).delete(resultLocalId);
+          }
+        }
       }
       return result;
     });

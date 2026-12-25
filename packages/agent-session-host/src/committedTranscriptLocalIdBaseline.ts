@@ -30,6 +30,18 @@ export function shareSessionCommittedTranscriptLocalIds(target: object, session:
   committedLocalIdsBySession.set(target, getSessionCommittedTranscriptLocalIds(session));
 }
 
+const launchCreationTimesByLocalIds = new WeakMap<object, Map<string, number>>();
+
+/** Result rows that still hold only a background launch, with the creation time a later answer has to keep. */
+export function getCommittedLaunchCreationTimes(localIds: Set<string>): Map<string, number> {
+  let creationTimes = launchCreationTimesByLocalIds.get(localIds);
+  if (!creationTimes) {
+    creationTimes = new Map();
+    launchCreationTimesByLocalIds.set(localIds, creationTimes);
+  }
+  return creationTimes;
+}
+
 type TranscriptLocalIdBaselinePage = Readonly<{
   messages: readonly Readonly<{
     seq?: unknown;
@@ -37,6 +49,8 @@ type TranscriptLocalIdBaselinePage = Readonly<{
     meta?: unknown;
     /** The identity under which this stored row's source would replay it. */
     replayLocalId?: string;
+    /** Set when this row acknowledges a background launch and holds no result yet. */
+    launchCreatedAtMs?: number;
   }>[];
   hasMore: boolean;
   nextBeforeSeq: number | null;
@@ -75,6 +89,8 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
       if (row.replayLocalId) localIds.add(row.replayLocalId);
       if (typeof row.localId === 'string' && row.localId.trim().length > 0) {
         localIds.add(row.localId);
+        if (row.launchCreatedAtMs === undefined) getCommittedLaunchCreationTimes(localIds).delete(row.localId);
+        else getCommittedLaunchCreationTimes(localIds).set(row.localId, row.launchCreatedAtMs);
         const sourceMessageId = readStreamedTranscriptSourceMessageId(row.localId, row.meta);
         if (sourceMessageId) localIds.add(sourceMessageId);
       }

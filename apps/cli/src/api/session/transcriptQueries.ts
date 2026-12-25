@@ -16,6 +16,7 @@ import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE
 import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
 import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
+import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
 import {
   createSessionTranscriptStoredContentUnavailableError,
@@ -94,6 +95,13 @@ export async function fetchEarliestCommittedUserMessageLocalId(
   return (await fetchEarliestCommittedUserMessage(params))?.localId ?? null;
 }
 
+function readLaunchCreatedAtMs(payload: object, sourceCreatedAt: number | undefined): number | null {
+  const content: unknown = Reflect.get(payload, 'content');
+  const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
+  return sourceCreatedAt !== undefined && data && typeof data === 'object' && Reflect.get(data, 'type') === 'tool-result'
+    && isAsyncSubAgentLaunchToolResult(Reflect.get(data, 'output')) ? sourceCreatedAt : null;
+}
+
 function readReplayedToolLocalId(payload: object, sessionId: string, rowSidechainId: string | null | undefined): string | null {
   const content: unknown = Reflect.get(payload, 'content');
   const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
@@ -131,8 +139,10 @@ export async function fetchCommittedTranscriptLocalIdBaseline(
           throw createSessionTranscriptStoredContentUnavailableError();
         }
         const replayLocalId = readReplayedToolLocalId(payload, params.sessionId, row.sidechainId);
+        const launchCreatedAtMs = readLaunchCreatedAtMs(payload, row.sourceCreatedAt);
         return { localId: row.localId, seq: row.seq, meta: Reflect.get(payload, 'meta'),
-          ...(replayLocalId ? { replayLocalId } : {}) };
+          ...(replayLocalId ? { replayLocalId } : {}),
+          ...(launchCreatedAtMs === null ? {} : { launchCreatedAtMs }) };
       }) };
     },
   });
