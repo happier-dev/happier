@@ -283,6 +283,8 @@ function createSharedBotContributedContext(sourceKind: 'pat' | 'session' = 'pat'
           ...(workspaceWrites === undefined ? {} : { workspaceWrites }),
           sessionInputSource: { sourceSessionId: 'bot-session', sourceTurnId: 'bot-turn', via: 'action' as const } }),
     externalActionExecutionAuthorization: authorization, externalActionTarget: target,
+    // The receiving daemon names its own computer for every root it runs.
+    defaultSessionMachineId: target.machineId,
     signExternalActionApprovalInput: ({ actionId, input, target: signedTarget, requesterConfirmation }) => signExternalActionApprovalInputV1({
       authorizationToken: authorization.token, actionId, input, target: signedTarget, privateKey: installationKeyPair.secretKey,
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
@@ -2165,8 +2167,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         runtime.targetActionInvocations?.dispose();
         await vi.waitFor(() => expect(getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId)).toBe(0));
         await expect(pending).resolves.toMatchObject({ ok: false });
-        await expect(replay({ artifactId, decision: 'approve' })).resolves.toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable',
-          details: { reason: 'live_invocation_unavailable' } });
+        // The request closes with the invocation that held its secret, so nobody is asked about it any more.
+        expect(stored).toMatchObject({ status: 'canceled' });
+        await expect(replay({ artifactId, decision: 'approve' })).resolves.toMatchObject({ ok: false, errorCode: 'approval_not_open' });
         expect(received).toBeUndefined();
         return;
       }
@@ -3441,7 +3444,10 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         resolveCurrentMachineExecutionOriginContext: async () => ({
           machineId: binding.machineId, serverIdentityId: binding.serverIdentityId,
         }),
-        resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material: receiverMaterial }),
+        // The computer of an encrypted Account holds that Account's own content keys.
+        resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material: receiverMaterial,
+          ...(scenario === 'pat-e2ee' ? { resolveAuthenticatedOwnAccountId: async () => custodianAccountId,
+            accountContentEncryption: { ...contentMaterial, publicKey: contentKey } } : {}) }),
         // This is the tracked Session's retained credential source. Its
         // projection and all replay and Account Data code remain production.
         prepareRequesterAccountContext: async ({ authorization: admitted, signal }) => {
@@ -3508,12 +3514,12 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         }
         expect(observed).toEqual([{ accountId: binding.accountId, session }]);
         if (scenario === 'pat-e2ee') {
-          expect(hasLiveTokenAccess, 'Same-token content access is live during the approved effect').toBe(true);
-          expect(readApiTokenDeploymentContentAccess(replayAuthorization!) === null, 'Replay releases same-token content access at settlement').toBe(true);
+          // Opening the sealed request with the Account's own keys proves the token; its content access is never fetched.
+          expect(hasLiveTokenAccess).toBe(false);
           await expect(replayAuthorization!.requesterAccountProjection!.isCurrent()).resolves.toBe(false);
         }
         expect(await read()).toMatchObject({ status: foreign ? 'failed' : 'executed' });
-        expect(accessReads).toBe(scenario === 'pat-e2ee' ? 1 : 0);
+        expect(accessReads).toBe(0);
         expect(rowRequests).toEqual(noRead ? [] : [{
           requester: 'original', path: foreign ? PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.get : PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
         }]);

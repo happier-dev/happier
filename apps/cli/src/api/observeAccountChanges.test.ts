@@ -13,7 +13,7 @@ const wire = vi.hoisted(() => {
   const socket = {
     connected: false,
     deferConnect: false,
-    io: { timeout() {}, on() {}, off() {} },
+    io: { opts: {}, timeout() {}, on() {}, off() {} },
     on(event: string, listener: (...args: unknown[]) => void) {
       const group = listeners.get(event) ?? new Set(); group.add(listener); listeners.set(event, group);
     },
@@ -273,7 +273,7 @@ describe('Account-fed Workflow wait through the existing CLI transport', () => {
     expect(wire.io).toHaveBeenCalledTimes(source === 'no feed' ? 0 : 1);
     expect(wire.post.mock.calls.every(([url]) => url === 'https://exact-home.test/v3/automations/runs/workflow-storage')).toBe(true);
     if (source !== 'no feed') {
-      expect(wire.io).toHaveBeenCalledWith('https://exact-home.test', expect.objectContaining({
+      expect(wire.io).toHaveBeenCalledWith('https://exact-home.test/', expect.objectContaining({
         auth: expect.objectContaining({ clientType: 'user-scoped', token: 'account-token' }),
       }));
     }

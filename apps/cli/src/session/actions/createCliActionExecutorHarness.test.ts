@@ -11,6 +11,7 @@ import axios from 'axios';
 import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -48,10 +49,6 @@ import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/fe
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
-import { McpServer, InMemoryTransport } from "@modelcontextprotocol/server";
-import { Client } from "@modelcontextprotocol/client";
-import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
-import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
@@ -86,7 +83,7 @@ const wire = vi.hoisted(() => {
     };
     const socket = {
       connected: false,
-      io: { timeout() {}, on() {}, off() {} },
+      io: { opts: {}, timeout() {}, on() {}, off() {} },
       on(event: string, listener: (...args: unknown[]) => void) {
         const group = listeners.get(event) ?? new Set<(...args: unknown[]) => void>();
         group.add(listener); listeners.set(event, group);
@@ -225,7 +222,7 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
     action: { executor: harness.executor,
       buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'home', serverIdentityId: 'home',
         runtimeAccountId: 'account', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
-        approvalProfileId: 'builtin:read-propose' }),
+        approvalProfileId: null }),
       observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => harness.observeRecordedApprovalExecution({
         artifactId, signal, expectedOrigin: { actionId: actionId ?? 'discussion.invite', requestId: actionRequestId,
           accountId: 'account', serverIdentityId: 'home', machineId: 'machine' } }),
@@ -257,8 +254,10 @@ it.each(['live', 'recorded', 'rejected', 'native'] as const)('finishes an approv
       await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
       // The separate approval executor has delivered its effect. Approval alone
       // remains nonterminal; the Artifact push publishes the execution afterwards.
-      request = ApprovalRequestV2Schema.parse({ ...request, status: 'approved',
-        decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } });
+      // Once the person answers, the unread Automation checks no longer hold the request.
+      const decision = { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } as const;
+      request = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', decision,
+        ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed', humanDecision: decision } } : {}) });
       for (const socket of wire.sockets) socket.update({ t: 'update-artifact', artifactId: 'workflow-approval' });
       await vi.waitFor(() => expect(lastReadStatus).toBe('approved'));
       expect(store.list().find(row => row.blockId === 'list')?.lifecycle).toBe('waiting_for_approval');
@@ -377,7 +376,7 @@ it.each(['answer', 'target_exit', 'withdrawal_failure', 'withdrawal_conflict', '
         serverHttpBaseUrl: home, serverId: 'home' });
       const now = Date.now();
       await expect(runWithServerHttpBaseUrl(home, () => approvalStore.approvalsUpdate({ artifactId, serverId: 'home',
-        expectedStatus: 'open', request: { ...reviewed, status: 'rejected', updatedAtMs: now,
+        expectedStatus: 'open', request: { ...settleApprovalRequestReplayInputs(reviewed), status: 'rejected', updatedAtMs: now,
           decision: { kind: 'reject', authority: 'present_user', decidedAtMs: now } },
       }))).resolves.toEqual({ ok: true });
       await expectPromiseStillPending(pending);
@@ -1150,13 +1149,13 @@ describe('createCliActionExecutorHarness', () => {
   });
   beforeEach(() => { wire.sockets.length = 0; wire.io.mockClear(); });
   afterEach(() => vi.restoreAllMocks());
-  it.each(['update', 'reconnect'] as const)('delivers an independently persisted PDF rejection to the Agent MCP caller on %s', async wake => {
+  it.each(['update', 'reconnect'] as const)('delivers an independently persisted PDF rejection to the operation that waits for it on %s', async wake => {
     let request: ReturnType<typeof ApprovalRequestV2Schema.parse> | null = null;
     const lifetime = new AbortController();
     const accountToken = `header.${Buffer.from(JSON.stringify({ sub: 'pdf-account', tokenEpoch: 0,
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     // Only Artifact persistence and Socket.IO are substituted. The native Action,
-    // approval waiter, Account invalidation, tool bridge and MCP codec stay real.
+    // approval waiter and Account invalidation stay real.
     const harness = createCliActionExecutorHarness({ token: 'session-token', credentials: { token: accountToken, encryption: null }, sessionId: 'pdf-agent',
       serverId: 'pdf-home', serverHttpBaseUrl: 'https://pdf-home.test', mode: 'plain', ctx: null,
       getCurrentSessionMetadata: () => ({ machineId: 'pdf-machine' }),
@@ -1166,25 +1165,13 @@ describe('createCliActionExecutorHarness', () => {
       approvalsGet: async () => request,
       approvalsUpdate: async args => { request = ApprovalRequestV2Schema.parse(args.request); return { ok: true }; },
     });
-    const bridge = createActionToolExecutorBridge({ surface: 'agent', executor: {
-      // This host retains the private file invocation for its containing operation.
-      execute: (actionId, input, context) => harness.executor.execute(actionId, input, { ...context, signal: lifetime.signal }),
-    },
-      defaultSessionMachineId: 'pdf-machine' });
-    const server = new McpServer({ name: 'pdf-approval', version: '1' });
-    const client = new Client({ name: 'agent', version: '1' });
-    registerHappierMcpBuiltInTools(server, { sessionId: 'pdf-agent', surface: 'agent', deps: {
-      ...bridge, changeTitle: async () => { throw new Error('Unexpected title change'); },
-      resolveActionOptions: args => bridge.resolveActionOptions(args, 'pdf-agent'),
-    } });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    let pending: ReturnType<typeof client.callTool> | undefined;
+    // An Agent's own call returns its receipt; the operation that owns this file waits for the decision.
+    const pending = harness.executor.execute('artifact.publish_from_file', { path: 'QA84.pdf', mime: 'application/pdf' }, {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'host' },
+      defaultSessionId: 'pdf-agent', defaultSessionMachineId: 'pdf-machine',
+      operationAcceptance: { operationId: 'publish-artifact', accept() {} }, signal: lifetime.signal,
+    });
     try {
-      await server.connect(serverTransport);
-      await client.connect(clientTransport);
-      pending = client.callTool({ name: 'action_execute', arguments: {
-        actionId: 'artifact.publish_from_file', input: { path: 'QA84.pdf', mime: 'application/pdf' },
-      } }, { signal: lifetime.signal });
       await vi.waitFor(() => expect(request).toMatchObject({ status: 'open', createdBy: { surface: 'agent', sessionId: 'pdf-agent' } }));
       await vi.waitFor(() => expect(wire.sockets.some(socket => socket.connected)).toBe(true));
       expect(wire.io).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
@@ -1198,17 +1185,11 @@ describe('createCliActionExecutorHarness', () => {
         if (wake === 'update') socket.update({ t: 'account-change' });
         else socket.wake();
       }
-      const result = await pending;
-      expect(result.isError).toBe(true);
-      const content = result.content;
-      if (!Array.isArray(content) || content[0]?.type !== 'text') throw new Error('Expected typed MCP text');
-      expect(JSON.parse(content[0].text)).toMatchObject({ errorCode: 'approval_rejected' });
+      await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'approval_rejected' });
       expect(wire.sockets.every(socket => !socket.connected && socket.listenerCount() === 0)).toBe(true);
     } finally {
       lifetime.abort();
-      await pending?.catch(() => undefined);
-      await client.close();
-      await server.close();
+      await pending.catch(() => undefined);
     }
   });
   it('resolves admitted UI audience confirmation against live harness policy', () => {
@@ -1558,10 +1539,15 @@ describe('createCliActionExecutorHarness', () => {
       if (wire.sockets.some(socket => socket.connected)) held();
       return { status: 200, data: record };
     });
-    const writes = vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
+    // The Home commits a write only against the revision its writer read.
+    let committed = 0;
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, raw) => {
       const mutation = ArtifactJsonUpdateHttpInputV1Schema.parse(raw);
-      expect(mutation.expectedHeaderVersion).toBe(record.headerVersion);
-      expect(mutation.expectedBodyVersion).toBe(record.bodyVersion);
+      if (mutation.expectedHeaderVersion !== record.headerVersion || mutation.expectedBodyVersion !== record.bodyVersion) {
+        return { status: 200, data: { success: false, error: 'version-mismatch',
+          currentHeaderVersion: record.headerVersion, currentBodyVersion: record.bodyVersion } };
+      }
+      committed++;
       record = { ...record, header: mutation.header ?? record.header, body: mutation.body ?? record.body,
         headerVersion: record.headerVersion + 1, bodyVersion: record.bodyVersion + 1 };
       return { status: 200, data: { success: true, headerVersion: record.headerVersion, bodyVersion: record.bodyVersion } };
@@ -1590,7 +1576,7 @@ describe('createCliActionExecutorHarness', () => {
     const observed = await runWithServerHttpBaseUrl('https://requester-home.example', () =>
       harness.deps.approvalsGet!({ artifactId: record.id, serverId: null }));
     expect(observed).toMatchObject({ status: winner ?? 'canceled' });
-    expect(writes).toHaveBeenCalledTimes(winner ? 0 : 1);
+    expect(committed).toBe(winner ? 0 : 1);
     expect(wire.sockets.every(socket => !socket.connected && socket.listenerCount() === 0)).toBe(true);
   });
 

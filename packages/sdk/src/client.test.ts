@@ -94,7 +94,7 @@ const notificationNetwork = vi.hoisted(() => {
     const socket = {
       connected: false,
       active: false,
-      io: { timeout: vi.fn(), on: vi.fn(), off: vi.fn() },
+      io: { opts: {}, timeout: vi.fn(), on: vi.fn(), off: vi.fn() },
       on(event: string, listener: Listener) {
         const entries = listeners.get(event) ?? new Set<Listener>();
         entries.add(listener); listeners.set(event, entries);

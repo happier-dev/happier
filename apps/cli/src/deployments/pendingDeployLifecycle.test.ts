@@ -22,7 +22,7 @@ const wire = vi.hoisted(() => {
         for (const listener of [...(listeners.get(event) ?? [])]) listener(...args);
     };
     const socket = {
-        connected: false, io: { timeout() {}, on() {}, off() {} },
+        connected: false, io: { opts: {}, timeout() {}, on() {}, off() {} },
         on(event: string, listener: (...args: unknown[]) => void) {
             const group = listeners.get(event) ?? new Set(); group.add(listener); listeners.set(event, group);
         },
