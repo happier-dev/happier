@@ -16353,6 +16353,11 @@ const enWorkspaceSync = {
       'This conflict changed since it was opened. The list has been refreshed. Review the latest versions before choosing again.',
     consequence:
       'The other version will be removed only after Happier verifies that the file has not changed.',
+    approvalConsequence: ({ source, targets }: { source: string | null; targets: string | null }) =>
+      source || targets
+        ? `The version from ${source ?? 'the other machine'} replaces the one on ${targets ?? 'the other machine'}.`
+        : 'The version from one linked folder replaces the one in the other.',
+    approvalKeepsOther: 'The replaced version is kept as a separate file.',
     unverifiedFile:
       'A version without a current file fingerprint cannot be removed safely. Refresh the conflict and try again.',
     unsupported:

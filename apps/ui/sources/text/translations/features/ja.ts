@@ -26167,7 +26167,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 const workspaceSyncDiagnosticTranslations = { ja: {
         diagnostics: { title: '診断', relationshipId: '関係 ID', controllerMachineId: '制御マシン ID', alphaMachineId: 'ソースマシン ID', betaMachineId: '宛先マシン ID', alphaRoot: '現在のソースフォルダー', betaRoot: '現在の宛先フォルダー', engineMode: 'エンジンモード', engineState: 'エンジン状態', errorCode: 'エラーコード' },
         error: { updateRequired: 'このワークスペースの引き継ぎを再試行する前に、両方のマシンの Happier を更新してください。他のセッションやマシンの操作は引き続き利用できます。' },
-        resolve: { title: 'ワークスペースの競合を解決しますか？', body: ({ path, side }) => `フォルダー ${path} の「${side}」バージョンを保持しますか？現在の状態を確認した後、もう一方のフォルダーとそこにしかない内容が削除されます。`, unverifiedFile: '現在のファイル指紋がないバージョンは安全に削除できません。競合を更新してから、もう一度お試しください。' },
+        resolve: { title: 'ワークスペースの競合を解決しますか？', body: ({ path, side }) => `フォルダー ${path} の「${side}」バージョンを保持しますか？現在の状態を確認した後、もう一方のフォルダーとそこにしかない内容が削除されます。`, approvalConsequence: ({ source, targets }) => source ? targets ? `${source} のバージョンで ${targets} のバージョンを置き換えます。` : `${source} のバージョンで、もう一方のマシンのバージョンを置き換えます。` : targets ? `もう一方のマシンのバージョンで ${targets} のバージョンを置き換えます。` : 'リンクされた一方のフォルダーのバージョンで、もう一方を置き換えます。', approvalKeepsOther: '置き換えられるバージョンは別のファイルとして残ります。', unverifiedFile: '現在のファイル指紋がないバージョンは安全に削除できません。競合を更新してから、もう一度お試しください。' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "ja">;
 
 const workspaceSyncSetAttentionTranslations = { ja: { attention: { conflictedLinks: ({ count }) => `${count} 件のリンクで競合があります`, unavailableLinks: ({ count }) => `${count} 件のリンクの状態を確認してください` } } } satisfies Pick<Record<keyof typeof workspaceSyncDiagnosticTranslations, Pick<WorkspaceSyncTranslation, 'attention'>>, "ja">;

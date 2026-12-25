@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
@@ -599,6 +600,48 @@ describe('ApprovalInboxCard', () => {
     );
 
     expect(screen.getTextContent()).toContain('Home B');
+  });
+
+  it('says which file a Sync conflict answer replaces, on which machine, and which program asks', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const { activateStorageAccountScope } = await import('@/dev/testkit/runtime/storageRuntime');
+    const scope = { serverId: serverIdB, accountId: 'account' };
+    const active = await activateStorageAccountScope(scope);
+    try {
+      const machine = (id: string, displayName: string) => createMachineFixture({ id, metadata: {
+        ...createMachineFixture().metadata!, displayName } });
+      const folder = (id: string, machineId: string, rootPath: string) => ({ id, serverId: serverIdB, machineId, rootPath, label: null, createdAtMs: 1 });
+      storage.setState({ machineListByServerId: { [serverIdB]: [machine('machine-studio', 'Studio'), machine('machine-laptop', 'Laptop')] },
+        projectAccountRows: { scope, status: 'ready', coverage: 'complete', organizations: [], revisionsByPhysicalKey: {}, relationships: [],
+          workspaceRefs: [folder('ref-studio', 'machine-studio', '/work/app'), folder('ref-laptop', 'machine-laptop', '/me/app'),
+            folder('ref-laptop-copy', 'machine-laptop', '/me/app-copy')] } });
+      const file = (digit: string) => ({ kind: 'file', digest: digit.repeat(40), executable: false, size: 7 });
+      const rowText = async (source: string, target: string) => {
+        const actionArgs = { strategy: 'use_source', controllerMachineId: 'machine-studio', hubWorkspaceRefId: 'ref-studio', path: 'docs/note.txt',
+          source: { workspaceRefId: source, expected: file('a') }, targets: [{ workspaceRefId: target, expected: file('b') }], relationshipIds: ['link-1'] };
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+          createdBy: { surface: 'mcp', sessionId: 'cli-global' }, requestedSurface: 'mcp', actionId: 'workspace.sync.conflict.resolve', actionArgs,
+          summary: getActionSpec('workspace.sync.conflict.resolve').title,
+          executionOriginV1: { v: 1, authority: 'account_automation', caller: { kind: 'host' }, requestId: `settle-${source}-${target}`,
+            surface: 'mcp', serverId: serverIdB, sessionId: 'cli-global', actionId: 'workspace.sync.conflict.resolve' } });
+        const screen = await renderScreen(<ApprovalInboxCard onPress={() => {}} artifact={{ ...createApprovalArtifact(),
+          header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} />);
+        return screen.getTextContent();
+      };
+
+      const named = await rowText('ref-studio', 'ref-laptop');
+      expect(named).toContain('docs/note.txt');
+      expect(named).toContain(t('workspaceSync.resolve.approvalConsequence', { source: 'Studio', targets: 'Laptop' }));
+      expect(named).toContain(t('detailPages.approval.origin.mcp'));
+      expect(named).not.toContain(t('detailPages.approval.sessionOnHome', { home: 'Home B' }));
+      // A folder this device doesn't know is never read by its id.
+      const unknown = await rowText('ref-unknown', 'ref-laptop');
+      expect(unknown).toContain(t('workspaceSync.resolve.approvalConsequence', { source: null, targets: 'Laptop' }));
+      expect(unknown).not.toContain('ref-unknown');
+      // Two folders on one machine are told apart by their own names.
+      expect(await rowText('ref-laptop-copy', 'ref-laptop')).toContain(
+        t('workspaceSync.resolve.approvalConsequence', { source: joinHappierFacts('app-copy', 'Laptop'), targets: joinHappierFacts('app', 'Laptop') }));
+    } finally { await active.dispose(); }
   });
 
   it('says where a session lives when this device does not have it, never its id', async () => {

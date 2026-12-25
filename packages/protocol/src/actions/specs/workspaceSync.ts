@@ -99,6 +99,8 @@ function createWorkspaceSyncActionSpecs() {
     machineRuntimeDemandForInput: controllerMachineRuntimeDemandForInput,
     sideEffectClass: 'danger', changesAccount: false, approval: {result: 'required',flow: 'deferred'},
     workspaceWrite: true,
+    // The review names the file and both versions in words; what the yes is bound to stays readable below it.
+    approvalPresentation: { technicalInputPaths: ['controllerMachineId', 'hubWorkspaceRefId', 'source', 'targets', 'relationshipIds', 'alternatives'] },
     operation: {
       version: 1,
       visibility: 'activity',

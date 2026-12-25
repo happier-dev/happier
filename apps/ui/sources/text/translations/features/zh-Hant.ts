@@ -26125,7 +26125,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 const workspaceSyncDiagnosticTranslations = { 'zh-Hant': {
         diagnostics: { title: '診斷', relationshipId: '關係 ID', controllerMachineId: '控制電腦 ID', alphaMachineId: '來源電腦 ID', betaMachineId: '目標電腦 ID', alphaRoot: '目前來源資料夾', betaRoot: '目前目標資料夾', engineMode: '引擎模式', engineState: '引擎狀態', errorCode: '錯誤代碼' },
         error: { updateRequired: '請先更新兩台機器上的 Happier，再重試此工作區移交。其他工作階段和機器操作仍可使用。' },
-        resolve: { title: '解決工作區衝突？', body: ({ path, side }) => `保留資料夾 ${path} 的「${side}」版本？驗證目前狀態後，另一個資料夾及其中獨有的所有內容都將被移除。`, unverifiedFile: '無法安全移除沒有目前檔案指紋的版本。請重新整理衝突後再試一次。' },
+        resolve: { title: '解決工作區衝突？', body: ({ path, side }) => `保留資料夾 ${path} 的「${side}」版本？驗證目前狀態後，另一個資料夾及其中獨有的所有內容都將被移除。`, approvalConsequence: ({ source, targets }) => source ? targets ? `${source} 上的版本將取代 ${targets} 上的版本。` : `${source} 上的版本將取代另一台機器上的版本。` : targets ? `另一台機器上的版本將取代 ${targets} 上的版本。` : '一個已連結資料夾中的版本將取代另一個資料夾中的版本。', approvalKeepsOther: '被取代的版本會另存為單獨的檔案。', unverifiedFile: '無法安全移除沒有目前檔案指紋的版本。請重新整理衝突後再試一次。' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "zh-Hant">;
 
 const workspaceSyncSetAttentionTranslations = { 'zh-Hant': { attention: { conflictedLinks: ({ count }) => `${count} 條連結有衝突`, unavailableLinks: ({ count }) => `${count} 條連結需要檢查狀態` } } } satisfies Pick<Record<keyof typeof workspaceSyncDiagnosticTranslations, Pick<WorkspaceSyncTranslation, 'attention'>>, "zh-Hant">;

@@ -26105,7 +26105,7 @@ const completeWorkspaceSyncTranslation = Shared_workspaceSyncDiagnosticTranslati
 const workspaceSyncDiagnosticTranslations = { 'zh-Hans': {
         diagnostics: { title: '诊断', relationshipId: '关系 ID', controllerMachineId: '控制计算机 ID', alphaMachineId: '源计算机 ID', betaMachineId: '目标计算机 ID', alphaRoot: '当前源文件夹', betaRoot: '当前目标文件夹', engineMode: '引擎模式', engineState: '引擎状态', errorCode: '错误代码' },
         error: { updateRequired: '请先更新两台机器上的 Happier，再重试此工作区移交。其他会话和机器操作仍可使用。' },
-        resolve: { title: '解决工作区冲突？', body: ({ path, side }) => `保留文件夹 ${path} 的“${side}”版本？验证当前状态后，另一个文件夹及其中独有的所有内容都将被删除。`, unverifiedFile: '无法安全移除没有当前文件指纹的版本。请刷新冲突后重试。' },
+        resolve: { title: '解决工作区冲突？', body: ({ path, side }) => `保留文件夹 ${path} 的“${side}”版本？验证当前状态后，另一个文件夹及其中独有的所有内容都将被删除。`, approvalConsequence: ({ source, targets }) => source ? targets ? `${source} 上的版本将替换 ${targets} 上的版本。` : `${source} 上的版本将替换另一台机器上的版本。` : targets ? `另一台机器上的版本将替换 ${targets} 上的版本。` : '一个已链接文件夹中的版本将替换另一个文件夹中的版本。', approvalKeepsOther: '被替换的版本会另存为单独的文件。', unverifiedFile: '无法安全移除没有当前文件指纹的版本。请刷新冲突后重试。' },
     } } as const satisfies Pick<Record<string, WorkspaceSyncDiagnosticTranslation>, "zh-Hans">;
 
 const workspaceSyncSetAttentionTranslations = { 'zh-Hans': { attention: { conflictedLinks: ({ count }) => `${count} 条连接存在冲突`, unavailableLinks: ({ count }) => `${count} 条连接需要检查状态` } } } satisfies Pick<Record<keyof typeof workspaceSyncDiagnosticTranslations, Pick<WorkspaceSyncTranslation, 'attention'>>, "zh-Hans">;

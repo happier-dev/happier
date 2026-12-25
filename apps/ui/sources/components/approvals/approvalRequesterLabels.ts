@@ -102,7 +102,8 @@ export function describeUnnamedApprovalRequester(
 ): string {
   return surface?.trim() === 'ui'
     ? t('detailPages.approval.requesterYou')
-    : describeUnnamedApprovalSession(homeName);
+    // A tool client's own connection is no Session of this Home.
+    : (surface?.trim() === 'mcp' ? describeApprovalOrigin('mcp') : null) ?? describeUnnamedApprovalSession(homeName);
 }
 
 /**

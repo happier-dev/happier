@@ -33,6 +33,9 @@ export type WorkspaceSyncDiagnosticTranslation = Readonly<{
         title: string;
         body: (params: Readonly<{ path: string; side: string }>) => string;
         unverifiedFile: string;
+        /** What a yes to an asked resolution does. A machine this device can't name is null. */
+        approvalConsequence: (params: Readonly<{ source: string | null; targets: string | null }>) => string;
+        approvalKeepsOther: string;
     }>;
 }>;
 

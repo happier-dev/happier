@@ -27,7 +27,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
 import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
-import { readApprovalCommandStart } from '@/components/approvals/actionApprovalPresentation';
+import { readApprovalCommandStart, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
 import { InboxRelativeTime } from '../InboxRelativeTime';
@@ -250,6 +250,7 @@ export const ApprovalInboxCard = React.memo(
       [parsedApproval],
     );
     const commandStart = parsedApproval?.family === 'built_in' ? readApprovalCommandStart(parsedApproval.request) : null;
+    const syncConflict = parsedApproval?.family === 'built_in' ? readWorkspaceSyncConflictReview(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
     const projectCommand = parsedApproval?.family === 'built_in' ? readProjectCommandApproval(parsedApproval.request) : null;
@@ -263,6 +264,7 @@ export const ApprovalInboxCard = React.memo(
         : null,
       // What would be posted tells replies apart; the Session that wrote them is often the same one.
       draft?.firstLine,
+      syncConflict?.consequence,
       source,
       commandStart,
       proposalFacts,

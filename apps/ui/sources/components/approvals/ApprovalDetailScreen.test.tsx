@@ -4237,8 +4237,11 @@ describe('ApprovalDetailScreen', () => {
     expect(
       screen.findByTestId('workspace-sync-approved-review'),
     ).not.toBeNull();
-    expect(readRenderedText(screen)).toContain('workspace-c');
-    expect(readRenderedText(screen)).toContain('workspace-b');
+    // Neither folder is known on this device: the question says so in words, and the exact versions wait in Technical details.
+    const text = readRenderedText(screen);
+    expect(text).toContain('src/tool');
+    expect(text).toContain(t('workspaceSync.resolve.approvalConsequence', { source: null, targets: null }));
+    for (const raw of ['workspace-a', 'workspace-b', 'workspace-c', 'a-b', 'a'.repeat(40), 'b'.repeat(40)]) expect(text).not.toContain(raw);
     expect(screen.findByTestId('approvals.approve')).not.toBeNull();
     expect(
       screen.findAll(
@@ -4343,7 +4346,7 @@ describe('ApprovalDetailScreen', () => {
     expect(
       screen.find(
         (node) =>
-          node.props?.title === 'workspace-a' &&
+          node.props?.title === t('common.unavailable') &&
           node.props?.subtitle?.includes(t('workspaceSync.review.appliedPaused')),
       ),
     ).not.toBeNull();
@@ -4359,7 +4362,7 @@ describe('ApprovalDetailScreen', () => {
         (node) =>
           node.props?.title === t('workspaceSync.review.preserveAt', { path: 'src/tool.happier-conflict.b' }) &&
           node.props?.subtitle?.includes(t('workspaceSync.review.notStarted')) &&
-          node.props?.subtitle?.includes(t('workspaceSync.review.propagationUnverified', { names: 'workspace-b' })) &&
+          node.props?.subtitle?.includes(t('workspaceSync.review.propagationUnverified', { names: t('common.unavailable') })) &&
           node.props?.copy === 'src/tool.happier-conflict.b',
       ),
     ).not.toBeNull();

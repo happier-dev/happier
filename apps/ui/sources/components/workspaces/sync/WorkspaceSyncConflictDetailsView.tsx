@@ -418,7 +418,8 @@ export const WorkspaceSyncConflictDetailsView = React.memo(function WorkspaceSyn
     const accountBinding = accountBindings.values().next().value;
     const endpointLabel = (workspaceRefId: string) => {
         const endpoint = endpointFor(workspaceRefId);
-        return endpoint ? [endpoint.machineName ?? endpoint.workspaceRef?.machineId, endpoint.label].filter(Boolean).join(' · ') : workspaceRefId;
+        return endpoint ? [endpoint.machineName ?? endpoint.workspaceRef?.machineId, endpoint.label].filter(Boolean).join(' · ')
+            : props.approvedRequest ? t('common.unavailable') : workspaceRefId;
     };
     const endpointRoot = (workspaceRefId: string) => endpointFor(workspaceRefId)?.workspaceRef?.rootPath ?? null;
     const consequenceLines = (consequence: Readonly<{

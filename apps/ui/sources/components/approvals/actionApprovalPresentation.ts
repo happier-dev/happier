@@ -50,6 +50,11 @@ import { readAccountEncryptionConversionApprovalCopyV1 } from '@happier-dev/prot
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import { describeWorkspaceSyncEndpoint } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
+import { WorkspaceSyncConflictResolutionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { formatRequesterDisclosureCopy, readRequesterSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
@@ -335,6 +340,29 @@ function describeRequesterAppWorkflowStart(input: ActionApprovalPresentationInpu
     }).description].join('\n\n');
 }
 
+/** What a yes to a Sync conflict does: whose version replaces which, by the machines this device can name. */
+export function readWorkspaceSyncConflictReview(input: Pick<ActionApprovalPresentationInput, 'actionId' | 'actionArgs'>): Readonly<{
+    path: string; consequence: string; summary: string }> | null {
+    if (input.actionId !== 'workspace.sync.conflict.resolve') return null;
+    const parsed = WorkspaceSyncConflictResolutionV1Schema.safeParse(input.actionArgs);
+    if (!parsed.success) return null;
+    const { path, source, strategy, targets } = parsed.data;
+    const state = readRegisteredStorageState();
+    const refs = state ? readCurrentProjectAccountRows(state)?.workspaceRefs ?? [] : [];
+    const folders = [source, ...targets].map(({ workspaceRefId }) => {
+        const resolution = resolveWorkspaceRefById(refs, workspaceRefId);
+        const ref = resolution.kind === 'resolved' ? resolution.ref : null;
+        const machine = state && ref?.machineId ? resolveServerScopedMachine(state, ref.serverId, ref.machineId) : null;
+        return describeWorkspaceSyncEndpoint(workspaceRefId, ref, readDisplayedMachineName(machine));
+    });
+    // Folders on one machine are told apart by their own names.
+    const oneMachine = new Set(folders.map(folder => folder.machineName)).size < folders.length;
+    const [from = null, ...to] = folders.map(folder => folder.machineName && (oneMachine ? joinHappierFacts(folder.name, folder.machineName) : folder.machineName));
+    const consequence = t('workspaceSync.resolve.approvalConsequence', { source: from,
+        targets: to.every(name => name !== null) ? to.join(', ') : null });
+    return { path, consequence, summary: strategy === 'keep_both' ? `${consequence} ${t('workspaceSync.resolve.approvalKeepsOther')}` : consequence };
+}
+
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
@@ -380,10 +408,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ? CurrentUiContextCommandInvokeOutputSchema.safeParse(input.execution.result) : null;
     const commandTitle = command?.success ? command.data.commandTitle : undefined;
     const browserStep = readBrowserStepTitle(input);
+    const syncConflict = readWorkspaceSyncConflictReview(input);
     const subject = spec.id === HOME_HUB_LAYOUT_UPDATE_ACTION_ID ? null
         : browserStep ? browserStep.entered
         : teamMember ? `${teamMember.accountName} · ${teamMember.teamName}`
-        : createdMachineName?.kind === 'value' ? createdMachineName.value : commandTitle ?? input.subject;
+        : createdMachineName?.kind === 'value' ? createdMachineName.value : commandTitle ?? syncConflict?.path ?? input.subject;
     const settingsReview = spec.id === 'settings.invoke' ? readAccountEncryptionConversionApprovalCopyV1(input.actionArgs) : null;
     if (settingsReview) {
         const title = t(settingsReview.titleKey);
@@ -574,7 +603,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             ...(readCarriedApprovalSummary(input.preview)?.split('\n\n').slice(1) ?? [])].join('\n\n') : null;
     const detectedProvider = spec.id === 'providers.connections.enable_detected' ? readShownDetectedProviderV1(input.preview) : null;
     const detectedQuestion = detectedProvider ? t('settingsProvidersCollection.connectDetectedQuestion', detectedProvider) : null;
-    const visibleSummary = serviceShare?.summary ?? addressQuestion ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
+    const visibleSummary = syncConflict?.summary ?? serviceShare?.summary ?? addressQuestion ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === 'account.credentials.forgetAll' ? [t('settingsAccount.forgetAllCredentialsSubtitle'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')

@@ -102,7 +102,7 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
     // A session this device cannot name is never shown by its id: it reads by where it lives.
     const sentenceHome = homeName ?? resolveApprovalHomeSentenceName(props.serverId);
     const sessionTitle = namedSession
-        ?? (!guard && props.requesterSessionId?.trim() && props.requesterStatus !== 'resolving' ? describeUnnamedApprovalRequester(props.requesterSurface, sentenceHome) : null);
+        ?? (!guard && props.requesterSurface.trim() !== 'mcp' && props.requesterSessionId?.trim() && props.requesterStatus !== 'resolving' ? describeUnnamedApprovalRequester(props.requesterSurface, sentenceHome) : null);
     // The agent that asked: the request's own record, else the asking Session's Agent (R12 (d)).
     const sessionAgentId = guard || !props.session ? null
         : resolveAgentIdFromSessionMetadata(readSessionOwnerMetadataView(props.session));
