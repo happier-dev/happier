@@ -6,6 +6,8 @@ import { writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { promptInput, promptSecretInput, isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 import { isApprovalRequestCreatedResult, type ApprovalRequestCreatedResult } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { ActionCliFailure } from '../commandPresentation';
+import { readObjectShape, type ActionCliParseSuccess } from '../parseCommandInput';
+import type { z } from 'zod/mini';
 
 type Input = Readonly<Record<string, unknown>>;
 type ReadAction = (actionId: ActionId, input: Input) => Promise<ActionExecuteResult>;
@@ -31,6 +33,23 @@ function invalid(message: string): never {
 export function needsSavedSecretsInputPreparation(actionId: string): boolean {
   return actionId === 'secrets.create' || actionId === 'secrets.update' || actionId === 'secrets.delete'
     || actionId === 'registries.sources.create' || actionId === 'registries.sources.token.set' || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
+}
+
+/**
+ * The schema that admits what was typed while a flag only this preparation understands is still in it
+ * (`--token-secret`, `--rename`): such a flag may stand beside `--input-json` as well as alone.
+ */
+export function selectSavedSecretsTypedSchema(params: Readonly<{
+  actionId: string;
+  parsed: Pick<ActionCliParseSuccess, 'canonicalBase' | 'callerOverlay'>;
+  inputSchema: z.ZodMiniType;
+  callerSchema: z.ZodMiniType;
+}>): z.ZodMiniType | null {
+  if (!needsSavedSecretsInputPreparation(params.actionId)) return null;
+  if (params.parsed.canonicalBase === null) return params.callerSchema;
+  const canonicalFields = readObjectShape(params.inputSchema);
+  return canonicalFields && Object.keys(params.parsed.callerOverlay).some(field => !Object.hasOwn(canonicalFields, field))
+    ? params.callerSchema : null;
 }
 
 async function readMetadata(execute: ReadAction, actionId: ActionId): Promise<unknown> {

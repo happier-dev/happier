@@ -19,7 +19,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import { secretCliArgumentError } from '@/cli/actions/privateInput';
 import {
-  needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput,
+  needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput, selectSavedSecretsTypedSchema,
   SavedSecretsInputFailure, SavedSecretsInputReadApproval,
 } from '@/cli/actions/adapters/savedSecretsInput';
 
@@ -164,9 +164,8 @@ export function resolveInvokeActionInput(
       && !serverIdSuppliedInInput
       && requiresTopLevelStringField(compiled.spec.inputSchema, 'serverId')
       && (!compiled.spec.cli?.inputSchema || requiresTopLevelStringField(compiled.callerSchema, 'serverId'));
-    const baseCanonical = needsSavedSecretsInputPreparation(compiled.actionId) && parsed.canonicalBase === null
-      ? compiled.callerSchema
-      : compiled.spec.inputSchema;
+    const baseCanonical = selectSavedSecretsTypedSchema({ actionId: compiled.actionId, parsed,
+      inputSchema: compiled.spec.inputSchema, callerSchema: compiled.callerSchema }) ?? compiled.spec.inputSchema;
     const composed = composeActionCliInput({
       parsed,
       canonicalSchema: baseCanonical,

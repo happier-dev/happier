@@ -76,7 +76,7 @@ function schemaFailure(error: z.core.$ZodError): ActionCliParseFailure {
  * pipe into that object: its fields are the object's, and the normalization
  * still runs once on the merged input through the canonical schema itself.
  */
-function readObjectShape(schema: z.ZodMiniType): Record<string, z.ZodMiniType> | null {
+export function readObjectShape(schema: z.ZodMiniType): Record<string, z.ZodMiniType> | null {
   const shape: unknown = (schema as { shape?: unknown }).shape;
   if (shape !== null && typeof shape === 'object' && !Array.isArray(shape)) {
     return shape as Record<string, z.ZodMiniType>;

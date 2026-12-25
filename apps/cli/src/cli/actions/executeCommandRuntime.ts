@@ -59,6 +59,7 @@ import {
 } from './actionServerTarget';
 import {
   needsSavedSecretsInputPreparation,
+  selectSavedSecretsTypedSchema,
   prepareSavedSecretsCliInput,
   SavedSecretsInputFailure,
   SavedSecretsInputReadApproval,
@@ -274,16 +275,16 @@ export async function runParsedActionCliCommand(params: Readonly<{
     && !serverIdSuppliedInInput
     && requiresTopLevelStringField(command.spec.inputSchema, 'serverId')
     && (!command.spec.cli?.inputSchema || requiresTopLevelStringField(command.callerSchema, 'serverId'));
-  const basePreTransportCanonicalSchema = prepareSavedInput && parsed.canonicalBase === null
-    ? command.callerSchema
-    : workspaceBinding
+  const basePreTransportCanonicalSchema = selectSavedSecretsTypedSchema({ actionId: command.actionId, parsed,
+    inputSchema: command.spec.inputSchema, callerSchema: command.callerSchema })
+    ?? (workspaceBinding
       ? workspaceBinding.projectSessionBoundActionToolInputSchema({
           actionId: command.actionId,
           inputSchema: command.spec.inputSchema,
           contextualDefaults: command.spec.contextualDefaults,
           context: { defaultSessionWorkspace: PLACEHOLDER_CONTEXTUAL_WORKSPACE },
         }) as z.ZodMiniType
-      : command.spec.inputSchema;
+      : command.spec.inputSchema);
   const composed = composeActionCliInput({
     parsed: effectiveParsed,
     canonicalSchema: basePreTransportCanonicalSchema,
