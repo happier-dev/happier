@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { defineComposerAttachment, definePlugin } from '@happier-dev/plugin-sdk';
 import type { ComposerAttachmentPrepareOutcomeV1 } from '@happier-dev/plugin-sdk';
 import type { PluginActionExecutionV2 } from '@happier-dev/protocol';
@@ -18,7 +19,7 @@ const plugin = definePlugin({
             dangerLevel: 'safe',
             execution: accountExecution,
             inputSchema: defineProtocolObject({ sessionId: defineProtocolString(), mode: defineProtocolString() }, { policy: 'closed' }),
-            run: (input, context) => context.services.actions.execute('session.message.send', {
+            run: async (input, context) => StrictJsonValueSchema.parse(await context.services.actions.execute('session.message.send', {
                 sessionId: input.sessionId,
                 message: 'Review this issue',
                 idempotencyKey: input.mode,
@@ -29,7 +30,7 @@ const plugin = definePlugin({
                         presentation: { label: 'Issue 42' },
                     } }],
                 }),
-            }),
+            })),
         },
     },
     composer: {
