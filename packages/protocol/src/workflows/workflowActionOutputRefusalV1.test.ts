@@ -45,6 +45,31 @@ describe('a review publication that did not arrive', () => {
     expect(publish([])).toBeNull();
   });
 
+  const publicationPlan = {
+    target: { providerId: 'forge', configuredAccountId: 'account-1', subtarget: null,
+      entryRef: { sourceId: 'acme.forge/source', kindId: 'pull-request', collisionScope: 'repo:1', entryId: '5' } },
+    baseRevision: 'base-1', headRevision: 'head-1', entries: [], verdict: { kind: 'approve', body: 'Good.' },
+  };
+  const refuse = (reason: string, input: unknown, extra: object = {}) =>
+    readWorkflowActionOutputRefusalV1('acme.forge/actions/publish', { kind: 'rejected', reason, ...extra }, input);
+
+  it.each(['head_advanced', 'head-advanced'])('fails before sending because the pull request moved (%s)', reason => {
+    expect(refuse(reason, { publicationPlan })).toEqual({ code: 'head_advanced',
+      message: 'Nothing was published because the pull request changed.' });
+    expect(refuse(reason, { action: { pluginId: 'acme.forge', localId: 'publish' }, input: { publicationPlan } })?.code).toBe('head_advanced');
+  });
+
+  it('gives the service sentence for another refusal before sending, or a plain one', () => {
+    expect(refuse('admission_failed', { publicationPlan }, { failure })).toEqual({ code: 'admission_failed', message: failure.detail });
+    expect(refuse('dispatch-claim-failed', { publicationPlan })).toEqual({ code: 'dispatch_claim_failed', message: expect.any(String) });
+  });
+
+  it('keeps a refusal of an Action that publishes no review a normal result', () => {
+    expect(refuse('head_advanced', { publicationPlan: { name: 'Release' } })).toBeNull();
+    expect(refuse('head_advanced', { ref: 'main' })).toBeNull();
+    expect(refuse('head_advanced', undefined)).toBeNull();
+  });
+
   it('leaves other results of that kind alone', () => {
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/labels', { kind: 'settled', failure })).toBeNull();
     expect(readWorkflowActionOutputRefusalV1('acme.forge/actions/labels', { kind: 'settled', publication: { url: 'x' }, failure })).toBeNull();

@@ -485,6 +485,21 @@ export function parseReviewCommentPublicationPlanV1(value: unknown): ReviewComme
   return ReviewCommentPublicationPlanV1Schema.parse(value);
 }
 
+/** A code host's refusal before anything was sent; Azure DevOps spells the shared reasons with hyphens. */
+export function readReviewCommentPublicationRejectionV1(reason: string): Readonly<{ reason: string; message: string }> {
+  const shared = reason.replaceAll('-', '_');
+  switch (shared) {
+    case 'base_advanced':
+    case 'head_advanced':
+    case 'start_advanced':
+      return { reason: shared, message: 'Nothing was published because the pull request changed.' };
+    case 'unsupported_anchor':
+      return { reason: shared, message: 'Nothing was published because one of these comments cannot be placed safely.' };
+    default:
+      return { reason: shared, message: 'Nothing was published because the review no longer passed its preflight checks.' };
+  }
+}
+
 export type ReviewCommentPublicationRoutingV1 = Readonly<
   | {
     kind: 'ready';

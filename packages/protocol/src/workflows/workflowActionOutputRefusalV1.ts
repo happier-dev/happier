@@ -2,7 +2,11 @@ import { REVIEW_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '..
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { ReviewStartTerminalValueV1Schema } from '../actions/specs/executionRunCompletion.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { ReviewCommentPublicationResultV1Schema } from '../reviews/comments/actions.js';
+import {
+  ReviewCommentPublicationPlanV1Schema,
+  ReviewCommentPublicationResultV1Schema,
+  readReviewCommentPublicationRejectionV1,
+} from '../reviews/comments/actions.js';
 
 export const PAID_AUTOMATIC_WORK_REQUIRES_PERSON = 'paid_automatic_work_requires_person';
 import {
@@ -17,8 +21,17 @@ export type WorkflowActionOutputRefusalV1 = Readonly<{
   message?: string;
 }>;
 
-/** Every code host's review publication returns this shared result; its own schema identifies it. */
-function readReviewPublicationRefusal(output: Readonly<Record<string, unknown>>): WorkflowActionOutputRefusalV1 | null {
+/** Every code host's review publication carries the shared plan and returns the shared result; their own schemas identify them. */
+function readReviewPublicationRefusal(output: Readonly<Record<string, unknown>>, input: unknown): WorkflowActionOutputRefusalV1 | null {
+  if (output.kind === 'rejected' && typeof output.reason === 'string') {
+    const request = readRecord(input);
+    // An `action.invoke` step keeps the Action's own input one level deeper.
+    const plan = request.publicationPlan ?? readRecord(request.input).publicationPlan;
+    if (!ReviewCommentPublicationPlanV1Schema.safeParse(plan).success) return null;
+    const { reason, message } = readReviewCommentPublicationRejectionV1(output.reason);
+    const { detail } = readRecord(output.failure);
+    return { code: reason, message: typeof detail === 'string' && detail ? detail : message };
+  }
   if (output.kind !== 'settled') return null;
   const publication = ReviewCommentPublicationResultV1Schema.safeParse(output.publication);
   if (!publication.success) return null;
@@ -70,7 +83,7 @@ export function readWorkflowActionOutputRefusalV1(
     && record.ok === false && record.code === PAID_AUTOMATIC_WORK_REQUIRES_PERSON) {
     return { code: record.code, ...(typeof record.reason === 'string' ? { message: record.reason } : {}) };
   }
-  const publication = readReviewPublicationRefusal(record);
+  const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;
   if (actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1 || record.status !== 'rejected') return null;
   const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
