@@ -444,6 +444,8 @@ async function dispatchVoiceTextTurn(
       };
 
       const consumeCanonicalOutputEvent = async ({ event, effects }: VoiceAgentAcceptedOutputV1) => {
+        // The words before an Action that tells its own outcome have no final of their own: the next reply ends them.
+        if (currentOutputTurnId !== event.turnId) await finalizeStreamedTurn();
         beginOutputTurn(event.turnId);
         let finalAccepted = false;
         for (const effect of effects) {

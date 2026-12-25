@@ -482,13 +482,15 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
               const first = await awaitSpeech(firstNarration.promise, 'first narration');
               // Hold real OS playback while the same streamed reply delivers its
               // Action. The queued second segment must not replace host read-back.
-              await vi.waitFor(() => expect(carrier?.readPending() !== null || summaryAttempted).toBe(true));
+              // An open request was read out by its own question, so the yes to it has no second read-back.
+              if (path === 'setting') await vi.waitFor(() => expect(carrier?.readPending() !== null || summaryAttempted).toBe(true));
               first.onDone?.();
-              const summary = await awaitSpeech(hostSummary.promise, 'host read-back');
+              const summary = path === 'setting' ? await awaitSpeech(hostSummary.promise, 'host read-back') : null;
               await awaitSpeech(secondNarration.promise, 'second narration');
-              if (!summaryStopped) { summary.onStart?.(); summary.onDone?.(); }
+              if (!summaryStopped) { summary?.onStart?.(); summary?.onDone?.(); }
             }
             await sending;
+            if (path === 'existing-request') expect(summaryAttempted).toBe(false);
           } finally {
             controller.abort();
             activeSpeech?.onStopped?.();
@@ -499,7 +501,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
           expect(spoken).not.toContain('Unverified provider success claim.');
           if (path === 'approvals-off') expect(spoken).toContain(t('voiceSurface.approvalTapRequired'));
           else if (path === 'refused-setting') expect(spoken).not.toContain(t('common.done'));
-          else expect(spoken).toContain(path === 'setting' ? t('common.done') : t('approvals.status.executed'));
+          else expect(spoken, JSON.stringify(spoken)).toContain(path === 'setting' ? t('common.done') : t('approvals.status.executed'));
           if (artifactId && path === 'approvals-off') {
             expect(ApprovalRequestSchema.parse(JSON.parse(approvalArtifacts.readPlainBody(artifactId)!)).status).toBe('open');
           } else if (artifactId) {
