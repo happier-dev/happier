@@ -208,6 +208,24 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         expect(resolvePluginMachineExecutionOriginState({ ...params, candidates: [admitted] }).kind).toBe('selected');
     });
 
+    it('asks a Machine that can answer once the choice of an offline Machine is cleared', () => {
+        const chosen = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
+        const online = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });
+        const offline = { ...chosen, validation: { kind: 'rejected' as const, reason: 'offline' as const } };
+        const waiting = { ...online, validation: { kind: 'rejected' as const, reason: 'source_not_ready' as const } };
+        const chosenTarget = { serverIdentityId: 'srv_one', machineId: 'machine-a' };
+        const target = (candidates: readonly PluginMachineExecutionOriginCandidateV1[]) => {
+            const params = { pluginId: 'acme.plugin', storedOrigin: null, candidates };
+            return executionOrigins.resolvePluginMachineProjectionTarget({ ...params,
+                state: resolvePluginMachineExecutionOriginState(params), automaticTarget: chosenTarget });
+        };
+        expect(target([offline, waiting])).toEqual({ serverIdentityId: 'srv_one', machineId: 'machine-b' });
+        // With nobody else to ask, it stays the one to ask when it comes back.
+        expect(target([offline])).toEqual(chosenTarget);
+        // A Machine that answers with a refusal keeps its place.
+        expect(target([{ ...chosen, validation: { kind: 'rejected', reason: 'daemon_invalid_response' } }, waiting])).toEqual(chosenTarget);
+    });
+
     it('retains unknown contributor coverage instead of treating a thin incumbent as proven empty', () => {
         const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
         const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });

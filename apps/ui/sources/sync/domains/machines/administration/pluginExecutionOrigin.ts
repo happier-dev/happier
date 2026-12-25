@@ -796,12 +796,15 @@ export function resolvePluginMachineProjectionTarget(params: Parameters<typeof r
     // Establishing and restored stale installations, including portable releases,
     // need a read target before their source can answer. Nonportable rows describe the
     // same placement intent. Neither grants current execution admission.
-    // Keep the incumbent when its runtime answers with a visible refusal.
+    // Keep the incumbent when its runtime answers with a visible refusal. An offline one answers nothing, so a
+    // Machine that can answer goes first.
     const descriptors = params.state.candidates.filter(candidate =>
         (matchesTarget(candidate) || isPluginExecutionOriginCandidateAwaitingSource(candidate)
             || candidate.validation.kind === 'rejected' && candidate.validation.reason === 'non_portable'
                 && ('source' in candidate || !candidate.materialization.portableRelease))
         && (!params.renderedVersion || getPluginExecutionOriginCandidateVersion(candidate) === params.renderedVersion));
-    const candidate = rankPluginMachineExecutionOriginCandidates(params, descriptors, descriptors.find(matchesTarget));
+    const answering = descriptors.filter(({ validation }) => validation.kind !== 'rejected' || validation.reason !== 'offline');
+    const askable = answering.length > 0 ? answering : descriptors;
+    const candidate = rankPluginMachineExecutionOriginCandidates(params, askable, askable.find(matchesTarget));
     return candidate ? targetOf(candidate) : null;
 }
