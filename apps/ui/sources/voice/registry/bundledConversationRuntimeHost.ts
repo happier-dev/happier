@@ -1452,7 +1452,9 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
           : input.phase === 'expiring'
             ? t('errors.voiceSessionLimitExpiring', { duration: formatHostedLeaseDuration(input.remainingMs) })
             : t('errors.voiceSessionLimitExpired');
-        appendVoiceConversationNoteText({ conversationSessionId, text });
+        // This device's notes stand after everything that was said, so the calls of one conversation share the line with their limit.
+        appendVoiceConversationNoteText({ conversationSessionId, text,
+          ...(input.phase === 'started' ? { localId: `voice-limit:${conversationSessionId}:${text}` } : {}) });
       });
     },
     presentAttemptDiagnostic: (input: Parameters<typeof presentVoiceProviderAttemptDiagnostic>[0]) => {

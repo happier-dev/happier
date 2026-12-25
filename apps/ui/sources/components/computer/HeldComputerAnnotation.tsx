@@ -39,9 +39,11 @@ const fill = { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 } as c
  * before it and Watch region after it. A mode or Watch region appears only when the holder handles it, so the capsule never
  * offers a press that does nothing. The desktop bar palette carries Undo and Redo itself; only a phone has its own history row.
  */
-export function HeldComputerAnnotation({ annotation, compact }: Readonly<{
+export function HeldComputerAnnotation({ annotation, compact, inPage }: Readonly<{
     annotation: HeldComputerAnnotationProps;
     compact?: boolean;
+    /** On a scrolling page the picture keeps its own height, and what stands below it adds to the page. */
+    inPage?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const [viewport, setViewport] = React.useState<{ width: number; height: number } | null>(null);
@@ -77,8 +79,8 @@ export function HeldComputerAnnotation({ annotation, compact }: Readonly<{
         <WatchRegionButton watching={annotation.watchingRegion === true} short={compact === true} onPress={onWatchRegion} />
     ) : null;
     return (
-        <View style={fill} testID="computer-held-annotation">
-            <View style={{ flex: 1 }} onLayout={event => {
+        <View style={inPage ? null : fill} testID="computer-held-annotation">
+            <View style={inPage ? { aspectRatio: annotation.source.width / annotation.source.height } : { flex: 1 }} onLayout={event => {
                 const { width, height } = event.nativeEvent.layout;
                 setViewport(current => current?.width === width && current.height === height ? current : { width, height });
             }}>

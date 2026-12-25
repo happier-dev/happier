@@ -2887,6 +2887,9 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
       micMuted: false,
     });
     expect(connecting.getCurrent().surfaceState).toBe('connecting');
+    expect(connecting.getCurrent().homeUnreachable).toBeNull();
+    await act(async () => getStorage().setState({ endpointStatus: 'offline' }));
+    expect(connecting.getCurrent().homeUnreachable).toMatch(/reach/);
     expect(connecting.getCurrent().captionLabel).toBe(
       t('voiceSurface.a11y.microphoneInactive'),
     );

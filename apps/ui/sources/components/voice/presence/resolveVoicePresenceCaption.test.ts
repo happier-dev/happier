@@ -21,6 +21,11 @@ describe('Voice presence captions for a bound Session target', () => {
     expect(resolveVoiceCompactLine(voice, 'Earlier reply', 'Release captain'))
       .toEqual({ kind: 'caption', text: t('voiceAssistant.ending') });
   });
+  it('says that the Home cannot be reached for as long as a call waits for it', () => {
+    const voice = { ...base, surfaceState: 'connecting', homeUnreachable: "Can't reach Studio" } as const;
+    expect(resolveVoicePresenceCaption(voice, 'Release captain')).toBe("Can't reach Studio");
+    expect(resolveVoiceCompactLine(voice, 'Earlier reply', 'Release captain')).toEqual({ kind: 'caption', text: "Can't reach Studio" });
+  });
   it('captions the call state, not "Talking to", on the target Session\'s own page before anything is said', () => {
     const voice = { ...base, surfaceState: 'speaking' } as const;
     expect(resolveVoiceCompactLine(voice, null, 'Release captain', { targetOnScreen: true }))

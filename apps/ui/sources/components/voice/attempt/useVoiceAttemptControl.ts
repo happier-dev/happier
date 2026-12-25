@@ -18,6 +18,8 @@ import { useVoiceInputSourceActive } from '@/components/voice/light/VoiceEnergyA
 import { useVoiceCardStatus } from '@/components/voice/presence/useVoiceWaitingRequests';
 import { voiceSurfaceHaptics } from '@/components/voice/surface/voiceSurfaceHaptics';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -29,6 +31,7 @@ import {
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage, useStorage, useActiveServerAccountScope, useSessionSelector, useSetting } from '@/sync/domains/state/storage';
 import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
@@ -283,6 +286,8 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
      * attempt and the glance subtitle read it, never their own translation. Omitted by static previews.
      */
     failureMessage?: string | null;
+    /** "Can't reach Studio" while the call is connecting and its Home doesn't answer. Omitted by static previews. */
+    homeUnreachable?: string | null;
     /** The presented service, including an active attempt that outlives a settings selection. Omitted by static previews. */
     serviceTitle?: string;
     /**
@@ -1061,6 +1066,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
      */
     const failureMessage = publicPresentation.failureMessage;
     const failureReason = surfaceState === 'error' ? failureMessage : null;
+    const homeUnavailable = useActiveHomeUnavailable();
+    const homeUnreachable = homeUnavailable && surfaceState === 'connecting'
+        ? t('sidebarFooter.homeUnreachableTitle', { home: resolveHomeNameOrHost(getServerProfileById(activeServerSnapshot.serverId)) }) : null;
     const captionLabel = !control.live && startRefusal ? startRefusal.reason : surfaceState === 'permission_required'
         ? t('voicePresence.captions.blocked')
         : surfaceState === 'error'
@@ -1129,6 +1137,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             inputDeviceLabel: snap.inputDeviceLabel,
             captionLabel,
             failureMessage,
+            homeUnreachable,
             onPrimaryAction,
             ...(newConversationOffered ? { onNewConversation } : {}),
             serviceTitle,
@@ -1190,6 +1199,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
             micStateLabel,
             captionLabel,
             failureMessage,
+            homeUnreachable,
         ],
     );
 }

@@ -71,7 +71,7 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
     const failureReason = props.size === 'pill' && props.voice.tone === 'error' ? resolveVoiceBarCaption(props.voice) : null;
     const nextStep = props.size !== 'pill' ? null
         : props.voice.awaitingSend ? t('voicePresence.captions.listeningSend')
-            : props.voice.surfaceState === 'connecting' ? t('voicePresence.captions.connecting') : null;
+            : props.voice.surfaceState === 'connecting' ? resolveVoiceBarCaption(props.voice) : null;
     const unnamedFailure = hero ? null : resolveVoiceUnnamedFailure(props.voice);
     return (
         <View testID={props.testID ?? 'voice-status-line'} style={[styles.row, { gap: metrics.gap }]}>

@@ -74,6 +74,10 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         const metadata = { path: '/repo', host: 'host' };
         expect(resolveNotice({ session: createSessionFixture({ ...kept, metadata: { ...metadata, ...buildVoiceTranscriptHistorySessionMetadata() } }) }))
             .toEqual({ title: t('voicePresence.ended'), body: '' });
+        // A Session with split details says only in the owner's part that it is a Voice conversation.
+        expect(resolveNotice({ session: createSessionFixture({ ...kept, metadata, metadataLayoutVersion: 1,
+            ownerMetadataView: { ...metadata, ...buildVoiceTranscriptHistorySessionMetadata() } }) }))
+            .toEqual({ title: t('voicePresence.ended'), body: '' });
         expect(resolveNotice({ session: createSessionFixture({ ...kept, metadata }) }))
             .toMatchObject({ title: t('session.inactiveNotResumableNoticeTitle') });
     });

@@ -467,15 +467,17 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const onRetryStream = stream.onRetry;
     const needsPermission = computerCaptureNeedsPermission(props);
     const pagePictureAspect = pictureUp && !needsPermission && frameSize ? frameSize.width / frameSize.height : null;
-    const inPageStage = props.inPage ? {
+    const annotation = props.shared && !props.stopping && !hasRecovery && !needsPermission
+        && streamSurfaceState !== 'ended' ? props.heldAnnotation : undefined;
+    // On a phone page the held picture takes the width and its drawing tools stand below it: the stage grows with both.
+    const heldInPage = props.inPage === true && props.compact === true;
+    const inPageStage = props.inPage && !(annotation && heldInPage) ? {
         aspectRatio: pagePictureAspect ?? SESSION_VIEWER_DEFAULT_ASPECT,
         minHeight: pagePictureAspect !== null ? 0
             : needsPermission ? SESSION_VIEWER_PERMISSION_MIN_BODY : SESSION_VIEWER_STATE_MIN_BODY,
     } : undefined;
-    const annotation = props.shared && !props.stopping && !hasRecovery && !needsPermission
-        && streamSurfaceState !== 'ended' ? props.heldAnnotation : undefined;
     const stage = annotation ? (
-        <HeldComputerAnnotation key={annotation.id} annotation={annotation} compact={props.compact} />
+        <HeldComputerAnnotation key={annotation.id} annotation={annotation} compact={props.compact} inPage={heldInPage} />
     ) : needsPermission && props.grants && props.onOpenSettings ? (
         <ComputerStateStage testID={`${testID}-permission`}>
             <ComputerPermissionCard

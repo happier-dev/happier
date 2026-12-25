@@ -21,6 +21,7 @@ import { voiceSessionBindingStore } from "@/voice/binding/voiceConversationBindi
 import { readVoiceProviderConversationMetadata, writeVoiceProviderConversationMetadata } from "@/voice/persistence/voiceProviderConversationMetadata";
 import { performVoiceAdapterRuntimeAction } from "@/voice/session/voiceAdapterRegistry";
 import { readCanonicalVoiceTranscriptSnapshot } from "@/voice/transcript/voiceConversationTranscript";
+import { selectVoiceTranscriptEntriesForConversationSession } from "@/voice/transcript/voiceTranscriptSelectors";
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
 
 let environment: XaiVoiceRuntimeEnvironment;
@@ -518,6 +519,12 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       )).toMatchObject({
         conversationId: 'conv-durable',
       });
+      for (const attemptId of [1, 2]) {
+        composed.hostLease.host.presentHostedLeaseNotice({ controlSessionId: composed.controlSessionId, attemptId,
+          providerId: 'happier.voice.xai/realtime-grok', phase: 'started', remainingMs: 1_200_000 });
+      }
+      expect(selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+        .filter(entry => entry.kind === 'note')).toHaveLength(1);
 
       await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
       voiceSessionBindingStore.getState().bind({
