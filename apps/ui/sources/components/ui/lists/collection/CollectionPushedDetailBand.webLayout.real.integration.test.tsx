@@ -19,8 +19,8 @@ vi.mock('@/dev/reactNativeReanimatedStub', async () => (await import('@/dev/test
 installWebLayoutBridge();
 
 /**
- * A pushed detail whose story carries its title keeps only the way back in its band, with the item's quiet controls
- * on that row (lab polish-1130 phone push bar). The band is one row high: on a wide page (REV-F P4, PR Session tab at
+ * A pushed detail whose story carries its title keeps only the way back in its band; the item's quiet controls stand
+ * once, on the title's line (e72363cf16c). The band is one row high: on a wide page (REV-F P4, PR Session tab at
  * 1440) it grew into half the detail's height, the way back floating in a blank band above the title.
  */
 type Entry = Readonly<{ key: string; title: string }>;
@@ -60,18 +60,20 @@ it.each([390, 1440])('keeps a pushed detail\'s way back one row high above its s
   const root = createRoot(host);
   await act(async () => root.render(<View style={{ width, height: 900 }}><PullRequests /></View>));
   try {
-    const layout = await measureWebLayout(host, { viewport: { width, height: 900 }, settle: (replay) => act(replay) });
+    const layout = await measureWebLayout(host, { viewport: { width, height: 900 }, texts: [entries[0]!.title], settle: (replay) => act(replay) });
     const detail = layout.rect('detail');
     const back = layout.rect('detail:back');
     const actions = layout.rect('item-actions');
     const story = layout.rect('story');
     expect.soft(back.top - detail.top, 'the way back stands at the top of the detail')
-      .toBeLessThanOrEqual(HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx + actions.height);
-    expect.soft(Math.abs(actions.top + actions.height / 2 - (back.top + back.height / 2)), 'the controls share its row').toBeLessThanOrEqual(1);
-    // Under that row, without a band of free space between (the detail body's own top air aside).
-    const rowBottom = Math.max(back.bottom, actions.bottom);
-    expect.soft(story.top, 'the story starts under that row').toBeGreaterThanOrEqual(rowBottom - 1);
-    expect.soft(story.top - rowBottom, 'no band between the way back and the story').toBeLessThanOrEqual(HAPPIER_PAGE_METRICS.sectionGapPx);
+      .toBeLessThanOrEqual(HAPPIER_PAGE_METRICS.pageHeaderUnderChromePaddingTopPx + back.height);
+    expect.soft(host.querySelectorAll('[data-testid="item-actions"]').length, 'the controls are drawn once').toBe(1);
+    // Under the way back, without a band of free space between (the detail body's own top air aside).
+    expect.soft(story.top, 'the story starts under the way back').toBeGreaterThanOrEqual(back.bottom - 1);
+    expect.soft(story.top - back.bottom, 'no band between the way back and the story').toBeLessThanOrEqual(HAPPIER_PAGE_METRICS.sectionGapPx);
+    const title = layout.textRects(entries[0]!.title)[0]!;
+    expect.soft(Math.abs(actions.top + actions.height / 2 - (title.top + title.height / 2)), 'the controls share the title\'s line').toBeLessThanOrEqual(title.height / 2);
+    expect.soft(actions.left, 'the controls stand after the title').toBeGreaterThanOrEqual(title.right);
   } finally {
     await act(async () => root.unmount());
     host.remove();

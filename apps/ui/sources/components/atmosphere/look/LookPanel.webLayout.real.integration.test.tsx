@@ -94,6 +94,8 @@ function Editor(
   return <>{props.children(editor)}</>;
 }
 
+const BLOCK_HEADERS = ['Background', 'Planet intensity', 'Glass', 'Blur'] as const;
+
 async function settle(node: React.ReactNode, width: number, name: string, texts: readonly string[] = []) {
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -102,7 +104,7 @@ async function settle(node: React.ReactNode, width: number, name: string, texts:
   const measured = await measureWebLayout(host, {
     viewport: { width, height: 1700 },
     settle: (replay) => act(replay),
-    texts: ['Backdrop', 'Placement', 'Glass', 'Blur', 'Layout', 'Look', ...texts],
+    texts: [...BLOCK_HEADERS, 'Layout', 'Look', ...texts],
     ...(shots
       ? { screenshotPath: `${shots}/${name}-${themeName}-after.png` }
       : {}),
@@ -161,9 +163,10 @@ it('draws every Look block with one header and full-width segments of equal widt
         ).toBeLessThanOrEqual(1);
     }
     // The block headers share one size: no row-title header parents a smaller one.
-    const heights = ['Backdrop', 'Placement', 'Glass', 'Blur'].map(
-      (text) => measured.textRects(text)[0]?.height,
-    );
+    const heights = BLOCK_HEADERS.map((text) => {
+      expect(measured.textRects(text), text).toHaveLength(1);
+      return measured.textRects(text)[0]!.height;
+    });
     expect(new Set(heights).size).toBe(1);
   } finally {
     await unmount();
