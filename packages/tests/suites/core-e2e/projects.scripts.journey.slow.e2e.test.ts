@@ -22,9 +22,66 @@ import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/
 import { fetchJson } from '../../src/testkit/http';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { waitFor } from '../../src/testkit/timing';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 
 let fixture: ProjectDaemonFixture | undefined;
 afterEach(async () => { await fixture?.stop(); fixture = undefined; }, 0);
+
+it('runs a Script an encrypted guest starts on a shared computer after being granted access', async () => {
+  const testDir = await mkdtemp(join(tmpdir(), 'shared-project-script-'));
+  fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite' });
+  const owner = await fixture.createAccount('script-owner');
+  const guest = await fixture.createAccount('script-guest');
+  const ownerId = readAccountIdFromToken(owner.credentials.token);
+  const guestId = readAccountIdFromToken(guest.credentials.token);
+  if (!ownerId || !guestId) throw new Error('Fixture Account identity unavailable');
+  const machine = await fixture.enrollDaemon(owner);
+  const root = machine.workspaceDir;
+  await mkdir(join(root, '.happier'));
+  await writeFile(join(root, '.happier/project.json'), JSON.stringify(ProjectManifestV1Schema.parse({
+    version: 1,
+    scripts: { dev: { source: { kind: 'command', command: 'printf started > script-started.txt' } } },
+  })));
+  const openInput = { ...machine.target, source: { kind: 'folder', path: root }, materialization: { kind: 'attach' } };
+  const open = async (person: typeof owner) => {
+    const reply = await person.executeAsPerson('projects.open', openInput);
+    if (!reply.ok) throw new Error(`Open refused (${reply.errorCode})`);
+    const opened = OpenProjectResultV1Schema.parse(reply.result);
+    if (opened.kind !== 'opened') throw new Error(`Project did not open (${opened.kind})`);
+    return opened.workspace;
+  };
+  const ownerWorkspace = await open(owner);
+  const selection = { kind: 'named', name: 'dev' };
+  const effect = join(root, 'script-started.txt');
+  expect(await guest.executeAsPerson('projects.script.run', { workspace: ownerWorkspace, selection }))
+    .toMatchObject({ ok: false });
+  await expect(readFile(effect)).rejects.toMatchObject({ code: 'ENOENT' });
+
+  await setUsername(fixture.server.baseUrl, owner.credentials.token, 'script_owner');
+  await setUsername(fixture.server.baseUrl, guest.credentials.token, 'script_guest');
+  await addFriend(fixture.server.baseUrl, owner.credentials.token, guestId);
+  await addFriend(fixture.server.baseUrl, guest.credentials.token, ownerId);
+  expect(await owner.executeAsPerson('machines.access.grant.set', {
+    ...machine.target, principal: { kind: 'account', accountId: guestId }, level: 'admin', accessClass: 'full',
+  })).toMatchObject({ ok: true });
+  expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target))
+    .toMatchObject({ ok: true, result: { kind: 'prepared' } });
+  const workspace = await open(guest);
+
+  await guest.withPersonActionClient(async execute => {
+    const started = await execute('projects.script.run', { workspace, selection });
+    expect(started).toMatchObject({ ok: true });
+    if (!started.ok) return;
+    const { operation } = ProjectCommandActionOutputV1Schema.parse(started.result);
+    const settled = await execute('action.operations.get', {
+      ...machine.target, operationId: operation.operationId, waitForTerminal: true,
+    });
+    expect(settled).toMatchObject({ ok: true, result: { kind: 'found', operation: {
+      state: 'succeeded', scope: { accountId: guestId }, domainRef: { exitCode: 0 },
+    } } });
+    await expect(readFile(effect, 'utf8')).resolves.toBe('started');
+  });
+});
 
 it('L12.Scripts: a person reads finite output, stops work, and re-runs a queued native task only after reviewing its changed executable', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'l12-scripts-journey-'));

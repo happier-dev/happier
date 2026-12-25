@@ -33,6 +33,7 @@ import { createInstalledProjectFiniteRuntime } from '@/daemon/startup/createInst
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { resolveSystemToolLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
@@ -895,6 +896,24 @@ describe.skipIf(process.platform !== 'linux')('installed host-composed member te
     }
     expect(f.preparation.launches).toEqual([]);
     expect(f.preparation.permissionQueries).toEqual([]);
+  });
+
+  it('prepares an encrypted guest’s Script environment with the computer’s ordinary tools', async () => {
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.scm.forge.github'] } });
+    onTestFinished(plugins.dispose);
+    expect(resolveSystemToolLaunchPurposeDeclarations(plugins.registry.contributes)).not.toHaveLength(0);
+    const f = await fixture({ finite: true, encryptedGuest: true });
+
+    const signal = new AbortController().signal;
+    const environment = { PATH: '/usr/bin' };
+    const credentials = await f.machine.prepareConnectedAccountProcessEnvironment({
+      authorization: f.account.authorization, requesterAccountId: f.accountId,
+      operationId: 'guest-script', actionId: 'projects.script.run', signal,
+    });
+    try {
+      await expect(credentials.produce(environment, signal)).resolves.toEqual({ environment, secretValues: [] });
+    } finally { await credentials.dispose(); }
   });
 
   it.each([

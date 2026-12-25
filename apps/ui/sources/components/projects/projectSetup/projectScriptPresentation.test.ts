@@ -20,6 +20,19 @@ function run(overrides: Partial<ActionOperationSnapshotV1> = {}): ActionOperatio
 }
 
 describe('finite Script row facts', () => {
+    it('says why a Script was refused before reaching the terminal', () => {
+        const refused = presentProjectRun(run({
+            state: 'failed',
+            domainRef: undefined,
+            settledAt: 4_000,
+            error: { errorCode: 'requester_account_material_unavailable', error: 'requester_account_material_unavailable' },
+        }), 'Builder', 'idle');
+        expect(refused).toMatchObject({
+            glyph: 'failed',
+            live: false,
+            text: t('errors.requesterAccountMaterialUnavailable', { machine: 'Builder' }),
+        });
+    });
     it('shows terminal failure instead of stale copying progress after an unknown worker cause', () => {
         const operation = run();
         const snapshot = ActionOperationSnapshotV1Schema.parse({ ...operation.snapshot, state: 'failed', settledAt: 4_000,

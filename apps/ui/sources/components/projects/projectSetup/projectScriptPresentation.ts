@@ -8,11 +8,13 @@ import type {
   ProjectToolInspectionV1,
 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 
+import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import {
   isActionOperationTerminal,
   resolveActionOperationObservation,
 } from '@/sync/domains/actionOperations/actionOperationStore';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { readProjectCommandStepExitCode } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { t } from '@/text';
@@ -197,6 +199,17 @@ export function formatRunDuration(ms: number): string {
   });
 }
 
+export function describeProjectRunRefusal(
+  failure: Readonly<{ errorCode: string }> & Partial<ActionOperationFailureV1>,
+  machineName: string | null,
+  fallback: string,
+): string {
+  return resolveActionExecutionFailureMessage({ ...failure, ok: false }, fallback, {
+    closedCodesOnly: true,
+    machine: { displayName: machineName },
+  }) ?? fallback;
+}
+
 /**
  * How one finite run reads on a Scripts row, from the operation snapshot alone (plan 21 §2 copy).
  * Unknown, unconfirmed and offline facts never read as completed or failed.
@@ -323,13 +336,11 @@ export function presentProjectRun(
     );
   // Plan 21 copy: an observed nonzero step exit reads "Exited with code N at 10:12".
   const observedStepExit = readProjectCommandStepExitCode(snapshot);
-  return done(
-    'failed',
-    'danger',
-    `${observedStepExit !== null
-      ? t('projects.scripts.run.exited', { code: observedStepExit, time: at })
-      : t('projects.scripts.run.failed', { time: at })}${duration}`,
-  );
+  const failed = t('projects.scripts.run.failed', { time: at });
+  const reason = observedStepExit !== null
+    ? t('projects.scripts.run.exited', { code: observedStepExit, time: at })
+    : snapshot.error ? describeProjectRunRefusal(snapshot.error, machineName, failed) : failed;
+  return done('failed', 'danger', `${reason}${duration}`);
 }
 
 export function formatRunClock(seconds: number): string {

@@ -1384,12 +1384,11 @@ export class ApiMachineClient {
         signal: AbortSignal;
     }>) {
         const installed = this.connectedAccountPurposeBindingRuntime;
+        const account = readRequesterAccountActionContext(input.authorization);
+        const noop = () => ({ produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }), dispose: async () => {} });
         if (input.sessionId) {
             // An encrypted guest's Account material never reaches this computer, so their Session's shell opens without its tool sign-ins.
-            const guest = readRequesterAccountActionContext(input.authorization);
-            if (guest && !guest.accountSettingsContext) return {
-                produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }),
-                dispose: async () => {} };
+            if (account && !account.accountSettingsContext) return noop();
             const materialize = installed?.materializeSessionProcessEnvironment;
             if (!materialize) throw new PluginError({ code: 'credential_unavailable', message: 'Session credential bindings are unavailable', retryable: false });
             return { produce: async (environment: Readonly<Record<string, string>>, signal: AbortSignal) =>
@@ -1398,10 +1397,10 @@ export class ApiMachineClient {
         }
         const registry = pluginReloadController.getState().activeRegistry;
         const declarations = registry ? resolveSystemToolLaunchPurposeDeclarations(registry.contributes) : [];
-        const noop = () => ({ produce: async (environment: Readonly<Record<string, string>>) => ({ environment, secretValues: [] as readonly string[] }), dispose: async () => {} });
         if (!declarations.length) return noop();
-        const account = readRequesterAccountActionContext(input.authorization);
         const requesterOperationContext = input.requesterMaterial?.operationContext ?? account?.savedSecretOperationContext;
+        // A guest's own command can use the computer's tools without implicit Account sign-ins.
+        if (account?.invocation?.authority === 'present_user' && requesterOperationContext?.accountMaterialWithheld) return noop();
         if (account && requesterOperationContext) {
             // Fast-path: when the requester's already-admitted purposes catalog has
             // 0 bound declared tool purposes (including team resource selections),

@@ -40,6 +40,7 @@ import type { ManagedMachineConfigurationContinuation } from '@/components/sessi
 import { RowStatusLine } from '@/components/ui/status/RowStatusLine';
 
 import {
+  describeProjectRunRefusal,
   presentProjectRun,
   projectRunStatusTone,
   type ProjectRunPresentation,
@@ -150,7 +151,8 @@ export const ProjectScriptRow = React.memo(function ProjectScriptRow(
     : workerRefusal
     ? t('projectWorkers.empty')
     : props.failureCode
-    ? props.failureText ?? t('projects.scripts.run.refused')
+    ? props.failureText ?? describeProjectRunRefusal({ errorCode: props.failureCode },
+      (wakeTarget ? getMachineSentenceName(wakeTarget) : null) ?? targetName, t('projects.scripts.run.refused'))
     : stop.pending || stop.stopRequested
       ? t('projects.scripts.run.stopping')
       // A live run an agent started from a Session says so (lab `s-agent` PANE); Stop stays one owner.
