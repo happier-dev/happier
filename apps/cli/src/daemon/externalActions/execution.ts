@@ -1584,9 +1584,12 @@ resolveServerFeaturesSnapshot?: () =>
           } : {}),
         ...(requesterRuntime
           ? { requesterSessionBootstrap: requesterRuntime.bootstrap,
-              openRequesterSessionHere: async (sessionId: string, signal?: AbortSignal) =>
-                (await import('../spawn/resolveRestrictedDaemonSessionAttach')).openOwnSessionHere({ sessionId, person: requesterRuntime.bootstrap,
-                  home: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, signal }) }
+              openRequesterSessionHere: async (sessionId: string, signal?: AbortSignal) => {
+                const { attribution, homeServerIdentityId } = requesterRuntime.bootstrap;
+                if (!homeServerIdentityId) return undefined;
+                return (await import('../spawn/resolveRestrictedDaemonSessionAttach')).openOwnSessionHere({ sessionId, person: { attribution, homeServerIdentityId },
+                  home: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, signal });
+              } }
           : {}),
         ...(projectAction ? { projectAction } : {}),
         ...(deploymentDeps ? { deploymentAction: deploymentDeps.deploymentAction,

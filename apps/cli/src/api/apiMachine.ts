@@ -3680,7 +3680,8 @@ export class ApiMachineClient {
             const source = currentWorkspaceSource();
             // Anybody can seal a request to this computer and the Home alone names who asks,
             // so the image step of a deployment opens only that image, also for the owner.
-            const imageStep = Boolean(request.context.workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution?.archiveOrigin);
+            const { workspaceSyncSourceExecution }: RpcActionExecutorContext = request.context;
+            const imageStep = Boolean(workspaceSyncSourceExecution?.externalActionExecution.deploymentChildExecution?.archiveOrigin);
             // A member of a target Session is served by the target's source (owner ruling 2026-11-12);
             // the admission below checks the Session access. Only this Machine's disk uses the native channel.
             if (!imageStep && requester && source.kind === 'local' && requester.identity.kind === 'isolated' && !isHostRequesterUnrestrictedOwner(requester.identity)

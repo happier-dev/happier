@@ -87,7 +87,8 @@ export async function prepareSessionAgentReadiness(input: Readonly<{
   const started = DaemonAgentInstallStartResponseSchema.safeParse(acquired.result);
   if (!started.success) return refusal();
   if (!started.data.ok) {
-    const { errorCode, reason } = started.data;
+    const { errorCode } = started.data;
+    const reason = 'reason' in started.data ? started.data.reason : undefined;
     logger.warn('[SESSION START] The computer started no install of the missing Agent',
       { machineId: input.machineId, agentId: input.agentId, errorCode, reason });
     return refusal(errorCode, reason);

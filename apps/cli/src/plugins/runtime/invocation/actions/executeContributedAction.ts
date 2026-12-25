@@ -1399,8 +1399,10 @@ export async function executeContributedAction(params: Readonly<{
       if (asksForSavedData || result.status !== 'failed' || result.code !== 'requester_account_material_unavailable'
         || !requestCurrentIntent || !resolveContributedApproval || invocationSurface === 'ui' || actionSurface === 'plugin'
         || readRequestPluginData(requesterAuthorization).some(sent => sent.pluginId === pluginId)
-        || !(contributes.actions ?? []).some(({ pluginId: owner, definition: { execution } }) => owner === pluginId
-          && execution?.target === 'account' && execution.requestDataFor?.actions?.includes(action.definition.id))) return false;
+        || !(contributes.actions ?? []).some(({ pluginId: owner, admittedTarget }) => {
+          const execution = admittedTarget?.declaration.execution;
+          return owner === pluginId && execution?.target === 'account' && execution.requestDataFor?.actions?.includes(action.definition.id);
+        })) return false;
       return asksForSavedData = true;
     };
     const projectTargetResult = async (targetResult: TargetResult): Promise<PluginActionExecutorResult> => {
