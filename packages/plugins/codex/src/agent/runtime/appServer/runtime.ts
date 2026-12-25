@@ -2398,6 +2398,8 @@ export function createCodexAppServerRuntime(
         && readThreadId(notificationParams) === pendingTurn.threadId) {
         adoptProviderTurnFromActivity(notificationParams, { allowUnownedAdoption: false });
       }
+      // A child's request does not wait for the queued notifications before it.
+      if (method === 'thread/started') nativeChildren.registerProvenance(notificationParams);
     });
     nextClient.onExit((result) => {
       if (disposed || unexpectedExitPublished) return;
@@ -2449,6 +2451,7 @@ export function createCodexAppServerRuntime(
         });
       },
       getThreadId: () => threadId,
+      isChildThread: nativeChildren.isChildThread,
       mcpServerKeys,
     });
     nextClient.registerNotificationHandler('account/rateLimits/updated', (notificationParams) => {
@@ -2609,7 +2612,6 @@ export function createCodexAppServerRuntime(
       publishNotice(notificationParams, { type: 'message', message: `${name} couldn't start`,
         [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1, items: [{ kind: 'mcp_server', name, code: 'mcp_server_start_failed' }] } });
     });
-    nextClient.registerNotificationHandler('thread/started', nativeChildren.registerProvenance);
     nextClient.registerNotificationHandler('turn/started', (notificationParams): void | Promise<void> => {
       const childNotification = nativeChildren.observe('turn/started', notificationParams);
       if (childNotification) return childNotification;

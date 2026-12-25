@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentSessionRuntimeEvent, AgentSessionSubagentObservation, AgentSessionSubagentObservationPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent, AgentSessionSubagentObservation, AgentSessionSubagentObservationPublisher } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { DisposableCodexAppServerClient } from './client.js';
 import { createCodexNativeEventFixture } from './client.test-support.js';
@@ -10,8 +10,9 @@ import { createCodexAppServerRuntime, startCodexAppServerRuntime, waitForCodexAp
 
 // Codex 0.160.0's generated v2 schema: thread provenance and turn status/error.
 // Only the provider JSON-RPC transport and host publication boundary are replaced.
-function fixture(codeModePreference?: CodexCodeModePreference) {
+function fixture(codeModePreference?: CodexCodeModePreference, ui?: AgentSessionRuntimeContext['services']['interactions']) {
   const handlers = new Map<string, (params: unknown) => void | Promise<void>>();
+  const requestHandlers = new Map<string, (params: unknown, message: Readonly<{ id?: unknown }>) => unknown>();
   const observations: AgentSessionSubagentObservation[] = [];
   const events: CodexAppServerEvent[] = [];
   const nativeEvents: AgentSessionRuntimeEvent[] = [];
@@ -28,7 +29,7 @@ function fixture(codeModePreference?: CodexCodeModePreference) {
     },
     notify: async () => {},
     registerNotificationHandler(method, handler) { handlers.set(method, handler); return () => handlers.delete(method); },
-    registerRequestHandler: () => () => {}, onExit: () => () => {}, dispose: async () => {},
+    registerRequestHandler(method, handler) { requestHandlers.set(method, handler); return () => requestHandlers.delete(method); }, onExit: () => () => {}, dispose: async () => {},
   };
   const subagents = { observe: vi.fn(async (input: AgentSessionSubagentObservation) => {
     observations.push(input);
@@ -37,15 +38,85 @@ function fixture(codeModePreference?: CodexCodeModePreference) {
   const runtime = createCodexAppServerRuntime({
     happierSessionId: 'session', directory: '/workspace',
     codeModePreference,
-    host: { baseProcessEnv: {}, logger: { debug: vi.fn(), warn: vi.fn() }, createClient: async () => client, subagents },
+    host: { baseProcessEnv: {}, logger: { debug: vi.fn(), warn: vi.fn() }, createClient: async () => client, subagents, ...(ui ? { ui } : {}) },
   });
   runtime.events.subscribe((event) => events.push(event));
   const session = createCodexNativeAppServerSessionRuntime(runtime, 'session');
   session.watch((event) => nativeEvents.push(AgentSessionRuntimeEventSchema.parse(event)));
-  return { runtime, session, events, nativeEvents, observations, requests, async notify(method: string, params: unknown) { nativeReceipts.publish(method, params); await handlers.get(method)?.(params); } };
+  return { runtime, session, events, nativeEvents, observations, requests,
+    /** The notification has arrived; its queued handler has not run yet. */
+    receive: (method: string, params: unknown) => nativeReceipts.publish(method, params),
+    async ask(method: string, params: unknown, id: string) {
+      nativeReceipts.publish(method, params);
+      return await requestHandlers.get(method)?.(params, { id });
+    },
+    async notify(method: string, params: unknown) { nativeReceipts.publish(method, params); await handlers.get(method)?.(params); } };
 }
 
 describe('managed Codex native children', () => {
+  it('asks the person for a known child and answers that child, never a foreign thread', async () => {
+    const asked: Array<Readonly<{ toolCallId?: string; input: unknown; signal?: AbortSignal; answer(status: 'approved' | 'declined'): void }>> = [];
+    const requestApproval: AgentSessionRuntimeContext['services']['interactions']['requestApproval'] = (request, options) => new Promise(resolve => {
+      if (request.subject.kind !== 'tool') throw new Error('Expected a tool approval');
+      const requestId = `approval-${asked.length}`;
+      options?.signal?.addEventListener('abort', () => resolve({ requestId, kind: 'approval', status: 'requesterAborted' }));
+      asked.push({ toolCallId: request.subject.toolCallId, input: request.subject.input, signal: options?.signal,
+        answer: status => resolve({ requestId, kind: 'approval', status, ...(status === 'approved' ? { persistence: 'once' as const } : {}) }) });
+    });
+    const f = fixture(undefined, { requestApproval } as AgentSessionRuntimeContext['services']['interactions']);
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      await f.notify('thread/started', { thread: { id: 'child', parentThreadId: 'parent' } });
+      // Its request can arrive while an earlier notification still holds the queue.
+      f.receive('thread/started', { thread: { id: 'grandchild', parentThreadId: 'child' } });
+      await f.notify('thread/started', { thread: { id: 'foreign', parentThreadId: 'other' } });
+      const command = (threadId: string) => f.ask('item/commandExecution/requestApproval',
+        { threadId, turnId: 'work', itemId: `command-${threadId}`, command: `run ${threadId}` }, `rpc-${threadId}`);
+      await expect(command('foreign')).resolves.toEqual({ decision: 'decline' });
+      await expect(command('unknown')).resolves.toEqual({ decision: 'decline' });
+      expect(asked).toHaveLength(0);
+
+      const child = command('child');
+      const grandchild = command('grandchild');
+      const resolvedElsewhere = command('child');
+      expect(asked.map(({ toolCallId, input }) => ({ toolCallId, input }))).toEqual([
+        { toolCallId: 'command-child', input: { command: 'run child' } },
+        { toolCallId: 'command-grandchild', input: { command: 'run grandchild' } },
+        { toolCallId: 'command-child', input: { command: 'run child' } },
+      ]);
+      asked[1]!.answer('declined');
+      asked[0]!.answer('approved');
+      await expect(child).resolves.toEqual({ decision: 'accept' });
+      await expect(grandchild).resolves.toEqual({ decision: 'decline' });
+      await f.notify('serverRequest/resolved', { threadId: 'child', requestId: 'rpc-child' });
+      expect(asked[2]!.signal?.aborted).toBe(true);
+      await expect(resolvedElsewhere).resolves.toEqual({ decision: 'cancel' });
+    } finally { await f.runtime.dispose(); }
+  });
+
+  it("shows a child's file change in its question after another turn has ended", async () => {
+    const inputs: unknown[] = [];
+    const requestApproval: AgentSessionRuntimeContext['services']['interactions']['requestApproval'] = async request => {
+      if (request.subject.kind === 'tool') inputs.push(request.subject.input);
+      return { requestId: 'approval', kind: 'approval', status: 'declined' };
+    };
+    const f = fixture(undefined, { requestApproval } as AgentSessionRuntimeContext['services']['interactions']);
+    try {
+      await startCodexAppServerRuntime(f.runtime);
+      await f.runtime.send({ text: 'Delegate' }, { turnId: 'host-turn' });
+      for (const id of ['child', 'sibling']) await f.notify('thread/started', { thread: { id, parentThreadId: 'parent' } });
+      await f.notify('turn/started', { threadId: 'sibling', turn: { id: 'sibling-work' } });
+      await f.notify('turn/started', { threadId: 'child', turn: { id: 'work' } });
+      await f.notify('item/started', { threadId: 'child', turnId: 'work', item: { id: 'edit', type: 'fileChange',
+        changes: [{ path: 'src/a.ts', kind: { type: 'add' }, diff: 'a' }] } });
+      await f.notify('turn/completed', { threadId: 'sibling', turn: { id: 'sibling-work', status: 'completed' } });
+      await f.ask('item/fileChange/requestApproval', { threadId: 'child', turnId: 'work', itemId: 'edit' }, 'rpc-edit');
+      expect(inputs).toHaveLength(1);
+      expect(JSON.stringify(inputs[0])).toContain('src/a.ts');
+    } finally { await f.runtime.dispose(); }
+  });
+
   it('stops the selected live child without interrupting its sibling or parent', async () => {
     const f = fixture();
     try {

@@ -58,19 +58,6 @@ function toJsonValue(value: unknown): JsonValue {
   return parsed.success ? parsed.data : {};
 }
 
-function matchesCurrentThread(
-  value: unknown,
-  getThreadId: () => string | null,
-): value is RecordLike {
-  const record = readRecord(value);
-  const currentThreadId = getThreadId();
-  return Boolean(
-    record
-    && currentThreadId
-    && readString(record.threadId) === currentThreadId,
-  );
-}
-
 function mapApprovalDecision(
   result: InteractionTransientApprovalResultV1,
   options?: Readonly<{
@@ -297,8 +284,18 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   sendUserMessage?: AsyncQuestionMessageSender;
   onAsyncQuestionDeliveryError?: (error: unknown) => void;
   getThreadId(): string | null;
+  isChildThread?(threadId: string): boolean;
   mcpServerKeys?: ReadonlyMap<string, string>;
 }>): (raw: unknown) => boolean {
+  const matchesCurrentThread = (value: unknown): value is RecordLike => {
+    const threadId = readString(readRecord(value)?.threadId);
+    return threadId !== null && threadId === params.getThreadId();
+  };
+  /** Codex asks for a child on the child's own thread; its lineage owner tells a child from a foreign thread. */
+  const matchesOwnThread = (value: unknown): value is RecordLike => {
+    const threadId = readString(readRecord(value)?.threadId);
+    return threadId !== null && (threadId === params.getThreadId() || params.isChildThread?.(threadId) === true);
+  };
   type RequestMessage = Readonly<{ id?: unknown }>;
   type TrackedRequestHandler = (
     raw: RecordLike,
@@ -307,7 +304,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   ) => Promise<unknown>;
   const pendingRequests = new Map<string, AbortController>();
   const handledAsyncQuestionItemIds = new Set<string>();
-  const approvalSubjectsByItem = new Map<string, Readonly<{ name: string; input: unknown }>>();
+  const approvalSubjectsByItem = new Map<string, Readonly<{ threadId: unknown; name: string; input: unknown }>>();
   const toolItemKey = (raw: RecordLike, itemId: string | null): string | null => {
     const threadId = readString(raw.threadId);
     const turnId = readString(raw.turnId);
@@ -331,13 +328,13 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
       }
       if (event.type !== 'tool-call') continue;
       if (!event.name.startsWith('mcp__') && event.name !== 'Patch') continue;
-      approvalSubjectsByItem.set(key, { name: event.name, input: event.input });
+      approvalSubjectsByItem.set(key, { threadId: raw.threadId, name: event.name, input: event.input });
     }
   };
   // Approval requests carry only item identity. Admit their preceding native
   // lifecycle facts before queued domain callbacks, using the same projector.
   const stopTrackingApprovalSubjects = params.client.onNativeEvent((method, raw) => {
-    if (!matchesCurrentThread(raw, params.getThreadId)) return;
+    if (!matchesOwnThread(raw)) return;
     const record = readRecord(raw);
     if (method === 'item/started' || method === 'item/completed') {
       rememberApprovalSubject(method, record ?? {}, raw);
@@ -349,7 +346,9 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         item: { id: itemId, type: 'fileChange', changes: record.changes },
       });
     } else if (method === 'turn/completed') {
-      approvalSubjectsByItem.clear();
+      for (const [key, subject] of approvalSubjectsByItem) {
+        if (subject.threadId === record?.threadId) approvalSubjectsByItem.delete(key);
+      }
     }
   });
   params.client.onExit(() => {
@@ -377,7 +376,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   };
 
   params.client.registerNotificationHandler('serverRequest/resolved', (raw) => {
-    if (!matchesCurrentThread(raw, params.getThreadId)) return;
+    if (!matchesOwnThread(raw)) return;
     const key = requestKey(readRecord(raw)?.requestId);
     if (!key) return;
     const controller = pendingRequests.get(key);
@@ -389,7 +388,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   const handleAsyncQuestionNotification = (raw: unknown): boolean => {
     const ui = params.ui;
     const sendUserMessage = params.sendUserMessage;
-    if (!ui || !sendUserMessage || !matchesCurrentThread(raw, params.getThreadId)) return false;
+    if (!ui || !sendUserMessage || !matchesCurrentThread(raw)) return false;
     const item = readCodexAsyncUserInputItem(raw);
     if (!item) return false;
     const request = buildQuestionsRequest(normalizeAsyncQuestions(item));
@@ -420,7 +419,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   registerTrackedRequestHandler(
     'item/commandExecution/requestApproval',
     async (raw, signal) => {
-      if (!matchesCurrentThread(raw, params.getThreadId)) return { decision: 'decline' };
+      if (!matchesOwnThread(raw)) return { decision: 'decline' };
       const nativeChoices = buildCodexPermissionChoices(randomUUID(), raw.availableDecisions);
       const allowAccept = nativeChoices.choices.some(choice => choice.decision === 'approved');
       if (nativeChoices.choices.length === 0) {
@@ -452,7 +451,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   registerTrackedRequestHandler(
     'item/fileChange/requestApproval',
     async (raw, signal) => {
-      if (!matchesCurrentThread(raw, params.getThreadId)) return { decision: 'decline' };
+      if (!matchesOwnThread(raw)) return { decision: 'decline' };
       const reason = readString(raw.reason);
       const grantRoot = readString(raw.grantRoot);
       const itemKey = toolItemKey(raw, readString(raw.itemId));
@@ -480,7 +479,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   registerTrackedRequestHandler(
     'item/permissions/requestApproval',
     async (raw, signal) => {
-      if (!matchesCurrentThread(raw, params.getThreadId)) {
+      if (!matchesOwnThread(raw)) {
         return { permissions: {}, scope: 'turn' };
       }
       const requestedPermissions = readRecord(raw.permissions);
@@ -502,7 +501,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   registerTrackedRequestHandler(
     'item/tool/requestUserInput',
     async (raw, signal) => {
-      if (!matchesCurrentThread(raw, params.getThreadId)) return { answers: {} };
+      if (!matchesOwnThread(raw)) return { answers: {} };
       const questions = normalizeToolQuestions(raw.questions);
       if (questions.length === 0) return { answers: {} };
       if (looksLikeCodexApprovalRequestUserInput({
@@ -548,7 +547,7 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
   registerTrackedRequestHandler(
     'mcpServer/elicitation/request',
     async (raw, signal, message) => {
-      if (!matchesCurrentThread(raw, params.getThreadId)) {
+      if (!matchesOwnThread(raw)) {
         return { action: 'decline', content: null, _meta: null };
       }
       const mode = readString(raw.mode);

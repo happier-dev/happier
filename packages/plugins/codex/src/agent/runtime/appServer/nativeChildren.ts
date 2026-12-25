@@ -204,5 +204,5 @@ export function createCodexNativeChildObserver(params: Readonly<{
     return undefined;
   };
 
-  return { registerProvenance, observe, readRunningChild };
+  return { registerProvenance, observe, readRunningChild, isChildThread: (childThreadId: string): boolean => nativeChildren.has(childThreadId) };
 }
