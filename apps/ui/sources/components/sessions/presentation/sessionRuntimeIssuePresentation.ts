@@ -144,7 +144,7 @@ function resolveSessionStartupFailureCause(
     if (code === 'plugin_account_census_failed') {
         return `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
     }
-    if (code === 'cloud_account_required') return t('session.startFailure.cause.cloud_account_required', { connect: t('settings.connectAccount') });
+    if (code === 'cloud_account_required') return t('session.startFailure.cloudAccountRequired', { connect: t('settings.connectAccount') });
     if (code === 'context_source_unavailable') return t('session.startFailure.cause.context_source_unavailable');
     // The account a member picked for a start on another person's Machine (the export owner's refusals).
     if (code === 'connected_account_not_lendable' || code === 'access_only_expired' || code === 'access_only_expiry_unavailable') {

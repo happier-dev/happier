@@ -10395,7 +10395,6 @@ localTailscale: {
         requester_session_bootstrap_not_current: "このマシンでのこのセッションへのアクセスは最新ではありません。セッションを再開して更新してください。",
         connected_account_not_lent: "このセッションの Run で使えるのは、開始時に選んだ自分の AI アカウントだけです。チームの認証情報やアカウントプールは使えません。そのアカウントの中から選ぶか、別のアカウントで新しいセッションを開始してください。",
         lent_accounts_session_restart_required: "このコンピューターで Happier が再起動しました。このセッションを停止し、メッセージを送って続けてください。その後、Run が再び使えます。",
-        cloud_account_required: ({ connect }: Readonly<{ connect: string }>) => `この Agent のクラウド用アカウントが選ばれていません。コンピューター用に選んだアカウントはクラウドでは使われません。設定で Agent を開き、クラウドの行の「${connect}」を使ってください。同じアカウントを選べます。`,
         context_source_unavailable: "親セッションのコンテキストを利用できなかったため、新しいセッションを開始できませんでした。",
         database_transaction_timeout: "このセッションの作成中にサーバーがタイムアウトしました。もう一度開始してください。",
         home_refused_session_request: "Home がこのセッションの作成リクエストを受け付けませんでした。Home とこのマシンの Happier のバージョンが異なる可能性があります。両方を更新してから、もう一度お試しください。",
@@ -10482,6 +10481,7 @@ localTailscale: {
         access_only_expired: "選んだサインインの有効期限が切れています。接続済みアカウントで再接続してから、もう一度開始してください。",
         access_only_expiry_unavailable: "このサインインには有効期限が記録されていないため、他の人の Machine に貸し出せません。接続済みアカウントで再接続してから、もう一度開始してください。",
       },
+      cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `この Agent のクラウド用アカウントが選ばれていません。コンピューター用に選んだアカウントはクラウドでは使われません。設定で Agent を開き、クラウドの行の「${connect}」を使ってください。同じアカウントを選べます。`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `このモデルでチームが許可する推論レベルは ${allowed} のみです。このエージェントは ${runnable} に対応しています。`,
       teamCredentialSessionCreated: "セッションは作成されましたが、Team の共有認証情報では開始できませんでした。",

@@ -10761,7 +10761,6 @@ const enSession = {
       requester_session_bootstrap_not_current: 'Your access to this session on this machine is no longer current. Resume the session to renew it.',
       connected_account_not_lent: 'Runs in this session can only use your own AI accounts that you chose when you started it, not a Team credential or an account pool. Choose one of those accounts, or start a new session with another one.',
       lent_accounts_session_restart_required: 'Happier restarted on this computer. Stop this session and send a message to continue it. Then its runs work again.',
-      cloud_account_required: ({ connect }: Readonly<{ connect: string }>) => `No account is chosen for this Agent in the cloud, and one chosen for your computer isn’t used there. In Settings, open the Agent and use “${connect}” in its cloud row. You can take the same account.`,
       context_source_unavailable: "The new session couldn’t start because the lead session’s context was unavailable.",
       database_transaction_timeout: "The server timed out while creating this session. Try starting it again.",
       home_refused_session_request: "Your Home didn’t accept the request to create this session. Happier on your Home and on this machine may be different versions. Update both, then try again.",
@@ -10851,6 +10850,7 @@ const enSession = {
     } satisfies Record<Exclude<AgentStartupFailureCode, 'role_policy_unenforceable'> | RequesterSessionRuntimeRefusalCode
       | Exclude<keyof typeof SESSION_PREPARATION_FAILURE_PREVIEWS,
         'agent_isolation_unavailable' | 'filesystem_identity_custody_unavailable' | AgentIsolationLaunchMaterialFailureCode>, string> & Record<string, string>,
+    cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `No account is chosen for this Agent in the cloud, and one chosen for your computer isn’t used there. In Settings, open the Agent and use “${connect}” in its cloud row. You can take the same account.`,
     /** Why a Team credential binding was refused, by its closed reason; the reused reasons keep the start-failure cause. */
     teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
       `This Team allows only ${allowed} effort for this model, and this Agent can run ${runnable}.`,
