@@ -359,7 +359,12 @@ describe('Antigravity External Session follow host operation', () => {
                 status: 'following',
                 startingCursor: acceptedHistoryCursor,
             });
-            expect(enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+            // Saved rows come once more under their own ids; the transcript writer knows them by these.
+            const saved = initialPage.value.items.map((item) => item.localId ?? item.id);
+            expect(enqueueAgentMessageCommitted).toHaveBeenCalledOnce();
+            expect(enqueueAgentMessageCommitted).toHaveBeenCalledWith('antigravity', expect.anything(),
+                expect.objectContaining({ localId: expect.toSatisfy((id: string) => saved.includes(id)) }));
+            enqueueAgentMessageCommitted.mockClear();
 
             const marker = 'ANTIGRAVITY_HOST_OPERATION_FOLLOW_MARKER';
             await appendFile(transcriptPath, [

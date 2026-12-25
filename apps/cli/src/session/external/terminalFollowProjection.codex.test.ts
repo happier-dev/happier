@@ -503,7 +503,12 @@ describe('Codex terminal follow projection', () => {
             expect(result).toMatchObject({
                 status: 'following',
             });
-            expect(enqueueAgentMessageCommitted).not.toHaveBeenCalled();
+            // Saved rows come once more under their own ids; the transcript writer knows them by these.
+            const saved = initial.value.items.map((item) => item.localId ?? item.id);
+            expect(enqueueAgentMessageCommitted).toHaveBeenCalledOnce();
+            expect(enqueueAgentMessageCommitted).toHaveBeenCalledWith('codex', expect.anything(),
+                expect.objectContaining({ localId: expect.toSatisfy((id: string) => saved.includes(id)) }));
+            enqueueAgentMessageCommitted.mockClear();
 
             const externalMarker = 'CODEX_LINKED_TERMINAL_MARKER';
             await appendFile(rolloutPath, jsonl({

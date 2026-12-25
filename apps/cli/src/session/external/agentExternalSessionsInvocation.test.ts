@@ -632,6 +632,7 @@ describe('bounded Agent External Sessions invocation', () => {
             identity,
             source,
             signal: capturedRequest!.signal,
+            retainCleanup: expect.any(Function),
         });
         expect(admittedRead).toHaveBeenCalledWith({
             pathAndQuery: '/session?directory=workspace',

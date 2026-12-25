@@ -57,10 +57,11 @@ it.each([
         expect(attempts).toBe(2);
         expect(warnings.mock.calls.filter(([message]) => message === '[ClaudeAgentSdk] transcript identity promotion refused')).toHaveLength(1);
         await owner.observeSessionHook('native', { hook_event_name: 'SessionStart', session_id: 'native', transcript_path: path });
-        expect(attempts).toBe(3);
+        // The hook answers the terminal at once; the retry it asks for settles on its own.
+        await vi.waitFor(() => expect(attempts).toBe(3));
         owner.recordSubmittedPrompt('hello');
         await owner.observeSessionHook('native', { hook_event_name: 'UserPromptSubmit', session_id: 'native', prompt: 'hello' });
-        expect(attempts).toBe(4);
+        await vi.waitFor(() => expect(attempts).toBe(4));
         for (let index = 0; index < 10; index++) await tick();
         expect(attempts).toBe(4);
     } finally {

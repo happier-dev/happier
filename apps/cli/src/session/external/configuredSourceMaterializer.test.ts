@@ -1454,8 +1454,8 @@ describe('configured external-session source materializer', () => {
       happierSessionId: 'claude-activity', permissionMode: 'default', enableSessionWorkState: true, enableSessionResumability: resumability });
     // Only host registration is substituted; native operations, source correlation and Activity publication remain real.
     const context = {
-      services: { exec: exec.service },
-      session: { services: { activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) } } },
+      services: { exec: exec.service, logger: baseCtx.logger },
+      session: { services: { activeInput: { bind: () => ({ dispose() {} }), publishStatus() {} }, models: { bind: () => ({ dispose() {} }) } } },
     } as unknown as AgentSessionRuntimeContext;
     runtime = native.createClaudeNativeSessionRuntimeFromOperations(operations, {
       kind: 'create',
