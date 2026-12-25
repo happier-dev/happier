@@ -97,6 +97,7 @@ async function resolveTrackedRunnerIdentity(input: Readonly<{
   const snapshot =
     resolveSessionRunnerEntrypointIdentityFromProcessCommand(
       identity.command,
+      identity.executablePath,
     );
   if (snapshot.status !== 'known') {
     throw new Error(

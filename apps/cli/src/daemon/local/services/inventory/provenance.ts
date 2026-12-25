@@ -7,6 +7,8 @@ export type LocalServiceProcessFact = Readonly<{
     ppid?: number;
     processStartTimeMs?: number;
     command: string;
+    /** The program that runs, which `command` only names as it was typed. */
+    executablePath?: string;
     cwd?: string;
     censusRow?: ProcessCensusRow;
     censusMissing?: readonly string[];

@@ -1890,6 +1890,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
             const snapshot = currentIdentity
               ? resolveSessionRunnerEntrypointIdentityFromProcessCommand(
                   currentIdentity.command,
+                  currentIdentity.executablePath,
                 )
               : null;
             if (

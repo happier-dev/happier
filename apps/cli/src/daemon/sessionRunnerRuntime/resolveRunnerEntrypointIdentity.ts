@@ -1,5 +1,7 @@
-import { lstatSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+
+import { resolveInstalledCliRuntimeRootPath } from '@happier-dev/cli-common/firstPartyRuntime/resolveSelfContainedCliRuntimeRoot';
 
 import type { HappyCliSubprocessLaunchSpec } from '../../utils/spawnHappyCLI';
 import { buildHappyCliSubprocessLaunchSpec } from '../../utils/spawnHappyCLI';
@@ -177,15 +179,29 @@ function findEntrypointToken(tokens: readonly string[]): string | null {
   return candidates.at(-1) ?? null;
 }
 
+/** An installed CLI is often started by its bare name or a link; the program that runs names its version. */
+function resolveInstalledCliExecutableIdentity(executablePath: string): SessionRunnerEntrypointIdentity | null {
+  let physicalPath = executablePath;
+  // macOS reports the path as it was typed.
+  try { physicalPath = realpathSync(executablePath); } catch { /* The reported path still names its version. */ }
+  // A Windows shortcut is a hard link or a copy, so only its installation knows the version.
+  const installedRoot = resolveInstalledCliRuntimeRootPath(physicalPath);
+  if (!installedRoot && !isCliBinaryPath(physicalPath)) return null;
+  const identity = resolveEntrypointPathIdentity(installedRoot ? join(installedRoot, 'happier') : physicalPath, 'process_command');
+  return identity.status === 'known' ? identity : null;
+}
+
 export function resolveSessionRunnerEntrypointIdentityFromProcessCommand(
   processCommand: string | null | undefined,
+  executablePath?: string,
 ): SessionRunnerEntrypointIdentity {
   const command = typeof processCommand === 'string' ? processCommand.trim() : '';
   if (!command) return unknownIdentity('empty_command');
 
   const entrypoint = findEntrypointToken(tokenizeCommandLine(command));
-  if (!entrypoint) return unknownIdentity('entrypoint_not_found');
-  return resolveEntrypointPathIdentity(entrypoint, 'process_command');
+  const typed = entrypoint ? resolveEntrypointPathIdentity(entrypoint, 'process_command') : unknownIdentity('entrypoint_not_found');
+  if (!executablePath || (typed.status === 'known' && isGenerationAttestedComparableId(typed.comparableId))) return typed;
+  return resolveInstalledCliExecutableIdentity(executablePath) ?? typed;
 }
 
 export function resolveEntrypointIdentityFromLaunchSpec(

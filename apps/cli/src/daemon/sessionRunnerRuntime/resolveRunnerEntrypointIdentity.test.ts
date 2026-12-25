@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import {
   resolveEntrypointIdentityFromLaunchSpec,
@@ -80,6 +84,45 @@ describe('runner entrypoint identity', () => {
     expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand(
       'node /opt/dist/happier/apps/cli/dist/index.mjs claude',
     )).toMatchObject({ status: 'known', comparableId: 'path:/opt/dist/happier/apps/cli' });
+  });
+
+  it.each(['happier opencode', '/opt/happier/bin/happier opencode', '/home/alice/.happier/cli/current/happier opencode'])(
+    'identifies an installed CLI started as "%s" by the executable that runs', command => {
+      const executablePath = '/opt/happier/cli/versions/1.4.0/happier';
+      expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand(command, executablePath))
+        .toMatchObject({ status: 'known', comparableId: 'version:1.4.0', entrypointVersion: '1.4.0' });
+    });
+
+  it('identifies an installed CLI behind its links when the platform reports the path as typed', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-installed-cli-')));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'cli/versions/1.4.0'), { recursive: true });
+    await mkdir(join(root, 'bin'));
+    await writeFile(join(root, 'cli/versions/1.4.0/happier'), '');
+    await symlink(join(root, 'cli/versions/1.4.0'), join(root, 'cli/current'), 'junction');
+    await symlink(join(root, 'cli/current/happier'), join(root, 'bin/happier'), 'file');
+    expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand('happier opencode', join(root, 'bin/happier')))
+      .toMatchObject({ status: 'known', comparableId: 'version:1.4.0' });
+  });
+
+  it('identifies an installed CLI whose Windows shortcut is a hard link', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-installed-cli-')));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await mkdir(join(root, 'cli/versions/1.4.0'), { recursive: true });
+    await mkdir(join(root, 'bin'));
+    await writeFile(join(root, 'cli/versions/1.4.0/happier.exe'), '');
+    await writeFile(join(root, 'cli/current.version'), '1.4.0\n');
+    await link(join(root, 'cli/versions/1.4.0/happier.exe'), join(root, 'bin/happier.exe'));
+    expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand('happier opencode', join(root, 'bin/happier.exe')))
+      .toMatchObject({ status: 'known', comparableId: 'version:1.4.0' });
+  });
+
+  it('keeps a source or snapshot runner on its own entrypoint, never on the program that runs it', () => {
+    expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand(
+      'node /work/happier/apps/cli/src/index.ts opencode', '/usr/bin/node',
+    )).toMatchObject({ status: 'known', comparableId: 'path:/work/happier/apps/cli' });
+    expect(resolveSessionRunnerEntrypointIdentityFromProcessCommand('unrecognized opencode', '/usr/bin/unrecognized'))
+      .toMatchObject({ status: 'unknown' });
   });
 
   it('preserves case for POSIX runtime roots but normalizes Windows runtime roots', () => {

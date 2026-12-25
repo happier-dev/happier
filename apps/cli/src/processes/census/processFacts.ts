@@ -4,7 +4,7 @@ import type { ProcessCensusRow, ProcessPrincipal } from './processCensus';
 
 /** Compatibility projection for existing identity/reader callers; the census owns every observation. */
 export type ProcessCensusProcessFact = LocalServiceProcessFact & Readonly<{
-    name?: string; executablePath?: string; ownerSid?: string; currentUserSid?: string;
+    name?: string; ownerSid?: string; currentUserSid?: string;
 }>;
 
 export function censusRowToProcessFact(row: ProcessCensusRow, selfPrincipal: ProcessPrincipal | null = null): ProcessCensusProcessFact {

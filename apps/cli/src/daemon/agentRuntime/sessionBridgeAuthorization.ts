@@ -364,6 +364,7 @@ async function verifyAuthorityRunnerLiveness(
       const snapshot =
         resolveSessionRunnerEntrypointIdentityFromProcessCommand(
           identity.command,
+          identity.executablePath,
         );
       return snapshot.status === 'known'
         && snapshot.comparableId === runner.snapshotIdentity
@@ -475,6 +476,7 @@ export async function readCurrentRunnerAgentRuntimeDaemonServiceAuthority(
   const snapshot =
     resolveSessionRunnerEntrypointIdentityFromProcessCommand(
       processIdentity.command,
+      processIdentity.executablePath,
     );
   if (
     snapshot.status !== 'known'
