@@ -170,7 +170,7 @@ import type { DaemonMcpServersDetectWarningV1, HostSemanticEventV1 } from '@happ
 import type { HostStructuredMessageDescriptorV1 } from './invocation/services/structuredMessageDescriptor';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
-import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { selectHostRequesterWorkspaceIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
 import {
     activatePluginRuntimeRegistry,
@@ -5351,10 +5351,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
         return createDeploymentTargetRoleAdmissionHost(context, {
             resolveRequesterIdentity: async actionContext => {
                 const physical = params?.readDaemonRequesterWorkAttribution?.();
-                return selectHostRequesterExecutionIdentity({ actionContext,
+                return selectHostRequesterWorkspaceIdentity({ actionContext,
                     hostHomeServerIdentityId: physical?.serverId ?? null,
                     hostCustodianAccountId: physical?.accountId ?? null,
-                    ...(physical ? { hostExecutionTarget: { machineId: physical.machineId, installationId: physical.installationId } } : {}) });
+                    ...(physical ? { hostExecutionTarget: { machineId: physical.machineId, installationId: physical.installationId } } : {}) },
+                    () => params?.agentIsolation?.read());
             },
             ...(accountExecution ? { accountExecution: { ...accountExecution,
                 ...((!('resolveServerFeaturesSnapshot' in accountExecution) || !accountExecution.resolveServerFeaturesSnapshot)

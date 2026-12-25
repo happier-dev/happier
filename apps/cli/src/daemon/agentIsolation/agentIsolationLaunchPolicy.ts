@@ -402,6 +402,15 @@ export function canExecuteRequesterWorkspaceOnDaemonForHost(
     return isRequesterOwnWorkPlacedOnDaemonForHost(identity, readPolicy);
 }
 
+/** The requester of one Action together with the Machine policy's answer for work in their own Project folders. */
+export function selectHostRequesterWorkspaceIdentity(
+    input: HostRequesterExecutionIdentityInput,
+    readPolicy?: () => Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning'> | undefined,
+): HostRequesterExecutionIdentity & Readonly<{ canExecuteWorkspaceOnDaemon: boolean }> {
+    const identity = selectHostRequesterExecutionIdentity(input);
+    return { ...identity, canExecuteWorkspaceOnDaemon: canExecuteRequesterWorkspaceOnDaemonForHost(identity, readPolicy) };
+}
+
 /**
  * A Home-admitted grantee's own Project and Session work runs on the daemon
  * exactly when the held Machine policy disables isolation (owner ruling

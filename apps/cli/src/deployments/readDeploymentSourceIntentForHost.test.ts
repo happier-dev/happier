@@ -17,6 +17,7 @@ import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openPro
 import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { createPlainProjectAccountRefRow } from '@/workspaces/projectAccountRows.testkit';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { selectHostRequesterWorkspaceIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createDeploymentSourceMaterializationPort, selectDeploymentSourceMaterializationForHost } from './targets/ownServer/exactCommitRelease';
 import { createDeploymentGitRegistry } from './targets/ownServer/exactCommitRelease.testkit';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -354,7 +355,13 @@ it.each([
     { actorAccountId: 'owner', session: true, enabled: false, direct: true },
     { actorAccountId: 'owner', session: true, enabled: true, direct: false },
     { actorAccountId: 'use-grantee', session: false, enabled: false, direct: false },
-])('acquires requester workspace only for admitted direct placement ($actorAccountId, session=$session, isolation=$enabled)', async ({ actorAccountId, session, enabled, direct }) => {
+    // The registry of a deployment platform selects the requester without a filesystem admission.
+    { actorAccountId: 'owner', session: false, enabled: true, direct: true, platform: true },
+    { actorAccountId: 'owner', session: true, enabled: false, direct: true, platform: true },
+    { actorAccountId: 'owner', session: true, enabled: true, direct: false, platform: true },
+    { actorAccountId: 'use-grantee', session: false, enabled: false, direct: false, platform: true },
+    { actorAccountId: 'use-grantee', session: true, enabled: false, direct: false, platform: true },
+])('acquires requester workspace only for admitted direct placement ($actorAccountId, session=$session, isolation=$enabled, platform=$platform)', async ({ actorAccountId, session, enabled, direct, platform }) => {
     const runtime = await mountReviewedCheckoutGit();
     onTestFinished(() => runtime.dispose());
     await withTempDir('deployment-source-requester-', async directory => {
@@ -382,13 +389,16 @@ it.each([
                 installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
             verifyMachineAdmissionCurrent: async () => true };
         // The existing identity owner consumes held physical receiver facts and admitted ingress.
-        const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
-            readAgentIsolation: () => ({ enabled, workspaceRoots: [], status: enabled
-                ? { kind: 'unavailable', code: 'provisioning_unavailable' } : { kind: 'disabled' } }),
+        const readAgentIsolation = () => ({ enabled, workspaceRoots: [], status: enabled
+            ? { kind: 'unavailable' as const, code: 'provisioning_unavailable' as const } : { kind: 'disabled' as const } });
+        const identityOwner = createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home', readAgentIsolation,
             resolveHostIdentity: async () => ({ machineId: 'controller', installationId: 'installation', custodianAccountId: 'owner' }) });
         const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
             machineId: 'controller', async assertAuthority() { context.signal.throwIfAborted(); },
             async resolveRequesterIdentity(current: import('@happier-dev/protocol').ActionExecutorContext) {
+                if (platform) return selectHostRequesterWorkspaceIdentity({ actionContext: current, hostHomeServerIdentityId: 'home',
+                    hostCustodianAccountId: 'owner', hostExecutionTarget: { machineId: 'controller', installationId: 'installation' },
+                }, readAgentIsolation);
                 const requester = await identityOwner.resolveActionRequester!(current);
                 try { return { ...requester.identity, canExecuteWorkspaceOnDaemon: requester.canExecuteWorkspaceOnDaemon }; }
                 finally { await requester.dispose(); }
