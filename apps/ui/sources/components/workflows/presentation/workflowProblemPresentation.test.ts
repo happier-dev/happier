@@ -16,6 +16,7 @@ vi.mock('react-native-worklets', () => ({
 }));
 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { EMPTY_WORKFLOW_TRIGGER_DRAFT, editWorkflowTriggerDraft, saveWorkflowTriggerDraft } from '../triggers/workflowTriggerDraft';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from './workflowRunDisplayName';
 
 vi.mock('@/text', async () => {
@@ -56,6 +57,16 @@ describe('workflowProblemPresentation', () => {
         expect(presentation.message).toContain('Digest assistant');
         expect(presentation.message).toContain('OpenCode');
         expect(presentation.message).toContain('Codex');
+    });
+
+    it('asks for a project when a new trigger has none to run in', async () => {
+        const neverWritten = async (): Promise<never> => { throw new Error('Nothing may be written without a project'); };
+        const failed = await saveWorkflowTriggerDraft({ workflow: 'wf-1', project: null, set: null,
+            writer: { add: neverWritten, update: neverWritten, remove: neverWritten },
+            draft: editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'new-1', trigger: {
+                kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' }, enabled: true } }) });
+        if (failed.kind !== 'failed') throw new Error('Expected the save to be refused');
+        expect(resolveWorkflowProblemPresentation(failed.error)).toMatchObject({ message: 'projects.noneOpenDescription', repair: 'none' });
     });
 
     it('names a built-in Role as the App shows it, and keeps the name a person gave it', () => {

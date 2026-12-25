@@ -385,6 +385,9 @@ function resolveWorkflowProblemCopy(
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.automationResourceConsentRequired', repair: 'none',
         });
     }
+    if (error instanceof Error && 'code' in error && error.code === 'trigger_project_required') return present(null, {
+        ...GENERIC_SHAPE, messageKey: 'projects.noneOpenDescription', repair: 'none',
+    });
     if (code === null && error instanceof WorkflowActionError) {
         if (error.rawCode === 'mcp_sign_in_required') return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.problem.mcpWebhookSignInRequired', repair: 'none',
