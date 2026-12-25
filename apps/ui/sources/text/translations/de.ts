@@ -2209,7 +2209,7 @@ export const de: TranslationStructure = {
             daemon_unavailable: "Happier konnte die Plugin-Beschreibung dieses Rechners nicht lesen.",
             activation_refused: "Dieses Plugin konnte auf diesem Rechner nicht starten.",
             no_materialization: "Es ist keine Installation zum Ausführen dieses Plugins verfügbar.",
-            recovery: "Wähle über Ausführen auf einen anderen Rechner.",
+            recovery: "Wähle einen anderen Rechner.",
         },
         selectCount: '{count} ausgewählt',
         selectCustomValue: 'Oder einen neuen eingeben',

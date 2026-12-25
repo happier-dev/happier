@@ -16,6 +16,8 @@ import { embedProtocolJsonSchema } from '../plugins/actions/protocolComposableSc
 
 /** Managed repository subscriptions are derived from the saved Event identity. */
 export const GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 = 'automation/repository-pushed-v1';
+/** The trigger is gone or changed, but its webhook may still be in the GitHub repository. */
+export const GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED = 'github_webhook_removal_unconfirmed';
 export const GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 = 'automation/pull-request-lifecycle-v1';
 export const GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 = Object.freeze({
   pluginId: 'happier.scm.forge.gitlab', localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1,

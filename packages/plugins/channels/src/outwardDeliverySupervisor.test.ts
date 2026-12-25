@@ -1702,6 +1702,7 @@ describe('Channels outward-delivery supervisor', () => {
       await state.put({ ...rebound, id: 'binding-4', 'binding-id': 'binding-4', 'session-id': 'session-55',
         payload: { ...rebound.payload, target: { ...rebound.payload.target, sessionId: 'session-55' } },
       }, { expectedRevision: 1 });
+      execute.mockClear();
       await state.put(createConversationSessionProjectionFrontierRow({ bindingId: 'binding-4', targetSessionId: 'session-55',
         transcriptCursor: null, lastScannedSeq: 0, revision: 1, now: Date.now() },
       ), { expectedRevision: 1 });
@@ -1712,6 +1713,10 @@ describe('Channels outward-delivery supervisor', () => {
       await vi.waitFor(() => expect(listeners.has('session-4')).toBe(false), { interval: 0 });
       await vi.advanceTimersByTimeAsync(0);
       expect(listeners.has('session-55')).toBe(true);
+      // The retried discovery reads every binding once; the one with a waiting approval is last.
+      await vi.waitFor(() => expect(execute).toHaveBeenCalledWith('session.transcript.get',
+        expect.objectContaining({ sessionId: 'session-2' }), expect.anything()), { interval: 0 });
+      await vi.advanceTimersByTimeAsync(0);
       execute.mockClear();
       oldListener?.();
       await vi.advanceTimersByTimeAsync(0);

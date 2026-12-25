@@ -2651,7 +2651,7 @@ export const pt: TranslationStructure = {
             daemon_unavailable: "O Happier não conseguiu ler a descrição do plugin desta máquina.",
             activation_refused: "Este plugin não pôde iniciar nesta máquina.",
             no_materialization: "Não há instalação disponível para executar este plugin.",
-            recovery: "Escolha outra máquina em Executar em.",
+            recovery: "Escolha outra máquina.",
         },
         selectCount: '{count} selecionados',
         selectCustomValue: 'Ou digite um novo',

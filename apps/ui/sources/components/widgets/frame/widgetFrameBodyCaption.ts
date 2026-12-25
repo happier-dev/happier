@@ -149,7 +149,7 @@ export function useWidgetFrameBodyOpen(open: WidgetFrameBodyOpen | null): void {
 
 /**
  * The host's one sentence (and, when no Machine exists, its next step) about a body that cannot reach the Machine it runs on ("This operation is
- * unavailable on Studio Mac. Reconnect it or choose another machine with Run on."). The mount that
+ * unavailable on Studio Mac. Reconnect it or choose another machine."). The mount that
  * was refused lends how to word it now (`undefined` once the Machine answers again), and the shared
  * widget surface says it once, whichever plugin the widget is.
  */

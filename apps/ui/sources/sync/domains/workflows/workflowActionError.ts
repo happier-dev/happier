@@ -4,6 +4,7 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionApprovalRequestCreatedResult, ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { WorkflowActionFailureV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
@@ -53,9 +54,9 @@ export function isWorkflowOperationErrorCode(
     return value !== null && (WORKFLOW_OPERATION_ERROR_CODES_V1 as readonly string[]).includes(value);
 }
 
-export function isWorkflowMcpWebhookRemovalFailure(failure: ActionExecuteFailure | undefined):
-    failure is ActionExecuteFailure & { errorCode: typeof MCP_WEBHOOK_REMOVAL_UNCONFIRMED } {
-    return failure?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED;
+export function isWorkflowWebhookRemovalFailure(failure: ActionExecuteFailure | undefined):
+    failure is ActionExecuteFailure & { errorCode: typeof MCP_WEBHOOK_REMOVAL_UNCONFIRMED | typeof GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } {
+    return failure?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED || failure?.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED;
 }
 
 /** A refusal shown by the editor can coexist with a warning about the old subscription. */
@@ -63,7 +64,7 @@ export function readWorkflowTriggerPostWriteFailure(
     result: WorkflowTriggerWriteResult | undefined,
 ): WorkflowTriggerWriteResult['postWriteFailure'] {
     const failure = result?.postWriteFailure;
-    return result?.managedSep3415Webhook?.kind === 'unavailable' && !isWorkflowMcpWebhookRemovalFailure(failure)
+    return result?.managedSep3415Webhook?.kind === 'unavailable' && !isWorkflowWebhookRemovalFailure(failure)
         ? undefined : failure;
 }
 
@@ -74,6 +75,6 @@ export function readWorkflowTriggerWebhookRefusal(result: WorkflowTriggerWriteRe
     const { postWriteFailure } = result;
     return new WorkflowActionError({
         rawCode: subscription.code,
-        message: isWorkflowMcpWebhookRemovalFailure(postWriteFailure) ? subscription.code : postWriteFailure?.error ?? subscription.code,
+        message: isWorkflowWebhookRemovalFailure(postWriteFailure) ? subscription.code : postWriteFailure?.error ?? subscription.code,
     });
 }

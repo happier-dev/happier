@@ -1,6 +1,7 @@
 import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from '../../automations/automationPluginSubjectV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
+import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../automations/automationEventSetupResultV1.js';
 import { GSC_ACCESS_WITHDRAWAL_UNCONFIRMED } from '../../growth/privateGscOAuth.js';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '../../mcp/protocol2026V1.js';
 import { collectWorkflowTriggerEventReferencesV1, createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '../../workflows/workflowTriggerEventReferenceV1.js';
@@ -451,7 +452,8 @@ const PR_BINDING_FAILURE_PHASE = 'workflow.trigger.pr_binding';
 
 function withPostWriteFailure<T extends object>(receipt: T & { postWriteFailure?: ActionExecuteFailure }, cause: unknown, phase: string) {
   const previous = receipt.postWriteFailure;
-  const { automationNotices, ...failure } = (previous?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED ? previous : undefined)
+  const { automationNotices, ...failure } = (previous?.errorCode === MCP_WEBHOOK_REMOVAL_UNCONFIRMED
+    || previous?.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED ? previous : undefined)
     ?? parseActionExecuteFailure(cause)
     ?? (phase === PR_BINDING_FAILURE_PHASE
       ? projectPrBindingThrownError(cause)
@@ -462,8 +464,15 @@ function withPostWriteFailure<T extends object>(receipt: T & { postWriteFailure?
   };
 }
 
-function readManagedSep3415RemovalWarning(code: string | undefined) {
-  if (code !== MCP_WEBHOOK_REMOVAL_UNCONFIRMED) return undefined;
+function readManagedWebhookRemovalWarning(code: string | undefined) {
+  if (code === undefined) return undefined;
+  // Every other code is why GitHub, or the way to it, refused.
+  if (code !== MCP_WEBHOOK_REMOVAL_UNCONFIRMED) return {
+    ok: false,
+    errorCode: GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED,
+    error: 'The webhook could not be deleted at GitHub. Delete it in the repository settings under Webhooks.',
+    details: { code },
+  } satisfies ActionExecuteFailure;
   return {
     ok: false,
     errorCode: code,
@@ -471,8 +480,8 @@ function readManagedSep3415RemovalWarning(code: string | undefined) {
   } satisfies ActionExecuteFailure;
 }
 
-function withManagedSep3415RemovalWarning<T extends object>(receipt: T, code: string | undefined) {
-  const postWriteFailure = readManagedSep3415RemovalWarning(code);
+function withManagedWebhookRemovalWarning<T extends object>(receipt: T, code: string | undefined) {
+  const postWriteFailure = readManagedWebhookRemovalWarning(code);
   return postWriteFailure ? { ...receipt, postWriteFailure } : receipt;
 }
 
@@ -600,7 +609,7 @@ export async function removeWorkflowTriggersForDefinition(
   for (const row of await automationRows(automations.list, { workflowDefinitionId: workflow })) {
     if (row.workflowDefinitionId !== workflow) continue;
     const deleted = await automations.delete(row.id, row, signal);
-    postWriteFailure ??= readManagedSep3415RemovalWarning(deleted.managedGithubRepositoryHookRemovalError);
+    postWriteFailure ??= readManagedWebhookRemovalWarning(deleted.managedGithubRepositoryHookRemovalError);
   }
   return postWriteFailure;
 }
@@ -1533,7 +1542,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const trigger = triggerId ? row.triggers.find((item) => item.id === triggerId) : undefined;
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
     const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
-    const receipt = withManagedSep3415RemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
+    const receipt = withManagedWebhookRemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
       ...(managedSep3415Webhook ? { managedSep3415Webhook } : {}),
       ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) },
       row.managedGithubRepositoryHookRemovalError);
@@ -2744,7 +2753,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         removedGscSchedule = privateGscSchedule;
       }
       const deleted = await deps.automations.delete(row.id, row, caller?.signal);
-      const result = await endPrivateGscAccess(withManagedSep3415RemovalWarning({ automationId: row.id, deleted: true as const,
+      const result = await endPrivateGscAccess(withManagedWebhookRemovalWarning({ automationId: row.id, deleted: true as const,
         ...(deleted.removedRevision === undefined ? {} : { removedRevision: deleted.removedRevision }) },
         deleted.managedGithubRepositoryHookRemovalError), removedGscSchedule, caller);
       try {

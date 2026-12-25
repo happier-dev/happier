@@ -38,4 +38,37 @@ describe('GitHub repository preview hook', () => {
         body: change },
     ]);
   });
+
+  it.each([
+    { answer: 'refuses the removal', status: 403, hooksStatus: 403,
+      result: { kind: 'unavailable', code: 'connected_service_credential_scope_missing' } },
+    { answer: 'no longer has the hook', status: 404, hooksStatus: 200, result: { kind: 'removed' } },
+    { answer: 'hides the hook because the grant was lost', status: 404, hooksStatus: 404,
+      result: { kind: 'unavailable', code: 'connected_service_credential_scope_missing' } },
+  ] as const)('reports what is left when GitHub $answer', async ({ status, hooksStatus, result }) => {
+    const credentialRef = {
+      service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'fixture',
+    } as const;
+    const hooksUrl = 'https://api.github.com/repos/acme/site/hooks';
+    const context = {
+      plugin: { id: credentialRef.service.pluginId },
+      signal: new AbortController().signal,
+      services: {
+        connectedAccounts: {
+          async materialize() { return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }; },
+        },
+        http: createPluginHttpFixture({ async request(input) {
+          const answer = input.method === 'DELETE' && input.url === `${hooksUrl}/73`
+            ? { status, body: { message: status === 403 ? 'Resource not accessible by integration' : 'Not Found' } }
+            : input.url.startsWith(hooksUrl) ? { status: hooksStatus, body: hooksStatus === 200 ? [] : { message: 'Not Found' } }
+              : { status: 200, body: { id: 42, name: 'site', full_name: 'acme/site', owner: { login: 'acme' } } };
+          return { status: answer.status, headers: {}, body: new TextEncoder().encode(JSON.stringify(answer.body)) };
+        } }),
+      },
+    } as unknown as Parameters<typeof writeGithubManagedRepositoryWebhook>[0];
+
+    await expect(writeGithubManagedRepositoryWebhook(context, {
+      kind: 'remove', repositoryId: '42', hookId: '73', credentialRef,
+    })).resolves.toEqual(result);
+  });
 });

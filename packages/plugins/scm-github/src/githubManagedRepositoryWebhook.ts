@@ -75,8 +75,9 @@ export async function writeGithubManagedRepositoryWebhook(
     if (operation.kind === 'remove') {
       const response = await client.request({ method: 'DELETE', url: `${hooksUrl}/${operation.hookId}` });
       if (response.status === 204) return { kind: 'removed' };
-      // GitHub may mask a lost grant as a 404. Report the refusal so the owner can check for a leftover hook.
-      return projectGithubWebhookRefusal(response, false);
+      // GitHub also masks a lost grant as a 404. The hook is gone only for a sign-in that may read the repository's hooks.
+      if (response.status === 404 && (await client.request({ url: `${hooksUrl}?per_page=1` })).status === 200) return { kind: 'removed' };
+      return projectGithubWebhookRefusal(response, true);
     }
     const subscribing = operation.kind === 'subscribePullRequests';
     const response = await client.request({

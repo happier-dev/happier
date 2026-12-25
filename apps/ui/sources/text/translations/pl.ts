@@ -2450,7 +2450,7 @@ export const pl: TranslationStructure = {
             daemon_unavailable: "Happier nie mógł odczytać opisu wtyczki z tej maszyny.",
             activation_refused: "Nie udało się uruchomić tej wtyczki na tej maszynie.",
             no_materialization: "Nie ma dostępnej instalacji do uruchomienia tej wtyczki.",
-            recovery: "Wybierz inną maszynę za pomocą Uruchom na.",
+            recovery: "Wybierz inną maszynę.",
         },
         selectCount: 'Wybrano: {count}',
         selectCustomValue: 'Lub wpisz nowy',

@@ -1,9 +1,10 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automations/event-setup-result';
 import { GSC_ACCESS_WITHDRAWAL_UNCONFIRMED } from '@happier-dev/protocol/growth/privateGscOAuth';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
-import { isWorkflowMcpWebhookRemovalFailure, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { isWorkflowWebhookRemovalFailure, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import type { removeWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -11,8 +12,9 @@ import { t } from '@/text';
 import { formatWorkflowProblemMessage } from './workflowProblemPresentation';
 
 function formatWorkflowPostWriteFailure(postWriteFailure: ActionExecuteFailure): string {
-    if (isWorkflowMcpWebhookRemovalFailure(postWriteFailure)) {
-        return t('workflows.triggers.section.mcpWebhookRemovalUnconfirmed');
+    if (isWorkflowWebhookRemovalFailure(postWriteFailure)) {
+        return t(postWriteFailure.errorCode === GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED
+            ? 'workflows.triggers.section.githubWebhookRemovalUnconfirmed' : 'workflows.triggers.section.mcpWebhookRemovalUnconfirmed');
     }
     if (postWriteFailure.errorCode === GSC_ACCESS_WITHDRAWAL_UNCONFIRMED) {
         return t('workflows.triggers.section.gscAccessWithdrawalUnconfirmed');
@@ -35,7 +37,7 @@ export function publishWorkflowPostWriteFailure(key: string, failure: ActionExec
 
 /** Account trigger editors already present setup refusals separately. */
 export function publishWorkflowTriggerPostWriteFailure(receipt: Awaited<ReturnType<typeof removeWorkflowTrigger>>): void {
-    if (!isWorkflowMcpWebhookRemovalFailure(receipt.postWriteFailure)
+    if (!isWorkflowWebhookRemovalFailure(receipt.postWriteFailure)
         && receipt.postWriteFailure?.errorCode !== GSC_ACCESS_WITHDRAWAL_UNCONFIRMED) return;
     const key = 'set' in receipt ? `${receipt.set.automationId}:${receipt.set.revision}`
         : `${receipt.automationId}:${receipt.removedRevision ?? ''}`;

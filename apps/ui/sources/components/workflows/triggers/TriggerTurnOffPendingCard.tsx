@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
+import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -26,6 +27,7 @@ export function TriggerTurnOffPendingCard(props: Readonly<{
         setProblem(null);
         try {
             const written = await writeAccountTriggerEnabled(set, null, false, accountLifetime);
+            publishWorkflowTriggerPostWriteFailure(written);
             onTurnedOff?.(written.set);
         } catch (error) {
             // Still not confirmed is what this card already says.
@@ -37,7 +39,8 @@ export function TriggerTurnOffPendingCard(props: Readonly<{
         setProblem(null);
         try {
             // The Action asks the one question.
-            await removeWorkflowTrigger(accountTriggerRemoval(set, null), accountLifetime === undefined ? {} : { accountLifetime });
+            publishWorkflowTriggerPostWriteFailure(await removeWorkflowTrigger(accountTriggerRemoval(set, null),
+                accountLifetime === undefined ? {} : { accountLifetime }));
         } catch (error) {
             setProblem(error instanceof WorkflowActionError && error.rawCode === 'approval_canceled' ? null : formatWorkflowProblemMessage(error));
         }

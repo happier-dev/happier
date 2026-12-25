@@ -1442,7 +1442,7 @@ const enPluginSurfaces = {
       daemon_unavailable: "Happier could not read the plugin description from this machine.",
       activation_refused: "This plugin could not start on this machine.",
       no_materialization: "No installation is available to run this plugin.",
-      recovery: "Choose another machine with Run on.",
+      recovery: "Choose another machine.",
   },
   selectCount: '{count} selected',
   selectCustomValue: 'Or type a new one',

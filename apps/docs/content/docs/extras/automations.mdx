@@ -1152,8 +1152,9 @@ When a Home advertises a public HTTPS address but GitHub refuses webhook
 registration, Happier reports the refusal in the Save result.
 
 When you remove the last trigger using a managed webhook, Happier tries to
-delete the GitHub hook and retires its Home route. If GitHub removal fails,
-delete the leftover hook in the repository's Webhooks settings.
+delete the GitHub hook and retires its Home route. If that fails, Happier says
+so next to the result: delete the leftover hook in the repository's settings at
+GitHub, under **Webhooks**. A hook that is already gone needs nothing from you.
 
 If your Home runs its own GitHub App, **How events arrive** also offers
 **Home app**, so there is no URL or secret to carry. Choose the repository, press

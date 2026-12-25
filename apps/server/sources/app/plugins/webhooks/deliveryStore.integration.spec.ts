@@ -1275,6 +1275,30 @@ describe("plugin webhook durable delivery admission", () => {
         expect(deleted).toBe(1);
     });
 
+    it("keeps a webhook that another trigger still uses when GitHub refuses to drop its pull request events", async () => {
+        const { account, endpoint, triggers: [consumer] } = await seedManagedWebhook();
+        const operations: string[] = [];
+        const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 };
+        const definitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+            mode: "plain", binding: { v: 1, automationId: consumer.automationId, triggerId: AutomationTriggerIdSchema.parse(consumer.id),
+                triggerRevision: consumer.revision, triggerKind: "pluginEvent", eventRef,
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(consumer.sourceSelectorId) },
+            definition: { v: 1, sourceInstanceId: "github:repository:42", sourceConfig: {}, displayLabel: "example/app",
+                filter: null, maximumObservationAgeMs: null },
+        }));
+        await db.automationTrigger.delete({ where: { id: consumer.id } });
+        await expect(removeUnusedManagedRepositoryWebhook({
+            accountId: account.id,
+            consumer: { ...consumer, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, definitionEnvelope },
+            async forward({ operation }) {
+                operations.push(operation.kind);
+                return { kind: "unavailable", code: "connected_service_credential_scope_missing" };
+            },
+        })).resolves.toEqual({ kind: "retained" });
+        expect(operations).toEqual(["unsubscribePullRequests"]);
+        expect(await db.pluginWebhookEndpoint.findUnique({ where: { id: endpoint.id } })).toMatchObject({ enabled: true });
+    });
+
     it("removes the preview webhook after the Environment tombstone commits", async () => {
         const { account, endpoint, triggers } = await seedManagedWebhook();
         const project = await db.projectSource.create({ data: {

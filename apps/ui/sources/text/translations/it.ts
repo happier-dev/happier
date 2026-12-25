@@ -2432,7 +2432,7 @@ export const it: TranslationStructure = {
             daemon_unavailable: "Happier non ha potuto leggere la descrizione del plugin da questa macchina.",
             activation_refused: "Questo plugin non è riuscito ad avviarsi su questa macchina.",
             no_materialization: "Nessuna installazione è disponibile per eseguire questo plugin.",
-            recovery: "Scegli un’altra macchina con Esegui su.",
+            recovery: "Scegli un’altra macchina.",
         },
         selectCount: '{count} selezionati',
         selectCustomValue: 'Oppure scrivine uno nuovo',

@@ -2451,7 +2451,7 @@ export const ru: TranslationStructure = {
             daemon_unavailable: "Happier не удалось прочитать описание плагина с этой машины.",
             activation_refused: "Не удалось запустить этот плагин на этой машине.",
             no_materialization: "Нет доступной установки для запуска этого плагина.",
-            recovery: "Выберите другую машину в меню «Запускать на».",
+            recovery: "Выберите другую машину.",
         },
         selectCount: 'Выбрано: {count}',
         selectCustomValue: 'Или введите новый',

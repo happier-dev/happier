@@ -2453,7 +2453,7 @@ export const ca: TranslationStructure = {
             daemon_unavailable: "Happier no ha pogut llegir la descripció del connector d’aquesta màquina.",
             activation_refused: "Aquest connector no s’ha pogut iniciar en aquesta màquina.",
             no_materialization: "No hi ha cap instal·lació disponible per executar aquest connector.",
-            recovery: "Tria una altra màquina amb Executa a.",
+            recovery: "Tria una altra màquina.",
         },
         selectCount: '{count} seleccionats',
         selectCustomValue: 'O escriu-ne un de nou',

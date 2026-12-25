@@ -2807,22 +2807,27 @@ describe('Account Workflow Library and settings', () => {
             Object.defineProperty(Platform, 'OS', originalPlatform);
         }
     });
-    it.each(['turn off', 'remove'] as const)('shows the MCP unsubscribe warning after Account trigger %s is acknowledged', async operation => {
+    it.each([
+        ['MCP', 'turn off'], ['MCP', 'remove'], ['GitHub', 'turn off'], ['GitHub', 'remove'],
+    ] as const)('says that the %s webhook is left after Account trigger %s is acknowledged', async (provider, operation) => {
         const { PresentationNoticeHost } = await import('@/components/sessions/presentation/PresentationNoticeHost');
         const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
-        const warning = 'mcp_webhook_removal_unconfirmed';
+        // The Home passes GitHub's own refusal on: here the sign-in may not remove the webhook.
+        const homeCode = provider === 'MCP' ? 'mcp_webhook_removal_unconfirmed' : 'connected_service_credential_scope_missing';
+        const warning = provider === 'MCP' ? homeCode : 'github_webhook_removal_unconfirmed';
         const set = fixture();
-        const triggerId = AutomationTriggerIdSchema.parse('mcp-trigger');
-        const sourceConfig = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' as const };
-        const eventRef = {
+        const triggerId = AutomationTriggerIdSchema.parse('webhook-trigger');
+        const mcpSource = { serverId: 'linear', eventName: 'issues.opened', delivery: 'webhook' as const };
+        const sourceConfig = provider === 'MCP' ? mcpSource : {};
+        const eventRef = provider === 'MCP' ? {
             pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-            localId: buildMcpEventContributionLocalId(sourceConfig.serverId, sourceConfig.eventName),
-        };
-        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(sourceConfig);
+            localId: buildMcpEventContributionLocalId(mcpSource.serverId, mcpSource.eventName),
+        } : { pluginId: 'happier.scm.forge.github', localId: 'automation/repository-pushed-v1' };
+        const sourceInstanceId = provider === 'MCP' ? buildSep3415EventSourceInstanceIdV1(mcpSource) : 'github:repository:42';
         const webhook = createWorkflowAutomationTriggerDetailFixture(set.automationId, {
             triggerId,
             trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId,
-                sourceContractVersion: 1, sourceConfig, filter: null, displayLabel: 'MCP issue opened',
+                sourceContractVersion: 1, sourceConfig, filter: null, displayLabel: 'Webhook event',
                 maximumObservationAgeMs: null, observationTransport: {
                     kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
                     endpointMaterializationRef: { machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'events' },
@@ -2831,7 +2836,7 @@ describe('Account Workflow Library and settings', () => {
             },
         }, 1);
         serve(WorkflowTriggerSetV1Schema.parse({ ...set, triggers: [webhook] }));
-        installRow(set.automationId, { managedGithubRepositoryHookRemovalError: warning });
+        installRow(set.automationId, { managedGithubRepositoryHookRemovalError: homeCode });
 
         try {
             retirePresentationNotice();
@@ -2863,8 +2868,8 @@ describe('Account Workflow Library and settings', () => {
             expect(screen.getTextContent()).toContain(noticeMessage);
             const { getTranslationValue } = await vi.importActual<typeof import('@/text/i18n')>('@/text/i18n');
             const englishMessage = getTranslationValue(noticeMessage, 'en') ?? noticeMessage;
-            expect(englishMessage).toEqual(expect.stringMatching(/\brevok\w*\b/i));
-            expect(englishMessage).toEqual(expect.stringMatching(/\bMCP provider\b/i));
+            expect(englishMessage).toEqual(expect.stringMatching(provider === 'MCP' ? /\brevok\w*\b/i : /\bdelete\b/i));
+            expect(englishMessage).toEqual(expect.stringMatching(provider === 'MCP' ? /\bMCP provider\b/i : /\bGitHub\b.*\bWebhooks\b/i));
         } finally {
             await act(async () => retirePresentationNotice());
         }

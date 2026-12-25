@@ -1498,7 +1498,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
 
         it('says the plugin could not start on the Machine, in words, with the way forward', async () => {
             const notice = await noticeFor({ reasons: ['activation_refused'], machineDisplayName: 'QA Machine' });
-            expect(notice?.sentence).toBe('PRs & Issues couldn’t start on QA Machine. Restart Happier there, or choose another machine with Run on.');
+            expect(notice?.sentence).toBe('PRs & Issues couldn’t start on QA Machine. Restart Happier there, or choose another machine.');
         });
 
         it('names the confirmation command to the Machine owner, and sends a member of a shared Machine to that owner', async () => {

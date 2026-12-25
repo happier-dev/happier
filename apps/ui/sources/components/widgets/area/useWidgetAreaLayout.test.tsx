@@ -708,7 +708,7 @@ it('writes the displayed Artifact rather than the newly selected same-id copy wh
 it('keeps the host\'s sentence for a refused area, so the area can say which Machine cannot answer', async () => {
     // D1: a plugin page's widget area whose Run-on Machine is unreachable is refused with a code and the
     // host's sentence naming that Machine. The area keeps both; a sentence that only repeats the code is not a reason.
-    let error = 'This operation is unavailable on studio-mac. Reconnect it or choose another machine with Run on.';
+    let error = 'This operation is unavailable on studio-mac. Reconnect it or choose another machine.';
     const port: WidgetAreaPort = { execute: async () => ({ ok: false, errorCode: 'plugin_mounted_caller_unavailable', error }) };
     const hook = await renderHook(() => useWidgetAreaLayout(port, {}));
     try {

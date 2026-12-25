@@ -2596,7 +2596,7 @@ export const ja: TranslationStructure = {
             daemon_unavailable: "Happier はこのマシンのプラグイン情報を読み取れませんでした。",
             activation_refused: "このマシンでプラグインを起動できませんでした。",
             no_materialization: "このプラグインを実行できるインストールがありません。",
-            recovery: "「実行先」で別のマシンを選択してください。",
+            recovery: "別のマシンを選択してください。",
         },
         selectCount: '{count} 件を選択',
         selectCustomValue: 'または新しく入力',

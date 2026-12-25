@@ -2430,7 +2430,7 @@ export const zhHans: TranslationStructure = {
             daemon_unavailable: "Happier 无法读取这台机器上的插件描述。",
             activation_refused: "此插件无法在这台机器上启动。",
             no_materialization: "没有可用于运行此插件的安装。",
-            recovery: "请通过“运行于”选择另一台机器。",
+            recovery: "请选择另一台机器。",
         },
         selectCount: '已选择 {count} 项',
         selectCustomValue: '或输入新的',

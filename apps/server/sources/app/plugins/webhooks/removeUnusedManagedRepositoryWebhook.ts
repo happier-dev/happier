@@ -1,4 +1,4 @@
-import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1, readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED, readGithubRepositoryIdFromEventSourceV1, readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { ManagedPluginWebhookRequestV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 
@@ -92,8 +92,9 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
                     && result.hookId === endpoint.providerRepositoryHookId) return undefined;
             return result.kind === 'unavailable' ? result.code : 'github_webhook_result_invalid';
         };
-        const removalError = await removeRemoteSubscription().catch(() => 'github_webhook_removal_unconfirmed');
-        if (otherConsumer) return removalError ? unavailable(removalError) : { kind: 'retained' };
+        const removalError = await removeRemoteSubscription().catch(() => GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED);
+        // The webhook still serves another trigger. Nobody has to delete it because of events nothing uses.
+        if (otherConsumer) return { kind: 'retained' };
         // A failed provider write can leave a visible hook in GitHub. Home still
         // retires the route once its last consumer is gone.
         await revokePluginWebhookEndpointV1({
@@ -103,6 +104,6 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         return removalError ? unavailable(removalError) : { kind: 'removed' };
     } catch {
         return unavailable(consumer.eventPluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
-            ? MCP_WEBHOOK_REMOVAL_UNCONFIRMED : 'github_webhook_removal_unconfirmed');
+            ? MCP_WEBHOOK_REMOVAL_UNCONFIRMED : GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED);
     }
 }
