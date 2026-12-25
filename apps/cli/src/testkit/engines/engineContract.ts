@@ -261,8 +261,10 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await vi.waitFor(() => expect(vendor.stops).toBe(1));
       await conversation.send('Second message');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      await vendor.say('The answer after the stop');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
+      await vi.waitFor(() => expect(conversation.shown()).toContain('The answer after the stop'));
       expect(vendor.prompts[1]!.conversation).toBe(vendor.prompts[0]!.conversation);
     });
 

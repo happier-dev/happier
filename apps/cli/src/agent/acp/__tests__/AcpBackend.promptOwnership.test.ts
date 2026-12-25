@@ -93,6 +93,33 @@ describe('AcpBackend raw prompt ownership', () => {
     });
   });
 
+  it.each(['before', 'after'] as const)('shows the whole answer after a stop when the Agent ends the stopped prompt %s the next one, without its late words', async (ended) => {
+    const { backend, prompt } = createPendingPromptBackend();
+    const stopped = Promise.withResolvers<{ stopReason: string }>();
+    prompt.mockImplementationOnce((() => stopped.promise) as never);
+    const shown: string[] = [];
+    backend.onMessage(message => { if (message.type === 'model-output' && message.textDelta) shown.push(message.textDelta); });
+    void backend.sendPrompt('session-1', 'first');
+    await vi.advanceTimersByTimeAsync(0);
+    await emitUpdate(backend, 'agent_message_chunk', 'first words');
+    await backend.cancel('session-1');
+    shown.length = 0;
+    const endStopped = async () => {
+      await emitUpdate(backend, 'agent_message_chunk', 'late words of the stopped answer');
+      stopped.resolve({ stopReason: 'cancelled' });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    if (ended === 'before') await endStopped();
+    void backend.sendPrompt('session-1', 'successor');
+    await vi.advanceTimersByTimeAsync(0);
+    if (ended === 'after') await endStopped();
+    await emitUpdate(backend, 'agent_message_chunk', 'the whole ');
+    await emitUpdate(backend, 'agent_message_chunk', 'answer');
+
+    expect(shown.join('')).toBe('the whole answer');
+  });
+
   it('rejects new steers while cancellation is releasing raw prompt custody', async () => {
     let acknowledge!: () => void;
     const acknowledged = new Promise<void>(resolve => { acknowledge = resolve; });

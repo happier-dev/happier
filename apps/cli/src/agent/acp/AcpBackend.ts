@@ -721,8 +721,8 @@ export class AcpBackend implements CatalogAcpBackend {
   private turnInactivityTimeoutMs: number | null = null;
   private permissionFlushTurnGeneration: number | null = null;
   private prePromptResponseUpdateGuard: 'none' | 'completed' | 'terminal' = 'none';
-  /** The turn whose prompt the Agent itself answered as cancelled, without a cancel from Happier. */
-  private agentCancelledTurnGeneration: number | null = null;
+  /** The turn whose prompt the Agent has ended last. Nothing of that turn can follow its answer. */
+  private endedPromptTurnGeneration: number | null = null;
   private dropPromptTurnUpdatesUntilPromptResponse = false;
   private pendingPromptResponseTurnGeneration: number | null = null;
   /**
@@ -2988,7 +2988,6 @@ export class AcpBackend implements CatalogAcpBackend {
     }
 
     const outcome = projectedOutcome ?? mapStopReasonToAcpTurnOutcome(stopReason, this.options.projectPromptStopReason);
-    if (outcome.kind === 'aborted' && !this.sessionCancellation) this.agentCancelledTurnGeneration = turnGeneration;
     if (outcome.kind === 'completed' && this.options.emitPromptResponseHistory) {
       this.emit({ type: 'event', name: 'prompt_response_history', payload: asRecord(promptResponse)?._meta });
     }
@@ -3240,20 +3239,19 @@ export class AcpBackend implements CatalogAcpBackend {
     this.lastSelectedPermissionOptionIdByToolCallId.clear();
     this.emit({ type: 'status', status: 'running' });
     const previousTurnOutcome = this.isCurrentTurnGenerationClosed() ? this.lastTurnOutcome : null;
-    // A request-scoped ACP error or refusal has ended the prior prompt RPC. Its
-    // successor may stream the whole reply before answering, without a user echo.
+    // An Agent answers a prompt after the last output of its turn, so nothing late can follow and
+    // the next answer may stream without repeating the person's message. After a local stop or
+    // timeout the fence holds until that answer arrives.
     // Nor is there output to keep out after a prompt the Agent never gave a sign of having.
-    // An Agent that ends its turn by itself (Droid after a refused tool) has answered that prompt too.
-    // Local cancellation/timeout still needs the existing late-output fence.
-    const previousPromptRejected = previousTurnOutcome?.kind === 'refused'
-      || (previousTurnOutcome?.kind === 'aborted' && this.agentCancelledTurnGeneration === this.turnGeneration)
+    const previousPromptEnded = previousTurnOutcome?.kind === 'refused'
+      || (previousTurnOutcome?.kind !== 'completed' && this.endedPromptTurnGeneration === this.turnGeneration)
       || (previousTurnOutcome?.kind === 'failed'
         && (previousTurnOutcome.error instanceof RequestError || previousTurnOutcome.error instanceof AcpPromptUnansweredError));
     const turnGeneration = this.turnGeneration + 1;
     this.turnGeneration = turnGeneration;
     this.closedTurnGeneration = null;
     this.prePromptResponseUpdateGuard =
-      previousPromptRejected
+      previousPromptEnded
         ? 'none'
         : previousTurnOutcome?.kind === 'completed'
           ? 'completed'
@@ -3410,7 +3408,20 @@ export class AcpBackend implements CatalogAcpBackend {
           this.rawPromptRequestTurnGeneration = null;
         }
       };
-      void promptPromise.then(clearRawPromptOwnership, clearRawPromptOwnership);
+      const endPrompt = (): void => {
+        this.endedPromptTurnGeneration = turnGeneration;
+        if (this.turnGeneration !== turnGeneration + 1 || this.prePromptResponseUpdateGuard !== 'terminal') return;
+        this.prePromptResponseUpdateGuard = 'none';
+        this.dropPromptTurnUpdatesUntilPromptResponse = false;
+      };
+      void promptPromise.then(response => {
+        clearRawPromptOwnership();
+        // Some Agents acknowledge a prompt at once and then work; only a stop reason ends it.
+        if (readPromptStopReason(response) !== null) endPrompt();
+      }, error => {
+        clearRawPromptOwnership();
+        if (error instanceof RequestError) endPrompt();
+      });
       const promptRaceInputs: Promise<unknown>[] = [
         promptPromise,
         correlatedProviderEffect,
