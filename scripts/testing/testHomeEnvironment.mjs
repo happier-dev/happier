@@ -89,7 +89,7 @@ function isolateTestExecutables(root) {
   const tools = ['node', 'git', 'gh', 'op', 'sh', 'bash', 'env', 'ps', 'stat', 'date', 'sed', 'awk', 'grep',
     'cat', 'readlink', 'realpath', 'sleep', 'mktemp', 'mkdir', 'rmdir', 'mkfifo', 'rm', 'chmod', 'dirname', 'basename',
     'head', 'tail', 'tr', 'cut', 'sort', 'uniq', 'find', 'xargs', 'wc', 'cp', 'mv', 'tar', 'gzip', 'which', 'id', 'uname', 'getent',
-    'nohup', 'true', 'flock', 'sha256sum', 'shasum', 'rg', 'stty', 'go', 'setfacl', 'pnpm',
+    'nohup', 'true', 'flock', 'sha256sum', 'shasum', 'rg', 'stty', 'go', 'setfacl', 'pnpm', 'npm',
     'python3', 'ssh-keygen'];
   for (const name of tools) {
     const extensions = process.platform === 'win32' ? ['.exe', '.cmd', '.bat'] : [''];

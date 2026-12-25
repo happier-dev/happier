@@ -2691,6 +2691,7 @@ async function publishPreparedBundledWorkspaceDependenciesForCli(prepared, opts 
       repoRoot: resolvedRepoRoot,
       publicationMode: 'artifact',
       env: opts.env ?? process.env,
+      ensureWorkspacePackagesBuiltByName: ensureWorkspacePackagesBuilt,
     });
   }
 
