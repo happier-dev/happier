@@ -26,7 +26,6 @@ const FAQ_PLUS_SVG = (
 const CONTACT_HREF = 'mailto:hello@happier.dev?subject=Happier%20for%20our%20company';
 const CLOUD_HREF = 'https://cloud.happier.dev/';
 const SELF_HOST_HREF = 'https://docs.happier.dev/self-hosting/self-host-runtime';
-const IDENTITY_DOCS_HREF = 'https://docs.happier.dev/self-hosting/auth-enterprise-identity';
 
 /** The page's sections carry the site's calm sky, as the page's layout mood does. */
 const PAGE = { sky: 'calm', palette: 'daybreak' };
@@ -315,6 +314,7 @@ const LAYERS: ReadonlyArray<Layer> = [
         icon: 'devices',
         name: 'Device',
         who: 'Your MDM, with a policy file',
+        href: '/features/managed-sign-in#devices',
         sets: ['Locked to your Home', 'Allowed agents', 'Highest permission mode', 'Default settings for new sessions'],
     },
     {
@@ -419,14 +419,14 @@ const GOV_SPOTS = {
             id: 'sign-in',
             eyebrow: 'SIGN-IN & DIRECTORY',
             title: 'Sign in the way your company does.',
-            text: 'Connect OIDC (Okta, Entra ID, Auth0, Keycloak), WorkOS SSO including SAML through WorkOS, GitHub sign-in with organisation rules, or certificates your proxy verifies with mTLS, and test sign-in safely before changing access. Directory groups such as Release Engineering map to Happier Groups through WorkOS Directory Sync or GitHub organisations.',
+            text: 'Okta, Entra ID, SAML through WorkOS, GitHub or a certificate on each work device. Test it on yourself first, and see who a change affects before you save it. Directory groups such as Release Engineering become Groups in Happier.',
             points: [
-                'Require membership of any or all GitHub organisations, checked again on the interval you set',
                 'Owner and Admin roles are granted by Team owners, never minted by the directory',
                 'Decide whether Teams may use the Home’s providers; providers set by your deployment show as read-only',
                 'Invite by link or email, or admit people from your directory',
+                'Send the same settings to work laptops and phones',
             ],
-            link: { href: IDENTITY_DOCS_HREF, label: 'Enterprise identity guide' },
+            link: { href: '/features/managed-sign-in', label: 'How company sign-in works' },
             palette: 'indigo',
             disc: '0.3,0.4,0.9',
             pic: {
@@ -469,12 +469,12 @@ type MoreItem = { icon: string; title: string; body: string; href: string };
 
 /** The rest of what a team gets, each a link to the feature page that shows it. */
 const MORE_ITEMS: ReadonlyArray<MoreItem> = [
+    { icon: 'team', title: 'A new engineer’s first day', body: 'Prepare tools, repositories, crews and defaults once, and everyone who joins starts the same morning.', href: '/use-cases/onboard-an-engineering-team' },
     { icon: 'factory', title: 'Software factory', body: 'Issues, alerts and tickets become reviewed pull requests, and people decide what merges.', href: '/features/software-factory' },
     { icon: 'workflow', title: 'Workflows & Bots', body: 'Repeatable multi-agent jobs on demand, on a schedule or on an event, with approval steps.', href: '/features/workflows' },
     { icon: 'chat', title: 'Discussions & Channels', body: 'People, Bots and agents in one room, linked to Slack, Discord, Telegram, GitHub and email.', href: '/features/channels' },
     { icon: 'review', title: 'Reviews', body: 'Agents, Bots, teammates and engines such as CodeRabbit review a turn, branch or pull request; a double-check step verifies findings, and round two shows what was fixed.', href: '/features/reviews' },
-    { icon: 'rocket', title: 'Deployments', body: 'From repository to production with previews, on servers and platforms you choose.', href: '/features/deployments' },
-    { icon: 'server', title: 'Servers', body: 'Provision, harden, watch and update your own servers, with every change shown first.', href: '/features/servers' },
+    { icon: 'rocket', title: 'Deployments and servers', body: 'From repository to production with previews, on servers Happier hardens and updates for you, or platforms you choose.', href: '/features/deployments' },
     { icon: 'database', title: 'Databases', body: 'Browse, tune and back up databases, with editing and agent access set per Environment.', href: '/features/databases' },
     { icon: 'pulse', title: 'Monitoring', body: 'Health checks and traces; a failing check becomes a session with the evidence attached.', href: '/features/monitoring' },
     { icon: 'gauge', title: 'Usage & cost', body: 'Spend and quotas per account, and account pools that switch when one reaches its limit.', href: '/features/usage-limits' },
@@ -507,7 +507,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'How are SSO, offboarding, and mTLS client certificates enforced?',
         a: [
             'Turn off anonymous signup and require OIDC, WorkOS or GitHub organisation sign-in. GitHub organisation membership is checked again on the interval you set, and people who no longer qualify are refused. Directory sync keeps a Team’s membership in step with your directory; SSO alone does not remove people, so pair it with directory sync or removal.',
-            'Home admins can suspend an account and sign it out of every device. For device-level trust, terminate mTLS at your reverse proxy using client certificates issued by your MDM and forward the verified identity to Happier with issuer and domain allowlists.',
+            'Home admins can suspend an account and sign it out of every device. To let in only devices you manage, have your gateway check a client certificate issued by your MDM. The same certificate can also sign its owner in.',
         ],
     },
     {

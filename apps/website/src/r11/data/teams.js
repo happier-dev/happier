@@ -2,7 +2,9 @@
 // team can share (#share), a shared-session follow map with four levels (#follow), and a Team compute & cloud sandboxes
 // diagram (#shared-compute). Credentials are shown both ways the product shares them: Brokered (the raw key stays on the
 // custodian's Machine) and Direct encrypted share (a Saved Secret given to the recipient end to end encrypted).
-// Zero Without/With contrast strip. Zero Gemini CLI (uses Antigravity). Zero SAML, SCIM, zero-knowledge or seat prices (links to /plans).
+// Zero Without/With contrast strip. Zero Gemini CLI (uses Antigravity). Zero SCIM, zero-knowledge or seat prices (links to /plans).
+// Signing in, certificates and managed devices belong to /features/managed-sign-in, a newcomer's first day to
+// /use-cases/onboard-an-engineering-team; this page keeps who joins the Team and what they share.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
@@ -58,16 +60,7 @@ const CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" strok
 const INVITES       = { r11: 'teams/invites',           size: [2880, 1880], crop: [1250, 150, 1360, 1220] };
 const MEMBERS       = { r11: 'teams/members-roster',    size: [2880, 1880], crop: [712, 140, 1888, 1470] };
 const TEAM_SETTINGS = { r11: 'teams/team-settings',     size: [2880, 1880], crop: [1250, 150, 1360, 1340] };
-const AUTH_OIDC     = { r11: 'teams/auth-oidc',         size: [2880, 1880], crop: [1250, 720, 1360, 1030] };
-const AUTH_ADMISSION = { r11: 'teams/auth-oidc',        size: [2880, 1880], crop: [1250, 150, 1360, 1290] };
-const AUTH_WORKOS   = { r11: 'teams/auth-workos',       size: [2880, 1880], crop: [1250, 150, 1360, 900] };
 const AUTH_DIR      = { r11: 'teams/auth-directory',    size: [2880, 1880], crop: [1250, 150, 1360, 1260] };
-// Join card: the invitation panel only (right column of the capture), whole card with its buttons, nothing clipped.
-const JOIN_CARD     = { r11: 'teams/join-card',         size: [2880, 1800], crop: [1600, 40, 1280, 1150] };
-// Clean recapture (synthetic Team, no internal ids): the share sheet plus a little of the page around it.
-const TEAM_SETUP    = { r11: 'teams/team-setup',        size: [2880, 3056], crop: [460, 1590, 1340, 920] };
-const HOME_TILE     = { r11: 'teams/home-tile',         size: [2880, 1800], crop: [440, 120, 2000, 1480] };
-const NEW_MEMBERS   = { r11: 'teams/new-members-admin', size: [2880, 2680], crop: [940, 1140, 1700, 1440] };
 const TEAM_DEFAULTS = { r11: 'teams/team-defaults',     size: [2880, 1880], crop: [740, 100, 1900, 1300] };
 const HOME_ADMIN    = { r11: 'teams/home-admin',        size: [2880, 1880], crop: [1290, 1110, 1240, 650] };
 
@@ -1053,20 +1046,7 @@ const EXTERNAL_API_SHEET = sheet('Anthropic Team account', 'Shared credential ·
   <p class="aui-note">Requests from outside tools pass through your Home, so they are not end-to-end encrypted. Happier records how many requests each key makes.</p>
   <div class="aui-acts">${A.btn('Revoke every key', 'danger')}${A.btn('Create key', 'primary')}</div>`);
 
-const POLICY_SHEET = sheet('Settings', 'Happier desktop on a managed Mac', `
-  ${A.group({ title: 'Home', rows: [
-    A.row({ g: 'globe', title: 'Happier Home', sub: 'Where your account and sessions live', right: A.locked('home.northstar.example', 'Northstar Studio') }),
-  ] })}
-  ${A.group({ title: 'Sharing', rows: [
-    A.row({ title: 'Sharing outside the Team', right: A.locked('Team admins only', 'Northstar Studio') }),
-  ] })}
-  ${A.group({ title: 'New sessions', desc: 'Default from Northstar Studio. You can still change it.', rows: [
-    A.row({ title: 'Permission mode', right: A.seg(['Ask first', 'Auto', 'Plan'], 0) }),
-  ] })}
-  <p class="aui-note">A locked choice is set by your organization. Contact your administrator to change it.</p>
-  <div class="aui-acts">${A.btn('Contact support')}</div>`);
-
-// The technical ledger (#under-the-hood) keeps the raw routes and the policy file for builders and IT.
+// The technical ledger (#under-the-hood) keeps the raw routes for builders.
 const EXTERNAL_API_CODE = {
   title: 'External broker API · /api/provider-broker/v1',
   copy: 'curl https://home.example.com/api/provider-broker/v1/chat/completions -H "Authorization: Bearer $HAPPIER_TEAM_KEY" -H "Content-Type: application/json" -d \'{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"Summarize this diff"}]}\'',
@@ -1084,27 +1064,6 @@ POST /api/provider-broker/v1/messages/count_tokens
 GET  /api/provider-broker/v1/models
 
 <span class="c-dim"># Honest scope: Not end-to-end encrypted. Request counts only.</span>`,
-};
-
-const POLICY_JSON_CODE = {
-  title: '/etc/happier/policy.json · Desktop & CLI/daemon only',
-  copy: '{"schemaVersion":2,"organization":{"name":"Northstar Studio","supportUrl":"https://it.northstar.example"},"locks":{"homeUrl":"https://home.northstar.example","externalSharing":"team_admins_only"},"defaults":{"permissionMode":"ask_first"}}',
-  html: `<span class="c-dim">// /etc/happier/policy.json · /Library/Application Support/Happier/policy.json</span>
-<span class="c-dim">// ProgramFiles\\Happier\\policy.json · restart to apply</span>
-{
-  <span class="c-sun">"schemaVersion"</span>: 2,
-  <span class="c-sun">"organization"</span>: {
-    "name": "Northstar Studio",
-    "supportUrl": "https://it.northstar.example"
-  },
-  <span class="c-sun">"locks"</span>: {
-    "homeUrl": "https://home.northstar.example",
-    "externalSharing": "team_admins_only"
-  },
-  <span class="c-sun">"defaults"</span>: {
-    "permissionMode": "ask_first"
-  }
-}`,
 };
 
 const LEDGER_CLI_CODE = {
@@ -1130,20 +1089,6 @@ const PUBLIC_LINK_SHEET = sheet('Share Fix checkout retries', 'Claude Code · no
   <p class="aui-note">Public links are read-only. Permission approvals are not available.</p>
   <div class="aui-acts">${A.btn('Delete public link', 'danger')}${A.btn('Regenerate public link')}</div>`);
 
-const GITHUB_ORG_SHEET = sheet('GitHub', 'Team sign-in · Northstar Studio', `
-  ${A.group({ title: 'Who can sign in', rows: [
-    A.row({ title: 'Members of', right: A.seg(['Any listed org', 'All listed orgs'], 0) }),
-    A.row({ g: 'm:github', title: 'northstar', sub: 'GitHub organization', meta: 'Allowed' }),
-    A.row({ g: 'm:github', title: 'northstar-labs', sub: 'GitHub organization', meta: 'Allowed' }),
-  ] })}
-  ${A.group({ title: 'GitHub Apps', desc: 'Org identity without personal access tokens.', rows: [
-    A.row({ g: 'm:github', title: 'Home GitHub App', sub: 'Managed by this Home' }),
-    A.row({ g: 'm:github', title: 'Team GitHub App', sub: 'Bound to Northstar Studio' }),
-  ] })}
-  ${A.group({ title: 'Directory Sync', desc: 'GitHub org teams become Team Groups.', rows: [
-    A.row({ title: 'Check for changes', right: A.seg(['5 min', '30 min', 'Daily'], 1) }),
-  ] })}`);
-
 /* ── Team Project Context (#team-context): a Team Project's context, where attaching a document never grants access to
    it, beside the separate permissions for collaborators, clients and runtime approvals. Shared .aui sheet rows. ── */
 const TEAM_CONTEXT_HTML = `<div class="aui aui--sheet" role="img" aria-label="Northwind web, a Team Project: its context holds a brand voice guide teammates can read and a client contract only its owner can open; collaborators can steer, clients get a read-only link, and runtime approvals stay with two people.">
@@ -1166,7 +1111,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'Share sessions, machines, credentials and setups, securely and on your terms',
-    lede: 'Bring your team into one Home. Steer the same live session together, lend machines and sandboxes, and share workflows and setups. Sharing a key is up to you: broker it so it never leaves its machine, or send it as an encrypted share.',
+    lede: 'Bring your team into one Home. Steer the same live session together, lend machines, and share a setup that has <a href="/use-cases/onboard-an-engineering-team">a new engineer working on day one</a>. Your keys can stay on your own machine.',
     stage: heroStageHTML(),
     cap: 'A shared session whose approvals stay with its owner, beside everything else the Team shares.',
     disc: '0.5,0.12,1.15',
@@ -1198,46 +1143,22 @@ export default {
     },
 
     {
-      type: 'walk',
+      type: 'spotlights',
       id: 'day-one',
-      eyebrow: 'Guided onboarding',
-      title: 'From invite link to a reviewed project setup',
-      lede: 'Admins define "What new members get" and preview the exact flow before sending a single invite. An agent can even request the same setup batch for your approval.',
-      beats: [
+      label: 'A new teammate’s first day',
+      items: [
         {
-          time: 'Step 1',
-          station: 'Invite',
-          title: 'Invite by link, email, or QR',
-          text: 'Send a transferable link, a mailbox-bound email invite, or a QR code with role and history access set upfront. Links expire after 7 days and show only to the approving person.',
-          pic: { ...INVITES, alt: 'Team invitations screen with link, email, and QR options and 7-day expiry.' },
-        },
-        {
-          time: 'Step 2',
-          station: 'Join card',
-          title: 'Review the invitation and join the Team',
-          text: 'See who invited you, the Team, its Home and the role on offer. Sign in if asked, then accept to open the Team. If the invite went to another mailbox, switch Accounts or verify that mailbox.',
-          pic: { ...JOIN_CARD, alt: 'Invitation card naming the Team, its Home, and Member role.' },
-        },
-        {
-          time: 'Step 3',
-          station: 'Team setup',
-          title: 'Set up for your Team',
-          text: 'Pick a Machine, review the Team preset and repositories, and keep the checkout you already have: uncommitted changes and your branch stay exactly as they are.',
-          pic: { ...TEAM_SETUP, alt: 'Team setup repositories: keep the checkout already on this Machine or make a fresh clone, per repository.' },
-        },
-        {
-          time: 'Step 4',
-          station: 'First task',
-          title: 'Per-repo status & first task',
-          text: 'Start working in a ready repository immediately while another finishes cloning, with the Team’s suggested first task loaded editable in the composer.',
-          pic: { ...NEW_MEMBERS, alt: 'What new members get: shared repositories, required keys, and the suggested first task.' },
-        },
-        {
-          time: 'Step 5',
-          station: 'Home tile',
-          title: 'Team tile on Home',
-          text: 'Your Team stays pinned on Home with Needs your attention and Shared with this Team counts across Machines, Credentials, and Documents.',
-          pic: { ...HOME_TILE, alt: 'Team tile pinned on Home with Needs your attention and Shared with this Team counts.' },
+          id: 'invite',
+          flip: false,
+          eyebrow: 'A new teammate’s first day',
+          title: 'Prepare it once. Everyone after starts&nbsp;ready.',
+          text: 'Invite someone by link, email or QR code. They get the tools, repositories and defaults you chose, and a first task to send, on their own computer.',
+          points: [
+            '<b>You choose what they get</b> and see it the way they will, before you invite anyone.',
+            '<b>Their own work stays put.</b> A checkout they already have is kept as it is.',
+          ],
+          link: { href: '/use-cases/onboard-an-engineering-team', label: 'Follow a new engineer’s first day →' },
+          pic: { ...INVITES, alt: 'Team invitations: two sent by email and one link, each with its role and expiry, and finished ones below.' },
         },
       ],
     },
@@ -1461,57 +1382,23 @@ export default {
     },
 
     {
-      type: 'tabs',
-      id: 'company-sign-in',
-      eyebrow: 'Company sign-in & Directory Sync',
-      title: 'Bring your identity provider without risking a lockout',
-      lede: 'Your identity provider proves who someone is. Only a Team owner makes someone an owner or admin.',
-      railLabel: 'Company sign-in and Directory Sync',
+      type: 'spotlights',
+      id: 'company-directory',
+      label: 'Teams that follow your company directory',
       items: [
         {
-          id: 'oidc',
-          label: 'OIDC & Microsoft Entra',
-          icon: 'lock',
-          title: 'OIDC & Microsoft Entra',
-          text: 'Configure Home- or Team-level OIDC with Test sign-in (creates nothing), Retest required after edits, domain/group allowlists, and blocker checks before removal.',
-          pic: { ...AUTH_OIDC, alt: 'Team Authentication with accepted sign-in connections and an Okta OIDC connection that refreshes Group membership at each sign-in.' },
-          cap: 'Test sign-in verifies your IdP before anything changes for members.',
-        },
-        {
-          id: 'workos',
-          label: 'WorkOS SSO',
-          icon: 'key',
-          title: 'WorkOS SSO',
-          text: 'Generate a one-time Admin Portal link (never stored), let your IT admin connect your IdP, test sign-in, and bind to your Team or verified Home domain.',
-          pic: { ...AUTH_WORKOS, alt: 'WorkOS SSO guided four-step connection flow.' },
-          cap: 'One-time Admin Portal link lets IT connect your IdP cleanly.',
-        },
-        {
           id: 'directory-sync',
-          label: 'Directory Sync',
-          icon: 'team',
-          title: 'Directory Sync',
-          text: 'Pull members and Groups from WorkOS or a GitHub org (5 min / 30 min / daily repair) with Sync now, pause, and resume. Incomplete evidence never removes access, and IdP outages never lock people out.',
-          pic: { ...AUTH_DIR, alt: 'Directory Sync settings with schedule, Sync now, and Group mapping.' },
-          cap: 'Pull-based Directory Sync with no inbound endpoint and lockout-safe reconciliation.',
-        },
-        {
-          id: 'team-signin',
-          label: 'Team sign-in & admission',
-          icon: 'check',
-          title: 'Team sign-in & admission',
-          text: 'Require a qualifying sign-in method before starting, moving, or sharing a Team Session, and choose Invitation only, Directory provisioned, or Just in time admission.',
-          pic: { ...AUTH_ADMISSION, alt: 'Team Authentication with New members By invitation, From the directory, or At first sign-in, and Accepted sign-in set to Only these.' },
-          cap: 'Control admission rules without ever letting an IdP mint Owners or Admins.',
-        },
-        {
-          id: 'github-org',
-          label: 'GitHub org rules & Apps',
-          icon: 'branch',
-          title: 'GitHub org rules & Apps',
-          text: 'Restrict sign-in by GitHub orgs (any or all match) or bind managed Home and Team GitHub Apps for org identity without personal access tokens.',
-          pic: { html: GITHUB_ORG_SHEET, ar: 0.9, w: 500, alt: 'GitHub Team sign-in: members of any listed org, two allowed orgs, the Home and Team GitHub Apps, and Directory Sync every 30 minutes.' },
-          cap: 'Bind managed GitHub Apps for org identity without personal access tokens.',
+          flip: true,
+          eyebrow: 'Your company directory',
+          title: 'People join and leave with your&nbsp;directory',
+          text: 'Connect WorkOS or your GitHub organization and its groups become Groups in your Team. Or let people join by invitation, or when they first sign in.',
+          points: [
+            '<b>Roles stay yours.</b> Only a Team owner makes someone an owner or admin.',
+            '<b>An outage removes nobody.</b> Access ends only when your directory says so.',
+            '<b>Ask for company sign-in</b> before anyone starts, moves or shares Team work.',
+          ],
+          link: { href: '/features/managed-sign-in', label: 'Set up company sign-in →' },
+          pic: { ...AUTH_DIR, alt: 'The Acme directory: when it last synced, the people it provides, and its groups mapped to Team Groups.' },
         },
       ],
     },
@@ -1519,20 +1406,11 @@ export default {
     {
       type: 'tabs',
       id: 'governance',
-      eyebrow: 'Fleet policy & Home administration',
-      title: 'Lock managed desktops and govern your self-hosted Home',
-      lede: 'Strict machine policy files for desktop and CLI, plus a full Home control panel for owners and admins.',
-      railLabel: 'Fleet policy and Home administration',
+      eyebrow: 'Defaults & administration',
+      title: 'Decide how work starts, and who runs the&nbsp;Home',
+      lede: 'Set defaults once, look after members over time, and run the Home itself from the app. Settings for work laptops and phones are part of <a href="/features/managed-sign-in#devices">Company sign-in</a>.',
+      railLabel: 'Defaults and administration',
       items: [
-        {
-          id: 'policy-file',
-          label: 'Organization policy',
-          icon: 'file',
-          title: 'Lock settings on every managed machine',
-          text: 'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup. It locks the company Home, turns features off and sets defaults. It can also add your plugin catalog to the Store, require or block plugins, and lead people to their Team. Every locked setting says Managed by your organization and links to your support page.',
-          pic: { html: POLICY_SHEET, ar: 0.95, w: 500, alt: 'Desktop Settings on a managed Mac: the Happier Home and Sharing outside the Team locked with Managed by Northstar Studio, and the permission mode preset to Ask first but still changeable.' },
-          cap: 'Locked settings say who manages them; defaults stay changeable.',
-        },
         {
           id: 'precedence',
           label: 'Clear default precedence',
@@ -1581,7 +1459,6 @@ export default {
         { icon: 'gauge', title: 'Effort mismatch guidance', text: 'If an agent cannot use an allowed reasoning effort, Happier shows both sets clearly.' },
         { icon: 'lock', title: 'Sandboxes start broker-off', text: 'Sandbox guests launch with the credential broker off by default to prevent leaks.', href: '/features/servers' },
         { mark: 'hetzner', title: 'Hetzner, DigitalOcean, Fly & Docker', text: 'Back Team Machine presets with your own cloud accounts or Docker hosts.', href: '/features/servers' },
-        { icon: 'key', title: 'Client certificates', text: 'Use a client certificate to connect to a private Home. If your admin enables certificate sign-in, Happier can also use it to identify your account.' },
         { icon: 'workflow', title: 'Unattended Team CI tokens', text: 'Renew Team API tokens cleanly for CI pipelines without manual rotation.', href: '/features/workflows' },
         { icon: 'subagents', title: 'Shared Task contributions', text: 'Work on a shared Task from your own Session or Crew. You choose whether the lead sees the work or only your report.' },
         { icon: 'apps', title: 'Team-owned reusable setup', text: 'Give the Team its own Roles, Presets and Workflows. Everyone starts from the same setup, and it stays when someone leaves.' },
@@ -1594,7 +1471,7 @@ export default {
       type: 'ledger',
       id: 'under-the-hood',
       eyebrow: 'Under the hood',
-      title: 'Full CLI parity, brokered APIs, and strict policy',
+      title: 'Full CLI parity and brokered APIs',
       rows: [
         {
           title: 'Typed Actions & CLI',
@@ -1621,19 +1498,6 @@ export default {
           ],
           code: EXTERNAL_API_CODE,
           cap: 'Brokered delivery keeps raw keys local; external API tracks request counts only.',
-        },
-        {
-          title: 'Identity, directory & policy precedence',
-          claim: 'Fail-closed policy, lockout-safe sync',
-          body: 'Identity providers never grant Owner or Admin roles, Directory Sync pulls safely with no inbound endpoint, and policy files fail closed per field.',
-          specs: [
-            ['Precedence', 'Locked policy > choice > personal project > project > member > Group > Team > Home'],
-            ['Directory Sync', 'WorkOS & GitHub org pull (5m / 30m / daily); additive Groups'],
-            ['Policy reach', 'Desktop, CLI and daemon read policy.json at startup'],
-            ['Feature switches', 'Teams, credentials, external API, sharing, pools, and friends'],
-          ],
-          code: POLICY_JSON_CODE,
-          cap: 'Strict machine policy files fail closed per field on desktop and CLI/daemon.',
         },
       ],
     },
@@ -1665,20 +1529,12 @@ export default {
           'Suspending a member stops future access while keeping their Group assignments intact if you reactivate them. Changes apply at the next request or admission. Removing a member cascades Group memberships and membership-lifetime grants, blocks new Machine preset creations, and preserves prior authorship.',
         ],
         [
-          'Does Directory Sync remove people if our IdP goes down?',
-          'No. Directory Sync pulls from WorkOS or your GitHub org on a 5-minute, 30-minute, or daily repair schedule, and incomplete evidence never removes access.',
-        ],
-        [
           'Can our developers use Team model credentials from other editors or scripts?',
           'Yes. Create an External API key to call /api/provider-broker/v1 (OpenAI Responses, Chat Completions, and Anthropic Messages). Note that External API traffic is not end-to-end encrypted, enforces request-count limits only, and does not record cost.',
         ],
         [
           'Is a shared Machine a security sandbox?',
           'No. Shared Machines are for people you trust. Happier offers separate Linux users per guest and gives the custodian a full work summary with stop controls, while Can manage never lets an admin attach to another person’s terminal.',
-        ],
-        [
-          'Does policy.json apply to phones and browsers?',
-          'No. Organization Policy (policy.json) applies to desktop and CLI/daemon installs only and takes effect after a restart. Browser and mobile clients do not read local machine policy files.',
         ],
         [
           'Can I turn Teams off on my self-hosted Home?',

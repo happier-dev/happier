@@ -821,3 +821,5 @@ html.light .ed--teams {
   .ed--teams .tts__stage { padding: 10px 8px; }
   .ed--teams .tts .aui-row__meta { display: none; }
 }
+
+.ed--teams .ed-hero__lede a, .ed--teams .ed-lede a { color: var(--fg); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--fg) 35%, transparent); text-underline-offset: 3px; }
