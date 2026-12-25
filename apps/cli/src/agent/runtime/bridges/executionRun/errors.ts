@@ -126,7 +126,7 @@ export function readExecutionRunErrorMessage(error: unknown, fallback = 'Executi
 }
 
 /** Reuse the runtime's typed failure evidence; untyped errors do not acquire a guessed issue. */
-export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<ExecutionRunState['error']>['runtimeIssueV1'] {
+export function readExecutionRunRuntimeIssue(error: unknown, agentId?: string): NonNullable<ExecutionRunState['error']>['runtimeIssueV1'] {
   if (!error || typeof error !== 'object') return undefined;
   const issue = sanitizeSessionRuntimeIssueV1('runtimeIssueV1' in error ? error.runtimeIssueV1 : undefined);
   if (issue) return issue;
@@ -151,7 +151,7 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
     if (issue.failureCause) return issue;
   }
   const event = readRuntimeTurnFailureAlreadySurfacedEvent(error);
-  return event ? classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: event.diagnostic,
+  return event ? classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: agentId, error: event.diagnostic,
     occurredAt: event.emittedAtMs, agentTurnId: event.turnId }) : undefined;
 }
 

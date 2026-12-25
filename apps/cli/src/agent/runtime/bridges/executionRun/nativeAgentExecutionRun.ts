@@ -43,7 +43,7 @@ import type { WorkStateService } from '@happier-dev/plugin-sdk/sessions/work-sta
 import { randomUUID } from 'node:crypto';
 import { callSessionMcpTool } from '@/cli/commands/toolsSessionMcp';
 import { sessionActionTransportUnavailable } from '@/mcp/runtime/sessionMcpLocalContext';
-import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError } from './errors';
+import { createExecutionRunProviderRefusal, ExecutionRunTurnCancelledError, readExecutionRunRuntimeIssue } from './errors';
 import { buildExecutionRunConfiguration } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
 
@@ -2632,7 +2632,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         const event = surfaced && explainedTurnFailure?.turnId === surfaced.turnId ? explainedTurnFailure : surfaced;
         if (event?.diagnostic.code !== WORKFLOW_INTERACTION_CAPACITY_EXCEEDED) {
             if (!event) throw sanitizeThrownError(completionError, sanitize, { runId });
-            throw createRuntimeTurnFailureAlreadySurfacedError({
+            const failure = createRuntimeTurnFailureAlreadySurfacedError({
                 message: sanitize(completionError instanceof Error ? completionError.message : event.diagnostic.code),
                 event: {
                     ...event,
@@ -2642,6 +2642,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     },
                 },
             });
+            // The event doesn't say whose turn failed; a sign-in can only be asked for by the Agent's name.
+            throw Object.assign(failure, { runtimeIssueV1: readExecutionRunRuntimeIssue(failure, params.lease.agentId) });
         }
         throw Object.assign(
             createExecutionRunCodedError(

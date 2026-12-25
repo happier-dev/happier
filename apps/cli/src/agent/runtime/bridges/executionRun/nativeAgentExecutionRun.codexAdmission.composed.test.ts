@@ -194,8 +194,8 @@ describe('native start admission through the retained Run owner', () => {
           message: 'Sign in to Codex or choose a Codex account.', details: { source: 'auth_error',
             failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 } } });
         const publicError = projectExecutionRunError(await completion);
-        expect(publicError).toMatchObject({ code: 'agent_signed_out', runtimeIssueV1: {
-          code: 'provider_endpoint_auth_required', source: 'auth_error',
+        expect(publicError).toMatchObject({ code: 'agent_signed_out', message: 'Sign in to Codex or choose a Codex account.', runtimeIssueV1: {
+          code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'codex',
           failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 },
         } });
         expect(JSON.stringify(publicError)).not.toContain('PRIVATE_');
