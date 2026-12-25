@@ -71,6 +71,9 @@ import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/proto
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { createMachineNativeEffectAdmission } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -239,8 +242,15 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
   let publishedCapabilities: MachineOperationProtocolCapabilitiesV1 | undefined;
   let capabilitiesRevision = 0;
   recordFixturePhase('machine_client.begin');
+  // The real restart owner; only the boot fact and the Services list are given.
+  const restart = nativeConfirmed ? { managedActivity: { activity: createManagedActivityInventory({ producers: [
+    { read: () => ({ items: [], coverage: 'complete' }), subscribe: () => () => {} }] }),
+    admissionDrain: createDaemonAdmissionDrain() }, machineReboot: { nativeAdmission: createMachineNativeEffectAdmission(),
+    vitals: { host: () => ({ logicalCores: 2, memoryTotalBytes: 1, bootedAt: 1 }) },
+    readServiceFacts: async () => ({ coverage: 'complete' as const, services: [] }) } } : undefined;
+  if (restart) onTestFinished(() => restart.managedActivity.activity.dispose());
   const client = new ApiMachineClient(token, machine, options.machineRuntimeId ? { runtimeId: options.machineRuntimeId } : undefined,
-    { ...options.machineSecurity, ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
+    { ...options.machineSecurity, ...restart, ...(options.agentIsolation ? { agentIsolation: options.agentIsolation } : {}),
       ...(options.sessionStartup?.startup?.resolveServerFeaturesSnapshot ? {
         resolveServerFeaturesSnapshot: async () => options.sessionStartup?.startup?.resolveServerFeaturesSnapshot?.(),
       } : {}) });
@@ -642,7 +652,8 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
           && sameStoredCredentials(credentials, osStore.credentials), signal: workflowLifetime.signal,
         boundary: { serverId, serverHttpBaseUrl: options.serverHttpBaseUrl ?? configuration.apiServerUrl,
           happyHomeDir: configuration.happyHomeDir, getObservedServerIdentityId: () => homeId },
-        transport: { machineId, invoke: (method, input, options) => client.invokeLocalMachineAction(method, input, options) },
+        transport: { machineId, machineReboot: request => client.executeMachineRebootAction(request),
+          invoke: (method, input, options) => client.invokeLocalMachineAction(method, input, options) },
         runActionOperation: operations.runActionOperation,
       }) : undefined;
       try {

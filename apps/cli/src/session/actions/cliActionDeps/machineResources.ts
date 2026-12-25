@@ -164,19 +164,24 @@ export function createCliMachineResourceActionDeps(
       },
     }),
     machineReboot: async ({ input, context, signal }) => {
-      const denied = await projectAccountAdmission(input.serverId, context);
+      const direct = params.machineActionDirectTargetTransport;
+      const restartHere = direct?.machineId === input.machineId ? direct.machineReboot : undefined;
+      // A Run's own transport carries the admission this restart needs: its requester, their role and this
+      // installation. The signed start the Run saved keeps no private sign-in, so it can't answer for it.
+      const admittedByRun = restartHere !== undefined && context.executionRunWorkflowRunId !== undefined
+        && direct?.workflowRunId === context.executionRunWorkflowRunId;
+      const denied = await (admittedByRun ? projectHomeAdmission : projectAccountAdmission)(input.serverId, context);
       if (denied) return denied;
       return withProjectHome(() => executeCapturedMachineAction({ actionId: 'machines.reboot', assertCurrent: async () => {
         signal?.throwIfAborted();
         if (params.isCredentialCurrent && !await params.isCredentialCurrent())
           throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
-        await assertProjectRequesterCurrent(context);
+        if (!admittedByRun) await assertProjectRequesterCurrent(context);
         signal?.throwIfAborted();
       }, invoke: options => {
-        const direct = params.machineActionDirectTargetTransport;
         // Only the receiving factory installs this private callback, with its
         // genuine stamped ingress. Other local callers still traverse Home.
-        if (direct?.machineId === input.machineId && direct.machineReboot) return direct.machineReboot({ input, context,
+        if (restartHere) return restartHere({ input, context,
           canReadEnvironments: environmentIds => canReadServiceEnvironments(input.serverId, environmentIds, context, 'machines.reboot'),
           ...(machineRebootReferences ? { readDeploymentReferences: () => readMachineDeploymentReferencesV1({
             homeId: projectHomeId, machineId: input.machineId, signal,

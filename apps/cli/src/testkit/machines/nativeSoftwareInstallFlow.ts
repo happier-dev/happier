@@ -29,6 +29,7 @@ import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunSt
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { isMachineSetupNativeCodecActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { ExternalActionRequesterInvocationV1Schema, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
@@ -54,7 +55,7 @@ function requireEnvelopeRequestId(requestId: string | undefined): string {
   return requestId;
 }
 
-export function withNativeConfirmation(actionId: 'machines.setup.plan' | 'machines.setup.apply' | 'machines.setup.remove', input: unknown,
+export function withNativeConfirmation(actionId: 'machines.setup.plan' | 'machines.setup.apply' | 'machines.setup.remove' | 'machines.setup.updates.rollout', input: unknown,
   context: RpcActionExecutorContext): RpcActionExecutorContext {
   const binding = context.externalActionExecutionAuthorization?.binding;
   const accountId = binding?.accountId ?? context.runtimeAccountId;
@@ -314,7 +315,8 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
         artifacts.set(id, { ...previous, ...input, id, headerVersion, bodyVersion });
         return { status: 200, data: { success: true, headerVersion, bodyVersion } };
       }
-      const actionIds = ['machines.setup.plan', 'machines.setup.apply', 'approval.request.decide', 'template.instantiate',
+      const actionIds = ['machines.setup.plan', 'machines.setup.apply', 'machines.setup.updates.rollout',
+        'machines.setup.updates.apply', 'machines.reboot', 'machines.agents.install', 'approval.request.decide', 'template.instantiate',
         'workflow.run.invocations.get', 'workflow.run.invocations.retry'] as const;
       const verifyId = actionIds.find(id => path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(id));
       if (verifyId) {
@@ -358,7 +360,7 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
               origin: workflowProposal.workflowActionOrigin! },
           } })).toBe(true);
         const parent = workflowProposal.executionAuthorization;
-        if (actionId === 'machines.setup.apply') {
+        if (isMachineSetupNativeCodecActionIdV1(actionId)) {
           expect(workflowProposal.workflowActionOrigin?.reviewedChild).toMatchObject({
             actionId, inputDigest: expect.any(String),
           });

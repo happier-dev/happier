@@ -1,7 +1,9 @@
+import { access, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { exercisePublicPackagePlanApply, withNativeConfirmation } from '@/testkit/machines/nativeSoftwareInstallFlow';
-import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
+import { nativeTerminal, packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import { MachineSetupApplyInputV1Schema, MachineSetupApplyResultV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -170,5 +172,53 @@ describe('Machine setup Apply settlement', () => {
           { operationId: operation.operationId, waitForTerminal: true }, observation)));
       }
     }, undefined, undefined, 'plain');
+  });
+
+  it.skipIf(process.platform === 'win32').each(['update and reboot', 'Agent install'] as const)('runs the %s steps of a reviewed Run on the computer itself', async steps => {
+    const installsAgent = steps === 'Agent install';
+    await exercisePublicPackagePlanApply('native-confirm', false, async fixture => {
+      const machineId = fixture.machine.id;
+      const home = dirname(fixture.statePath);
+      const context: RpcActionExecutorContext = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: 'alice', serverIdentityId: 'srv_home', actionRequestId: 'reviewed-run',
+        externalActionTarget: { kind: 'machine', machineId }, signal: new AbortController().signal };
+      const restarts: string[] = [];
+      if (installsAgent) {
+        // The vendor's download is the boundary: this one puts the program where the real one would.
+        await writeFile(join(home, 'bin', 'curl'), `#!/bin/sh
+cat <<'INSTALL'
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\\necho 1.0.0\\n' > "$HOME/.local/bin/claude"
+chmod 755 "$HOME/.local/bin/claude"
+INSTALL
+`, { mode: 0o755 });
+      } else {
+        await writeFile(fixture.statePath, JSON.stringify({ installed: false, version: null, effects: [], rebootRequired: true }));
+        packageOs.runNative = async command => {
+          if (basename(command.executable) !== 'systemctl' || !command.args.includes('reboot')) return null;
+          restarts.push(command.args.join(' '));
+          return { code: 0, stdout: '', stderr: '' };
+        };
+      }
+      const planned = await fixture.publicExecutor.execute('machines.setup.plan', { homeId: 'srv_home', machineId, mode: 'effects',
+        ...(installsAgent ? { sources: [{ kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'claude' }] } }] }
+          : { updates: { scope: 'all' } }) }, { ...context, actionRequestId: 'reviewed-run-plan' });
+      if (!planned.ok) throw new Error(JSON.stringify(planned));
+      const review = MachineSetupPlanResultV1Schema.parse(planned.result);
+      const actionId = installsAgent ? 'machines.setup.apply' as const : 'machines.setup.updates.rollout' as const;
+      const input = installsAgent ? MachineSetupApplyInputV1Schema.parse({ homeId: 'srv_home', machineId, targets: [{ homeId: 'srv_home', machineId,
+          sources: review.sources, desiredRevision: review.desiredRevision, recipePlans: review.recipePlans, appChildren: review.appChildren }] })
+        : { homeId: 'srv_home', machineId, failurePolicy: 'fail_stop', batches: [[{ homeId: 'srv_home', machineId, scope: 'all',
+          plan: review.updates?.plan, reboot: { expectedInstallationId: fixture.installation.installationId } }]] };
+      const applied = await fixture.publicExecutor.execute(actionId, input, withNativeConfirmation(actionId, input, context));
+      expect(applied).toMatchObject({ ok: true });
+      await fixture.waitForWorkflowCoordinator();
+      expect(fixture.workflowDiagnostic()).toMatchObject({ coordinateState: 'succeeded', custodyState: 'settled' });
+      if (installsAgent) await access(join(home, '.local', 'bin', 'claude'));
+      else {
+        expect(await fixture.readInstalled()).toMatchObject({ version: '1.0', effects: ['apt-get'] });
+        expect(restarts).toEqual(['--no-block reboot']);
+      }
+    }, installsAgent ? { pluginIds: ['happier.agent.claude'] } : undefined, undefined, 'plain');
   });
 });

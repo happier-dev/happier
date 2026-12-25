@@ -195,7 +195,7 @@ export async function createNativeSoftwareOsFixture(options: Readonly<{
         + `else if (command === 'lslocks') { if (${JSON.stringify(options.unprivilegedPackageFactUnavailable === 'locks')} && process.env.HAPPIER_FIXTURE_NATIVE_ROOT !== '1') process.exitCode = 2; else out('{"locks":[]}'); }\n`
         + `else if (command === 'apt-get' && args[0] === '-s') { state.updatesChecks = (state.updatesChecks ?? 0) + 1; save(); out(state.installed ? '0 upgraded, \\n' : '1 upgraded, \\nInst jq [0.5] (1.0 Debian-Security:12/stable-security [amd64])\\n'); }\n`
         + `else if (command === 'apt-cache' && args.length === 1) out(' 500 http://deb.example.org/debian bookworm/main amd64 Packages\\n');\n`
-        + `else if (command === 'test' && args.join(' ') === '-e /var/run/reboot-required') { process.exitCode = 1; }\n`
+        + `else if (command === 'test' && args.join(' ') === '-e /var/run/reboot-required') { process.exitCode = state.rebootRequired ? 0 : 1; }\n`
         + `else if (command === 'apt-cache' && args[0] === 'policy') out('jq:\\n  Candidate: 1.0\\n     1.0 500\\n');\n`
         + `else if (command === 'apt-cache' && args[0] === 'show') out('Package: jq\\nVersion: 1.0\\nArchitecture: amd64\\n');\n`
         + `else if (command === 'apt-get' && args[0] === '--version') out('apt 2.6\\n');\n`
