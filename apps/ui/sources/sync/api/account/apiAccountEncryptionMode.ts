@@ -1,4 +1,4 @@
-import { readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { holdsAccountE2eeMaterial, readAccountE2eeCustody, TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { decodeBase64 } from '@/encryption/base64';
 import { parseToken } from '@/utils/auth/parseToken';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -776,7 +776,7 @@ async function followEncryptionOffStatement(
     const serverId = options.request ? readHttpConditionalTransportScope(options.request)?.serverId : getActiveServerSnapshot().serverId;
     const profile = serverId ? getServerProfileById(serverId) : null;
     const accountId = tryReadAccountIdFromToken(credentials.token);
-    if (!serverId || !profile?.serverIdentityId || !accountId) return;
+    if (!serverId || !profile?.serverIdentityId || !accountId || !holdsAccountE2eeMaterial(credentials)) return;
     const encryptionOffAtMs = readAccountEncryptionOffAtMsV1({ ciphertext, accountId, homeId: profile.serverIdentityId,
         material: resolveAccountScopedCryptoMaterialFromCredentials(credentials, true, true) });
     if (encryptionOffAtMs === null || encryptionOffAtMs <= (credentials.encryptionOffAtMs ?? -1)) return;
