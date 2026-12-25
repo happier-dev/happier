@@ -295,16 +295,22 @@ describe('CLI session pull request binding', () => {
     const warn = vi.fn<PluginServices['logger']['warn']>();
     let providerRetired = false;
     let credentialConnected = true;
+    let signInUnreachable = false;
     let providerRefusal: { code: string; firstFrame: ReturnType<typeof readUnexpectedActionErrorDiagnosticV1>['stackFrames'][number] | undefined } | undefined;
     let channelsContext: PluginInvocationContext | undefined;
     let firstPollSettled = false;
     const settleFirstPoll = async (connectionId: string) => {
       if (!channelsContext) throw new Error('Expected Channels invocation services');
+      const before = await state.get(connectionId);
+      // A healthy first poll leaves the connection's row alone. The race needs a
+      // poll that writes it: one that failed for the moment and is tried again.
+      signInUnreachable = pollWinsBindingCas;
       const poll = await runConversationCheckpointedPollForInvocation({ connectionId, waitMs: 0 }, channelsContext);
-      expect(poll).toMatchObject({ kind: 'committed' });
-      expect((await state.get(connectionId))?.value.payload).toMatchObject({
-        historyGap: { reason: 'providerHistoryUnavailable' },
-      });
+      signInUnreachable = false;
+      expect(poll).toMatchObject({ kind: pollWinsBindingCas ? 'retry' : 'committed' });
+      const after = await state.get(connectionId);
+      expect(after?.value.payload).toMatchObject({ enabled: true, historyGap: null });
+      expect(after?.revision === before?.revision).toBe(!pollWinsBindingCas);
       firstPollSettled = true;
     };
     const commitState = state.batch.bind(state);
@@ -486,7 +492,10 @@ describe('CLI session pull request binding', () => {
             return state;
           } } } as unknown as PluginServices['storage'],
           connectedAccounts: { getBinding: async () => ({ account: credentialRef }),
-            materialize: async () => ({ kind: 'httpHeaders', headers: credentialConnected ? { authorization: 'Bearer fixture-token' } : {} }),
+            materialize: async () => {
+              if (signInUnreachable) throw new Error('Sign-in service unreachable');
+              return { kind: 'httpHeaders', headers: credentialConnected ? { authorization: 'Bearer fixture-token' } : {} };
+            },
           } as unknown as PluginServices['connectedAccounts'],
           settings: { forScope: () => ({ snapshot: async () => ({ scope: { kind: 'account' as const }, revision: '1', values: {} }),
             get: async () => null, describe: () => [], watch: () => ({ dispose() {} }),
