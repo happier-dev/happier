@@ -30,6 +30,7 @@ const providerCases: ReadonlyArray<Readonly<{ agentId: CatalogAgentId; reason: s
   { agentId: 'pi', reason: 'pi_session_file_not_found' },
   { agentId: 'codex', reason: 'codex_session_file_not_found' },
   { agentId: 'ohMyPi', reason: 'ohmypi_session_file_not_found' },
+  { agentId: 'gemini', reason: 'vendor_resume_id_missing' },
 ];
 
 describe('verifyResumeReachabilityByAgent dispatch', () => {
@@ -59,7 +60,7 @@ describe('verifyResumeReachabilityByAgent dispatch', () => {
     },
   );
 
-  it.each(['auggie', 'claude', 'gemini', 'opencode'] satisfies CatalogAgentId[])(
+  it.each(['auggie', 'claude', 'opencode'] satisfies CatalogAgentId[])(
     'fails closed with the not-implemented reason for %s without declared reachable state',
     async (agentId) => {
     await expect(

@@ -32,6 +32,7 @@ import { bindPluginRuntimeSourceAuthority } from '@/plugins/runtime/sourceAuthor
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { resolveRunnerCredentialSelectionCurrentness } from '@/providers/broker/daemonProviderBrokerRuntime';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -348,6 +349,7 @@ describe('production Runner broker readiness', () => {
         updateTransientEndpointHealth: async (transform) => { state = { ...state, endpointHealth: [...await transform(state.endpointHealth)] }; },
       };
       const services = createRuntimeProviderModelManagementServices({
+        teamCredentialShareAdmission: plainShareAdmission(),
         machineId: 'broker-machine', happyHomeDir: brokerHome, registry, runtimeStore,
         featureGate: { isEnabled: () => true },
         resolveAddresses: async () => ['1.1.1.1'],

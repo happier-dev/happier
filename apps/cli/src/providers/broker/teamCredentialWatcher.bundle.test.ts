@@ -14,6 +14,20 @@ import { expect, it } from 'vitest';
 
 import { projectPath } from '@/projectPath';
 
+/**
+ * The CLI's own on-demand modules reach the whole CLI (5,800 modules), whose links the full build proves.
+ * This test is about the watcher's link to the GitHub plugin, so those modules stay empty here.
+ */
+const emptyOnDemandCliModules: import('esbuild').Plugin = {
+  name: 'empty-on-demand-cli-modules',
+  setup(builder) {
+    const namespace = 'empty-on-demand-cli-module';
+    builder.onResolve({ filter: /^(?:@\/|\.)/ }, ({ kind, importer, path }) => (
+      kind === 'dynamic-import' && importer.startsWith(join(projectPath(), 'src')) ? { path, namespace } : undefined));
+    builder.onLoad({ filter: /.*/, namespace }, () => ({ contents: 'module.exports = {};', loader: 'js' }));
+  },
+};
+
 it('keeps the GitHub watcher brokers inside the guest CLI dist closure', async () => {
   const cliRoot = projectPath();
   const repoDir = join(cliRoot, '../..');
@@ -47,7 +61,7 @@ it('keeps the GitHub watcher brokers inside the guest CLI dist closure', async (
       ...SOURCE_RUNTIME_OUTPUT_OPTIONS,
       conditions: [SOURCE_CONDITION],
       logLevel: 'silent',
-      plugins: [createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoDir), requireFromProject })],
+      plugins: [emptyOnDemandCliModules, createWorkspaceSourceResolver({ workspacePackages: await readWorkspacePackages(repoDir), requireFromProject })],
     });
     const entrypoint = join(payload, 'package-dist/watcher.js');
     cliDistBuildManifest.writeCliDistBuildManifest(entrypoint, {

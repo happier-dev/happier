@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema,
-  ProviderContributionV1Schema, ProviderSettingsV1Schema, encryptSecretStringV1 } from '@happier-dev/protocol';
+  ProviderContributionV1Schema, ProviderSettingsV1Schema } from '@happier-dev/protocol';
 import * as policyOwner from '@happier-dev/protocol/account/settings/accountSettings';
 import { DaemonLspQueryRequestSchema, DaemonLspQueryResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { splitProviderSettingsV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { SavedSecretSchema } from '@happier-dev/protocol/profiles/backendProfileSchema';
-import { resetActiveAccountSettingsSnapshotForTests,
-  setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { homeSavedSecretFixture, publishHomeSavedSecrets } from '@/settings/secrets/savedSecretCatalog.testkit';
 import type { PinnedHttpStreamTransport } from '@/network/pinnedHttp';
 import { resolveProviderContributionRegistryView } from './registry/contributions';
 import { resolveProviderConnectionForMachine } from './registry/resolve';
@@ -19,7 +19,8 @@ const machineId = 'machine-a';
 const baseUrl = 'https://suggestions.example/v1';
 const publicAddress = '93.184.216.34';
 const privateAddress = '10.0.0.7';
-const secretKey = new Uint8Array(32).fill(7);
+const token = 'inline-account';
+const inlineSecret = homeSavedSecretFixture({ resourceId: 'inline-secret', name: 'Inline fixture', value: 'fixture-only' });
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
@@ -63,7 +64,7 @@ function fixture() {
     connections: [{ v: 1, id: connectionId, source: { kind: 'contribution', contributionKey: 'acme.suggestions/suggestions' },
       role: 'default', displayName: 'Suggestions', displayNameMode: 'automatic', deployment: { kind: 'external' },
       revision: 0, createdAt: 1, updatedAt: 1 }],
-    secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: 'inline-secret' } } },
+    secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: inlineSecret.ref } } },
   });
   // Use the real resolver to derive the grant's exact security identity.
   const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: initial, registry,
@@ -71,15 +72,14 @@ function fixture() {
   if (resolved.status !== 'resolved') throw new Error('Fixture endpoint must resolve');
   const providers = ProviderSettingsV1Schema.parse({ ...initial, accountGrants: [{ v: 1, connectionId,
     connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, confirmedAt: 1 }] });
-  const settings = AccountSettingsSchema.parse({ filesEditorAiSuggestionsV1: { enabled: true, connectionId, modelId: 'fim' },
-    secrets: [SavedSecretSchema.parse({ id: 'inline-secret', name: 'Inline fixture', encryptedValue: { _isSecretValue: true,
-      encryptedValue: encryptSecretStringV1('fixture-only', secretKey, length => new Uint8Array(length).fill(3)) } })] });
+  const settings = AccountSettingsSchema.parse({ filesEditorAiSuggestionsV1: { enabled: true, connectionId, modelId: 'fim' } });
+  /** The keys this Account's Home delivers when an operation asks. */
+  const homeSecrets = [inlineSecret];
   let revision = 1;
   const publish = (nextProviders = providers, nextSettings = settings) => {
-    const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings: nextSettings, settingsVersion: revision,
-      loadedAtMs: revision, scopeKey: 'inline-account', settingsSecretsReadKeys: [secretKey],
-      providerConnectionsCatalog: { status: 'ready', revision: revision++, catalog: splitProviderSettingsV1(nextProviders).catalog } };
-    setActiveAccountSettingsSnapshot(snapshot);
+    publishHomeSavedSecrets({ token, secrets: homeSecrets, snapshot: { source: 'network', settings: nextSettings,
+      settingsVersion: revision, loadedAtMs: revision, scopeKey: resolveAccountSettingsScopeKeyForToken(token), settingsSecretsReadKeys: [],
+      providerConnectionsCatalog: { status: 'ready', revision: revision++, catalog: splitProviderSettingsV1(nextProviders).catalog } } });
   };
   publish();
   const openHttp = vi.fn<PinnedHttpStreamTransport>(async () => response());
@@ -89,7 +89,7 @@ function fixture() {
     getServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
       features: { providers: { enabled: providersEnabled } }, capabilities: {},
     }) }) });
-  return { query, providers, settings, registry, publish, openHttp, resolveAddresses,
+  return { query, providers, settings, registry, homeSecrets, publish, openHttp, resolveAddresses,
     setProvidersEnabled: (enabled: boolean) => { providersEnabled = enabled; } };
 }
 
@@ -114,10 +114,10 @@ describe('inline suggestion admission', () => {
     expect(await f.query(request(), machineId)).toMatchObject({ status: 'ok', text: 'answer' });
     expect(dialed).toEqual([[publicAddress]]);
     expect(f.resolveAddresses).toHaveBeenCalledTimes(1);
-    // A new request gets the private answer and cannot borrow the public grant;
-    // the dispatch owner's typed refusal passes through unchanged.
+    // A new request gets the private answer and cannot borrow the public grant; the dispatch owner's
+    // typed refusal, which lets the person allow the address on this Machine, passes through unchanged.
     expect(await f.query(request(), machineId)).toMatchObject({ status: 'error', errorCode: 'provider_error',
-      error: { code: 'provider_authorization_changed' } });
+      error: { code: 'provider_not_enabled_on_machine' } });
     expect(dialed).toEqual([[publicAddress]]);
   });
 
@@ -186,14 +186,14 @@ describe('inline suggestion admission', () => {
   it('admits credentials for every new request and refuses a withdrawn secret', async () => {
     const f = fixture();
     f.openHttp.mockImplementationOnce(async () => {
-      f.publish(f.providers, { ...f.settings, secrets: [] });
+      f.homeSecrets.length = 0;
       return response();
     });
     expect(await f.query(request(), machineId)).toMatchObject({ status: 'ok' });
     expect(f.openHttp.mock.calls[0]?.[0].headers.authorization?.startsWith('Bearer ')).toBe(true);
     const refused = await f.query(request(), machineId);
     expect(refused).toMatchObject({ status: 'error', errorCode: 'provider_error',
-      error: createProviderErrorV1('provider_secret_missing', { connectionId, machineId, savedSecretReason: 'reference_missing' }) });
+      error: createProviderErrorV1('provider_secret_missing', { connectionId, machineId, savedSecretReason: 'reference_forbidden' }) });
     expect(DaemonLspQueryResponseSchema.parse(refused)).toEqual(refused);
     expect(f.openHttp).toHaveBeenCalledTimes(1);
   });
