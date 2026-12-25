@@ -1019,7 +1019,8 @@ function createHappierMcpToolRuntime(
     callerSession: { sessionId: boundCallerSessionId, serverId },
     readPermission: () => {
       const metadata = client.getMetadataSnapshot?.() ?? null;
-      const onlyTools = client.getAgentStartRunCaller?.()?.limits?.onlyTools
+      const caller = client.getAgentStartRunCaller?.();
+      const onlyTools = (caller && 'hostSessionId' in caller ? caller.limits?.onlyTools : undefined)
         ?? (metadata?.unlistedTools === 'deny' ? metadata.allowedTools ?? [] : undefined);
       return {
         ...(onlyTools ? { onlyTools } : {}),
