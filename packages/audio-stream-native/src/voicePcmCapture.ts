@@ -22,6 +22,7 @@ export type VoicePcmCaptureSubscriberRequest = Readonly<{
   audioSession?: Omit<VoiceAudioSessionRequest, 'ownerId' | 'capture'>;
   onFrame: (frame: AudioStreamFrameEvent) => void | Promise<void>;
   shouldDeliver?: () => boolean;
+  /** Without it every frame waits, in order, until `onFrame` has taken the ones before it. */
   maxQueuedFrames?: number;
   onDroppedFrames?: (totalDropped: number) => void;
   onError?: (error: unknown) => void;
@@ -79,8 +80,7 @@ type Subscriber = {
 };
 
 function normalizeQueueBound(value: number | undefined): number {
-  if (value === undefined) return 8;
-  if (!Number.isFinite(value)) return 8;
+  if (value === undefined || !Number.isFinite(value)) return Number.POSITIVE_INFINITY;
   return Math.max(1, Math.trunc(value));
 }
 

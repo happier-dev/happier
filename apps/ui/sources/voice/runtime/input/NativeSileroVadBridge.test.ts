@@ -6,34 +6,31 @@ import { createNativeVadController } from './NativeVadController';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 
 describe('resolveNativeSileroVadBridge frame-fed VAD', () => {
-    it('returns native work to the bounded capture owner and clears controller health on saturation', async () => {
+    it('hears the end of speech that arrived while native detection was busy', async () => {
         const harness = createNativeVoicePcmCaptureHarness();
-        let settlePush!: (value: { speechStarted: boolean; speechEnded: boolean }) => void;
-        const pushEntered = createDeferred<void>();
-        const pushVadAudioFrame = vi.fn(() => new Promise<{ speechStarted: boolean; speechEnded: boolean }>((resolve) => { settlePush = resolve; pushEntered.resolve(); }));
-        const cancelVadDetector = vi.fn(async () => {});
-        const captureStopped = createDeferred<void>();
-        const nativeStop = harness.nativeModule.stop;
-        const stopCapture = nativeStop.getMockImplementation();
-        if (!stopCapture) throw new Error('Native capture stop boundary missing');
-        nativeStop.mockImplementationOnce(async (...args) => { captureStopped.resolve(); await stopCapture(...args); });
-        const bridge = await resolveNativeSileroVadBridge({ createVadDetector: vi.fn(async () => {}), pushVadAudioFrame, cancelVadDetector }, { frameSource: harness.capture });
+        const busy = createDeferred<void>();
+        const pushed: string[] = [];
+        const pushVadAudioFrame = vi.fn(async ({ pcm16leBase64 }: { pcm16leBase64: string }) => {
+            pushed.push(pcm16leBase64);
+            if (pushed.length === 2) await busy.promise;
+            return { speechStarted: pushed.length === 1, speechEnded: pushed.length === 50 };
+        });
+        const bridge = await resolveNativeSileroVadBridge({ createVadDetector: vi.fn(async () => {}), pushVadAudioFrame, cancelVadDetector: vi.fn(async () => {}) }, { frameSource: harness.capture });
         const onEndpointSignal = vi.fn();
-        const controller = createNativeVadController({ bridge, onEndpointSignal });
-        expect(await controller.startSession({ sessionId: 'bounded', minSpeechMs: 0, redemptionMs: 0 })).toBe(true);
-        harness.emit();
-        await pushEntered.promise;
-        expect(pushVadAudioFrame).toHaveBeenCalledTimes(1);
-        for (let frame = 0; frame < 8; frame += 1) harness.emit();
-        expect(controller.isActiveSession('bounded')).toBe(false);
-        await controller.stopSession();
-        await captureStopped.promise;
-        expect(cancelVadDetector).toHaveBeenCalledTimes(1);
-        expect(harness.capture.getSnapshot().subscriberCount).toBe(0);
-        settlePush({ speechStarted: true, speechEnded: true });
+        let clock = 0;
+        const controller = createNativeVadController({ bridge, now: () => clock, onEndpointSignal });
+        expect(await controller.startSession({ sessionId: 'busy', minSpeechMs: 0, redemptionMs: 0 })).toBe(true);
+        const spoken = Array.from({ length: 50 }, (_, index) => Buffer.from([index, 0]).toString('base64'));
+        harness.emit(spoken[0]);
         await harness.capture.waitForDrain();
-        expect(onEndpointSignal).not.toHaveBeenCalled();
-        expect(pushVadAudioFrame).toHaveBeenCalledTimes(1);
+        for (const pcm of spoken.slice(1)) harness.emit(pcm);
+        clock = 1_000;
+        expect(controller.isActiveSession('busy')).toBe(true);
+        busy.resolve();
+        await harness.capture.waitForDrain();
+        expect(pushed).toEqual(spoken);
+        expect(onEndpointSignal).toHaveBeenCalledTimes(1);
+        await controller.stopSession();
     });
 
     it('degrades the real controller after rejected native frame work, including a startup terminal', async () => {

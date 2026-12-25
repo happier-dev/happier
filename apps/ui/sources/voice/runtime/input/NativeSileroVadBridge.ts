@@ -25,7 +25,6 @@ export type NativePcmFrameSource = Readonly<{
         }>;
         audioSession: typeof VOICE_PCM_CONVERSATION_AUDIO_SESSION;
         onFrame: (frame: NativePcmFrame) => void | Promise<void>;
-        onDroppedFrames?: (totalDropped: number) => void;
         onError?: (error: unknown) => void;
     }>) => NativePcmCaptureLease | Promise<NativePcmCaptureLease>;
 }>;
@@ -206,7 +205,6 @@ export async function resolveNativeSileroVadBridge(
                     audioSession: VOICE_PCM_CONVERSATION_AUDIO_SESSION,
                     onFrame,
                     onError: stopAfterFrameFailure,
-                    onDroppedFrames: () => stopAfterFrameFailure(new Error('native_vad_pcm_backpressure')),
                 });
                 if (stopped) await releaseCapture();
             } catch (error) {

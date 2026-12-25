@@ -102,17 +102,6 @@ async function emitAudioFrame(pcm16leBase64 = 'AAE='): Promise<void> {
   await captureHarness.capture.waitForDrain();
 }
 
-async function queueOverflow(): Promise<void> {
-  captureHarness.emit();
-  await pushEntered.promise;
-  expect(sherpaStreamingPushFrame).toHaveBeenCalledTimes(1);
-  for (let index = 0; index < 7; index += 1) captureHarness.emit();
-  expect(sherpaCancel).not.toHaveBeenCalled();
-  // The eighth admitted frame fits; the ninth crosses the controller-owned
-  // queue budget through the real capture subscriber, not a synthetic callback.
-  captureHarness.emit();
-}
-
 describe('SherpaStreamingSttController (native shared capture)', () => {
   beforeEach(() => {
     useCapture();
@@ -139,7 +128,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     vi.restoreAllMocks();
   });
 
-  it('acquires the sole shared conversation/AEC capture with a bounded async subscriber', async () => {
+  it('acquires the sole shared conversation/AEC capture with an async subscriber', async () => {
     const micSession = createMicSession();
     const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
     const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
@@ -445,7 +434,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     await recovered.discardInput();
   });
 
-  it('surfaces pack/runtime/backpressure failures without leaking capture', async () => {
+  it('surfaces pack and runtime failures without leaking capture', async () => {
     runtime.fs!.files.delete(`${packDirUri}/pack.json`);
     const micSession = createMicSession();
     const sink = createSink();
@@ -556,25 +545,30 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     await expect(controller.stop()).resolves.toEqual({ finalText: '' });
   });
 
-  it('maps dropped or failed subscriber frames to typed errors and cleanup', async () => {
+  it('keeps every word spoken while the recognizer is busy', async () => {
     const sink = createSink();
     const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
     const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
     await controller.start({ micSession: createMicSession(), sink });
-    let finishFrame!: () => void;
-    sherpaStreamingPushFrame.mockImplementationOnce(() => new Promise((resolve) => {
-      finishFrame = () => resolve({ text: '', isEndpoint: false });
-      pushEntered.resolve();
-    }));
-    await queueOverflow();
-    await cancelEntered.promise;
-    expect(sherpaCancel).toHaveBeenCalledTimes(1);
-    finishFrame();
-    expect(sink.onError).not.toHaveBeenCalled();
-    await sink.errorReported.promise;
-    expect(captureHarness.nativeModule.stop).toHaveBeenCalledTimes(1);
-    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'local_neural_stt_pcm_backpressure' }));
+    const busy = createDeferred<void>();
+    sherpaStreamingPushFrame.mockImplementationOnce(async () => {
+      await busy.promise;
+      return { text: 'first', isEndpoint: false };
+    });
+    // One second of 20 ms frames arrives before the recognizer answers.
+    const spoken = Array.from({ length: 50 }, (_, index) => Buffer.from([index, 0]).toString('base64'));
+    for (const pcm of spoken) captureHarness.emit(pcm);
+    busy.resolve();
+    sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: 'first and the rest' });
 
+    await expect(controller.stop()).resolves.toEqual({ finalText: 'first and the rest' });
+    expect(sherpaStreamingPushFrame.mock.calls.map(([frame]) => frame.pcm16leBase64)).toEqual(spoken);
+    expect(sink.onError).not.toHaveBeenCalled();
+    expect(sherpaCancel).not.toHaveBeenCalled();
+  });
+
+  it('maps failed subscriber frames to a typed error and cleanup', async () => {
+    const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
     const secondSink = createSink();
     const second = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
     await second.start({ micSession: createMicSession(), sink: secondSink });
@@ -582,7 +576,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     captureHarness.emit();
     expect(secondSink.onError).not.toHaveBeenCalled();
     await secondSink.errorReported.promise;
-    expect(captureHarness.nativeModule.stop).toHaveBeenCalledTimes(2);
+    expect(captureHarness.nativeModule.stop).toHaveBeenCalledTimes(1);
     expect(secondSink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'local_neural_stt_pcm_frame_failed' }));
   });
 
@@ -605,7 +599,13 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
     await controller.start({ micSession: createMicSession(), sink });
 
-    await queueOverflow();
+    captureHarness.emit();
+    await pushEntered.promise;
+    captureHarness.emitEvent('captureTerminal', {
+      streamId: 'native-stream',
+      generation: captureHarness.capture.getSnapshot().generation,
+      reason: 'read_error',
+    });
     await cancelEntered.promise;
     expect(order).toEqual(['cancel']);
     expect(sherpaCancel).toHaveBeenCalledTimes(1);
@@ -613,7 +613,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     resolveDecode();
     await sink.errorReported.promise;
     expect(order).toEqual(['cancel', 'drained']);
-    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'local_neural_stt_pcm_backpressure' }));
+    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'local_neural_stt_pcm_frame_failed' }));
   });
 
   it('publishes a runtime capture error only after its lease drains, including concurrent stop', async () => {

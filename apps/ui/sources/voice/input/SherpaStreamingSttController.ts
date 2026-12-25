@@ -59,7 +59,6 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
   let clearHandleAttempt: Promise<void> | null = null;
   let stopping: Promise<SttStopResult> | null = null;
   const unretiredCaptures = new Set<SherpaSttHandle>();
-  const MAX_QUEUED_FRAMES = 8;
   const endpointController = deps.endpointController ?? createTurnEndpointController({
     onSignal: (signal) => deps.onEndpointSignal?.(signal),
   });
@@ -294,16 +293,8 @@ export function createSherpaStreamingSttController(deps: CreateSherpaStreamingSt
         ownerId: `sherpa-streaming-stt:${normalizedSessionId}`,
         format: { sampleRate, channels, frameMs: 20 },
         audioSession: resolveVoicePcmCaptureAudioSession(capturePurpose),
-        maxQueuedFrames: MAX_QUEUED_FRAMES,
         shouldDeliver: () => !abortController.signal.aborted && !micSession.isMuted(),
         onFrame: processFrame,
-        onDroppedFrames: () => {
-          const failedHandle = handle;
-          if (!failedHandle || failedHandle.jobId !== jobId) return;
-          void clearHandle(failedHandle).then(() => {
-            sink.onError(createVoiceMachineError({ kind: 'provider_error', reason: 'local_neural_stt_pcm_backpressure' }));
-          });
-        },
         onError: () => {
           const failedHandle = handle;
           if (!failedHandle || failedHandle.jobId !== jobId) return;
