@@ -220,7 +220,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
         if (reason) throw Object.assign(new Error('Restore destination forbidden'), { code: reason.code });
     }
     async function measure(record: Record) {
-        const measured = await measureNativeDisk({ paths: [record.payloadPath] });
+        const measured = await measureNativeDisk({ paths: [record.payloadPath], measureSharedExtents: true });
         const value = measured.perPath[0]!;
         record.manifest.entry.size = { allocatedBytes: value.allocatedBytes, freesBytes: value.exclusiveBytes,
             sharedBytes: value.sharedBytes, sharedExtentsUnmeasured: value.sharedExtentsUnmeasured, atLeast: value.atLeast,
