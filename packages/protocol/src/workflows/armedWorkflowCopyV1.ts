@@ -132,10 +132,10 @@ export type OwnAgentVersionSourceV1 = Readonly<{
 
 /** From the lists a device of this person shows: their own Agents and their saved keys. */
 export function createOwnAgentVersionSourceV1(definitions: readonly AcpCatalogDefinitionV1[],
-  secrets: readonly Readonly<{ ref?: string; revision?: number }>[]): OwnAgentVersionSourceV1 {
+  secrets: readonly Readonly<{ ref?: string; revision?: number | null }>[]): OwnAgentVersionSourceV1 {
   return { definitions, secretRevisions: new Map(secrets.flatMap(({ ref, revision }) => {
-    const parsed = ref && revision !== undefined ? parseSavedSecretRefV1(ref) : null;
-    return parsed?.kind === 'shared_resource' && revision !== undefined ? [[parsed.resourceId, revision] as const] : [];
+    const parsed = ref && typeof revision === 'number' ? parseSavedSecretRefV1(ref) : null;
+    return parsed?.kind === 'shared_resource' && typeof revision === 'number' ? [[parsed.resourceId, revision] as const] : [];
   })) };
 }
 

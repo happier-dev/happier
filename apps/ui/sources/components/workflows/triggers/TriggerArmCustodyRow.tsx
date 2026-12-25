@@ -343,7 +343,7 @@ export function useTriggerPresetCustody(props: Readonly<{
       return { value: custody.value, description: t('workflows.triggers.custody.accountAsk', { home, account }),
         action: { id: 'allow', title: t('workflows.triggers.custody.optIn.allow'), loading: pending, onPress: allow } };
     }
-    if (unheldSet && kind) return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description));
+    if (unheldSet && kind && kind !== 'hosted-unavailable') return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description));
     return signIns.stepWithoutAccount
       ? { ...saved, description: `${saved.description}\n${t('workflows.triggers.custody.stepWithoutAccount', { step: signIns.stepWithoutAccount })}` } : saved;
   }
