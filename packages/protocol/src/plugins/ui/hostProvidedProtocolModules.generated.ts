@@ -876,6 +876,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/auth/terminalApproval': () => import('../../auth/terminalApproval.js'),
     '@happier-dev/protocol/auth/terminalConnectLinkV4': () => import('../../auth/terminalConnectLinkV4.js'),
     '@happier-dev/protocol/auth/verifiedEmail': () => import('../../auth/verifiedEmail.js'),
+    '@happier-dev/protocol/automations/armedActionCommitmentV1': () => import('../../automations/armedActionCommitmentV1.js'),
     '@happier-dev/protocol/automations/automationAccountCurrentnessV1': () => import('../../automations/automationAccountCurrentnessV1.js'),
     '@happier-dev/protocol/automations/automationActionIdentityV1': () => import('../../automations/automationActionIdentityV1.js'),
     '@happier-dev/protocol/automations/automationActionOccurrenceV1': () => import('../../automations/automationActionOccurrenceV1.js'),
