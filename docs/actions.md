@@ -11175,6 +11175,11 @@ saves the other refusals itself. Home starts it only while the request is still
 open, or approved and not carried out yet (`isRequestStillToDecideInTx`). The call
 waits for the computer; a start that fails leaves the request open.
 
+With "Start it for new messages and runs" off, no message, press or answer of a
+member starts the computer. The person who manages it still can: where another
+computer manages it they are asked first, and one that Home runs itself starts
+at once.
+
 On a computer that a Team Preset made for a member:
 
 - A message in the member's own Session starts it without a question, whoever may
