@@ -27,6 +27,8 @@ import { resolveCurrentSessionRecipientAccountIdsInTx } from "./sessionRecipient
 import { inspectSessionAccessGrants } from "./sessionAccessGrantInspection";
 import { resolveSessionAccessForOperation } from "./sessionAccess";
 import { setSessionFollowSource } from "@/app/session/follow/sessionFollowEdgeService";
+import { removeAccountSessionFollow } from "@/app/session/follow/accountFollowService";
+import { listSessionPersonalEventRecipients } from "@/app/session/personal/eventEligibility";
 import { resolveShareSubjectsInTx } from "@/app/teams/shareEligibility";
 
 const TEST_AUTHENTICATION = {
@@ -956,6 +958,44 @@ describe("Session access grant service (SQLite integration)", () => {
             grant: { accessLevel: "view", canApprovePermissions: false },
         }))).toMatchObject({ ok: true, changed: true });
         expect(await db.accountSessionFollow.findUnique({ where: { accountId_sessionId: { accountId: newReader.id, sessionId: fixture.session.id } } })).toBeNull();
+    });
+
+    it("makes a person who may approve follow the Session, and leaves their own Unfollow alone", async () => {
+        const fixture = await createFixture();
+        const where = { accountId_sessionId: { accountId: fixture.collaborator.id, sessionId: fixture.session.id } };
+        const put = (canApprovePermissions: boolean) => inTx((tx) => putSessionAccessGrantInTx(tx, {
+            actorAccountId: fixture.owner.id,
+            sessionId: fixture.session.id,
+            subject: { kind: "account", accountId: fixture.collaborator.id },
+            grant: { accessLevel: "edit", canApprovePermissions },
+        }));
+
+        expect(await put(false)).toMatchObject({ ok: true });
+        expect(await db.accountSessionFollow.findUnique({ where })).toBeNull();
+        expect(await put(true)).toMatchObject({ ok: true });
+        await expect(listSessionPersonalEventRecipients({ sessionId: fixture.session.id, event: "permission_required" }))
+            .resolves.toContainEqual(expect.objectContaining({ accountId: fixture.collaborator.id }));
+
+        expect(await removeAccountSessionFollow({
+            accountId: fixture.collaborator.id, sessionId: fixture.session.id, authentication: TEST_AUTHENTICATION,
+        })).toMatchObject({ ok: true });
+        await put(false);
+        await put(true);
+        expect(await db.accountSessionFollow.findUnique({ where })).toMatchObject({ following: false });
+    });
+
+    it("makes a person chosen as approver at Session creation follow it", async () => {
+        const fixture = await createFixture();
+        expect(await inTx((tx) => applyInitialSessionAccessInTx(tx, {
+            creatorAccountId: fixture.owner.id,
+            sessionId: fixture.session.id,
+            initialAccess: { grants: [{
+                subject: { kind: "account", accountId: fixture.collaborator.id }, accessLevel: "edit", canApprovePermissions: true,
+            }] },
+        }))).toMatchObject({ ok: true });
+        expect(await db.accountSessionFollow.findUnique({ where: { accountId_sessionId: {
+            accountId: fixture.collaborator.id, sessionId: fixture.session.id,
+        } } })).toMatchObject({ following: true, hasPersistentFollow: true });
     });
 
     async function writeDraft(accountId: string, sessionId: string): Promise<string> {

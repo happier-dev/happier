@@ -48,6 +48,7 @@ import { parsePersistedPersonalRunFollowOnceV1, projectPersonalRunFollowCustodyV
     type PersonalRunFollowOnceBaselineV1, type PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 
 export type CurrentAccountVoiceExecutionRunAuthority = Readonly<{
     executionRunId: string;
@@ -621,6 +622,28 @@ export async function setAccountSessionFollow(input: Readonly<{
             voiceInitialSnapshotPending: isVoiceInitialSnapshotPending(row),
         } };
     });
+}
+
+/**
+ * A person who may answer a Session's permission requests has to hear about them,
+ * so receiving "Can approve" also follows the Session. A choice the person already
+ * made, Unfollow included, stays. The caller owns the grant and its Account locks.
+ */
+export async function followSessionAsApproverInTx(tx: Tx, input: Readonly<{
+    accountId: string; sessionId: string; sessionOwnerAccountId: string;
+}>): Promise<void> {
+    if (!await isServerFeatureEnabledForHome('sessions.following', { tx })) return;
+    const key = { accountId: input.accountId, sessionId: input.sessionId };
+    const existing = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: key }, select: { hasPersistentFollow: true } });
+    if (existing?.hasPersistentFollow) return;
+    const wasTracked = await isSessionPersonallyTrackedInTx(tx, { ...key, ownerAccountId: input.sessionOwnerAccountId });
+    const follow = {
+        following: true, hasPersistentFollow: true,
+        followPolicy: serializeFollowPolicyV1(normalizeAccountFollowNotificationChoiceV1({ notificationLevel: 'important', includeInVoice: false })),
+    };
+    await tx.accountSessionFollow.upsert({ where: { accountId_sessionId: key }, create: { ...key, ...follow }, update: follow, select: { id: true } });
+    await beginViewerReadTrackingOnFollowEntryInTx({ tx, ...key, wasTracked });
+    await markSessionFollowsChangedInTx(tx, { accountId: input.accountId });
 }
 
 /** Explicit Unfollow persists suppression, including after visibility loss, without disclosing a Session. */

@@ -33,6 +33,7 @@ import {
 } from "./sessionGrantSubjects";
 import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionEffectsInTx } from "./sessionAccessTransitionEffects";
 import type { SessionAccountCursorLockOptions } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
+import { followSessionAsApproverInTx } from "@/app/session/follow/accountFollowService";
 import {
     resolveShareSubjectInTx,
     resolveShareSubjectsInTx,
@@ -631,6 +632,11 @@ export async function applyInitialSessionAccessInTx(
         sessionId: params.sessionId,
         accountIds: params.newborn ? [...affected, session.accountId] : [...affected],
     });
+    for (const row of directGrantRows) {
+        if (row.data.canApprovePermissions) {
+            await followSessionAsApproverInTx(tx, { accountId: row.accountId, sessionId: params.sessionId, sessionOwnerAccountId: session.accountId });
+        }
+    }
     const effects = await applyGrantTransitionEffectsInTx(tx, {
         sessionId: params.sessionId,
         actorAccountId: params.creatorAccountId,
@@ -1085,6 +1091,11 @@ export async function putSessionAccessGrantInTx(
                 canApprovePermissions: value.canApprovePermissions,
             },
         }));
+        if (value.canApprovePermissions && !stored?.canApprovePermissions) {
+            await followSessionAsApproverInTx(tx, {
+                accountId: subject.accountId, sessionId: params.sessionId, sessionOwnerAccountId: session.accountId,
+            });
+        }
         // A supplied current key commits with the grant. An eligible recipient
         // awaiting setup can have a grant without a new key.
         if (envelopeToWrite !== null) {
