@@ -201,7 +201,9 @@ async function reopen(host: ScopedReopenHost, stopped: StoppedScopedSession, rea
     outcome = classifyPendingActivationSpawnResult(await host.spawnSession(options), sessionId);
   }
   if (outcome.status !== 'rejected') return;
-  // The Home may have refused because the person's access or the Session ended meanwhile.
-  await readWaitingRequest(host, stopped, detailProof);
+  // The Home may have refused because the Session ended meanwhile; then nothing is kept for it. The person reads the refusal either way.
+  await readScopedSessionHere(host, stopped, detailProof).catch(error => logger.warn('[DAEMON RUN] A refused scoped Session could not be looked up', {
+    sessionId, error: error instanceof Error ? error.message : String(error),
+  }));
   await reportFailedStart(host, authority, sessionId, request, outcome.failureDetails);
 }

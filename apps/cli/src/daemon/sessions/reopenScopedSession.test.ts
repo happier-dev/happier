@@ -30,10 +30,13 @@ describe('reopening a stopped Session of another person', () => {
   let pending: readonly unknown[];
   let asked: string[];
   let started: SpawnSessionOptions[];
+  /** What this Machine told the Home about a start that failed. */
+  let reported: unknown[];
 
   beforeEach(async () => {
     asked = [];
     started = [];
+    reported = [];
     agentAnsweredAt = undefined;
     pending = [];
     homeDir = await mkdtemp(join(tmpdir(), 'happier-scoped-reopen-'));
@@ -44,6 +47,12 @@ describe('reopening a stopped Session of another person', () => {
       request.on('end', () => {
         const { pathname } = new URL(request.url ?? '', 'http://home.test');
         asked.push(pathname);
+        if (pathname === `/v2/sessions/${sessionId}/pending/activation/fail`) {
+          reported.push(decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')))?.body);
+          response.writeHead(200, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ didFail: true }));
+          return;
+        }
         // The Home shows this Session only beside the start it signed.
         const signed = chunks.length > 0 && decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')));
         const messages = signed && agentAnsweredAt !== undefined && pathname === `/v1/sessions/${sessionId}/messages`;
@@ -232,6 +241,19 @@ describe('reopening a stopped Session of another person', () => {
     expect(await refused.hint({ homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId: attribution.installationId })).toBe(true);
     expect(started).toHaveLength(1);
     expect((await readKeptText()).includes(typedPresetValue)).toBe(kept);
+  });
+
+  it.each([
+    ['still answers', () => detail({})],
+    ['fails to answer the look at the Session', () => ({ status: 503, body: { error: 'unavailable' } })],
+  ] as const)('tells the person that their Session was refused a start when the Home %s', async (_name, reply) => {
+    const { installationId } = await stopGuestSession();
+    answer = reply;
+    const refused = await machine({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'refused' });
+    await refused.hint({ homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId });
+    // Named exactly, so that the Home leaves a newer request alone.
+    expect(reported).toEqual([{ requestId: 'waiting-message', requestedAt: 5, failureCode: 'runtime_start_failed' }]);
+    expect(await readKeptText()).toContain(typedPresetValue);
   });
 
   it('goes on with it when the owner removes the person and lets them in again', async () => {
