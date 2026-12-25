@@ -24618,6 +24618,7 @@ const es: WorkflowTriggersCopy = {
             controllerOnlineRequired: "El ordenador que ejecuta este flujo de trabajo debe estar conectado para configurar ejecuciones desatendidas. Abre Happier en él y vuelve a guardar.",
             notTurnedOff: "Tu cambio no se guardó. Este Home ya no inicia este flujo de trabajo, pero el servicio que lo ejecutaría aún no ha confirmado que está desactivado. Inténtalo de nuevo.",
             brokerChanged: "Este Home usa ahora otra clave para ejecutar flujos de trabajo cifrados, así que tu permiso se desactivó y no se envió nada. Si la cambió la persona que gestiona este Home, vuelve a permitirlo.",
+            brokerUnavailable: "El servicio que inicia este equipo en la nube no confirmó el flujo de trabajo, así que no se guardó nada. Inténtalo de nuevo. Si vuelve a ocurrir, puede que la persona que gestiona este Home tenga que actualizar ese servicio.",
             hostedEscrowNotEnabled: "Tu cuenta no permite que este Home guarde flujos de trabajo cifrados, así que este no puede ejecutarse mientras no estás. No se ha enviado nada. Permítelo en Flujos de trabajo > Ajustes de ejecución.",
             hostedEscrowUnavailable: "Happier no ha podido comprobar si tu cuenta permite que este Home guarde flujos de trabajo cifrados. No se ha enviado nada. Inténtalo de nuevo.",
             hostedEscrowNotSupported: "Esta Home no puede guardar workflows cifrados, así que este no puede ejecutarse aquí mientras no estás. No se guardó nada. Elige un preajuste gestionado desde uno de tus ordenadores.",

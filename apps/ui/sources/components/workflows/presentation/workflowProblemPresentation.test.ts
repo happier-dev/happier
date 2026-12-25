@@ -100,6 +100,7 @@ describe('workflowProblemPresentation', () => {
         ['automation_controller_online_required', 'workflows.triggers.custody.refusals.controllerOnlineRequired', 'retry'],
         // Saving again cannot turn the Account's setting on.
         ['automation_hosted_escrow_not_enabled', 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', 'none'],
+        ['automation_broker_unavailable', 'workflows.triggers.custody.refusals.brokerUnavailable', 'retry'],
         ['automation_hosted_escrow_unavailable', 'workflows.triggers.custody.refusals.hostedEscrowUnavailable', 'retry'],
         ['automation_hosted_escrow_not_supported', 'workflows.triggers.custody.refusals.hostedEscrowNotSupported', 'none'],
         ['hosted_sql_concurrency_unavailable', 'workflows.bi.hostedSqlUnavailable', 'none'],

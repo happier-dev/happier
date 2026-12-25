@@ -24575,6 +24575,7 @@ const zhHant: WorkflowTriggersCopy = {
             controllerOnlineRequired: "要設定無人值守執行，執行此工作流程的電腦必須在線。請在那台電腦上開啟 Happier，然後再次儲存。",
             notTurnedOff: "你的變更未儲存。此 Home 不會再啟動此工作流程，但原本會執行它的服務尚未確認它已關閉。請再試一次。",
             brokerChanged: "此 Home 現在使用另一個金鑰執行加密的工作流程，因此你的許可已關閉，沒有傳送任何內容。如果是此 Home 的營運者更換了金鑰，請再次允許。",
+            brokerUnavailable: "啟動這部雲端電腦的服務沒有確認此工作流程，因此未儲存任何內容。請再試一次。如果再次發生，此 Home 的營運者可能需要更新該服務。",
             hostedEscrowNotEnabled: "你的帳戶不允許此 Home 保管加密的工作流程，因此你離開時無法執行此工作流程。未傳送任何內容。可在「工作流程」>「執行設定」中允許。",
             hostedEscrowUnavailable: "Happier 無法確認你的帳戶是否允許此 Home 保管加密的工作流程。未傳送任何內容。請重試。",
             hostedEscrowNotSupported: "此 Home 無法保管加密的工作流程，因此你不在時它無法在這裡執行。沒有保留任何內容。請選擇由你的某台電腦管理的預設。",

@@ -24707,6 +24707,7 @@ const pl: WorkflowTriggersCopy = {
             controllerOnlineRequired: "Komputer, który uruchamia ten przepływ pracy, musi być online, aby skonfigurować przebiegi bez nadzoru. Otwórz na nim Happier i zapisz ponownie.",
             notTurnedOff: "Twoja zmiana nie została zapisana. Ten Home już nie uruchamia tego przepływu pracy, ale usługa, która by go wykonywała, nie potwierdziła jeszcze wyłączenia. Spróbuj ponownie.",
             brokerChanged: "Ten Home używa teraz innego klucza do uruchamiania zaszyfrowanych przepływów pracy, więc Twoja zgoda została wyłączona i nic nie wysłano. Jeśli zmieniła go osoba, która prowadzi ten Home, zezwól ponownie.",
+            brokerUnavailable: "Usługa, która uruchamia ten komputer w chmurze, nie potwierdziła przepływu pracy, więc nic nie zapisano. Spróbuj ponownie. Jeśli to się powtórzy, osoba, która prowadzi ten Home, być może musi zaktualizować tę usługę.",
             hostedEscrowNotEnabled: "Twoje konto nie pozwala temu Home przechowywać zaszyfrowanych przepływów pracy, więc ten nie może działać pod twoją nieobecność. Nic nie wysłano. Zezwól na to w Przepływy pracy > Ustawienia uruchomień.",
             hostedEscrowUnavailable: "Happier nie mógł sprawdzić, czy twoje konto pozwala temu Home przechowywać zaszyfrowane przepływy pracy. Nic nie wysłano. Spróbuj ponownie.",
             hostedEscrowNotSupported: "Ten Home nie może przechowywać zaszyfrowanych workflow, więc ten nie może działać tutaj pod twoją nieobecność. Nic nie zostało zachowane. Wybierz preset zarządzany z jednego z twoich komputerów.",

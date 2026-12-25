@@ -2,13 +2,16 @@ import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     digestPrivateProvisionBrokerPublicKeyV1,
+    PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1,
+    PrivateProvisionBrokerArmAcceptedV1Schema,
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
     PrivateProvisionBrokerPublicKeyV1Schema,
     signPrivateProvisionBrokerArmWithdrawalV1,
     verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
     type PrivateProvisionBrokerArmReferenceV1,
+    type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerPublicKeyV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 
@@ -29,7 +32,7 @@ function refuse(code: string): never {
     throw Object.assign(new Error(code), { code });
 }
 
-/** The Home only passes these on, and its answer keeps the Broker's own refusal. */
+/** The Home passes these on. When the Broker doesn't take one, it answers with one code for all of the Broker's reasons. */
 async function askProvisionBroker(account: BrokerAccount, path: string, init: RequestInit): Promise<unknown> {
     account.assertCurrent();
     init.signal?.throwIfAborted();
@@ -89,6 +92,13 @@ export async function readTrustedProvisionBroker(
         }, signal ? { signal } : undefined);
     }
     return remembered === digest ? broker : null;
+}
+
+/** Hands one signed Workflow to its Broker. Resolves only when the Broker took it. */
+export async function registerProvisionArm(account: BrokerAccount, arm: PrivateProvisionBrokerArmV1, signal?: AbortSignal): Promise<void> {
+    const accepted = PrivateProvisionBrokerArmAcceptedV1Schema.safeParse(await askProvisionBroker(account,
+        PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, { method: 'POST', body: JSON.stringify(arm), ...(signal ? { signal } : {}) }));
+    if (!accepted.success) refuse('automation_broker_unavailable');
 }
 
 /** Turns one signed Workflow off at its Broker. Resolves only with the Broker's own receipt. */

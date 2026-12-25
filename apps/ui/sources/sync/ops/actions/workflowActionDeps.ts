@@ -70,7 +70,7 @@ import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMa
 import { resolveScopedAccountEncryption, resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { setHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
-import { readTrustedProvisionBroker, withdrawProvisionArm } from '@/sync/ops/settings/provisionBroker';
+import { readTrustedProvisionBroker, registerProvisionArm, withdrawProvisionArm } from '@/sync/ops/settings/provisionBroker';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
@@ -623,6 +623,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             // The broker forgot the access, but Google did not confirm the revocation.
             if ('cleanup' in result && result.cleanup) throw new Error(result.cleanup);
         },
+        registerPrivateProvisionArm: (arm, signal) => registerProvisionArm(account, arm, signal),
         withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
         ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
         readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,

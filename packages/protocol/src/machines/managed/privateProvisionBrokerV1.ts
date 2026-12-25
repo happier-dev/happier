@@ -27,6 +27,7 @@ export const PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 = '/v1/private/managed-ma
 export const PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1 = '/v1/private/managed-machines/provision';
 export const PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1 = '/v1/private/managed-machines/key';
 export const PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-broker/key';
+export const PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-arm';
 export const PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-arm/withdraw';
 
 const canonicalKey = (length: number) => z.string().check(z.refine(value =>

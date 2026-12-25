@@ -224,6 +224,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   holdsEveryAccountKey?: () => Promise<boolean>;
   /** Prepares one scoped arm from the exact definition that this Action will write. */
   prepareArm?: (input: WorkflowTriggerArmInput, signal?: AbortSignal) => Promise<AutomationArmingGrantV1 | null>;
+  /** Hands a changed Workflow's new version to its Broker, before the earlier one is turned off. */
+  registerPrivateProvisionArm?: (arm: Extract<AutomationArmingGrantV1, { issuerMode: 'private_provision_broker' }>['brokerArm'], signal?: AbortSignal) => Promise<void>;
   withdrawPrivateProvisionArm?: (arm: NonNullable<WorkflowTriggerContextV1['privateProvisionArm']>, signal?: AbortSignal) => Promise<void>;
   /** This Account's device renews a sealed start by itself: who holds it stays the same, and a save that can't finish changes nothing. */
   automaticRenewal?: Readonly<{ accountId: string }>;
@@ -2324,7 +2326,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       const armedTrigger = previousArm && (trigger ?? row.triggers.find(item => item.id === previousArm.triggerId));
       // The person changes a Workflow they let run while away, so the change is signed again without another question.
-      const rearms = armedTrigger?.kind === 'schedule' && (input.armingCustody === undefined || deps.automaticRenewal) && setEnabled && enabled !== false
+      const rearms = armedTrigger?.kind === 'schedule' && (input.armingCustody !== 'device' || deps.automaticRenewal) && setEnabled && enabled !== false
         && (nextProject ?? current.context.workspace)?.sessionPlacement?.kind === 'preset';
       if (rearms && (!caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller))) {
         refuse('automation_rearm_required');
@@ -2487,6 +2489,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
             enabled: enabled ?? true } },
         { target, source: admittedSource, resolveWorkflow: resolveSelectedWorkflow(targetProject, caller),
           ...(nextTarget || !current.context.armedWorkflow ? {} : { replaced: current.context.armedWorkflow }) });
+      if (current.context.privateProvisionArm && arming.restrictedArmingGrant?.issuerMode === 'private_provision_broker') {
+        // Its Broker may refuse the new version. The earlier one is only turned off once it can be replaced.
+        if (!deps.registerPrivateProvisionArm) refuse('automation_rearm_required');
+        await deps.registerPrivateProvisionArm(arming.restrictedArmingGrant.brokerArm, caller?.signal);
+      }
       await withdrawPrivateProvisionArm(row, current, caller);
       const savedTriggers = registrationRepository === undefined ? triggers : triggers.map(item => item.triggerId === input.triggerId
         ? { ...item, managedGithubRepositoryId: registrationRepository } : item);

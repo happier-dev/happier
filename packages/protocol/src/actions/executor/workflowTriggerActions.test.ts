@@ -645,7 +645,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
   /** Signing and the Broker are the boundary; the Broker answers only while `reachable`. */
   async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target'> = { target: { kind: 'inline', definition: listed } }) {
     const f = fixture(listed);
-    const broker = { reachable: true, armed: [] as string[], off: [] as string[], asked: [] as string[] };
+    const broker = { reachable: true, refuses: false, armed: [] as string[], taken: [] as string[], off: [] as string[], asked: [] as string[] };
     const key = { held: true };
     const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async input => {
       if (!input.scheduled || !input.presetTarget) return null;
@@ -665,6 +665,11 @@ describe('a Workflow a Broker may start while every device is off', () => {
       sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion,
         workflow: { t: 'plain', v: context }, triggerEvidence: null, presetTarget: { homeId: draft.project.sessionPlacement.homeId, presetId: 'preset' },
         ...(context.privateProvisionArm ? { privateProvisionArm: true } : {}) }),
+      registerPrivateProvisionArm: async arm => {
+        if (!broker.reachable) throw new Error('broker_unavailable');
+        if (broker.refuses) throw Object.assign(new Error('refused'), { code: 'broker_operation_unavailable' });
+        broker.taken.push(arm.armId);
+      },
       withdrawPrivateProvisionArm: async arm => {
       if (!broker.reachable) throw new Error('broker_unavailable');
       broker.off.push(arm.armId);
@@ -707,7 +712,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
     'leaves a Workflow on and unchanged when it renews by itself and the withdrawal %s, and renews it at the next try', async (_case, arrived) => {
       const { f, actions: _actions, broker, prepareArm, read, reference, saved } = await signed({ workflow });
       let answered = false;
-      const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' }, withdrawPrivateProvisionArm: async arm => {
+      const renewal = createWorkflowTriggerActions({ ...f.deps, prepareArm, automaticRenewal: { accountId: 'owner' }, registerPrivateProvisionArm: async () => undefined, withdrawPrivateProvisionArm: async arm => {
         if (answered || arrived) broker.off.push(arm.armId);
         if (!answered) throw new Error('broker_unavailable');
       } });
@@ -725,14 +730,13 @@ describe('a Workflow a Broker may start while every device is off', () => {
       expect(read()!.enabled).toBe(true);
     });
 
-  it.each(['switched off', 'edited', 'deleted', 'deleted with its saved Workflow', 'no longer allowed'] as const)(
+  it.each(['switched off', 'deleted', 'deleted with its saved Workflow', 'no longer allowed'] as const)(
     'stays marked as not turned off while the Broker cannot answer after it was %s, and ends at the next try', async change => {
       const { actions, broker, read, reference, update, saved } = await signed(change === 'deleted with its saved Workflow' ? { workflow } : undefined);
       const { automationId } = saved.set;
       const attempt = () => change === 'switched off' ? update({ enabled: false })
-        : change === 'edited' ? update({ trigger: { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs: 7_200_000, timezone: null } }, enabled: true })
-          : change === 'deleted' ? actions.remove({ automationId }, caller)
-            : change === 'no longer allowed' ? actions.turnOffPrivateProvisionWorkflows() : actions.removeForWorkflow(workflow, caller);
+        : change === 'deleted' ? actions.remove({ automationId }, caller)
+          : change === 'no longer allowed' ? actions.turnOffPrivateProvisionWorkflows() : actions.removeForWorkflow(workflow, caller);
       broker.reachable = false;
       const refused = attempt();
       if (change === 'no longer allowed') await refused;
@@ -749,8 +753,25 @@ describe('a Workflow a Broker may start while every device is off', () => {
       broker.reachable = true;
       await attempt();
       expect(broker.off).toEqual(['arm-1']);
-      expect(reference()?.armId).toBe(change === 'edited' ? 'arm-4' : undefined);
+      expect(reference()).toBeUndefined();
     });
+
+  it.each(['refuses', 'cannot answer'] as const)('leaves a Workflow on and unchanged when the Broker %s for its changed version', async outcome => {
+    const { broker, read, reference, update } = await signed();
+    const change = () => update({ trigger: { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs: 7_200_000, timezone: null } } });
+    const before = read();
+    if (outcome === 'refuses') broker.refuses = true;
+    else broker.reachable = false;
+    await expect(change()).rejects.toMatchObject(outcome === 'refuses' ? { code: 'broker_operation_unavailable' } : { message: 'broker_unavailable' });
+    expect(broker.off).toEqual([]);
+    expect(read()).toBe(before);
+
+    Object.assign(broker, { refuses: false, reachable: true });
+    await change();
+    expect(broker.off).toEqual(['arm-1']);
+    expect(broker.taken).toEqual(['arm-3']);
+    expect(reference()).toMatchObject({ armId: 'arm-3' });
+  });
 
   it('signs a schedule only where it is the set\u2019s one trigger, so no other trigger can end or outlive its form', async () => {
     const { f, actions, broker, read, saved } = await signed({ workflow });

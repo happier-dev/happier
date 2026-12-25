@@ -28,7 +28,7 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
-    digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
+    digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, verifyPrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -1367,8 +1367,15 @@ describe('saving an unattended trigger held by Happier', () => {
             const url = 'https://hosted-trigger-arm.example';
             await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
                 v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+            // Its Broker doesn't take the Workflow. The Home then saves nothing, and the person reads which service it was.
+            const refusal = { status: 409, body: { ok: false, errorCode: 'automation_broker_unavailable', error: 'automation_broker_unavailable' } };
+            const expectBrokerRefusal = (error: unknown) => expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
+                code: 'automation_broker_unavailable', message: t('workflows.triggers.custody.refusals.brokerUnavailable'), repair: 'retry' });
+            harness.answer(home.serverId, 'POST /v3/automations', refusal);
+            expectBrokerRefusal(await addWorkflowTrigger(request(once)).then(() => null, (error: unknown) => error));
+            harness.answer(home.serverId, 'POST /v3/automations', { select: home.persistCreate });
             const added = await addWorkflowTrigger(request(once));
-            await addWorkflowTrigger(request(schedule));
+            const changing = await addWorkflowTrigger(request(schedule));
             // One Allow, and no question for either Workflow.
             expect(confirm).toHaveBeenCalledOnce();
             expect(prompt).not.toHaveBeenCalled();
@@ -1394,6 +1401,19 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(material.runKeyCensus.ownerWriteRecipient).toEqual(home.ownerWriteRecipient);
             expect(material.scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 0, content: home.content });
             expect(JSON.stringify(home.writes)).not.toContain(encodeBase64(sourceKey));
+
+            // The Broker doesn't take the changed second Workflow, so its earlier version stays on.
+            const offered: unknown[] = [];
+            harness.answer(home.serverId, `POST ${PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1}`, { select: input => {
+                offered.push(input);
+                return refusal;
+            } });
+            expectBrokerRefusal(await updateWorkflowTrigger({ automationId: changing.set.automationId, triggerId: changing.triggerId, expectedRevision: 1,
+                patch: { trigger: { kind: 'schedule', schedule: { ...schedule.schedule, scheduleExpr: '0 10 * * *' } } } })
+                .then(() => null, (error: unknown) => error));
+            expect(offered).toEqual([expect.objectContaining({ automationId: changing.set.automationId, templateVersion: 2 })]);
+            expect(withdrawn).toEqual([]);
+            expect(home.writes).toHaveLength(2);
 
             // Whoever controls the Home now names another reader. Nothing goes to it, and the Allow ends.
             const other = await createXWingDraft11Recipient(getRandomBytes(32));

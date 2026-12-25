@@ -39,7 +39,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
-import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 
 // Only the external push service is replaced.
@@ -60,6 +60,48 @@ function executionRecipe() {
     // integration fixtures).
     return createAutomationWorkflowRecipeFixture({ templateVersion: 1,
         directory: "/tmp/schedule-firing", prompt: "Two schedule firing recipe" });
+}
+
+/** The seed of the person's rotated fixture Account. */
+const accountSeed = 81;
+
+/** One Workflow signed for a Broker, as the person's own App does it. */
+async function signForBroker({ homeId, accountId, presetId, automationId, templateVersion = 1, triggerId, trigger, startsAt }: Readonly<{
+    homeId: string; accountId: string; presetId: string; automationId: string; templateVersion?: number; triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>;
+    trigger: PrivateProvisionBrokerArmV1['trigger']; startsAt: number;
+}>) {
+    const armingGrantId = randomUUID();
+    const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
+    const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const delegateSeed = random(32);
+    const scope = { v: 1 as const, homeId, accountId, automationId, templateVersion,
+        armingGrantId, resources: [] };
+    const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
+    const armingDelegation = await signRestrictedArmingDelegationV1({
+        scope: { ...scope, presetId, capability: 'restrictedEnrollmentAndFirstRun',
+            delegate: { kind: 'home', keyId: armingGrantId,
+                mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') } },
+        accountMlDsa65Pk: accountSigningPublicKey, recoverySecret, randomBytes: random,
+    });
+    const unsigned = { v: 1 as const, brokerId: 'broker', homeId, accountId,
+        armId: armingGrantId, automationId, templateVersion, presetId, triggerId, trigger,
+        startsAt, accountSigningPublicKey, withdrawalPublicKey: accountSigningPublicKey,
+        home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+            endpoints: [{ kind: 'https' as const, url: 'https://home.example.test' }] },
+        funding: { kind: 'home' as const, size: 'small' as const }, maxLeaseSeconds: 300,
+        setupDigest: `sha256:${'a'.repeat(64)}`, issuedAt: startsAt - 1_000,
+        armingDelegation, envelope: { keyId: 'test-wrap', ciphertext: 'AA' } };
+    if (!armingDelegation) throw new Error('Expected the signed standing delegation');
+    const signature = await signInitialAccountMlDsa65Proof(createPrivateProvisionBrokerArmSigningInputV1({ ...unsigned, armingDelegation }),
+        recoverySecret, random);
+    expect(signature).toHaveLength(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+    const requestArm = {
+        v: 1 as const, homeId, automationId, templateVersion, armingGrantId,
+        resources: [], issuerMode: 'private_provision_broker' as const,
+        brokerArm: { ...unsigned, armingDelegation, accountSignature: encodeBase64(signature, 'base64url') },
+    };
+    return { armingGrantId, requestArm, recoverySecret, signingSeed, delegateSeed, random };
 }
 
 function intervalTrigger(everyMs: number, enabled = true) {
@@ -400,39 +442,9 @@ describe("Automation schedule trigger firing (integration)", () => {
             executionRecipe: { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } },
             triggers: [{ triggerId, trigger }],
         } });
-        const armingGrantId = randomUUID();
+        const { armingGrantId, requestArm, recoverySecret, signingSeed, delegateSeed, random } = await signForBroker({
+            homeId, accountId: account.id, presetId: preset.id, automationId: automation.id, triggerId, trigger, startsAt: dueAt.getTime() });
         const { runId: pinnedRunId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId: account.id, armId: armingGrantId }, dueAt.getTime());
-        const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-        const accountSeed = 81;
-        const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
-        const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
-        const delegateSeed = random(32);
-        const scope = { v: 1 as const, homeId, accountId: account.id, automationId: automation.id, templateVersion: 1,
-            armingGrantId, resources: [] };
-        const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
-        const armingDelegation = await signRestrictedArmingDelegationV1({
-            scope: { ...scope, presetId: preset.id, capability: 'restrictedEnrollmentAndFirstRun',
-                delegate: { kind: 'home', keyId: armingGrantId,
-                    mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') } },
-            accountMlDsa65Pk: accountSigningPublicKey, recoverySecret, randomBytes: random,
-        });
-        const unsigned = { v: 1 as const, brokerId: 'broker', homeId, accountId: account.id,
-            armId: armingGrantId, automationId: automation.id, templateVersion: 1, presetId: preset.id, triggerId, trigger,
-            startsAt: dueAt.getTime(), accountSigningPublicKey, withdrawalPublicKey: accountSigningPublicKey,
-            home: { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
-                endpoints: [{ kind: 'https' as const, url: 'https://home.example.test' }] },
-            funding: { kind: 'home' as const, size: 'small' as const }, maxLeaseSeconds: 300,
-            setupDigest: `sha256:${'a'.repeat(64)}`, issuedAt: dueAt.getTime() - 1_000,
-            armingDelegation, envelope: { keyId: 'test-wrap', ciphertext: 'AA' } };
-        if (!armingDelegation) throw new Error('Expected the signed standing delegation');
-        const signature = await signInitialAccountMlDsa65Proof(createPrivateProvisionBrokerArmSigningInputV1({ ...unsigned, armingDelegation }),
-            recoverySecret, random);
-        expect(signature).toHaveLength(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
-        const requestArm = {
-            v: 1 as const, homeId, automationId: automation.id, templateVersion: 1, armingGrantId,
-            resources: [], issuerMode: 'private_provision_broker' as const,
-            brokerArm: { ...unsigned, armingDelegation, accountSignature: encodeBase64(signature, 'base64url') },
-        };
         const storedArm = { ...requestArm, accountId: account.id, tokenEpoch: 0, recipientBindingDigest: encodeBase64(random(32), 'base64url') };
         const { templateCiphertext } = await db.automation.update({ where: { id: automation.id }, data: { armedWorkflowGrant: storedArm },
             select: { templateCiphertext: true } });
@@ -494,6 +506,74 @@ describe("Automation schedule trigger firing (integration)", () => {
             recoverySecret.fill(0);
             signingSeed.fill(0);
             delegateSeed.fill(0);
+        }
+    });
+
+    it.each(['refuses it', 'does not answer'] as const)('saves nothing and leaves the earlier version as it is when the Broker %s', async answer => {
+        const homeId = await getOrCreateServerIdentityId();
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: accountId, name: 'Funded sandbox',
+            launch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Funded sandbox', funding: { kind: 'home', size: 'small' },
+                launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Sandbox', choices: {} } } }, recipients: [] } } });
+        const { createRotatedE2eeAccount } = await import('@/testkit/rotatedAccount');
+        await createRotatedE2eeAccount({ existingAccountId: accountId, seed: accountSeed });
+        // The recipe below stands for sealed content; its format is not this test's subject.
+        await db.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: null } });
+        const { setAutomationHostedEscrowSetting } = await import('./automationSettingsService');
+        await setAutomationHostedEscrowSetting(accountId, true);
+        // The Broker behind the network boundary.
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://test-broker.invalid');
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'test-private-relay');
+        let takes = false;
+        const broker = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+            if (takes) return Response.json({ state: 'armed' });
+            if (answer === 'does not answer') throw new Error('offline');
+            return Response.json({ ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' }, { status: 400 });
+        });
+        try {
+            await withAuthenticatedTestApp((app) => { automationRoutes(app as never); }, async (app) => {
+                const automationId = randomUUID();
+                const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+                const readRows = async () => ({
+                    automation: await db.automation.findUnique({ where: { id: automationId }, include: { triggers: true } }),
+                    runs: await db.automationRun.count({ where: { accountId } }), computers: await db.managedMachine.count({ where: { custodianAccountId: accountId } }) });
+                const save = async (method: 'POST' | 'PUT', templateVersion: number, everyMs: number) => {
+                    const schedule = { kind: 'interval' as const, everyMs, timezone: null, scheduleExpr: null };
+                    const { requestArm } = await signForBroker({ homeId, accountId, presetId: preset.id, automationId, templateVersion, triggerId,
+                        trigger: { kind: 'schedule', enabled: true, schedule }, startsAt: dueAt.getTime() });
+                    const body = { name: 'Signed', enabled: true, executionRecipe: { v: 2, templateVersion,
+                            workflow: { t: 'encrypted', c: 'sealed-definition' }, triggerEvidence: null, presetTarget: { homeId, presetId: preset.id } },
+                        restrictedArmingGrant: requestArm, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } };
+                    const revision = (await db.automationTrigger.findUnique({ where: { id: triggerId } }))?.revision;
+                    return await app.inject({ method, url: method === 'POST' ? '/v3/automations' : `/v3/automations/${automationId}`,
+                        headers: { 'x-test-user-id': accountId }, payload: method === 'POST'
+                            ? { ...body, automationId, triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true, schedule } }] }
+                            : { ...body, description: null, expectedTemplateVersion: templateVersion - 1, assignments: [], removedTriggers: [],
+                                triggers: [{ kind: 'existing', triggerId, expectedRevision: revision, enabled: true, trigger: { kind: 'schedule', schedule } }] } });
+                };
+                const refused = await save('POST', 1, 60_000);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toMatchObject({ ok: false, errorCode: 'automation_broker_unavailable' });
+                // Its due time comes and finds nothing.
+                await runAutomationScheduleWorkerPass({ now: dueAt });
+                expect(await readRows()).toEqual({ automation: null, runs: 0, computers: 0 });
+
+                takes = true;
+                const saved = await save('POST', 1, 60_000);
+                expect(saved.statusCode, saved.body).toBe(200);
+                const before = await readRows();
+                takes = false;
+                const changed = await save('PUT', 2, 120_000);
+                expect(changed.statusCode, changed.body).toBe(409);
+                expect(await readRows()).toEqual(before);
+                takes = true;
+                const changedLater = await save('PUT', 2, 120_000);
+                expect(changedLater.statusCode, changedLater.body).toBe(200);
+                expect((await readRows()).automation).toMatchObject({ templateVersion: 2 });
+            });
+        } finally {
+            broker.mockRestore();
+            vi.unstubAllEnvs();
         }
     });
 

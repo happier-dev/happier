@@ -24679,6 +24679,7 @@ const it: WorkflowTriggersCopy = {
             controllerOnlineRequired: "Il computer che esegue questo workflow deve essere online per configurare le esecuzioni non presidiate. Apri Happier su di esso e salva di nuovo.",
             notTurnedOff: "La modifica non è stata salvata. Questo Home non avvia più questo workflow, ma il servizio che lo eseguirebbe non ha ancora confermato che è disattivato. Riprova.",
             brokerChanged: "Questo Home ora usa una chiave diversa per eseguire i workflow cifrati, quindi il tuo permesso è stato disattivato e non è stato inviato nulla. Se l’ha cambiata chi gestisce questo Home, consentilo di nuovo.",
+            brokerUnavailable: "Il servizio che avvia questo computer cloud non ha confermato il workflow, quindi non è stato salvato nulla. Riprova. Se succede di nuovo, chi gestisce questo Home potrebbe dover aggiornare quel servizio.",
             hostedEscrowNotEnabled: "Il tuo account non consente a questo Home di custodire workflow crittografati, quindi questo non può essere eseguito mentre non ci sei. Non è stato inviato nulla. Consentilo in Workflow > Impostazioni di esecuzione.",
             hostedEscrowUnavailable: "Happier non è riuscito a verificare se il tuo account consente a questo Home di custodire workflow crittografati. Non è stato inviato nulla. Riprova.",
             hostedEscrowNotSupported: "Questa Home non può custodire workflow cifrati, quindi questo non può essere eseguito qui mentre sei via. Non è stato conservato nulla. Scegli un preset gestito da uno dei tuoi computer.",

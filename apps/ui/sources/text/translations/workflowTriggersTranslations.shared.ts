@@ -661,6 +661,7 @@ export const en = {
             controllerOnlineRequired: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again.",
             notTurnedOff: "Your change wasn’t saved. This Home no longer starts this workflow, but the service that would run it hasn’t confirmed yet that it’s off. Try again.",
             brokerChanged: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again.",
+            brokerUnavailable: "The service that starts this cloud computer didn’t confirm the workflow, so nothing was saved. Try again. If it happens again, the person who runs this Home may need to update that service.",
             hostedEscrowNotEnabled: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent. Allow it in Workflows > Run settings.",
             hostedEscrowUnavailable: "Happier couldn’t check whether your account lets this Home hold encrypted workflows. Nothing was sent. Try again.",
             hostedEscrowNotSupported: "This Home can’t hold encrypted workflows, so this one can’t run here while you’re away. Nothing was kept. Choose a preset that’s managed from one of your computers.",
