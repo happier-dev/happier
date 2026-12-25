@@ -382,6 +382,19 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   await gone(marker);
 });
 
+test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
+  const { base, start, run } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3 }] }));
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 22000000 0% /\n', { mode: 0o755 });
+  const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
+  let said = '';
+  first.stdout.on('data', data => { said += data; });
+  while (!said.includes('runs')) await sleep(50);
+  const second = run('--worker', '--', 'echo', 'second');
+  assert.match(second.stderr, /w: 19 GB of disk free, needs 20/);
+  assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
+});
+
 test('a run that waits says of each worker why it cannot take it', { skip, timeout: 60_000 }, async t => {
   const { base, repo, launcher: command, worker, env } = checkout(t);
   for (const [name, bytes] of [['disk', 17_400_000], ['taken', 500_000_000]]) {

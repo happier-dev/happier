@@ -241,6 +241,16 @@ lock() {
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
+# The free disk without what the runs of the last five minutes will still write: up to 3 GB each. Without this,
+# many runs that start at the same time all see the same free disk and fill it together.
+disk_left_mb() {
+  left=$(free_disk_mb "$HOME")
+  for start in $(find "$HOME/.happier-stack/run/places" -name '*.start' -mmin -5 2>/dev/null); do
+    (lock -n 5) 5>"${start%.start}" || left=$((left - 3000))
+  done
+  echo "$left"
+}
+
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
 # How many runs a worker takes: one large one per 32 GB, which may use 16 GB, and one small one per 16 GB, which may
@@ -261,7 +271,7 @@ probe_worker() { # caller size docker|- places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null && command -v rsync >/dev/null || { echo 'pnpm or rsync is missing'; return; }
-  disk=$(( $(free_disk_mb "$HOME") / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
+  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge 20 ] || { echo "$disk GB of disk free, needs 20"; return; }
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || { echo "$memory GB of memory free, needs $(needed_memory "$2")"; return; }
   [ "$3" = - ] || docker info >/dev/null 2>&1 || { echo 'Docker does not answer, a journey test needs it'; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
@@ -302,10 +312,17 @@ serve() { # checkout-id folder wait size places command...
   while :; do
     memory=$(memory_gb MemAvailable)
     if [ "${memory:-$needed}" -ge "$needed" ]; then
-      for place in $(seq "$places"); do place=$size-$place; exec 5>"places/$place"; lock -n 5 && break 2; done
+      for place in $(seq "$places"); do
+        place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
+        # Counted at once, so that runs that start together see each other; this one's own 3 GB don't count against it.
+        touch "places/$place.start"
+        [ "$wait" = 0 ] && floor=20000 || floor=8600
+        [ $(($(disk_left_mb) + 3000)) -lt "$floor" ] || break 2
+        exec 5>&-; break
+      done
     fi
     if [ "$wait" = 0 ]; then echo full; exit 0; fi
-    [ -n "$said" ] || say "all $places places for $size runs are taken or less than $needed GB of memory is free; waiting"
+    [ -n "$said" ] || say "all $places places for $size runs are taken, or too little memory or disk is free; waiting"
     # At the end of the input, read returns at once; the exit code differs between versions of bash.
     said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
@@ -445,7 +462,7 @@ run_there() {
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard link_modules lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard link_modules lock free_disk_mb disk_left_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
   while :; do
     # name, ssh host, ssh config, places for large and for small runs, PATH, and whether it takes part in the automatic choice. Read again at each
     # try: a worker may be taken off the list while a run waits.
