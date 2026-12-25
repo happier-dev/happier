@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { reloadConfiguration } from '@/configuration';
-import { writeCredentialsLegacy } from '@/persistence';
+import { writeCredentialsTokenOnly } from '@/persistence';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
@@ -14,7 +15,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
 
     it('creates a replay-seeded session and spawns it via existingSessionId', async () => {
         const api = fastify({ logger: false });
-        const token = 'test-token';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', session: 'account-terminal', tokenEpoch: 1, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
         const previousSessionId = 'sess-prev-1';
         const createdSessionId = 'sess-replay-child-1';
 
@@ -49,6 +50,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
             };
         });
 
+        api.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
         api.get('/v2/sessions/:id', async (req, reply) => {
             const id = String((req.params as any).id);
             if (id !== previousSessionId && id !== createdSessionId) {
@@ -61,11 +63,13 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
         api.get('/v1/sessions/:id/messages', async (req) => {
             const id = String((req.params as any).id);
             if (id !== previousSessionId) {
-                return { messages: [] };
+                return { messages: [], hasMore: false };
             }
             return {
+                hasMore: false,
                 messages: [
                     {
+                        id: 'message-1',
                         seq: 1,
                         createdAt: now,
                         content: {
@@ -109,10 +113,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
         });
         reloadConfiguration();
 
-        await writeCredentialsLegacy({
-            token,
-            secret: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
-        });
+        await writeCredentialsTokenOnly({ token });
 
         const { createDaemonControlApp } = await import('./controlServer');
 
@@ -177,7 +178,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
 
     it('preserves recognized spawn error codes when replay spawn throws coded errors', async () => {
         const api = fastify({ logger: false });
-        const token = 'test-token';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', session: 'account-terminal', tokenEpoch: 1, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
         const previousSessionId = 'sess-prev-coded-error';
         const createdSessionId = 'sess-replay-child-coded-error';
 
@@ -212,6 +213,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
             };
         });
 
+        api.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
         api.get('/v2/sessions/:id', async (req, reply) => {
             const id = String((req.params as { id?: unknown }).id);
             if (id !== previousSessionId && id !== createdSessionId) {
@@ -224,11 +226,13 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
         api.get('/v1/sessions/:id/messages', async (req) => {
             const id = String((req.params as { id?: unknown }).id);
             if (id !== previousSessionId) {
-                return { messages: [] };
+                return { messages: [], hasMore: false };
             }
             return {
+                hasMore: false,
                 messages: [
                     {
+                        id: 'message-1',
                         seq: 1,
                         createdAt: now,
                         content: {
@@ -272,10 +276,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
         });
         reloadConfiguration();
 
-        await writeCredentialsLegacy({
-            token,
-            secret: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
-        });
+        await writeCredentialsTokenOnly({ token });
 
         const { createDaemonControlApp } = await import('./controlServer');
         const app = createDaemonControlApp({
@@ -284,7 +285,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
             stopSession: async () => ({ status: 'not_found' as const }),
             spawnSession: async () => {
                 throw Object.assign(new Error('provider preflight failed'), {
-                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+                    code: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                 });
             },
             requestShutdown: () => {},
@@ -317,7 +318,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
             const body = res.json();
             expect(body).toEqual({
                 success: false,
-                error: 'Failed to spawn session: provider preflight failed',
+                error: 'provider preflight failed',
                 errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
             });
             expect(body.errorCode).not.toBe(SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED);
@@ -331,7 +332,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
 
     it('returns not_authenticated when replay session creation hits terminal auth', async () => {
         const api = fastify({ logger: false });
-        const token = 'test-token';
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', session: 'account-terminal', tokenEpoch: 1, provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
         const previousSessionId = 'sess-prev-auth';
 
         const now = Date.now();
@@ -365,6 +366,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
             };
         });
 
+        api.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
         api.get('/v2/sessions/:id', async (req, reply) => {
             const id = String((req.params as { id?: unknown }).id);
             if (id !== previousSessionId) {
@@ -376,8 +378,10 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
 
         api.get('/v1/sessions/:id/messages', async () => {
             return {
+                hasMore: false,
                 messages: [
                     {
+                        id: 'message-1',
                         seq: 1,
                         createdAt: now,
                         content: {
@@ -416,10 +420,7 @@ describe('daemon control server: /continue-with-replay (integration)', () => {
         });
         reloadConfiguration();
 
-        await writeCredentialsLegacy({
-            token,
-            secret: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]),
-        });
+        await writeCredentialsTokenOnly({ token });
 
         const { createDaemonControlApp } = await import('./controlServer');
         const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId: 'unused' }));
