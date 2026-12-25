@@ -2408,6 +2408,23 @@ describe('voice tool handlers', () => {
     expect(routerNavigate).toHaveBeenCalledWith(`/session/s_matrix?serverId=${homeA}`, expect.any(Object));
   });
 
+  it.each([
+    ['with its Home', () => ({ serverId: homeA })],
+    ['without its Home', () => ({})],
+  ])('opens a chosen Session %s only if it has the name the person said', async (_case, home) => {
+    retainVoiceSessionReferenceCorpus({ addresses: [{ serverId: homeA, sessionId: 's_matrix' }], complete: true });
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => null });
+
+    const other = JSON.parse(await tools.openSession({ ...home(), sessionId: 's_matrix', sessionTitle: 'Shared delivery' }));
+    expect(other).toMatchObject({ ok: false, errorCode: 'session_id_ambiguous' });
+    expect(routerNavigate).not.toHaveBeenCalled();
+
+    for (const chosen of [{ sessionId: 's_matrix' }, {}]) {
+      const named = JSON.parse(await tools.openSession({ ...home(), ...chosen, sessionTitle: 'session qa voice matrix' }));
+      expect(named).toMatchObject({ ok: true, sessionId: 's_matrix' });
+    }
+  });
+
   it('keeps an exhausted feature-off ordinary corpus incomplete for strict My Work title resolution', async () => {
     retainOrdinaryVoiceSessionReferenceCorpus({ selectedServerIds: [homeA] });
 

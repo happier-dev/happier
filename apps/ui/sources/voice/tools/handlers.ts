@@ -439,7 +439,7 @@ export function createVoiceToolHandlers(
         ...(context.serverId ? { serverId: context.serverId } : {}),
         ...(signal ? { signal } : {}),
         // The acquisition hydrated the admitted rows; resolve on the store after it.
-      }, options ? { state: storage.getState(), options } : null);
+      }, { state: storage.getState(), options: options ?? { coverage: 'incomplete' } });
     },
     resolveServerIdForSessionId: (sessionId: string) => resolvePreferredServerIdForSessionId(sessionId) ?? null,
     resolveServerNameForSessionId: (sessionId: string) => resolveSessionListLookupSessionServerScopeFromState(storage.getState(), sessionId)?.serverName ?? null,

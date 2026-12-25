@@ -313,7 +313,7 @@ function createSessionLifecycleActionSpecs() {
     executionPlacementForInput: (input: unknown) => isHeadlessSessionOpenResumeInputV1(input) ? 'session' : 'client',
     titleKey: "runs.openSession",
     title: 'Open Session',
-    description: 'Show a Session on the person\'s screen, or resume it. A destination shows one Run, one message or an SCM comparison (Files, Walkthrough or pending-only Commits). It is open only once this succeeds. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
+    description: 'Show a Session on the person\'s screen, or resume it. A destination shows one Run, one message or an SCM comparison (Files, Walkthrough or pending-only Commits). It is open only once this succeeds. When the person named the Session, give that name as sessionTitle, also beside an id: only a Session with that title opens. If none or several fit, ask which one they mean. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
     sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],

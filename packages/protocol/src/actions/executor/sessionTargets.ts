@@ -27,7 +27,8 @@ export async function resolveActionSessionAddress(
   const sessionId = id(input.sessionId);
   const sessionTitle = id(input.sessionTitle);
   const serverId = id(context.serverId);
-  if (sessionId && serverId && !resolveReference) return { kind: 'unique', address: { serverId, sessionId } };
+  // A name beside the id is checked by the owner that can read titles.
+  if (sessionId && serverId && !sessionTitle && !resolveReference) return { kind: 'unique', address: { serverId, sessionId } };
   if (!sessionId && !sessionTitle) return { kind: 'none' };
   if (resolveReference === true && context.sessionListAccess === 'current_session' && sessionId
     && sessionId !== id(context.defaultSessionId)) {

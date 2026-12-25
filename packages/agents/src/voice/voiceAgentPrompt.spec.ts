@@ -472,7 +472,7 @@ describe('voiceAgentPrompt', () => {
 
     expect(localPrompt).toContain('Do not ask the user for opaque internal ids when discovery tools can provide them');
     expect(localPrompt).toContain('When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id');
-    expect(localPrompt).toContain('If the user already gave you an exact session title for openSession or setPrimaryActionSession, call that action with sessionTitle first before paging through listSessions');
+    expect(localPrompt).toContain('first call openSession with that name as sessionTitle');
     expect(localPrompt).toContain('Omit sessionId when following up with the bound coding Session');
     expect(localPrompt).toContain('Only include arguments you know from the active session');
     expect(localPrompt).toContain('Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids');

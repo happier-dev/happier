@@ -1778,6 +1778,27 @@ describe('withDefaultActionExecuteContext', () => {
         }
     });
 
+    it.each([
+        { sessionTitle: 'shared delivery', expected: { ok: true } },
+        { sessionTitle: 'Harbour list', expected: { ok: false, errorCode: 'session_id_ambiguous' } },
+    ])('opens a Session by id under the name $sessionTitle only when it is its title', async ({ sessionTitle, expected }) => {
+        const serverId = await addHome({ collaboration: true });
+        harness.answer(serverId, '/v2/sessions/session-a?accessProjectionVersion=1', { body: { session: {
+            id: 'session-a', createdAt: 1, updatedAt: 2, seq: 1, active: false, activeAt: 2,
+            encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1,
+            metadata: JSON.stringify({ path: '/work', host: 'host-a', summary: { text: 'Shared delivery', updatedAt: 1 } }),
+            agentStateVersion: 1, agentState: null, share: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+                capabilities: projectLegacySessionAccessCapabilitiesV1({ level: 'owner' }) },
+            responsibleAccountId: null, responsibleAccount: null,
+        } } });
+        const { createDefaultActionExecutor } = await loadExecutor();
+        const openSession = vi.fn();
+        await expect(createDefaultActionExecutor({ openSession }).execute('session.open',
+            { sessionId: 'session-a', sessionTitle }, { serverId })).resolves.toMatchObject(expected);
+        expect(openSession).toHaveBeenCalledTimes(expected.ok ? 1 : 0);
+    });
+
     it('resumes fresh-folder consent from the exact Home snapshot before navigating', async () => {
         // The detail reader requests accessProjectionVersion=1 only after this
         // Home enables Session sharing; the answer below is that current shape.

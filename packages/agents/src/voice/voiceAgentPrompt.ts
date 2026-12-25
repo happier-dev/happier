@@ -149,14 +149,8 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     '- Speak about session titles, machine labels, workspace names, backend names, model labels, and other human-readable labels instead of raw ids.',
     '- Use known human-readable labels when needed to distinguish targets; for the already selected Session, say "the session" without repeating its full title. Never read a raw id aloud.',
     '- When an action accepts a human-readable session title, prefer that session title directly instead of forcing yourself to speak or remember a raw session id.',
-    ...(hasTool('openSession') && hasTool('setPrimaryActionSession') && hasTool('listSessions')
-      ? ['- If the user already gave you an exact session title for openSession or setPrimaryActionSession, call that action with sessionTitle first before paging through listSessions.']
-      : hasTool('openSession') || hasTool('setPrimaryActionSession')
-        ? [`- If the user already gave you an exact session title, call ${[
-          hasTool('openSession') ? 'openSession' : null,
-          hasTool('setPrimaryActionSession') ? 'setPrimaryActionSession' : null,
-        ].filter(Boolean).join(' or ')} with that title before using discovery.`]
-        : []),
+    ...(hasTool('openSession')
+      ? ['- When the person names what to open, first call openSession with that name as sessionTitle. If none or several fit, ask which Session they mean; never open one with another name.'] : []),
     ...(discoveryTools.length === 3
       ? ['- Call a known action directly when its schema and required input values are already available. Otherwise use searchActionSpecs to find the action, getActionSpec only for missing schema details, and resolveActionOptions only for missing valid input values; skip discovery steps you do not need.']
       : discoveryTools.length > 0

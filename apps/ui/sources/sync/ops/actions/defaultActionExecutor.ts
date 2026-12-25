@@ -3054,7 +3054,10 @@ function deferActionPort<T>(create: () => T): () => T {
           throwIfAborted(signal); accountContext.assertCurrent();
           // The Home answered with this Session; a newer version only overtook its content, as while it starts.
           if (hydration.kind === 'available' || hydration.kind === 'awaiting_push'
-            || hydration.kind === 'retryable_failure' && hydration.cause === 'decrypting') return { kind: 'unique', address: exact };
+            || hydration.kind === 'retryable_failure' && hydration.cause === 'decrypting') {
+            return await resolveVoiceActionSessionReference({ ...exact, ...(sessionTitle ? { sessionTitle } : {}) },
+              { state: storage.getState(), options: { coverage: 'incomplete' } });
+          }
           return hydration.kind === 'missing' && hydration.cause === 'not_found' ? { kind: 'none' } : { kind: 'incomplete' };
         } catch {
           throwIfAborted(signal);

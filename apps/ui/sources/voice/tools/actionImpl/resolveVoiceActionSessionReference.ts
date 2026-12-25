@@ -29,10 +29,11 @@ export async function resolveVoiceActionSessionReference(
 ): Promise<ActionSessionReferenceResolution> {
   const sessionId = normalizeId(input.sessionId);
   const serverId = normalizeId(input.serverId);
-  if (sessionId && serverId) {
+  const exact = Boolean(sessionId && serverId);
+  if (exact && !input.sessionTitle) {
     return { kind: 'unique', address: { serverId, sessionId } };
   }
-  if (input.signal?.aborted || corpus?.options.coverage !== 'complete') {
+  if (input.signal?.aborted || !corpus || (!exact && corpus.options.coverage !== 'complete')) {
     return { kind: 'incomplete' };
   }
 

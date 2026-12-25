@@ -213,7 +213,7 @@ const WORKFLOW_NOTES_BY_ACTION_ID: Readonly<Record<string, readonly VoiceGuidanc
     { text: 'Use getExecutionRun after choosing runId to inspect available actions before choosing actionId internally', requiresActionIds: ['execution.run.get'] },
   ],
   'session.open': [
-    { text: 'If you already know the exact human session title, pass sessionTitle directly instead of asking for a raw session id', requiresActionIds: ['session.list'] },
+    { text: 'When the person named the Session, pass that name as sessionTitle first; if none or several fit, ask which one they mean', requiresActionIds: ['session.list'] },
     { text: 'Use listSessions before choosing sessionId internally', requiresActionIds: ['session.list'] },
     { text: 'If the exact session title is not in the first listSessions page, continue with its next cursor', requiresActionIds: ['session.list'] },
   ],
