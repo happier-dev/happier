@@ -58,7 +58,7 @@ export function getPermissionModeLabelForAgentType(agentType: AgentType, mode: P
     const prefix = getAgentPermissionModeI18nPrefix(agentType);
     if (!prefix) {
         const normalized = (parsePermissionIntentAlias(mode) ?? 'default') as PermissionMode;
-        return normalized === 'default' ? t('common.default') : normalized;
+        return getPermissionModeLabel(normalized);
     }
     const seg = PERMISSION_MODE_KEY_SEGMENT[mode] ?? 'default';
     return t(`${prefix}.${seg}` as TranslationKey);

@@ -21,6 +21,11 @@ import { t } from '@/text';
 import { AGENT_IDS } from '@/agents/catalog/catalog';
 
 describe('permissionModeOptions', () => {
+    it('names a permission of an added Agent as its picker does', () => {
+        expect(getGenericPermissionModeOptions().map(option => getPermissionModeLabelForAgentType('custom-acp', option.value)))
+            .toEqual(getGenericPermissionModeOptions().map(option => option.label));
+    });
+
     it('retains installed native planning through the daemon and resolved catalog descriptor (01C)', () => {
         const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
             'acme.agent': { id: 'acme.agent', sessionModeDescriptor: {
@@ -120,7 +125,7 @@ describe('permissionModeOptions', () => {
             t('settingsSession.permissions.title'),
         );
         expect(getPermissionModeLabelForAgentType(projection.agentId, 'default')).toBe(t('common.default'));
-        expect(getPermissionModeLabelForAgentType(projection.agentId, 'safe-yolo')).toBe('safe-yolo');
+        expect(getPermissionModeLabelForAgentType(projection.agentId, 'safe-yolo')).toBe(t('agentInput.permissionMode.safeYolo'));
     });
 
     it('says the same limit for every bundled Agent, including one that cannot hold Read only or Auto', () => {
