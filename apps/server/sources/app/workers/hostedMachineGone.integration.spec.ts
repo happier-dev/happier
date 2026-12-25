@@ -973,6 +973,32 @@ describe('a computer that is on while its Happier has crashed', () => {
         } finally { await used.worker.stop(); }
     }, 120_000);
 
+    it('records a computer that is kept until deleted as deleted when it is gone, and the next Run gets another', async () => {
+        const used = await createUsedComputer();
+        try {
+            await used.setKeep();
+            used.e2b.sandboxes.clear();
+            await passTime(used);
+            await used.look();
+            expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent', desired: 'delete' });
+            const runId = await used.admitRun();
+            await used.look();
+            const next = await db.managedMachine.findFirstOrThrow({ where: { presetId: used.presetId, allocation: 'bound' } });
+            expect(await readRun(runId)).toMatchObject({ errorCode: null, assignments: [{ machineId: next.enrolledMachineId }] });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
+    it.each([401, 500, 'unreachable'] as const)('keeps a silent computer when the provider answers %s', async failure => {
+        const used = await createUsedComputer();
+        try {
+            await used.setKeep();
+            used.e2b.state.failure = failure;
+            await passTime(used);
+            await used.look();
+            expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'start' });
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+
     it('says that Happier did not answer when it stays silent, and turns the computer off', async () => {
         const used = await createUsedComputer();
         try {

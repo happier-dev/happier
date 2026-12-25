@@ -218,10 +218,12 @@ function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedInput' |
 }
 async function runHostedLifecycleNativeEffect(input: Readonly<{
     row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'bootstrapCredentialRef' | 'createdAt'>;
-    effect: 'renew' | 'stop' | 'start'; signal: AbortSignal; fetch: typeof fetch;
+    /** A function is done in the computer itself, such as starting its Happier. */
+    effect: 'renew' | 'stop' | 'start' | (() => Promise<void>); signal: AbortSignal; fetch: typeof fetch;
 }>): Promise<number | 'stopped' | 'started' | undefined> {
     if (readManagedAdmissionState(input.row.admittedInput).privateProvisionBroker) {
         if (input.effect === 'renew') return undefined;
+        if (typeof input.effect === 'function') throw new ManagedMachineNativeRefusal('provider_unavailable');
         const expected = input.effect === 'stop' ? 'stopped' : 'started';
         const result = await submitPrivateProvisionLifecycle(input.row, input.effect, input.signal);
         if (result.state !== expected) throw new ManagedMachineError('provider_unavailable');
@@ -240,7 +242,8 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         requestId: input.row.admittedActionRequestId,
         pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
         credentialRef,
-        ifSupported: provisioner => input.effect === 'renew' ? provisioner.actions?.renew : provisioner.actions?.power,
+        ifSupported: provisioner => input.effect === 'renew' ? provisioner.actions?.renew
+            : typeof input.effect === 'function' ? provisioner.actions?.acquire : provisioner.actions?.power,
     });
     if (!openedProvider) {
         if (input.effect === 'renew') return undefined;
@@ -267,6 +270,10 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         }
         throw error;
     };
+    if (typeof input.effect === 'function') {
+        await input.effect().catch(failed);
+        return undefined;
+    }
     if (input.effect === 'renew') {
         const action = provisioner.actions?.renew;
         if (!action) return undefined;
@@ -1088,15 +1095,20 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const startSilentGuest = async (row: HostedLifecycleRow): Promise<void> => {
             input.guestUpdates.asked.set(row.id, silenceOf(row));
             try {
-                await startHostedGuest(row, { env: process.env, fetch: input.fetch,
-                    signal: AbortSignal.any([input.signal, AbortSignal.timeout(presenceTimeoutMs)]) });
+                const signal = AbortSignal.any([input.signal, AbortSignal.timeout(presenceTimeoutMs)]);
+                // The question whether it still exists may come after that time is over.
+                await runHostedLifecycleNativeEffect({ row, signal: input.signal, fetch: input.fetch,
+                    effect: () => startHostedGuest(row, { env: process.env, fetch: input.fetch, signal }) });
                 await inTx(async tx => {
                     const current = await tx.managedMachine.findUnique({ where: { id: row.id }, select: { intentRevision: true } });
                     // It has the time of any other start to report.
                     if (current?.intentRevision === row.intentRevision) await commitRestoredHostedMachineInTx(tx, { managedId: row.id,
                         startedAt: (input.now ?? (() => new Date()))() });
                 });
-            } catch (error) { input.onError(error); }
+            } catch (error) {
+                if (error instanceof HostedMachineGoneError) throw error;
+                input.onError(error);
+            }
         };
         /** The next thing to do for the files of a computer that is off: keep them at its provider, or delete them. */
         const considerStoppedStorage = async (row: HostedLifecycleRow, stoppedAt: number, deleteAt: number) => {
