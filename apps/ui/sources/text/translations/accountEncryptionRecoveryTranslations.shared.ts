@@ -20,7 +20,7 @@ export const en = {
     recoverAutomationTemplatesComplete: 'Older triggers recovered. The old encryption key stays on this device until you choose to forget it.',
     recoverAutomationTemplatesRetained: 'Recovery checked. Some triggers remain encrypted, locked, or changed. The old encryption key stays on this device.',
     turnOffEncryption: 'Turn off encryption',
-    turnOffEncryptionSummary: "Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access.",
+    turnOffEncryptionSummary: "Without end-to-end encryption, this Home can read your Account content and the items you own. That includes comments and reviews other people wrote on them, even people who no longer have access. Your encrypted sessions stay encrypted and become read-only. You can continue them in a new session.",
     forgetEncryptionKey: 'Forget the old encryption key',
     forgetEncryptionKeyDescription: 'Older encrypted sessions on this device become locked.',
     forgetEncryptionKeyAction: 'Forget',
