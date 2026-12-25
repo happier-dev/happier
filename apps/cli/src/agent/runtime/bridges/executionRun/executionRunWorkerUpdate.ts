@@ -5,7 +5,7 @@ import { readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
-import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
+import { parseDelegateOutputV1, type DelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
@@ -20,6 +20,12 @@ function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntime
   const reason = readNativeFailureReason(issue, projectRuntimeIssueForServer(issue))?.reason;
   return reason && metadata.failureCause
     ? { ...metadata, failureCause: { ...metadata.failureCause, providerErrorMessage: reason } } : metadata;
+}
+
+/** What a delegated Run delivered, in reading order. A deliverable that only repeats the summary adds nothing. */
+function composeDelegateAnswer({ summary, deliverables }: DelegateOutputV1): string {
+  return [summary, ...deliverables.filter(item => item.details || item.title !== summary)
+    .flatMap(item => [`**${item.title}**`, ...(item.details ? [item.details] : [])])].join('\n\n');
 }
 
 /** A projection of canonical terminal Run state; no additional result or status owner. */
@@ -39,8 +45,9 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
       occurredAt: run.finishedAtMs ?? run.startedAtMs,
       code: failureCode ?? 'execution_run_failed',
     } : undefined;
-  const delegateReport = run.structuredMeta?.kind === 'delegate_output.v1'
-    ? parseDelegateOutputV1(run.structuredMeta.payload)?.workerReport : undefined;
+  const delegateOutput = run.structuredMeta?.kind === 'delegate_output.v1'
+    ? parseDelegateOutputV1(run.structuredMeta.payload) : null;
+  const delegateReport = delegateOutput?.workerReport;
   const candidate = delegateReport ?? SessionUpdatePostInputV1Schema.safeParse(run.latestToolResult).data;
   const report = candidate && workerDeliverablesBelongToSessionV1(candidate.deliverables, run.sessionId) ? candidate : null;
   const deliverables = report?.deliverables;
@@ -53,7 +60,9 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     code: failureCode ?? runtimeIssueV1.code ?? 'execution_run_failed',
     message: SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[runtimeIssueV1.source],
   } : undefined;
-  const result = report ? report.summary : failed ? (launchedByParentSession ? error?.message : undefined)
+  // A later turn's answer replaces the summary while the Run keeps the earlier delegate output.
+  const delegateAnswer = !failed && delegateOutput && delegateOutput.summary === summary ? composeDelegateAnswer(delegateOutput) : null;
+  const result = delegateAnswer !== null ? delegateAnswer : report ? report.summary : failed ? (launchedByParentSession ? error?.message : undefined)
     : typeof run.latestToolResult === 'string' ? run.latestToolResult
     : summary ?? (run.latestToolResult !== undefined ? JSON.stringify(run.latestToolResult) ?? ''
       : run.summary ?? '');

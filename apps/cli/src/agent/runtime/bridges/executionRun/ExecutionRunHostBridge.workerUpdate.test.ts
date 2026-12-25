@@ -31,6 +31,8 @@ import { createTranscriptMessageAppendMutation, type SessionClientDurableMutatio
 import { createApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createSessionTranscriptHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { FeaturesResponseSchema, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 } from '@happier-dev/protocol';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
 const filesystemBoundary = vi.hoisted(() => ({
@@ -237,6 +239,28 @@ describe('Session-owned Run completion and transcript custody', () => {
       });
       await outbox.close();
     }
+  });
+
+  it('reports what a delegated Run delivered, not only its summary, and marks what did not fit', async () => {
+    const report = async (deliverables: unknown[]) => {
+      const args = createFinishingRun('delegated-answer', { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
+      const completed = DelegateProfile.onBoundedComplete({ start: args.runs.get(args.runId)!, finishedAtMs: 2,
+        rawText: JSON.stringify({ summary: 'Wrote two release-note lines.', deliverables }) });
+      const updates: WorkerUpdateV1[] = [];
+      await finishExecutionRun({ ...args, next: { ...args.next, summary: completed.summary }, sendAcp: async () => {},
+        toolResult: { output: completed.toolResultOutput }, structuredMeta: completed.structuredMeta,
+        onWorkerUpdateRetained: retained => { updates.push(retained.update); } });
+      return updates[0];
+    };
+    const update = await report([
+      { id: 'tides', title: 'Tides', details: "Today's tides show on opening." },
+      { id: 'harbour', title: 'Harbour saved' },
+    ]);
+    expect(update?.result).toBe("Wrote two release-note lines.\n\n**Tides**\n\nToday's tides show on opening.\n\n**Harbour saved**");
+    expect(update).not.toHaveProperty('truncated');
+    const long = await report([{ id: 'long', title: 'Long', details: 'x'.repeat(9_000) }]);
+    expect(long?.result).toHaveLength(8_000);
+    expect(long?.truncated).toBe(true);
   });
 
   it('keeps a finished answer and reports beside it that its end could not be stored', async () => {

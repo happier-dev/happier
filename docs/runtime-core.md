@@ -6233,8 +6233,10 @@ loaded-runtime validation remains a separate gate.
 
 A Run launched by its owning Session wakes that Session once per terminal
 occurrence through the retained WorkerUpdate turn intake. The notice carries
-the Run identity, terminal status, report summary, available resume handle,
-and typed failure code with its safe message. Vendor diagnostics stay on the
+the Run identity, terminal status, the answer (for a delegated Run its summary
+and every deliverable, cut at the completion result bound and then marked as
+truncated), the exact Action call that reads the whole result, available resume
+handle, and typed failure code with its safe message. Vendor diagnostics stay on the
 original Run. Follow preferences still control reports for other launch
 origins. Use matching 0.3 readers for this optional outcome. Current readers
 also accept earlier stored WorkerUpdates without it.

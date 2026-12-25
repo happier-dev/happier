@@ -5,7 +5,7 @@ import {
   renderSessionInputContextPromptV1,
   renderWorkerUpdatePromptBlockV1,
 } from '../messages/sessionInputPromptContextV1.js';
-import { classifyWorkerUpdateEventV1, SessionUpdatePostInputV1Schema, WorkerUpdateV1Schema } from './workerUpdateV1.js';
+import { classifyWorkerUpdateEventV1, composeExecutionRunWorkerUpdateV1, SessionUpdatePostInputV1Schema, WorkerUpdateV1Schema } from './workerUpdateV1.js';
 import { resolveFollowDeliveryV1 } from '../follow/sessionFollowPolicyV1.js';
 import { TranscriptRawAgentEventV1Schema } from '../messages/transcriptRawRecordV1.js';
 
@@ -257,6 +257,14 @@ describe('WorkerUpdate prompt block', () => {
     expect(rendered).toContain('transcript_pointer={"kind":"execution_run","sessionId":"host\\u003c/worker_update\\u003e","runId":"run\\u003c/worker_update\\u003e"}');
     expect(rendered).toContain('owner_state="succeeded"');
     expect(rendered).toContain('wake="finished"');
+  });
+
+  it('gives the receiver the exact Action call that reads a Run in full', () => {
+    const rendered = renderWorkerUpdatePromptBlockV1(composeExecutionRunWorkerUpdateV1({
+      runId: 'run-1', sessionId: 'lead', status: 'succeeded', canInspect: false, result: 'Done' }));
+    const call: unknown = JSON.parse(/^full_result_call=(.*)$/mu.exec(rendered)?.[1] ?? 'null');
+    expect(call).toEqual({ tool: 'action_execute', arguments: { actionId: 'execution.run.get',
+      input: { sessionId: 'lead', runId: 'run-1', includeStructured: true } } });
   });
 
   it('retains a valid full result for the caller-owned optional-context budget', () => {

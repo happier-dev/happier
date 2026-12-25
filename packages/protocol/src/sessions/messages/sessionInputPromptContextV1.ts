@@ -428,6 +428,12 @@ export function renderWorkerUpdatePromptBlockV1(input: WorkerUpdateV1): string {
   if (update.truncated !== undefined) lines.push(`truncated=${update.truncated}`);
   if (update.transcriptPointer) {
     lines.push(`transcript_pointer=${encodeContextIdentifier(update.transcriptPointer)}`);
+    if (update.transcriptPointer.kind === 'execution_run') {
+      const { sessionId, runId } = update.transcriptPointer;
+      lines.push('To read the whole result of this Run, call the Happier action_execute tool with these arguments:',
+        `full_result_call=${encodeContextIdentifier({ tool: 'action_execute', arguments: { actionId: 'execution.run.get',
+          input: { sessionId, runId, includeStructured: true } } })}`);
+    }
   }
   for (const reference of update.deliverables ?? []) lines.push(`deliverable=${encodeContextIdentifier(reference)}`);
   if (update.deviations !== undefined) lines.push(`deviations=${encodeContextIdentifier(update.deviations)}`);
