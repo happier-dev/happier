@@ -28,7 +28,8 @@ function readResponse(record: Readonly<Record<string, unknown>>): PiRpcResponse 
 }
 
 export type PiJsonStreamRpcClient = Readonly<{
-  send(command: PiRpcCommandWithoutId, timeout?: PiRpcResponseTimeout): Promise<PiRpcResponse>;
+  /** `null`: only the answer, the end of the process or disposal settles the command. */
+  send(command: PiRpcCommandWithoutId, timeout?: PiRpcResponseTimeout | null): Promise<PiRpcResponse>;
   write(record: JsonValue): Promise<void>;
   onExit(listener: (result: PiJsonStreamRpcExit) => void): () => void;
   dispose(): Promise<void>;
@@ -144,7 +145,7 @@ export function createPiJsonStreamRpcClient(params: PiJsonStreamRpcClientParams)
 
   return {
     async send(command, responseTimeout = 30_000) {
-      const value = await commands.request(command, {
+      const value = await commands.request(command, responseTimeout === null ? undefined : {
         afterMs: typeof responseTimeout === 'number' ? responseTimeout : responseTimeout.afterMs,
         errorMessage: `Pi ${command.type} command timed out`,
         ...(typeof responseTimeout === 'number' ? {} : { deferWhile: responseTimeout.deferWhile }),

@@ -2410,7 +2410,7 @@ describe('createPiRuntimeOperations', () => {
       const invalidRecord: Record<string, unknown> = { type: 'agent_start' };
       invalidRecord.self = invalidRecord;
       await emit(capture, invalidRecord);
-      await vi.advanceTimersByTimeAsync(30_000);
+      await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
 
       await expect(prompt).resolves.toMatchObject({
         status: 'rejected',
@@ -2419,14 +2419,6 @@ describe('createPiRuntimeOperations', () => {
       expect(capture.written).toHaveLength(1);
       expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([]);
       expect(events.filter((event) => event.kind === 'input-rejected')).toEqual([]);
-      expect(events.filter((event) => (
-        event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed'
-      ))).toEqual([
-        expect.objectContaining({
-          kind: 'input-custody-unknown',
-          inputIds: ['pi-input-buffered-response-loss'],
-        }),
-      ]);
       expect(events.some((event) => event.kind === 'message-delta')).toBe(false);
       await runtime.dispose();
     } finally {
@@ -2643,44 +2635,128 @@ describe('createPiRuntimeOperations', () => {
     }
   });
 
-  it('restores the prompt response-loss deadline after Pi compaction finishes', async () => {
+  describe.each(['session', 'executionRun'] as const)('a message Pi has not answered yet (%s)', (kind) => {
+    async function open(capture: Capture) {
+      const params = { ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {}, initialSessionId: 'native-pi' };
+      const runtime = kind === 'session'
+        ? await createPiRuntimeOperations({ ...params, sessionId: 'happier-session-1' })
+        : await createPiExecutionRunConversation(params);
+      const events: { kind: string }[] = [];
+      runtime.watch((event) => events.push(event));
+      const send = () => runtime.send({
+        inputIds: ['pi-input-1'], input: { text: 'send me once' }, delivery: { kind: 'newTurn', turnId: 'pi-turn-1' },
+      });
+      return { runtime, send, readTurn: () => events.map((event) => event.kind)
+        .filter((name) => name.startsWith('turn-') || name.startsWith('input-')) };
+    }
+    const countPrompts = (capture: Capture) => capture.written
+      .filter((record) => isRecord(record) && record.type === 'prompt').length;
+
+    it('waits for a late answer and then shows the reply', async () => {
+      vi.useFakeTimers();
+      try {
+        const capture: Capture = { specs: [], written: [] };
+        const { runtime, send, readTurn } = await open(capture);
+        let settled = false;
+        const sent = send().finally(() => { settled = true; });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(settled).toBe(false);
+        expect(readTurn()).toEqual([]);
+
+        await ackCommandAt(capture, 0, { disposition: 'started' });
+        await expect(sent).resolves.toEqual({ status: 'admitted' });
+        await emit(capture, { type: 'agent_start' });
+        await emit(capture, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'the answer' } });
+        await emit(capture, { type: 'agent_end', willRetry: false });
+        expect(readTurn()).toEqual(['input-accepted', 'turn-start', 'turn-complete']);
+        expect(countPrompts(capture)).toBe(1);
+        await runtime.dispose();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ends the turn when an extension handled the message itself', async () => {
+      const capture: Capture = { specs: [], written: [] };
+      const { runtime, send, readTurn } = await open(capture);
+      const sent = send();
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture, { disposition: 'handled' });
+      await waitForWrittenCount(capture, 2);
+      expect(capture.written[1]).toMatchObject({ type: 'get_state' });
+      await ackLastCommand(capture, { sessionId: 'native-pi', isStreaming: false, isCompacting: false });
+      await expect(sent).resolves.toEqual({ status: 'admitted' });
+      expect(readTurn()).toEqual(['input-accepted', 'turn-start', 'turn-complete']);
+      expect(countPrompts(capture)).toBe(1);
+      await runtime.dispose();
+    });
+
+    it('stops the run that Pi starts only after Stop', async () => {
+      const capture: Capture = { specs: [], written: [] };
+      const { runtime, send, readTurn } = await open(capture);
+      const sent = send();
+      await waitForWrittenCount(capture, 1);
+      const stopped = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
+      await waitForWrittenCount(capture, 2);
+      await ackLastCommand(capture);
+      await expect(stopped).resolves.toEqual({ status: 'requested', turnId: 'pi-turn-1' });
+
+      // Pi has nothing to abort while its extensions still look at the message; it starts the run afterwards.
+      await ackCommandAt(capture, 0, { disposition: 'started' });
+      await emit(capture, { type: 'agent_start' });
+      await waitForWrittenCount(capture, 3);
+      expect(capture.written[2]).toMatchObject({ type: 'abort' });
+      await emit(capture, { type: 'agent_end', willRetry: false });
+      await ackLastCommand(capture);
+      await expect(sent).resolves.toEqual({ status: 'admitted' });
+      expect(readTurn()).toEqual(['input-accepted', 'turn-start', 'turn-cancelled']);
+      expect(countPrompts(capture)).toBe(1);
+      await runtime.dispose();
+    });
+
+    it('settles as stopped when an extension handled the message after Stop', async () => {
+      const capture: Capture = { specs: [], written: [] };
+      const { runtime, send, readTurn } = await open(capture);
+      const sent = send();
+      await waitForWrittenCount(capture, 1);
+      const stopped = runtime.cancel!({ turnId: 'pi-turn-1', reason: 'user' });
+      await waitForWrittenCount(capture, 2);
+      await ackLastCommand(capture);
+      await stopped;
+      await ackCommandAt(capture, 0, { disposition: 'handled' });
+      await expect(sent).resolves.toEqual({ status: 'admitted' });
+      expect(readTurn()).toEqual(['input-accepted', 'turn-start', 'turn-cancelled']);
+      expect(capture.written).toHaveLength(2);
+      await runtime.dispose();
+    });
+
+    it('reports an unknown outcome when Pi exits first', async () => {
+      const capture: Capture = { specs: [], written: [] };
+      const { runtime, send } = await open(capture);
+      const sent = send();
+      await waitForWrittenCount(capture, 1);
+      await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
+      await expect(sent).resolves.toMatchObject({
+        status: 'rejected', retryable: false, diagnostic: { code: 'pi_input_outcome_unknown' },
+      });
+      expect(countPrompts(capture)).toBe(1);
+      await runtime.dispose();
+    });
+  });
+
+  it('keeps a steered message pending until Pi answers', async () => {
     vi.useFakeTimers();
     try {
       const capture: Capture = { specs: [], written: [] };
       const runtime = await createRuntime(capture);
-      const events: AgentSessionRuntimeEvent[] = [];
-      runtime.watch((event) => events.push(event));
-
-      let result: Awaited<ReturnType<typeof sendPrompt>> | undefined;
-      void sendPrompt(runtime, 'lost response after compaction', {
-        inputIds: ['pi-input-lost-after-compaction'],
-        delivery: { kind: 'newTurn', turnId: 'pi-turn-lost-after-compaction' },
-      }).then((value) => {
-        result = value;
-      });
-      await Promise.resolve();
-      await Promise.resolve();
-      await emit(capture, { type: 'compaction_start', reason: 'threshold' });
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(result).toBeUndefined();
-
-      await emit(capture, {
-        type: 'compaction_end',
-        reason: 'threshold',
-        success: true,
-      });
-      await vi.advanceTimersByTimeAsync(30_000);
-
-      expect(result).toMatchObject({
-        status: 'rejected',
-        diagnostic: expect.objectContaining({ code: 'pi_input_outcome_unknown' }),
-      });
-      expect(events).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          kind: 'input-custody-unknown',
-          inputIds: ['pi-input-lost-after-compaction'],
-        }),
-      ]));
+      let settled = false;
+      const steer = sendPrompt(runtime, 'also do this', {
+        delivery: { kind: 'steer', turnId: 'pi-turn-1' },
+      }).finally(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(settled).toBe(false);
+      await ackCommandAt(capture, 0);
+      await expect(steer).resolves.toEqual({ status: 'admitted' });
       await runtime.dispose();
     } finally {
       vi.useRealTimers();
@@ -2708,17 +2784,13 @@ describe('createPiRuntimeOperations', () => {
         assistantMessageEvent: { type: 'text_delta', delta: 'unrelated output' },
         message: { role: 'assistant', content: [{ type: 'text', text: 'unrelated output' }] },
       });
-      await vi.advanceTimersByTimeAsync(30_000);
+      await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
 
       await expect(prompt).resolves.toMatchObject({
         status: 'rejected',
         diagnostic: expect.objectContaining({ code: 'pi_input_outcome_unknown' }),
       });
       expect(events.filter((event) => event.kind === 'input-accepted')).toEqual([]);
-      expect(events).toEqual(expect.arrayContaining([
-        expect.objectContaining({ kind: 'message-delta', text: 'unrelated output' }),
-        expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['pi-input-44'] }),
-      ]));
       await runtime.dispose();
     } finally {
       vi.useRealTimers();
@@ -2905,16 +2977,12 @@ describe('createPiRuntimeOperations', () => {
       });
       await Promise.resolve();
       await Promise.resolve();
-      await vi.advanceTimersByTimeAsync(30_000);
+      await emitExit(capture, { exitCode: 1, signal: null, stdout: '', stderr: '' });
 
-      await expect(prompt).resolves.toMatchObject({ status: 'rejected', retryable: false });
+      await expect(prompt).resolves.toMatchObject({
+        status: 'rejected', retryable: false, diagnostic: { code: 'pi_input_outcome_unknown' },
+      });
       expect(capture.written).toHaveLength(1);
-      expect(events).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          kind: 'input-custody-unknown',
-          inputIds: ['pi-input-response-loss'],
-        }),
-      ]));
       expect(events.some((event) => event.kind === 'input-rejected')).toBe(false);
       await runtime.dispose();
     } finally {
@@ -3710,6 +3778,8 @@ describe('createPiRuntimeOperations', () => {
     ))).toBe(false);
 
     await ackCommandAt(capture, 0);
+    await waitForWrittenCount(capture, 3);
+    await ackLastCommand(capture);
     await expect(prompt).resolves.toEqual({ status: 'admitted' });
     expect(events.map((event) => event.kind).filter((kind) => ![
       'available-commands',
@@ -3730,7 +3800,7 @@ describe('createPiRuntimeOperations', () => {
       inputIds: ['pi-input-2'],
       delivery: { kind: 'newTurn', turnId: 'pi-turn-2' },
     });
-    await waitForWrittenCount(capture, 3);
+    await waitForWrittenCount(capture, 4);
     await ackLastCommand(capture);
     await expect(successor).resolves.toEqual({ status: 'admitted' });
     await emit(capture, { type: 'agent_start' });

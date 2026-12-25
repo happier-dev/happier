@@ -1059,7 +1059,7 @@ function createRuntimeOperations(params: Readonly<{
     }, result.error);
   }
 
-  return {
+  const operations: RuntimeOperationsWithRecordHandler = {
     beginTurnLifecycle(turnId) {
       beginTurn(null, turnId);
     },
@@ -1184,19 +1184,17 @@ function createRuntimeOperations(params: Readonly<{
       };
       pendingPromptAdmission = admission;
       const providerNativeCommand = params.resolveProviderNativeCommand(prompt);
+      let handledByExtension = false;
       try {
-        // Pi queues this response behind an in-progress context compaction. In that state
-        // the process lifecycle bounds admission; otherwise retain the ordinary response-
-        // loss deadline and its custody-unknown classification.
-        await params.rpc.send({
+        // Pi answers after its extensions looked at the message, which can include asking the person,
+        // and then runs it. Giving up earlier would report a failure for a message that still runs.
+        const response = await params.rpc.send({
           type: 'prompt',
           message: prompt,
           ...(delivery ? { streamingBehavior: delivery } : {}),
           ...(images?.length ? { images } : {}),
-        }, {
-          afterMs: 30_000,
-          deferWhile: () => piCompactionInProgress,
-        });
+        }, null);
+        handledByExtension = isRecord(response.data) && response.data.disposition === 'handled';
       } catch (error) {
         const promptError = error instanceof Error ? error : new Error(String(error));
         if (admission.bufferedRecords.readFailure() !== null) {
@@ -1228,7 +1226,16 @@ function createRuntimeOperations(params: Readonly<{
       readOrBeginTurn(null, admission.turnId, 'host', admission.turnStartedAtMs);
       if (admission.cancelledReason !== null && activeTurn?.turnId === admission.turnId) {
         admission.bufferedRecords.dispose();
-        settleTurnCancelled(admission.turnId, admission.cancelledReason);
+        if (handledByExtension) {
+          settleTurnCancelled(admission.turnId, admission.cancelledReason);
+          return;
+        }
+        // The earlier abort found no run: Pi starts it with this answer, so it is stopped now.
+        await operations.cancelTurn(admission.turnId, admission.cancelledReason).catch((error: unknown) => {
+          params.logger.warn('[PiRuntime] Could not stop a run that started after Stop', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
         return;
       }
       const replay = admissionOutput.prepareReplay(admission.bufferedRecords, ({ record, observedAtMs }) => {
@@ -1236,7 +1243,7 @@ function createRuntimeOperations(params: Readonly<{
       });
       replay();
       const completion = pendingCompletion?.promise;
-      const providerNativeCommandKnownBeforeTurnSettled = await Promise.race([
+      const mayHaveStartedNoRun = handledByExtension || await Promise.race([
         providerNativeCommand,
         ...(completion
           ? [completion.then(
@@ -1245,7 +1252,7 @@ function createRuntimeOperations(params: Readonly<{
             )]
           : []),
       ]);
-      if (providerNativeCommandKnownBeforeTurnSettled && activeTurn && !activeTurnStartObserved) {
+      if (mayHaveStartedNoRun && activeTurn && !activeTurnStartObserved) {
         const state = await params.rpc.send({ type: 'get_state' }, 30_000)
           .then((response) => isRecord(response.data) ? response.data as PiRpcStateData : null)
           .catch(() => null);
@@ -1269,7 +1276,7 @@ function createRuntimeOperations(params: Readonly<{
         const response = await params.rpc.send({
           type: 'prompt', message, streamingBehavior: 'steer',
           ...(images?.length ? { images } : {}),
-        }, 30_000);
+        }, null);
         if (isRecord(response.data) && response.data.disposition === 'queued') {
           if (activeTurn?.turnId === request.delivery.turnId) pendingSteering.push({ request, message });
           else publishUnconfirmedSteering(request);
@@ -1428,6 +1435,7 @@ function createRuntimeOperations(params: Readonly<{
     handleProcessExit,
     handleRuntimeFailure,
   };
+  return operations;
 }
 
 export type PiSessionRuntime = AgentSessionRuntime;
