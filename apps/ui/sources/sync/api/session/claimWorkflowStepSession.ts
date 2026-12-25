@@ -1,5 +1,4 @@
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionMetadataOwnerPatchV1Schema, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -9,6 +8,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isAutomationApiErrorCode } from '@/sync/api/automations/apiAutomationHttp';
 import { createWorkflowRunAccountStorage } from '@/sync/api/automations/apiWorkflowRunStorage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { Encryption } from '@/sync/encryption/encryption';
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
@@ -20,12 +20,6 @@ import { readServedSessionKeyRow } from './servedSessionKeyRow';
 import type { BoundEnvelopeAuthority } from './sessionDataKeyEnvelopeTransport';
 
 type StepSessionRow = ServedSessionKeyRow & Readonly<{ origin?: unknown; ownerMetadata?: unknown }>;
-
-/** The Workflow Run a Session says it is a step of. Only the Run's key proves it. */
-export function readStepSessionRunId(origin: unknown): string | null {
-    const parsed = SessionAwarenessOriginV1Schema.safeParse(origin);
-    return parsed.success && parsed.data.kind === 'run_step' ? parsed.data.runId ?? null : null;
-}
 
 /**
  * Opens a step Session that another person's computer started for this Account's own encrypted Run.

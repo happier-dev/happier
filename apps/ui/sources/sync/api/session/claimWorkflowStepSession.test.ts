@@ -94,11 +94,12 @@ async function guestHome(name: string, forge: Readonly<{
             agentState: { version: row.agentStateVersion } } };
     } });
     const sessions = new Map<string, Session>();
+    const shown: Array<Session['encryptedContentAvailability']> = [];
     const open = async () => {
         const { fetchSessionByIdWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope');
         const result = await fetchSessionByIdWithServerScope({ sessionId: STEP, serverId, activeCredentials: { token: 'another-home', secret: '' },
             sessionDataKeys: new Map(), activeRequest: async () => { throw new Error('wrong Home'); },
-            applySessions: applied => { for (const session of applied) sessions.set(session.id, session as Session); },
+            applySessions: applied => { for (const session of applied) { sessions.set(session.id, session as Session); shown.push(session.encryptedContentAvailability); } },
             getExistingSession: id => sessions.get(id), log: { log: () => {} } });
         expect(result.errorCode).toBeUndefined();
         return sessions.get(STEP)!;
@@ -110,14 +111,16 @@ async function guestHome(name: string, forge: Readonly<{
             await readStepSessionOwnerFactsForPlain({ scope: authority.scope, credentials: authority.context.credentials!, encryption: authority.context.encryption!,
                 request: authority.request, check: guard.check, signal: guard.signal, sessionId: STEP, row }));
     };
-    return { open, factsForPlain, row, original: { ...row },
+    return { open, factsForPlain, row, shown, original: { ...row },
         writes: () => homes.requests.filter(request => request.method === 'PATCH').length };
 }
 
 describe('a step Session another person’s computer started', () => {
     it('opens in the guest’s App, with a key that still counts as made by somebody else', async () => {
-        const { open, row, original, writes } = await guestHome('genuine');
+        const { open, row, original, writes, shown } = await guestHome('genuine');
         const session = await open();
+        // While the App still takes it over, the page must not say that it can't be opened.
+        expect(shown).toEqual(['ready']);
         expect(session.ownerMetadataView).toMatchObject({ path: '/work/site', machineId: 'friend-computer' });
         expect(session.metadata?.summary?.text).toBe('Check the site');
         expect(row.dataEncryptionKey).toBe(original.dataEncryptionKey);
@@ -135,8 +138,9 @@ describe('a step Session another person’s computer started', () => {
         ['a Run that can no longer be read', { runGone: true }],
         ['owner facts that name the guest’s own computer', { namesOwnComputer: true }],
     ])('stays locked with %s', async (_name, forge) => {
-        const { open, row, original, writes } = await guestHome('locked', forge);
+        const { open, row, original, writes, shown } = await guestHome('locked', forge);
         const session = await open();
+        expect(shown).toEqual(['encrypted_content_unavailable']);
         expect(session).toMatchObject({ metadata: null, encryptedContentAvailability: 'encrypted_content_unavailable' });
         expect(session.ownerMetadataView ?? null).toBeNull();
         expect(row).toEqual(original);

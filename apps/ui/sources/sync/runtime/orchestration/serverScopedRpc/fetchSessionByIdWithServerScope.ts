@@ -529,21 +529,17 @@ async function maintainAuthorizedFullRead(params: Readonly<{
  * A step Session another person's computer started for this Account's Run arrives with owner facts only the Run's key opens.
  * Opening it here once makes it an ordinary own Session; one that isn't genuine stays locked.
  */
-async function claimLockedStepSession(params: Parameters<typeof maintainAuthorizedFullRead>[0]): Promise<boolean> {
-    const session = params.result.ok ? params.result.session : null;
+async function claimLockedStepSession(params: Parameters<typeof maintainAuthorizedFullRead>[0]): Promise<void> {
     const { serverId } = params.readParams;
-    if (!session || !serverId || session.encryptionMode !== 'e2ee' || session.metadata !== null || session.ownerMetadataView
-        || readCredentialAuthorityKind(params.credentials.token) !== 'account') return false;
+    if (!serverId || readCredentialAuthorityKind(params.credentials.token) !== 'account') return;
     try {
-        const { claimWorkflowStepSession, readStepSessionRunId } = await import('@/sync/api/session/claimWorkflowStepSession');
-        if (!readStepSessionRunId(session.origin)) return false;
+        const { claimWorkflowStepSession } = await import('@/sync/api/session/claimWorkflowStepSession');
         const { runWithSessionEnvelopeAuthority } = await import('@/sync/api/session/sessionDataKeyEnvelopeTransport');
-        return await runWithSessionEnvelopeAuthority({
+        await runWithSessionEnvelopeAuthority({
             scope: { serverId, accountId: parseToken(params.credentials.token) }, signal: params.signal, isCurrent: params.readParams.isCurrent,
         }, async bound => await claimWorkflowStepSession({ ...bound, sessionId: params.sessionId }));
     } catch (error) {
         console.warn('[Session] Step Session stays locked', readSessionMetadataMutationFailureCodeV1(error));
-        return false;
     }
 }
 
@@ -551,8 +547,12 @@ async function claimLockedStepSession(params: Parameters<typeof maintainAuthoriz
 async function completeAuthorizedFullRead(input: Parameters<typeof maintainAuthorizedFullRead>[0] & Readonly<{
     awaitDisplayProjectionMaintenance?: true;
 }>): Promise<CapturedTupleRead> {
-    const params = await claimLockedStepSession(input)
-        ? { ...input, result: await fetchAndApplySessionById({ ...input.readParams, prefetched: undefined, fresh: true }) } : input;
+    let params = input;
+    if (input.result.unclaimedStepSession) {
+        // Nothing is shown before the claim is settled. This read publishes the Session, open or locked.
+        await claimLockedStepSession(input);
+        params = { ...input, result: await fetchAndApplySessionById({ ...input.readParams, prefetched: undefined, fresh: true }) };
+    }
     if (params.requestedTuple || params.awaitDisplayProjectionMaintenance) return maintainAuthorizedFullRead(params);
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
     if (!snapshot || snapshot.mode === 'shared_editor' || readCredentialAuthorityKind(params.credentials.token) !== 'account') return params.result;
@@ -776,7 +776,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
             clientEncryptionRequirement,
         } satisfies Parameters<typeof fetchAndApplySessionById>[0];
-        const result = await fetchAndApplySessionById(readParams);
+        const result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
         return await completeAuthorizedFullRead({
             result,
             readParams,
@@ -863,7 +863,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),
         clientEncryptionRequirement: scopedClientEncryptionRequirement,
     } satisfies Parameters<typeof fetchAndApplySessionById>[0];
-    const result = await fetchAndApplySessionById(readParams);
+    const result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
     return await completeAuthorizedFullRead({
         result,
         readParams,

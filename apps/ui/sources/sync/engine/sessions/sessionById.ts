@@ -40,6 +40,7 @@ import {
   looksLikeCurrentV2SessionNotFound404,
   parseCompatSessionByIdResponse,
 } from './sessionHttpCompat';
+import { readStepSessionRunId } from '@/sync/domains/session/readStepSessionRunId';
 import type { SessionLayout1OwnerMetadataUnavailable } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
 import {
   buildSessionOwnerMetadataUnavailableShell,
@@ -488,6 +489,8 @@ type SessionByIdReadParams = Readonly<{
   includeMetadataTupleMutationSnapshot?: boolean;
   /** Capturing a maintenance tuple must not bypass shared ordinary reads. */
   fresh?: boolean;
+  /** Return a step Session whose owner facts don't open without publishing it: the caller claims it and reads again. */
+  returnUnclaimedStepSession?: true;
   /** Limit bulk crypto opening without holding a slot while waiting for sibling publication. */
   scheduleSessionOpening?: <T>(task: () => Promise<T>) => Promise<T>;
   onSessionObservation?: (observation: SessionReadObservation) => void;
@@ -503,6 +506,8 @@ type SessionByIdReadResult = {
   sessionPublicationUpdatedAt?: number;
   initialMessagesPage?: SessionByIdHttpRead['initialMessagesPage'];
   sessionListRenderable?: SessionListRenderableSession;
+  /** Only for `returnUnclaimedStepSession`: nothing was published yet. */
+  unclaimedStepSession?: true;
   encryptionMode?: 'e2ee' | 'plain';
   sessionDataKeyHydration?: SessionDataKeyHydrationResult;
   metadataTupleMutationSnapshot?:
@@ -1026,6 +1031,9 @@ async function fetchAndApplySessionByIdWithHistory(
   if (ownerMetadataRead?.kind === 'unavailable') {
     params.log.log(`[sessionById] Owner metadata unavailable for ${sessionId}`);
     if (!isHydrationCurrent()) return staleResult();
+    if (params.returnUnclaimedStepSession && !listDisplay && encryptionMode === 'e2ee' && readStepSessionRunId(row.origin)) {
+      return { ok: false, session: null, unclaimedStepSession: true };
+    }
     return applyUnavailableOwnerShell(ownerMetadataRead.reason);
   }
   let metadataAuthenticationFailed = false;
