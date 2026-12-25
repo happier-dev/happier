@@ -7,6 +7,7 @@ import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntim
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { rememberSupporterAskCloseOnDevice } from '@/sync/domains/state/planOfferDismissalUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 import { createConstantSessionSurfacePresenceSignal } from '../sessionSurfacePresence';
@@ -60,6 +61,41 @@ it('waits for a quiet window after a live completion on this Home and renders th
         expect(screen.findAllByTestId('session-supporter-ask')).toHaveLength(0);
         await act(async () => { publish(2, false); });
         expect(screen.findAllByTestId('session-supporter-ask').length).toBeGreaterThan(0);
+    } finally {
+        await act(async () => { binding.dispose(); });
+    }
+});
+
+it('asks after each quiet turn while the star card may still come, and once after the person closed it', async () => {
+    const scope = { serverId: 'quiet-home', accountId: 'quiet-account' };
+    const binding = await activateStorageAccountScope(scope);
+    getStorage().getState().applySessions([createSessionFixture({ id: 'quiet-session', serverId: scope.serverId })]);
+    primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: {
+        status: 'ready', features: createRootLayoutFeaturesResponse({ features: { supporter: { enabled: true } } }),
+    } });
+    let requests = 0;
+    setRuntimeFetch(async (input) => {
+        if (String(input).endsWith('/v1/account/asks')) requests += 1;
+        return Response.json({ due: null });
+    });
+    const presence = createConstantSessionSurfacePresenceSignal({
+        focused: true, visible: true, routeAnchor: true, paneUrlSyncRouteActive: true, presented: true,
+    });
+    const fiveQuietTurns = async () => {
+        requests = 0;
+        for (let turn = 0; turn < 5; turn += 1) await act(async () => {
+            publishSessionSupporterAskSignal(scope.serverId, 'quiet-session', 'task_complete');
+            await vi.advanceTimersByTimeAsync(30_000);
+        });
+        return requests;
+    };
+    try {
+        await renderScreen(<SessionSupporterAsk sessionId="quiet-session" serverId={scope.serverId} presence={presence} />);
+        vi.useFakeTimers();
+        expect(await fiveQuietTurns()).toBe(5);
+        rememberSupporterAskCloseOnDevice('star');
+        expect(await fiveQuietTurns()).toBe(1);
+        expect(await fiveQuietTurns()).toBe(0);
     } finally {
         await act(async () => { binding.dispose(); });
     }

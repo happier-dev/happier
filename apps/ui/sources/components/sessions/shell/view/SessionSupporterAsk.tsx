@@ -116,7 +116,11 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                 },
                 prepare: async (signal) => {
                     const due = await fetchSupporterAsk(signal);
-                    if (!due || signal.aborted || isSupporterAskClosedOnDevice(due, lifetime.scope.accountId)) return null;
+                    if (signal.aborted) return null;
+                    if (!due || isSupporterAskClosedOnDevice(due, lifetime.scope.accountId)) {
+                        // The next quiet turn can only bring the star card. Once that is closed, wait for the next app start.
+                        return isSupporterAskClosedOnDevice('star', lifetime.scope.accountId) ? 'closed' : null;
+                    }
                     if (due === 'supporter_prompt') return { kind: due };
                     const result = await readGithubStarStatus(lifetime, machineId, signal);
                     if (signal.aborted) return null;
