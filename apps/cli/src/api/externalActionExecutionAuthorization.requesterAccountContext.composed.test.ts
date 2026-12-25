@@ -34,6 +34,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
@@ -3361,6 +3362,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
     { selection: 'chosen Role', triggerSelection: [beforeAction], teamPick: undefined, roleId: 'reviewer' },
     { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
+    { selection: 'own Pool', triggerSelection: [beforeAction], teamPick: undefined, ownPool: true },
     { selection: 'refused Team pick', triggerSelection: [beforeAction], teamPick: 'refused' },
     { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost', tellsOnce: true },
     { selection: 'refused sign-in for the Machine', triggerSelection: [beforeAction], teamPick: 'lost', refusedSignIn: 'present_user_required' },
@@ -3381,10 +3383,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const requesterFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
       nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret)).publicKey);
     const contentRoot = deriveAccountContentRootV2(requesterSecret);
+    const { sealQualifiedConnectedAccountContentEnvelope } = await import('@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope');
     const receiver = await createSignedFixtureInstallation();
     const machineId = 'alice-machine';
     const recipient = { homeId: homeIdentityId, accountId: 'alice', machineId, installationId: 'alice-installation' };
     let dataKey: Uint8Array | undefined;
+    let sealedStart: Readonly<{ sessionId: string; ownerMetadata: SessionOwnerMetadataV1 }> | undefined;
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
     const requestPaths: string[] = [];
@@ -3395,7 +3399,22 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const teamCredentialBindings = [{ v: 1, teamId: 'team', resourceId: selected.resourceId, expectedResourceRevision: 5,
       deliveryMode: 'direct', slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose: 'model-inference' } },
     }] satisfies SessionTeamCredentialBindingIntentListV1;
+    const ownPick = (binding: object) => ({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', ...binding } } });
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true,
+      ...('ownPool' in row ? { restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
+        observeGrants: async body => {
+          const request = SessionSecretGrantRequestV1Schema.parse(body);
+          expect(request.operation === 'set' && request.grants.map(({ credential }) => credential)).toMatchObject([{ service, accountId: 'current' }]);
+        },
+        read: url => url.pathname === '/v4/connect/qualified/group' ? { group: { v: 1, ref: { service, groupId: 'pool' },
+            incarnation: 'csgi_0123456789ABCDEFGHJKMNPQRS', displayName: 'Pool', policy: {}, activeConnectedAccountId: 'current', generation: 1,
+            runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [] } }
+          : url.pathname === '/v4/connect/qualified/credential' ? { ref: { service, accountId: 'current' }, authenticationModeId: 'oauth',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null, metadata: { scopes: [] },
+            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', material: { type: 'contentRoot', contentRoot },
+              writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), randomBytes: nacl.randomBytes,
+              payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs: String(Date.now() + 86_400_000) } } }) }
+          : undefined } } : {}),
       ...(unfinishedUpgrade ? { requesterAccountScopedWriteV2At: null } : {}),
       ...(teamPick ? { teamPick: { bindings: teamCredentialBindings, response: teamPick } } : {}),
       ...(refusedSignIn ? { refusedOtherComputerSignIn: refusedSignIn } : {}),
@@ -3412,6 +3431,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             material: { type: 'legacy', secret: requesterSecret, ...(unfinishedUpgrade ? {} : { contentRoot }) } });
           expect(opened).toMatchObject({ ok: true, ownerMetadata: { workspace: { machineId,
             ...(triggerSelection.length === 0 ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }) } } });
+          sealedStart = opened.ok ? { sessionId: birth.sessionId, ownerMetadata: opened.ownerMetadata } : undefined;
         },
         observeEnvelope: async machineEnvelope => {
           await expect(openMachineInstallationDataKeyEnvelopeV1({ envelope: decodeBase64(machineEnvelope), recipient,
@@ -3423,7 +3443,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       sessionPlacement: { kind: 'machine', target: placement }, directory: triggerSelection.length === 0
         ? { kind: 'managed' } : { kind: 'path', path: '/tmp' },
       permissionMode: 'default', agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-      ...startRole, ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
+      ...startRole, ...('ownPool' in row ? { connectedServices: ownPick({ selection: 'group', groupId: 'pool' }) } : {}), ...(teamPick ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': selected } },
         teamCredentialBindings } : {}) };
     const credentials: StoredCredentials = { token: token(),
       encryption: { type: 'legacy', secret: requesterSecret }, credentialProvenance: 'stored_session' };
@@ -3456,6 +3476,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       return;
     }
     expect(result, JSON.stringify({ result, requestPaths })).toMatchObject({ ok: true, result: { type: 'success', sessionId: 'created-session' } });
+    // This person's devices read here which account to lend again: the one the Pool used.
+    if ('ownPool' in row) expect(sealedStart?.ownerMetadata).toMatchObject({ sessionId: sealedStart?.sessionId,
+      connectedServices: { connectedServices: ownPick({ selection: 'profile', profileId: 'current' }) } });
     expect(events).toEqual(['home-authorized', 'dispatch', 'requester-access-key', 'requester-selected-grants',
       'requester-operation-authorized', 'requester-operation-read']);
   });
