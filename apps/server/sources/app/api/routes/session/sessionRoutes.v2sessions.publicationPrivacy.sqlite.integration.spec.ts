@@ -382,10 +382,11 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
             });
 
             expect(response.statusCode, response.body).toBe(200);
+            // A Session whose conversation stays with the Agent runs live like a hosted one, so its last activity counts.
             expect(response.json().sessions.map((session: { id: string }) => session.id)).toEqual([
+                machineOnly.id,
                 hosted.id,
                 snapshot.id,
-                machineOnly.id,
                 serverPartial.id,
                 legacyUnknown.id,
             ]);
