@@ -36,6 +36,12 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+// Test Renderer cannot lay out the picker viewport. Keep the actual rows and their handlers.
+vi.mock('@legendapp/list/react-native', async (importOriginal) =>
+    (await import('@/dev/testkit/mocks/legendList')).createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(), renderItems: true,
+    }).module);
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
     const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
     const { createFrontDoorActionExecuteForVitest } = await import('@/dev/testkit/harness/frontDoorActionExecutorBoundary');
@@ -79,7 +85,7 @@ afterEach(async () => {
 });
 
 describe('Account trigger HTTP read failure and recovery', () => {
-    it('opens the saved Event editor with one Account currentness read and no intake reads while closed', async () => {
+    it('opens the saved Event editor using the Account currentness witness and skips intake while closed', async () => {
         await loadSyncSingletonForTests();
         const { ModalProvider } = await import('@/modal');
         const { TriggerPopover } = await import('./TriggerPopover');
@@ -92,7 +98,7 @@ describe('Account trigger HTTP read failure and recovery', () => {
                 lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],
                 observationOnly: { kind: 'observationOnly', templateVersion: 1 },
                 triggers: [createWorkflowAutomationTriggerDetailFixture(id, {
-                    kind: 'new', triggerId: AutomationTriggerIdSchema.parse(`event-${id}`),
+                    triggerId: AutomationTriggerIdSchema.parse(`event-${id}`),
                     trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion: 1,
                         sourceConfig: {}, displayLabel: sourceInstanceId, filter: null, maximumObservationAgeMs: null,
                         observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
@@ -124,6 +130,7 @@ describe('Account trigger HTTP read failure and recovery', () => {
             }} />
             : null}</ModalProvider>;
         await flushHookEffects();
+        expect(reads).toContain('/v1/account/encryption/currentness');
         const closedReads = reads.length;
         const screen = await renderScreen(view(false));
         disposals.push(() => screen.unmount());
@@ -136,9 +143,10 @@ describe('Account trigger HTTP read failure and recovery', () => {
         const openReads = reads.slice(closedReads);
         expect(openReads.filter(path => path.startsWith('/v3/automations/automation-')).sort())
             .toEqual(['/v3/automations/automation-a', '/v3/automations/automation-b']);
-        // Account inventory may make its own observations before Event intake starts.
-        const intakeReads = openReads.slice(openReads.findIndex(path => path.startsWith('/v3/automations/automation-')));
-        expect(intakeReads.filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(1);
+        // Inventory loads first. Opening the saved candidates reuses the Account witness.
+        const firstDetailRead = openReads.findIndex(path => path.startsWith('/v3/automations/automation-'));
+        expect(openReads.slice(0, firstDetailRead).filter(path => path === '/v1/account/encryption/currentness')).toHaveLength(1);
+        expect(openReads.slice(firstDetailRead)).not.toContain('/v1/account/encryption/currentness');
 
         await act(async () => screen.update(view(false)));
         await flushHookEffects();
@@ -273,7 +281,8 @@ describe('Account trigger HTTP read failure and recovery', () => {
         await screen.pressByTestIdAsync('workflow-builder-inspector-condition-test-trigger');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-builder-inspector-condition-test-not_exists')).not.toBeNull());
         await screen.pressByTestIdAsync('workflow-builder-inspector-condition-test-not_exists');
-        await screen.pressByTestIdAsync('workflow-builder-inspector-done');
+        await screen.pressByTestIdAsync('workflow-builder-step-io-close');
+        expect(screen.findHostByTestId('workflow-builder-step-io-close')).toBeNull();
         for (const id of ['deep', 'quick']) {
             expect(screen.findHostByTestId(`workflow-builder-sentence-step:${id}`)).not.toBeNull();
             await screen.pressByTestIdAsync(`workflow-builder-sentence-step:${id}`);
@@ -420,6 +429,7 @@ describe('Account trigger HTTP read failure and recovery', () => {
     ] as const)('keeps $surface visible after a $failure read and retries through its Account owner', async ({ failure, Component, readId, retryId, sectionId }) => {
         await loadSyncSingletonForTests();
         const { storage } = await import('@/sync/domains/state/storageStore');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         let fail = false;
         let gate = createDeferred<void>();
         let reads = 0;
@@ -453,7 +463,16 @@ describe('Account trigger HTTP read failure and recovery', () => {
         fail = true;
         gate = createDeferred<void>();
         const beforeRemount = reads;
+        const warm = await renderScreen(<Component />);
+        await flushHookEffects();
+        expect(reads).toBe(beforeRemount);
+        expect(warm.findByTestId(sectionId)).toBeNull();
+        await warm.unmount();
+
+        // A Home change invalidates the held empty result before this mount.
+        await act(async () => publishHomeAccountChange(account.serverId, undefined, { changeKinds: ['automation'] }));
         const screen = await renderScreen(<Component />);
+        disposals.push(() => screen.unmount());
         await vi.waitFor(() => expect(reads).toBeGreaterThan(beforeRemount));
         expect(screen.findByTestId(readId)).toBeNull();
         await act(async () => gate.resolve());
@@ -468,7 +487,6 @@ describe('Account trigger HTTP read failure and recovery', () => {
         await flushHookEffects();
         await vi.waitFor(() => expect(screen.findByTestId(readId)).toBeNull());
         expect(screen.findByTestId(sectionId)).toBeNull();
-        await screen.unmount();
     });
 });
 
@@ -505,8 +523,8 @@ describe('Resource Automations section read states', () => {
         ] as const) {
             const automationId = `pr-${id}`;
             automations.rows.set(automationId, { ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
-                scopeSessionId: sessionId, triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
-                    kind: 'new', triggerId: AutomationTriggerIdSchema.parse(`${id}-event`), trigger: {
+                managedTarget: null, scopeSessionId: sessionId, triggers: [createWorkflowAutomationTriggerDetailFixture(automationId, {
+                    triggerId: AutomationTriggerIdSchema.parse(`${id}-event`), trigger: {
                         kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId, sourceContractVersion: 1,
                         sourceConfig: { v: 1, repository: { repositoryId: id === 'other-repository' ? '328' : '327', nameWithOwner } },
                         displayLabel: nameWithOwner, filter: number === null ? null : { v: 1,
@@ -521,7 +539,7 @@ describe('Resource Automations section read states', () => {
             const automationId = `${kind}-${number}`;
             const triggerId = AutomationTriggerIdSchema.parse(`${automationId}-trigger`);
             automations.rows.set(automationId, { ...createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, definition }),
-                scopeSessionId: sessionId, triggers: [AutomationTriggerDetailSchema.parse({
+                managedTarget: null, scopeSessionId: sessionId, triggers: [AutomationTriggerDetailSchema.parse({
                     id: triggerId, kind, enabled: true, sourceSessionId: sessionId, revision: 0, createdAt: 1, updatedAt: 1,
                     triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
                         mode: 'plain', binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: kind },
