@@ -13,6 +13,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { StoredCredentials } from '@/persistence';
 import { loadSessionClientDurableMutationOutbox } from './client/transport/mutations/sessionClientDurableMutationPersistence';
 
@@ -42,6 +43,7 @@ describe('ApiSessionClient authenticated question Session facts', () => {
         layout?: 0 | 1;
         metadata?: Record<string, unknown>;
         authority?: ApiSessionClientOptions['metadataAuthority'];
+        managerPolicy?: FollowPolicyV1 | 'unreadable';
     }> = {}) {
         const mode = input.mode ?? 'plain';
         const layout = input.layout ?? 1;
@@ -63,6 +65,11 @@ describe('ApiSessionClient authenticated question Session facts', () => {
             if (path === '/v1/account/encryption/currentness') return { status: 200,
                 data: createAccountEncryptionCurrentnessFixture({ mode }) };
             if (path === '/v2/sessions/worker') return { status: 200, data: { session: raw } };
+            if (path === '/v2/sessions/worker/follows/followers' && input.managerPolicy !== 'unreadable') return { status: 200, data: {
+                sources: [{ relation: 'follower' as const, policy: { preset: 'everything' as const } },
+                    { relation: 'manager' as const, policy: input.managerPolicy ?? { preset: 'important' as const } }].map(link => ({ ...link,
+                    sourceSessionId: 'worker', destinationSessionId: 'manager', deliveryState: 'eligible', hasPendingUpdates: false })),
+                follows: [], rules: [], coverage: 'complete' } };
             return { status: 404, data: {} };
         });
         const socket = createApiSessionSocketStub();
@@ -82,10 +89,24 @@ describe('ApiSessionClient authenticated question Session facts', () => {
             const { client, requests } = createHome(input);
             await expect(runWithServerHttpBaseUrl('https://unrelated-home.test', () => client.readQuestionSessionSnapshot('worker')))
                 .resolves.toEqual({ sessionId: 'worker', accountId: 'question-owner', managerSessionId: 'manager',
-                    active: true, available: true, answersWorkerQuestions: true });
-            expect(requests.filter(request => request.url.includes('/v2/sessions/worker'))).toHaveLength(1);
+                    managerPolicy: { preset: 'important' }, active: true, available: true, answersWorkerQuestions: true });
+            expect(requests.filter(request => request.url.endsWith('/v2/sessions/worker'))).toHaveLength(1);
             expect(requests.every(request => request.url.startsWith(`${home}/`) && request.authorization === `Bearer ${token}`)).toBe(true);
         });
+
+    it("reads the lead link's own level, not that of the same Session's Follow", async () => {
+        await expect(createHome({ managerPolicy: { preset: 'quiet' } }).client.readQuestionSessionSnapshot('worker'))
+            .resolves.toMatchObject({ managerSessionId: 'manager', managerPolicy: { preset: 'quiet' } });
+        await expect(createHome({ managerPolicy: 'unreadable' }).client.readQuestionSessionSnapshot('worker'))
+            .resolves.toMatchObject({ managerSessionId: 'manager', managerPolicy: null });
+    });
+
+    it('asks for no level when the Session has no lead', async () => {
+        const { client, requests, setRaw } = createHome();
+        setRaw({ manager: undefined });
+        await expect(client.readQuestionSessionSnapshot('worker')).resolves.toMatchObject({ managerSessionId: null, managerPolicy: null });
+        expect(requests.some(request => request.url.includes('/follows/'))).toBe(false);
+    });
 
     it.each(['shared_editor', 'wrong_credentials'] as const)('refuses %s without an Account read', async authority => {
         const { client, requests } = createHome({ authority: authority === 'shared_editor' ? { kind: 'shared_editor' }

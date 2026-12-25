@@ -720,9 +720,9 @@ describe('session → Follow WorkerUpdate acceptance', () => {
             // manager eligibility, request transitions, Follow dispatch, HTTP admission and intake stay real.
             readQuestionSessionSnapshot: async (sessionId: string) => {
                 const row = await db.session.findUniqueOrThrow({ where: { id: sessionId } });
-                const manager = await inTx(tx => readSessionManagerInTx(tx, sessionId));
+                const manager = await db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: sessionId } });
                 return { sessionId, accountId: row.accountId, managerSessionId: manager?.destinationSessionId ?? null,
-                    available: row.active && row.archivedAt === null, answersWorkerQuestions: true };
+                    managerPolicy: manager && JSON.parse(manager.policyJson), available: row.active && row.archivedAt === null, answersWorkerQuestions: true };
             },
             captureSessionFollowRuleEvidence: (event: unknown) => captureSemanticSessionFollowRuleSourceEvidence({
                 serverId: homeId, ownerAccountId: f.account.id, origin: null, event }),

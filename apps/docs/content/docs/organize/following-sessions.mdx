@@ -36,12 +36,15 @@ session is the receiver:
 Under **Important**, a session is also woken when work it started itself finishes:
 a session it manages, a background run that reports to it, or a workflow its
 agent started. A workflow that a schedule or another trigger started stays quiet
-when it finishes, even when it returns its result to the session.
+when it finishes, even when it returns its result to the session. The sessions
+of its steps stay quiet too: when you, a schedule or an automatic review started
+the workflow, they report to the lead at **Quiet**.
 
 Custom lets you choose decision, approval and blocked requests separately.
 A question whose agent keeps working with an assumption is quiet under Important;
 Everything can interrupt for it. A question a manager is handling stays quiet for
 you until it is passed up. You can still open it in Needs you and answer.
+A question that wouldn't wake the lead, as under Quiet, comes to you instead.
 
 Quiet keeps the follow active. **Unfollow** removes your ongoing subscription and
 suppresses automatic rules for that source. When several follows or rules apply,

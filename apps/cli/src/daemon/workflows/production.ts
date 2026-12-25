@@ -51,7 +51,7 @@ import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEvent
 import { ScmHostingPullRequestLifecycleV1Schema, type ScmHostingPullRequestLifecycleV1 } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
-import { WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { projectWorkflowActionTriggerEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
@@ -3503,6 +3503,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(accepted.workspaceTarget.sessionPlacement ? { sessionPlacement: accepted.workspaceTarget.sessionPlacement } : {}),
       ...(accepted.workspaceTarget.projectFiles ? { projectFiles: accepted.workspaceTarget.projectFiles } : {}),
       ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
+      startedByOriginAgent: isWorkflowRunStartedByOriginAgentV1(accepted),
       ...(accepted.origin?.discussion ? { discussionOrigin: accepted.origin.discussion } : {}),
       machineAdmissionTransport: params.execution.machineAdmissionTransport,
       visibleTeamId: initial.keyCensus.visibleTeamId,

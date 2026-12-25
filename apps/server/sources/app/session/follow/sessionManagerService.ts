@@ -5,7 +5,7 @@ import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
@@ -70,6 +70,8 @@ export interface SessionManagerSetInput {
     expectedManagerSessionId: string | null;
     /** The daemon acted as this Account for another person. */
     setByAnotherPerson?: boolean;
+    /** How much the lead hears. Without it the Account's level for leads applies. */
+    policy?: FollowPolicyV1;
     authentication: SessionAccessAuthentication;
 }
 export type SessionManagerSetResult = SessionManagerSetResultV1;
@@ -242,8 +244,8 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
     if (input.managerSessionId === null) {
         await tx.sessionFollowEdge.deleteMany({ where: { relation: 'manager', sourceSessionId: input.sessionId } });
     } else {
-        const defaults = await readAccountFollowCreationPreferencesInTx(tx, input.accountId);
-        const policyJson = JSON.stringify(FollowPolicyV1Schema.parse(defaults.managerPolicy));
+        const policy = input.policy ?? (await readAccountFollowCreationPreferencesInTx(tx, input.accountId)).managerPolicy;
+        const policyJson = JSON.stringify(FollowPolicyV1Schema.parse(policy));
         const lead = await tx.session.findUniqueOrThrow({ where: { id: input.managerSessionId }, select: { accountId: true } });
         const setByAnotherPerson = input.setByAnotherPerson === true || input.accountId !== lead.accountId;
         await tx.sessionFollowEdge.upsert({

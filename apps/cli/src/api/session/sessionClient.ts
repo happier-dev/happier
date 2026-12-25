@@ -306,6 +306,7 @@ import {
     fetchSessionByIdCompat,
     fetchSessionTurnsProjection,
     publishSessionRouteModelTransitionDivider,
+    readSessionManagerPolicy,
 } from '@/session/transport/http/sessionsHttp';
 import { buildSessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
@@ -3168,10 +3169,13 @@ export class ApiSessionClient extends EventEmitter {
             const { value: { metadata } } = await readSessionMetadataTupleWriterSnapshot({
                 credentials, rawSession, accountEncryptionCurrentness,
             });
+            const managerSessionId = readSessionManagerSessionIdV1(rawSession);
             return {
                 sessionId: rawSession.id,
                 accountId,
-                managerSessionId: readSessionManagerSessionIdV1(rawSession),
+                managerSessionId,
+                managerPolicy: managerSessionId === null ? null
+                    : await this.runSessionRequest(() => readSessionManagerPolicy({ token: this.token, sessionId })),
                 active: rawSession.active,
                 // Active is the exact Session runtime's reachability, not a separate Machine presence claim.
                 available: resolveSessionAutoResumeAdmissionV1({ metadata, archivedAt: rawSession.archivedAt,

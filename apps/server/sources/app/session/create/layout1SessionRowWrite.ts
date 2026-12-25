@@ -466,6 +466,7 @@ export async function insertLayout1SessionRowInTx(
         const relation = await attachCreatedSessionManagerInTx(tx, {
             accountId: prepared.accountId, sessionId: session.id,
             managerSessionId: prepared.manager.sessionId, setByAnotherPerson: prepared.manager.setByAnotherPerson,
+            policy: prepared.manager.policy,
             authentication: params.authentication,
         });
         // People who read the lead but not this Session keep it from reporting there; it still starts, without the lead.

@@ -4,6 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionFollowSourceKeyPreparationResultV1Schema, type SessionFollowSourceKeyPreparationResultV1 } from './sessionFollowSourceKeyPreparationV1.js';
+import { FollowPolicyV1Schema } from './sessionFollowPolicyV1.js';
 import { SessionAwarenessPresentationStateV1Schema } from '../awareness/presentationV1.js';
 
 const SessionIdV1Schema = asProtocolZod(SessionIdSchema);
@@ -13,6 +14,8 @@ export const SessionManagerV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionIdV1Schema,
   /** Only on a creation request: the daemon started the Session for another person than its owner. */
   setByAnotherPerson: zMini.optional(z.literal(true)),
+  /** Only on a creation request: how much the lead hears. Without it the Account's level for leads applies. */
+  policy: zMini.optional(FollowPolicyV1Schema),
 }));
 export type SessionManagerV1 = z.infer<typeof SessionManagerV1Schema>;
 

@@ -41,6 +41,8 @@ import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } fr
 import { readSessionOrganizationBatchResponseV1, type SessionOrganizationBatchResponseV1 } from '@happier-dev/protocol/sessions/organization/batch';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ListSessionFollowSourcesResponseSchema, SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { SessionManagerSetActionInputV1Schema, SessionManagerSetResultV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingMetadataPatchV1, SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams';
@@ -97,6 +99,19 @@ export async function applySessionOrganizationBatch(params: Readonly<{
   const result = readSessionOrganizationBatchResponseV1(params.input.sessionIds, response.data);
   if (!result) throw new Error('Unexpected Session organization batch response shape');
   return result;
+}
+
+/** The level on a Session's link to its lead, or null when this Home doesn't give one. */
+export async function readSessionManagerPolicy(params: Readonly<{ token: string; sessionId: string }>): Promise<FollowPolicyV1 | null> {
+  const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.followers.replace(':sourceSessionId', encodeSessionIdPathSegment(params.sessionId));
+  const response = await axios.get(`${resolveServerHttpBaseUrl()}${path}`, {
+    headers: { Authorization: `Bearer ${params.token}` },
+    timeout: configuration.sessionControlHttpTimeoutMs,
+    validateStatus: () => true,
+  });
+  const sources = response.status === 200
+    ? ListSessionFollowSourcesResponseSchema.shape.sources.safeParse(response.data?.sources) : null;
+  return sources?.data?.find(link => link.relation === 'manager')?.policy ?? null;
 }
 
 export async function setSessionManager(params: SessionManagerSetActionInputV1 & Readonly<{

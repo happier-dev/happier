@@ -39,7 +39,7 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
       agentState: { requests: {}, completedRequests: {} },
       overrides: { readQuestionSessionSnapshot: async id => ({
         sessionId: id, accountId: 'c7-account', managerSessionId: id === sessionId ? 'c7-manager' : null,
-        available: true, answersWorkerQuestions: true,
+        managerPolicy: { preset: 'important' }, available: true, answersWorkerQuestions: true,
       }) },
     });
     new WorkerQuestionHandler(session);

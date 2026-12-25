@@ -3,9 +3,9 @@ import { admitManagerQuestionAnswer, resolveInitialQuestionHandler, type Questio
 
 function corpus() {
     const sessions = new Map<string, QuestionSessionSnapshot>([
-        ['worker', { sessionId: 'worker', accountId: 'account', managerSessionId: 'manager', available: true, answersWorkerQuestions: true }],
-        ['manager', { sessionId: 'manager', accountId: 'account', managerSessionId: 'lead', available: true, answersWorkerQuestions: true }],
-        ['lead', { sessionId: 'lead', accountId: 'account', managerSessionId: null, available: true, answersWorkerQuestions: true }],
+        ['worker', { sessionId: 'worker', accountId: 'account', managerSessionId: 'manager', managerPolicy: { preset: 'important' }, available: true, answersWorkerQuestions: true }],
+        ['manager', { sessionId: 'manager', accountId: 'account', managerSessionId: 'lead', managerPolicy: { preset: 'important' }, available: true, answersWorkerQuestions: true }],
+        ['lead', { sessionId: 'lead', accountId: 'account', managerSessionId: null, managerPolicy: null, available: true, answersWorkerQuestions: true }],
     ]);
     // The corpus is the authenticated external Session-read boundary; routing is real.
     return { sessions, readSession: async (id: string) => sessions.get(id) ?? null };
@@ -18,6 +18,21 @@ describe('question owner manager decision', () => {
             .toEqual({ kind: 'session', sessionId: 'manager' });
         expect(await admitManagerQuestionAnswer({ sessionId: 'worker', callerSessionId: 'manager', accountId: 'account',
             handler: { kind: 'session', sessionId: 'manager' }, question: true, lasting: false, readSession })).toBe(true);
+    });
+
+    const wakes = { delivery: 'interrupt' } as const;
+    const waits = { delivery: 'quiet' } as const;
+    it.each([
+        ['quiet', { preset: 'quiet' }, 'person'],
+        ['everything', { preset: 'everything' }, 'session'],
+        ['custom with waking questions', { preset: 'custom', events: { needs_you: { decision: wakes } } }, 'session'],
+        ['custom with waiting questions', { preset: 'custom', events: { finished: wakes, needs_you: { decision: waits } } }, 'person'],
+        ['custom that wakes for another type only', { preset: 'custom', events: { needs_you: { decision: wakes, blocked: waits } } }, 'person', 'blocked'],
+        ['unknown', null, 'person'],
+    ] as const)('asks the lead only when its level lets a question wake it (%s)', async (_name, managerPolicy, kind, type?: 'blocked') => {
+        const { sessions, readSession } = corpus();
+        sessions.set('worker', { ...sessions.get('worker')!, managerPolicy });
+        expect((await resolveInitialQuestionHandler({ sessionId: 'worker', lasting: false, type, readSession })).kind).toBe(kind);
     });
 
     it.each(['lasting', 'other_account', 'unavailable', 'toggle_off', 'missing'] as const)(

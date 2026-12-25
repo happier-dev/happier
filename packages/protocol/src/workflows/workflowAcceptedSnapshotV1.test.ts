@@ -4,6 +4,7 @@ import {
   WorkflowAcceptedSnapshotV1Schema,
   WorkflowRunExecutionTargetV1Schema,
   deriveWorkflowAcceptedPermissionCeilingV1,
+  isWorkflowRunStartedByOriginAgentV1,
 } from './workflowDefinitionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 
@@ -45,6 +46,15 @@ describe('WorkflowAcceptedSnapshotV1', () => {
         source: { kind: 'automation', automationId } };
       expect(WorkflowAcceptedSnapshotV1Schema.parse(snapshot)).toEqual(snapshot);
     }
+  });
+  it.each([
+    ['agent', { kind: 'originating_session', originSessionId: 'lead' }, true],
+    // A Run that a step started belongs to that step, which reads the result itself.
+    ['agent', undefined, false],
+    ['user', { kind: 'originating_session', originSessionId: 'lead' }, false],
+    ['trigger', { kind: 'originating_session', originSessionId: 'lead' }, false],
+  ] as const)('tells whether the origin Session\'s own Agent started the Run (%s, %j)', (startedBy, resultDelivery, expected) => {
+    expect(isWorkflowRunStartedByOriginAgentV1({ startedBy, resultDelivery })).toBe(expected);
   });
   it('requires an explicit frozen authorship observation for saved sources', () => {
     const saved = { kind: 'saved' as const, definitionId: 'definition-1',

@@ -585,6 +585,16 @@ export const WorkflowAcceptedSnapshotV1Schema: z.ZodMiniUnion<readonly [
 ]));
 export type WorkflowAcceptedSnapshotV1 = z.infer<typeof WorkflowAcceptedSnapshotV1Schema>;
 
+/**
+ * Whether the origin Session's own Agent started this Run. Only then may the Run's work wake that Session.
+ * A Run that a step started is also `agent`, but its result goes to the step and not to a Session.
+ */
+export function isWorkflowRunStartedByOriginAgentV1(
+  accepted: Readonly<{ startedBy: WorkflowAcceptedSnapshotV1['startedBy']; resultDelivery?: Readonly<{ kind: string }> }>,
+): boolean {
+  return accepted.startedBy === 'agent' && accepted.resultDelivery?.kind === 'originating_session';
+}
+
 /** Home admits a deployed template without a workspace or Machine assignment. */
 export const WorkflowAcceptedCloudSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   ...workflowMaterializationFields(),

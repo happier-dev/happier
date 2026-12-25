@@ -400,7 +400,7 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         originSessionId?: string;
         originRunId?: string;
         workDepth?: number;
-        manager?: { sessionId: string };
+        manager?: PreparedLayout1SessionCreate["manager"];
     }>): PreparedLayout1SessionCreate {
         const accountEncryptionMode = params.accountEncryptionMode ?? "plain";
         const result = prepareLayout1SessionCreate({
@@ -711,6 +711,12 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
         if (ordinary.kind !== "created") throw new Error("Child was not created");
         const edge = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: ordinary.session.id } });
         expect(edge).toMatchObject({ relation: 'manager', destinationSessionId: lead.session.id });
+        const quiet = await inTx((tx) => createOrRejoinLayout1SessionByTagInTx(tx,
+            prepared({ accountId: owner.id, tag: "reports-to-quiet", manager: { sessionId: lead.session.id, policy: { preset: "quiet" } } })));
+        if (quiet.kind !== "created") throw new Error("Quiet child was not created");
+        const quietEdge = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: quiet.session.id } });
+        // A request that names no level keeps the Account's level for leads.
+        expect([edge, quietEdge].map(link => JSON.parse(link.policyJson))).toEqual([{ preset: "important" }, { preset: "quiet" }]);
         // The constructor's publication/result must describe the committed row.
         expect((await db.session.findUniqueOrThrow({ where: { id: ordinary.session.id } })).updatedAt)
             .toEqual(ordinary.session.updatedAt);

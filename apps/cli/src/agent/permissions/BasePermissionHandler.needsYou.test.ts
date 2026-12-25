@@ -52,7 +52,7 @@ class QuestionSession {
     async updateAgentStateRequestSettlement(update: (state: AgentState) => AgentState) { this.updateAgentState(update); }
     async readQuestionSessionSnapshot(sessionId: string): Promise<QuestionSessionSnapshot | null> {
         return { sessionId, accountId: 'account', managerSessionId: sessionId === 'worker' ? 'manager' : null,
-            available: true, answersWorkerQuestions: true };
+            managerPolicy: { preset: 'important' }, available: true, answersWorkerQuestions: true };
     }
     prepareQuestionTurnYield(turnId: string) {
         return async () => {

@@ -231,6 +231,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   projectFiles?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1;
   /** Accepted Session origin, when the Workflow was started under a lead. */
   originSessionId?: string;
+  /** That Session's own Agent started the Run. Otherwise its steps' Sessions leave the lead asleep. */
+  startedByOriginAgent?: boolean;
   /** Only selected model participants acquire C3 slot ownership. */
   discussionOrigin?: WorkflowAcceptedOriginV1['discussion'];
   /** Frozen Run visibility, not the Workflow's mutable access document. */
@@ -529,7 +531,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       ...(discussionParticipant ? { originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch }
         : { originKind: 'run_step', originRunId: deps.originRunId,
           ...(deps.originSessionId ? { originSessionId: deps.originSessionId,
-            manager: { sessionId: deps.originSessionId } } : {}) }),
+            manager: { sessionId: deps.originSessionId,
+              ...(deps.startedByOriginAgent ? {} : { policy: { preset: 'quiet' as const } }) } } : {}) }),
       ...(team ? {
         initialAccess,
         // Ordinary Team visibility is view-only, not a primary-Team choice.

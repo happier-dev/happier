@@ -1,10 +1,13 @@
-import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { resolveFollowDeliveryV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { SessionQuestionContextV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 
 /** Facts opened by the bound Session's authenticated transport, not an agent payload. */
 export type QuestionSessionSnapshot = Readonly<{
     sessionId: string;
     accountId: string;
     managerSessionId: string | null;
+    /** How much the lead hears from this Session; null without a lead or when it couldn't be read. */
+    managerPolicy: FollowPolicyV1 | null;
     active?: boolean;
     available: boolean;
     answersWorkerQuestions: boolean;
@@ -23,11 +26,15 @@ export async function resolveOfflineQuestionHandler(input: Readonly<{
 export async function resolveInitialQuestionHandler(input: Readonly<{
     sessionId: string;
     lasting: boolean;
+    type?: SessionQuestionContextV1['type'];
     readSession: QuestionSessionReader;
 }>): Promise<SessionQuestionHandlerV1> {
     if (input.lasting) return { kind: 'person' };
     const worker = await input.readSession(input.sessionId);
     if (!worker?.managerSessionId || worker.managerSessionId === worker.sessionId) return { kind: 'person' };
+    // A lead that a question doesn't wake would leave it unanswered until its next turn, so the person is asked.
+    if (!worker.managerPolicy || !resolveFollowDeliveryV1({ policies: [worker.managerPolicy],
+        event: { kind: 'needs_you', type: input.type ?? 'decision' } }).session.wake) return { kind: 'person' };
     const manager = await input.readSession(worker.managerSessionId);
     return manager && manager.accountId === worker.accountId && manager.available && manager.answersWorkerQuestions
         ? { kind: 'session', sessionId: manager.sessionId }

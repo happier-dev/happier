@@ -19,9 +19,9 @@ class QuestionSession {
     dispatcher = new AgentStateResponseTargetDispatcher();
     onManagerOffline?: (sessionId: string) => Promise<void>;
     sessions = new Map<string, QuestionSessionSnapshot>([
-        ['worker', { sessionId: 'worker', accountId: 'account-owner', managerSessionId: 'manager', available: true, answersWorkerQuestions: true }],
-        ['manager', { sessionId: 'manager', accountId: 'account-owner', managerSessionId: 'lead', available: true, answersWorkerQuestions: true }],
-        ['lead', { sessionId: 'lead', accountId: 'account-owner', managerSessionId: null, available: true, answersWorkerQuestions: true }],
+        ['worker', { sessionId: 'worker', accountId: 'account-owner', managerSessionId: 'manager', managerPolicy: { preset: 'important' }, available: true, answersWorkerQuestions: true }],
+        ['manager', { sessionId: 'manager', accountId: 'account-owner', managerSessionId: 'lead', managerPolicy: { preset: 'important' }, available: true, answersWorkerQuestions: true }],
+        ['lead', { sessionId: 'lead', accountId: 'account-owner', managerSessionId: null, managerPolicy: null, available: true, answersWorkerQuestions: true }],
     ]);
 
     getAgentStateSnapshot() { return this.agentState; }

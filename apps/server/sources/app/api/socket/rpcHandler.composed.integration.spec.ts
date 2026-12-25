@@ -24,6 +24,7 @@ import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherP
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { registerAccountEncryptionRoutes } from '../routes/account/registerAccountEncryptionRoutes';
 import { registerSessionListingRoutes } from '../routes/session/registerSessionListingRoutes';
+import { registerSessionFollowSourceRoutes } from '@/app/api/routes/session/registerSessionFollowSourceRoutes';
 import { withAuthenticatedTestApp } from '../testkit/sqliteFastify';
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
 import { ProviderEnforcedPermissionHandler } from '../../../../../cli/src/agent/permissions/providerEnforced/handler';
@@ -596,6 +597,7 @@ describe("rpcHandler", () => {
 
         await withAuthenticatedTestApp(app => {
             registerSessionListingRoutes(app);
+            registerSessionFollowSourceRoutes(app);
             registerAccountEncryptionRoutes(app);
         }, async app => {
             const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -624,7 +626,8 @@ describe("rpcHandler", () => {
                 expect(target.emitWithAck).toHaveBeenCalledOnce();
                 expect(target.emitWithAck.mock.calls[0]?.[1].authorization).toEqual({ kind: 'session.permission.respond',
                     sessionId: workerId, actor: { kind: 'accountUser', accountId, relationship: 'owner' } });
-                await expect(client.readQuestionSessionSnapshot(workerId)).resolves.toMatchObject({ accountId, managerSessionId: managerId });
+                await expect(client.readQuestionSessionSnapshot(workerId)).resolves.toMatchObject({ accountId, managerSessionId: managerId,
+                    managerPolicy: { preset: 'important' } });
                 expect(answer == null).toBe(true);
                 expect(worker.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({
                     answeredBy: { kind: 'session', sessionId: managerId },

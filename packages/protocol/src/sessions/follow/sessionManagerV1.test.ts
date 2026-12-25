@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import Ajv2020 from 'ajv/dist/2020.js';
 import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
-import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1, SessionManagedSessionsV1Schema, SessionManagerSetRequestV1Schema, SessionManagerSetResultV1Schema } from './sessionManagerV1.js';
+import { readSessionLiveManagedSessionCountV1, readSessionManagerSessionIdV1, SessionManagedSessionsV1Schema, SessionManagerSetRequestV1Schema, SessionManagerSetResultV1Schema, SessionManagerV1Schema } from './sessionManagerV1.js';
 
 describe('Session manager wire contract', () => {
   it('reads only the admitted manager identity and preserves missing projection semantics', () => {
     expect(readSessionManagerSessionIdV1({ manager: { sessionId: 'manager' } })).toBe('manager');
     for (const session of [undefined, null, {}, { manager: null }]) expect(readSessionManagerSessionIdV1(session)).toBeNull();
     expect(SessionManagerSetResultV1Schema.safeParse({ ok: false, error: 'manager_forbidden', reason: 'read', authority: 'admin' }).success).toBe(false);
+  });
+  it('lets a creation request name how much the lead hears, and refuses an unknown level', () => {
+    for (const manager of [{ sessionId: 'lead' }, { sessionId: 'lead', policy: { preset: 'quiet' } }]) {
+      expect(SessionManagerV1Schema.parse(manager)).toEqual(manager);
+    }
+    expect(SessionManagerV1Schema.safeParse({ sessionId: 'lead', policy: { preset: 'silent' } }).success).toBe(false);
   });
   it('requires an explicit expected lead and rejects unknown mutation authority', () => {
     expect(SessionManagerSetRequestV1Schema.parse({ managerSessionId: null, expectedManagerSessionId: 'lead' }))

@@ -407,6 +407,13 @@ existing Account columns. This names the existing operational defaults; arbitrar
 private rules still use the ordinary Follow rule owner. Omitted creation policies
 keep their saved values, and existing relationships are unchanged.
 
+A creation request may name the level of its lead link in `manager.policy`;
+without it `managerPolicy` applies. A workflow step names `quiet` unless the
+origin Session's own Agent started the Run
+(`isWorkflowRunStartedByOriginAgentV1`), so work that a person, a schedule or an
+automatic review started doesn't wake that Session. Upgrade the Home first: an
+older Home refuses a request that carries the field.
+
 In 0.3 development source, the UI retains admitted runtime observations separately from
 Session content rows, at the exact Home and Session address. After existing admission and
 normalization, the Session publication owner classifies an already-active row's coupled
@@ -546,6 +553,11 @@ request. The form identifies `questionOwnerSessionId` and supplies the exact
 `session.user_action.answer` routing arguments. A manager or grandmanager must
 target that original owner, not its own handler Session. Answer lookup and
 completion stay at the original request store.
+
+A question is assigned to the lead only when the level on the worker's lead link
+wakes it for that question type (`resolveInitialQuestionHandler`). Otherwise, or
+when the level can't be read, the person is asked. The same rule applies when a
+question is passed up.
 
 The daemon's connected-service projection consumer respects the Account change's
 qualified service scope. It reconciles only runtime targets configured for, or

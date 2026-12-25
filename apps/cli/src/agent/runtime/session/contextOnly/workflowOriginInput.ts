@@ -1,3 +1,4 @@
+import { isWorkflowRunStartedByOriginAgentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { resolveWorkerUpdateFollowDeliveryV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -212,7 +213,7 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
           ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) });
         if (update?.workerKind !== 'workflow_run') continue;
         // A trigger's Run reports to this Session; only an Agent's start makes it the Session's own worker.
-        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker: accepted.startedBy === 'agent',
+        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker: isWorkflowRunStartedByOriginAgentV1(accepted),
           ...(accepted.resultDelivery?.kind === 'originating_session' && accepted.resultDelivery.reportPolicy
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });

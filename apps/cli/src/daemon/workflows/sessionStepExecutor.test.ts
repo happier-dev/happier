@@ -4247,12 +4247,14 @@ describe('workflow Session step executor', () => {
     expect(leaf.selection.connectedServices).toEqual(miswired || teamModel ? undefined : connectedServices);
     if (miswired) return;
     const create = createProductionFreshWorkflowSessionConversation({ credentials,
-      serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: 'run-1', originSessionId,
+      serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: 'run-1', originSessionId, startedByOriginAgent: teamModel,
       machineAdmissionTransport: vi.fn() });
     await expect(create({ selection: resolveWorkflowAcceptedStepSelectionV1(leaf).selection,
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       creationKey: 'workflow:run-1:connected-leaf' })).resolves.toMatchObject({ sessionId: 'new-session' });
-    expect(launches).toMatchObject([{ originSessionId, manager: { sessionId: originSessionId },
+    // Only a Run that the Session's own Agent started may wake that Session.
+    expect(launches[0]?.manager).toEqual({ sessionId: originSessionId, ...(teamModel ? {} : { policy: { preset: 'quiet' } }) });
+    expect(launches).toMatchObject([{ originSessionId,
       ...(teamModel ? { teamCredentialBindings: [teamBinding] } : { modelSelection, connectedServices }),
       sessionConfigOptionOverrides: { overrides: { reasoning_effort: { value: 'low' } } } }]);
     const snapshot = readSessionRolesV1(spawnedSessionBirthMetadata.get('new-session'));
