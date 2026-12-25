@@ -79,6 +79,9 @@ import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolve
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
 import { buildManagedInstallationRetryInput, canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, type ManagedCreationContext } from './managedCreationPresentation';
+import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
+import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
+import { useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { publishActionOperationObservation, reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -162,6 +165,9 @@ export function ManagedMachineResizeResult({ output }: Readonly<{ output: Manage
 
 function ManagedMachineFullSections(props: FullSectionProps) {
     const { machine, binding } = props;
+    const confirmSignIn = React.useCallback(async (target: InboxMachineSignInTarget) => binding
+        ? openInboxMachineSignInTarget({ target, binding })
+        : { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, [binding]);
     const canReadGuestLogs = binding?.accountId === machine.custodianAccountId;
     // The managing computer carries the command. One the Home made has none; its page offers the terminal while it is online.
     const canRunGuestCommand = binding !== undefined && machine.archivedAt === undefined && machine.controller !== undefined
@@ -194,7 +200,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         projectMachineManagedPresence(controller, null, controllerName ?? null), reachabilityScope) : null;
     const enrolledPresence = enrolledMachine ? describeMachinePresenceLine(enrolledMachine, presenceNowMs,
         projectMachineManagedPresence(enrolledMachine, null, machineName), reachabilityScope) : null;
-    const wakeAvailability = resolveManagedWakeAvailability(machine.controller, controller && controllerPresence
+    // Whoever can't see the managing computer has the Home's own answer on the created computer's row.
+    const wakeAvailability = (controller ? undefined : enrolledMachine?.managedInputRuntime?.newSessionWake)
+        ?? resolveManagedWakeAvailability(machine.controller, controller && controllerPresence
         ? { ...controller, online: controllerPresence.online } : undefined);
     const requiredController = machine.controller && controller?.installationId === machine.controller.installationId ? controller : null;
     const provisionerPresentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: machine.controller,
@@ -489,7 +497,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             if (!binding.isCurrent() || interest.signal.aborted) return;
             setError(describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause),
                 resolveActionExecutionFailureMessage({ ok: false, errorCode: code, details: failure?.details, failureCause: failure?.failureCause },
-                    t('common.requestFailed'), { closedCodesOnly: true, ...(actionId === 'machines.setup.apply'
+                    // Everything but Setup is carried by the managing computer: a refusal for one that's away names it.
+                    t('common.requestFailed'), { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
                         ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) }) ?? undefined,
                 actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip'
                     || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
@@ -921,6 +930,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             { ...target, expectedIntentRevision: machine.intentRevision }), { tag: 'ManagedMachineSections.skipSetup' }) } : {}),
     } : undefined;
     const installationPrompt = readManagedInstallationPrompt(installationOperation);
+    // Someone who can't read the managing computer's task still has the sign-in the Home keeps waiting for them.
+    const waitingSignIn = useInboxMachineSignInItems(props.binding ?? null).find(item => item.openTarget.managedId === machine.id)?.openTarget;
+    const signIn = useMachineSignInConfirmation(waitingSignIn, confirmSignIn);
     // The creator observer answers enrollment on its own; while that answer is pending, `pending` hides this control,
     // and if it was refused, the question stays open here for the member to answer.
     const answerPrompt = canRecoverCreation && (currentControllerAvailable || creatorScoped) && installationPrompt
@@ -1032,6 +1044,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             {...(!pendingDeleteApprovalId ? { reviewApproval: (artifactId: string) => router.push(
                 `/inbox/approvals/${encodeURIComponent(artifactId)}?serverId=${encodeURIComponent(props.serverId)}` as never) } : {})}
             answerPrompt={answerPrompt}
+            {...(waitingSignIn && !installationPrompt ? { signIn } : {})}
             checking={pending === 'machines.managed.inspect' && inspectPurpose === 'check'}
             starting={pending === 'machines.managed.power.set'}
             providerAvailable={creationContext.providerAvailable}

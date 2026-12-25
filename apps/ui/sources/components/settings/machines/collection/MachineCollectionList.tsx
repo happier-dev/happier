@@ -232,7 +232,8 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 titleLines={1}
                 detail={railWord ?? undefined}
                 subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : (
-                    props.showReadings && row.kind === 'machine' && row.online
+                    // Its state word (Stopping, Deleting) and the readings share the row's end: the word wins.
+                    props.showReadings && row.kind === 'machine' && row.online && !railWord
                         ? <SettingsMachineRowReadings serverId={row.serverId} machineId={row.machineId} />
                         : undefined
                 )}

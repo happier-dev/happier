@@ -63,12 +63,14 @@ export function useMachineSignInConfirmation(
 }
 
 /** Confirm sign-in, or after a refusal the step its cause names; nothing once confirmed or when no step remains. */
-export function MachineSignInAction(props: Readonly<{ confirmation: MachineSignInConfirmation; onOpen: () => void; testID: string }>) {
+export function MachineSignInAction(props: Readonly<{ confirmation: MachineSignInConfirmation;
+    /** Absent on the Machine's own page, where the next step already stands. */
+    onOpen?: () => void; testID: string }>) {
     const { confirmation } = props;
     if (confirmation.phase === 'confirmed') return null;
     if (confirmation.phase === 'failed') {
         const next = confirmation.failure?.next;
-        return next ? <RoundButton testID={`${props.testID}.next`} size="small" display="secondary" hitReach={ROW_BUTTON_REACH}
+        return next && props.onOpen ? <RoundButton testID={`${props.testID}.next`} size="small" display="secondary" hitReach={ROW_BUTTON_REACH}
             title={next === 'retrySetup' ? t('machineSignIn.retrySetup') : t('machineSignIn.openMachine')} onPress={props.onOpen} /> : null;
     }
     return <RoundButton testID={props.testID} size="small" display="secondary" hitReach={ROW_BUTTON_REACH}

@@ -599,7 +599,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // The Home refused the target Machine as offline (its admission's typed availability diagnostic, carried as the
     // HTTP refusal body or as the diagnostic itself): say so instead of a bare "Request failed."
     const targetDetails = code === 'target_unavailable' ? asRecord(record.details) : null;
-    const availabilityCopy = targetDetails && resolveMachineTargetUnavailableReasonCopy(targetDetails);
+    const availabilityCopy = targetDetails && resolveMachineTargetUnavailableReasonCopy(targetDetails, options?.machine?.displayName);
     if (availabilityCopy) return availabilityCopy;
     const teardownPreviewCopy = resolveTeardownPreviewUnavailableMessage(code, record.error, cause);
     if (teardownPreviewCopy) return teardownPreviewCopy;

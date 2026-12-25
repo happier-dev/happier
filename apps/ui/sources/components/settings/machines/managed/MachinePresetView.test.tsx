@@ -4410,6 +4410,13 @@ describe('reachable preset detail', () => {
     const field = () => screen.findAllByType(DropdownMenu)
       .find(menu => menu.props.itemTrigger?.itemProps?.testID === 'machine-preset.detail.stopWhenQuiet');
     await waitForHomeGovernance(() => expect(field()?.props.selectedId).toBe('default'));
+    // Every choice says what it does to a machine this preset makes; none is an order such as "Reset".
+    const oneHourUnused = t('managedRetention.stopAfterUnused', { duration: t('managedRetention.hours', { count: 1 }) });
+    expect(field()!.props.items.map((item: { title: string }) => item.title)).toEqual([
+      t('teams.settings.memberDefaults.useDefault', { value: oneHourUnused }), oneHourUnused, t('managedRetention.untilDelete'),
+    ]);
+    // A limit that nothing uses yet isn't reached.
+    expect(screen.getTextContent()).not.toContain(t('machinePresets.limitWaits'));
     const saved = { ...wire, revision: wire.revision + 1, stopWhenQuiet: false };
     harness.answer(serverId, '/v1/machines/presets/update', {
       body: { kind: 'saved', preset: saved },

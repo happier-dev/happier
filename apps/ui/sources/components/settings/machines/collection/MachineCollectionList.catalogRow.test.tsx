@@ -252,7 +252,10 @@ it('shows labelled readings only in Settings rows that have measurements', async
     });
     const reporting = online('reporting-machine', { resources: published });
     const silent = online('silent-machine', null);
-    await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [reporting, silent]);
+    // Still reporting while it stops: its word takes the row's end, never on top of the readings.
+    const stopping = { ...online('stopping-machine', { resources: published }),
+        managedInputRuntime: { nativeReady: false, wakeState: null, state: 'stopping' as const } };
+    await publishMachineInventoryForTest({ serverId: profileId, accountId: 'account-a' }, [reporting, silent, stopping]);
     vitalsRpc.mockImplementation(async ({ method, machineId, onDispatched, signal }) => {
         if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
             if (!signal) throw new Error('Expected the mounted watch to own cancellation');
@@ -267,14 +270,14 @@ it('shows labelled readings only in Settings rows that have measurements', async
         if (method !== RPC_METHODS.MACHINES_VITALS_GET) throw new Error(`Unexpected daemon method ${method}`);
         return MachineVitalsSnapshotV1Schema.parse({
             state: 'reporting',
-            sample: machineId === reporting.id ? { v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: 31 },
+            sample: machineId !== silent.id ? { v: 1, sampledAt: Date.now(), intervalMs: 15_000, cpu: { reported: true, busyPct: 31 },
                 memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
                 network: { reported: false, reason: 'unavailable' } } : null,
             series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] },
         });
     });
     const key = { serverId: profileId, expectedAccountId: 'account-a', machineId: reporting.id, view: 'summary' as const };
-    await act(async () => { await machineResourceStore.read(key); });
+    await act(async () => { await machineResourceStore.read(key); await machineResourceStore.read({ ...key, machineId: stopping.id }); });
     expect(machineResourceStore.getState(key).summary?.cpu.busyPct).toBe(31);
     const settings = await renderScreen(<MachineCollectionRail />);
     let sidebar: Awaited<ReturnType<typeof renderScreen>> | undefined;
@@ -291,6 +294,8 @@ it('shows labelled readings only in Settings rows that have measurements', async
             expect(settings.getTextContent()).toContain('31%');
         });
         expect(settings.findByTestId(readings(silent.id))).toBeNull();
+        expect(settings.getTextContent()).toContain('managedPower.stopPending');
+        expect(settings.findByTestId(readings(stopping.id))).toBeNull();
         const sidebarScreen = await renderScreen(<MachinesColumn />);
         sidebar = sidebarScreen;
         await waitForHomeGovernance(() => assertMachinesVisible(sidebarScreen));

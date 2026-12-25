@@ -33,6 +33,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { describeRetention } from './managedRetentionPresentation';
+import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { MachinePresetDetail, managedPresetLimitRow, type MachinePresetDetailModel } from './MachinePresetDetail';
 import { ManagedReceiptPageLayout } from './ManagedReceiptPageLayout';
 import { MachinePresetProjectFilesSection } from './MachinePresetProjectFilesSection';
@@ -508,11 +510,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const sessionSandbox = sharedSections !== 'show';
     const stopWhenQuiet = desiredEdit.stopWhenQuiet === undefined ? visiblePreset.stopWhenQuiet : desiredEdit.stopWhenQuiet;
     const quietStopChoice = stopWhenQuiet == null ? 'default' : stopWhenQuiet ? 'stop' : 'never';
-    const quietStopLabels = {
-        default: t('managedRetention.resetToDefault'),
-        stop: t('managedRetention.scopeStop'),
-        never: t('managedRetention.scopeKeep'),
-    };
+    // What each choice does to a computer this preset makes, so the one in force reads as a fact.
+    const quietStopRule = (choice: boolean | null) => describeRetention(resolveHomeMadeMachineRetentionV1(visiblePreset.retention, choice));
     const model: MachinePresetDetailModel = {
         name: visiblePreset.name, mark, setup,
         // The page says what this preset makes and who may make it; the edit rule sits under Edit choices.
@@ -523,9 +522,13 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ...(sessionSandbox ? {} : { audience }),
         ...(!archived && !visiblePreset.controller && !pooled ? { quietStop: {
             title: t('managedRetention.whenUnused'),
-            subtitle: quietStopLabels[quietStopChoice],
+            ...(canManage ? {} : { subtitle: quietStopRule(stopWhenQuiet ?? null) }),
             ...(canManage ? {
-                choices: Object.entries(quietStopLabels).map(([id, title]) => ({ id, title })),
+                choices: [
+                    { id: 'default', title: t('teams.settings.memberDefaults.useDefault', { value: quietStopRule(null) }) },
+                    { id: 'stop', title: quietStopRule(true) },
+                    { id: 'never', title: quietStopRule(false) },
+                ],
                 value: quietStopChoice,
                 disabled: approval.approvalPending,
                 onChange: (id: string) => edit({ stopWhenQuiet: id === 'default' ? null : id === 'stop' }),
@@ -541,8 +544,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             ? managedPresetLimitRow({ limit: desiredLimit?.maximum, disabled: approval.approvalPending,
                 onChange: next => edit({ simultaneousLimit: next ? { maximum: next } : null }) })
             : { title: visiblePreset.simultaneousLimit
-                ? `${t('machinePresets.atMost')} ${visiblePreset.simultaneousLimit.maximum}` : t('machinePresets.limitNone'),
-                ...(visiblePreset.simultaneousLimit ? { subtitle: t('machinePresets.limitWaits') } : {}) } } }),
+                ? `${t('machinePresets.atMost')} ${visiblePreset.simultaneousLimit.maximum}` : t('machinePresets.limitNone') } } }),
         // Its row names the controller; the description says only why it matters, and an online controller needs none.
         controller: { description: pooled ? t('machinePresets.controllerPoolHelp')
             : causeShown || homeManages || controller && presenceOf(controller).status === 'online' ? undefined : t('managedMachines.controller.requiredUnnamed'),

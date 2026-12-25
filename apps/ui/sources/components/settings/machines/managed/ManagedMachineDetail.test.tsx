@@ -72,7 +72,7 @@ import { ManagedMachinePolicySection, ManagedMachineControllerSection, ManagedCo
 import { MachineConfigurationReceipt } from './MachineConfigurationReceipt';
 import { ManagedMachineFullV1Schema, ManagedMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { ManagedResizeOutputV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrencesV1Schema, ManagedResizeOutputV1Schema, MachineSetupApplyInputV1Schema, MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema, ManagedControlAdmissionInputV1Schema, ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetGetResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -333,7 +333,7 @@ describe('managed Machine detail', () => {
         // The Home made it: no computer manages it, so nothing could carry the command. Its page keeps the terminal.
         { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'manage', homeMade: true },
         // Its owner lets messages start it, so whoever may use it can press Start, and nothing else.
-        { enrolled: true, availability: 'present', checkAvailable: true, guestActivityRole: 'use', starts: true },
+        { enrolled: true, availability: 'present', checkAvailable: false, guestActivityRole: 'use', starts: true },
     ])('shows shared Diagnostics and managed policy for guest $guestActivityRole (enrolled: $enrolled; observation: $availability; made by the Home: $homeMade)', async ({ enrolled, availability, checkAvailable, guestActivityRole, homeMade, starts }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-shared-use.test', scope: 'tab' });
         const homeId = 'srv_managed_shared_use';
@@ -344,7 +344,7 @@ describe('managed Machine detail', () => {
         const launch = { provider, schemaVersion: 1, name: 'Shared sandbox', choices: {} };
         const machine: ManagedMachineFullV1 = { id: 'shared-created', homeId, custodianAccountId: 'owner', launch, ...(homeMade ? {} : { controller }), guestActivityRole,
             allocation: 'bound', creationState: 'active', ...(enrolled ? { enrolledMachineId: 'shared-guest' } : {}),
-            observation: availability === 'present' ? { observedAt: 1, availability, power: starts ? 'stopped' : 'running' } : { observedAt: 1, availability },
+            observation: availability === 'present' ? { observedAt: 1, availability, ...(starts ? { power: 'stopped', storage: 'retained' } : { power: 'running' }) } : { observedAt: 1, availability },
             resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
             desired: starts ? 'stop' : 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: starts === true,
             reviewedFacts: { launch, controller, optionStatus: 'current', billing: { location: 'local', stoppedBilling: 'not-billed' },
@@ -355,7 +355,10 @@ describe('managed Machine detail', () => {
         storage.setState({ machineListByServerId: { [serverId]: [
             // The managing computer stays private to somebody it isn't shared with.
             ...(starts ? [] : [createMachineFixture({ id: controller.machineId, installationId: controller.installationId, isShared: true, access })]),
-            createMachineFixture({ id: 'shared-guest', isShared: true, access, managedMachineRef: { homeId, managedId: machine.id } }),
+            createMachineFixture({ id: 'shared-guest', isShared: true, access, managedMachineRef: { homeId, managedId: machine.id },
+                // The Home knows that managing computer is on, and says so on the created computer's own row.
+                ...(starts ? { managedInputRuntime: { nativeReady: false, wakeState: 'asleep' as const, state: 'asleep' as const,
+                    asleepWake: 'onSend' as const, newSessionWake: { kind: 'available' as const } } } : {}) }),
         ] } });
         setRuntimeFetch(async input => {
             const path = new URL(String(input)).pathname;
@@ -376,6 +379,10 @@ describe('managed Machine detail', () => {
             const start = screen.tree.findAllByType(RoundButton).find(button => button.props.title === t('managedMachines.actions.start'));
             expect(start !== undefined).toBe(starts === true);
             expect(start?.props.disabled).not.toBe(true);
+            if (starts) {
+                expect(screen.getTextContent()).toContain(t('managedPower.asleepWakesOnSend'));
+                expect(screen.getTextContent()).not.toContain(t('managedPower.asleepWaitsForControllerUnnamed'));
+            }
             expect(screen.findByTestId('managed-machine.stop')).toBeNull();
             expect(screen.findByTestId('managed-machine.delete')).toBeNull();
             expect(screen.findByTestId('managed-machine.cancel')).toBeNull();
@@ -394,9 +401,9 @@ describe('managed Machine detail', () => {
         } finally { await screen.unmount(); }
     });
     it.each([
-        { requester: 'viewer', deletable: true },
-        { requester: 'other-member', deletable: false },
-    ] as const)('offers Delete to the member who created a Team container, never power or Archive (requester: $requester)', async ({ requester, deletable }) => {
+        { requester: 'viewer', deletable: true, signIn: true },
+        { requester: 'other-member', deletable: false, signIn: false },
+    ] as const)('offers Delete and the waiting sign-in to the member who created a Team container, never power or Archive (requester: $requester)', async ({ requester, deletable, signIn }) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-member-delete.test', scope: 'tab' });
         const homeId = 'srv_managed_member_delete';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -424,6 +431,9 @@ describe('managed Machine detail', () => {
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
             if (path === '/v1/machines/managed/actions/list') return Response.json({ machines: [machine] });
+            if (path === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) return Response.json(ManagedMachineSignInOccurrencesV1Schema.parse({
+                occurrences: signIn ? [{ operationId: 'member-acquire', taskId: 'bootstrap', promptKind: 'auth.approveRemoteProvisioning', state: 'pending', homeId, managedId: machine.id,
+                    requesterAccountId: requester }] : [] }));
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
         const screen = await renderScreen(<ManagedEnrolledMachineSections serverId={target.id} enrolledMachineId="member-guest" />);
@@ -445,6 +455,13 @@ describe('managed Machine detail', () => {
             expect(page).toContain(t('managedMachines.controller.othersMachineDetail'));
             expect(page).toContain(t('managedMachines.controller.othersSetting'));
             expect(page).toContain(t('managedMachines.receipt.othersAccount'));
+            // The new computer waits for this person's sign-in: its page says so and takes the answer, as the Inbox does.
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.getTextContent()).toContain(t('approvals.waitingForYou'));
+                expect(screen.tree.findAllByType(RoundButton).find(button => button.props.testID === 'managed-machine.sign-in')?.props.title)
+                    .toBe(t('machineSignIn.confirm'));
+            });
             expect(page).not.toContain(t('managedMachines.controller.requiredUnnamed'));
             await act(async () => { remove?.props.onPress(); });
             await flushHookEffects({ cycles: 30 });

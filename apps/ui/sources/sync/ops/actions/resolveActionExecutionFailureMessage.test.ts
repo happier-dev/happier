@@ -436,6 +436,9 @@ describe('Action failure presentation', () => {
         expect(resolveActionExecutionFailureMessage(refused({ error: 'invalid_request', code: 'target_unavailable', diagnostic }), fallback))
             .toBe(t('errors.machineNotAnswering'));
         expect(resolveActionExecutionFailureMessage(refused(diagnostic), fallback)).toBe(t('errors.machineNotAnswering'));
+        // A page that knows which computer was asked has it named.
+        expect(resolveActionExecutionFailureMessage(refused(diagnostic), fallback, { machine: { displayName: 'Studio' } }))
+            .toBe(t('errors.machineNotAnsweringNamed', { machine: 'Studio' }));
         // An unrecognized diagnostic still names the target refusal without assuming a Machine fault.
         expect(resolveActionExecutionFailureMessage(refused({ diagnostic: { reason: 'session_absent' } }), fallback))
             .toBe(t('errors.actionTargetUnavailable'));

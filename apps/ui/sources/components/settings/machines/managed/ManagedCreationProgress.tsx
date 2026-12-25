@@ -28,6 +28,7 @@ import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncompl
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedObservationDiagnostic, describeManagedOperationDiagnostic } from './managedNativeFailurePresentation';
+import { MachineSignInAction, MachineSignInFailureLine, type MachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { confirmSshHostKey } from '@/components/ssh/SshHostKeyTrustSheet';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
@@ -47,6 +48,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     recoveryFailure?: React.ReactNode;
     /** Answers the installer task's current trust, sign-in or service-replacement question. */
     answerPrompt?: (approved: boolean) => void;
+    /** The Home's own record that this computer waits for the person's sign-in, answered as on its Inbox row. */
+    signIn?: MachineSignInConfirmation;
     /** The page's name for this resource (its enrolled Machine's name); the launch name is only what Create was given. */
     title?: string;
     /** Opens the exact Ask the shared executor holds this operation on (Inbox). */
@@ -142,7 +145,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const checkInBanner = deleteInBanner || Boolean(observationDiagnostic && failure && lifecycle.banner && showStateRow);
     const operationCard = !checkInBanner && (Boolean(observationDiagnostic) || !operationIsState
         && Boolean(operation && status && status.tone !== 'success' && !(newerObservation && operation.snapshot.error))
-        || installationRetryOnly && !(showStateRow && !lifecycle.banner));
+        || installationRetryOnly && !(showStateRow && !lifecycle.banner) || Boolean(props.signIn));
     // While the install task tells the story, a quiet creation state would be a second, contradicting card:
     // the task's stage is the state, and the resource's freshness joins its card.
     const operationTells = operationCard && !lifecycle.banner && (QUIET_UNDER_OPERATION.has(state.kind)
@@ -208,7 +211,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                 action={failureAction} /> : <SurfaceStateCard kind="error" size="details" layout="inline" title={failure.title}
                 diagnosticCode={cardDetail} testID="managed-machine.installation-error" action={failureAction} />}
         </SectionContentRow> : <Item title={recoveryRow && recoveryLine ? recoveryLine : name}
-            subtitle={recoveryRow ? recoverySubtitle : prompt ? promptMessage : heldAsk ? t('approvals.waitingForYou')
+            subtitle={recoveryRow ? recoverySubtitle : prompt ? promptMessage
+            : props.signIn?.failure ? <MachineSignInFailureLine failure={props.signIn.failure} testID="managed-machine.sign-in.failure" />
+            : props.signIn && props.signIn.phase !== 'confirmed' || heldAsk ? t('approvals.waitingForYou')
             : status ? describeActionOperationStatusLabel(status.label) : lifecycle.line}
             mode="info" showChevron={false} testID="managed-machine.installation" subtitleLines={prompt || recoveryRow ? 0 : undefined}
             accessoryLayout={prompt && props.answerPrompt ? 'adaptive' : undefined}
@@ -223,7 +228,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                     testID="managed-machine.installation-prompt-decline" onPress={() => props.answerPrompt?.(false)} />
                 <RoundButton title={t('common.continue')} size="small"
                     testID="managed-machine.installation-prompt-approve" onPress={() => props.answerPrompt?.(true)} />
-            </View> : installationRetry} />}
+            </View> : props.signIn && props.signIn.phase !== 'failed'
+                ? <MachineSignInAction confirmation={props.signIn} testID="managed-machine.sign-in" /> : installationRetry} />}
         {operationTells && !recoveryRow && !foldedObservation ? observationRow : null}
     </> : null;
     const operationGroup = operationRows ? <ItemGroup>{operationRows}</ItemGroup> : null;
