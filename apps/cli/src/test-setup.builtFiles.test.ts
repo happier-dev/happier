@@ -1,0 +1,28 @@
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
+
+import { BUILT_FILES_READ_BY, resolveIntegrationBuild } from './test-setup.integration'
+
+describe('what an integration run builds first', () => {
+  it('builds nothing for tests that read no built files', () => {
+    expect(resolveIntegrationBuild(['src/daemon/daemon.integration.test.ts'])).toEqual([])
+  })
+
+  it('builds the packages its tests name, each once', () => {
+    expect(resolveIntegrationBuild([
+      'src/utils/externalSessionsRuntimeImport.integration.test.ts',
+      'src/utils/protocolBugReportsRuntimeImport.integration.test.ts',
+      'src/daemon/daemon.integration.test.ts',
+    ])).toEqual(['@happier-dev/protocol'])
+  })
+
+  it('builds the CLI for a test that starts the built one', () => {
+    expect(resolveIntegrationBuild(['src/daemon/hsetup.sshTrust.real.integration.test.ts'])).toBe('full')
+  })
+
+  it('names only tests that exist', () => {
+    expect(Object.keys(BUILT_FILES_READ_BY).filter(file => !existsSync(resolve(file)))).toEqual([])
+  })
+})

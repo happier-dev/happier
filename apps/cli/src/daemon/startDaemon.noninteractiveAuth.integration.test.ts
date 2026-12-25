@@ -28,6 +28,9 @@ function findDaemonLockFiles(homeDir: string): string[] {
   return files;
 }
 
+// The CLI and the packages it uses, all from source.
+const fromSource = ['--conditions=happier-source', '--import', join(projectPath(), '../../packages/cli-common/registerSourceRuntime.mjs')];
+
 function runNode(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) {
   return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(process.execPath, args, {
@@ -75,7 +78,7 @@ describe('daemon start-sync auth gating', { concurrent: false }, () => {
     };
 
     try {
-      const res = await runNode(['--import', 'tsx', entry, 'daemon', 'start-sync'], env, DAEMON_START_SYNC_CHILD_TIMEOUT_MS);
+      const res = await runNode([...fromSource, entry, 'daemon', 'start-sync'], env, DAEMON_START_SYNC_CHILD_TIMEOUT_MS);
       expect(res.code).toBe(1);
       expect(res.stdout + res.stderr).toContain('[daemon_authentication_required]');
       expect(findDaemonLockFiles(home)).toHaveLength(0);
@@ -105,7 +108,7 @@ describe('daemon start-sync auth gating', { concurrent: false }, () => {
       DEBUG: '1',
     };
 
-    const child = spawn(process.execPath, ['--import', 'tsx', entry, 'daemon', 'start-sync'], {
+    const child = spawn(process.execPath, [...fromSource, entry, 'daemon', 'start-sync'], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });

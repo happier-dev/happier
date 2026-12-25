@@ -52,7 +52,7 @@ describe('Vitest lane separation', () => {
 
     it('uses lane-specific global setup entrypoints', () => {
         expect(unitConfig.test?.globalSetup).toEqual(['./src/test-setup.unit.ts']);
-        expect(integrationConfig.test?.globalSetup).toEqual(['./src/test-setup.integration.ts']);
+        expect(integrationConfig.test?.globalSetup).toEqual(['./src/test-setup.slow.ts']);
         expect(slowConfig.test?.globalSetup).toEqual(['./src/test-setup.slow.ts']);
     });
 
@@ -111,7 +111,7 @@ describe('Vitest lane separation', () => {
         // run only behind `--unit-checks`; runVitestShards.test.ts proves what that flag runs.
         expect(unitLocal).toContain('node scripts/runVitestShards.mjs --config vitest.config.ts --unit-checks');
         // Each lane selects its own config; a lane on the unit config silently reruns unit specs.
-        expect(packageJson.scripts?.['test:integration:local']).toContain('--config vitest.integration.config.ts');
+        expect(packageJson.scripts?.['test:integration:local']).toContain('--config vitest.source.integration.config.ts');
         expect(packageJson.scripts?.['test:slow:local']).toContain('--config vitest.slow.config.ts');
         expect(fastScripts).not.toContain('runPkgrollBuild');
         expect(fastScripts).not.toContain('syncPackageDist');

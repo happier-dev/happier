@@ -33,12 +33,14 @@ import { withWorkspaceBundleLock } from '../../../packages/cli-common/workspaceB
 import { ensureBuildArtifactsReadyOnce } from './testSetupBuildCoordinator'
 import { isCliTestBuildSkipped } from '../scripts/vitestPreparation.mjs'
 
-export type CliTestBuildMode = 'none' | 'full'
+/** A list names workspace packages: they and what they depend on are built, and nothing else. */
+export type CliTestBuildMode = 'none' | 'full' | readonly string[]
 
 type CliTestSetupDependencies = {
   platform: NodeJS.Platform
   resolveProjectRoot: () => string
   ensureDistBuiltOnce: (projectRoot: string) => Promise<void>
+  buildPackages: (projectRoot: string, packages: readonly string[]) => void
   runCommand: RunCommand
 }
 
@@ -86,8 +88,8 @@ function spawnPnpmSync(args: readonly string[], cwd: string, env = process.env) 
   })
 }
 
-function runCliTestBuildScript(script: 'prebuild' | 'build:prepared', projectRoot: string, env: NodeJS.ProcessEnv) {
-  const buildResult = spawnPnpmSync(['run', script], projectRoot, env)
+function runCliTestBuildScript(script: 'build:shared' | 'prebuild' | 'build:prepared', projectRoot: string, env: NodeJS.ProcessEnv, args: readonly string[] = []) {
+  const buildResult = spawnPnpmSync(['run', script, ...args], projectRoot, env)
 
   if (buildResult.error) {
     throw new Error(`CLI test globalSetup failed to run ${script}: ${buildResult.error.message}`)
@@ -105,6 +107,13 @@ function runCliTestBuildScript(script: 'prebuild' | 'build:prepared', projectRoo
       `CLI test globalSetup ${script} failed (exit ${exitCode})${details ? `\n\n${details}` : ''}`,
     )
   }
+}
+
+function buildPackages(projectRoot: string, packages: readonly string[]): void {
+  runCliTestBuildScript('build:shared', projectRoot, {
+    ...createWorkspaceChildBuildEnv({ heldLockValue: process.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD }),
+    HAPPIER_SOURCE_DEV_SHARED_DEPS_WORKSPACES: packages.join(','),
+  }, ['--source-dev'])
 }
 
 async function ensureDistBuiltOnce(projectRoot: string): Promise<void> {
@@ -359,6 +368,7 @@ export async function setup(options: CliTestSetupOptions = {}) {
     platform: process.platform,
     resolveProjectRoot: resolveCliProjectRoot,
     ensureDistBuiltOnce,
+    buildPackages,
     runCommand: execOrThrow,
     ...options.dependencies,
   }
@@ -374,7 +384,8 @@ export async function setup(options: CliTestSetupOptions = {}) {
   if (buildSkipped || (buildMode === 'none' && dependencies.platform !== 'win32')) {
     await assertNativeCustodyBuilt(projectRoot)
   } else {
-    await prepareNativeCustody(projectRoot, dependencies.runCommand)
+    // Integration tests, which name their packages, place no Session in a container.
+    await prepareNativeCustody(projectRoot, dependencies.runCommand, { sessionTargets: typeof buildMode === 'string' })
   }
   if (buildMode === 'none') return
 
@@ -383,6 +394,8 @@ export async function setup(options: CliTestSetupOptions = {}) {
     // A cold/stale dist still goes through build's canonical prebuild; current
     // artifacts must not start another workspace publisher inside the reader.
     await dependencies.ensureDistBuiltOnce(projectRoot)
+  } else if (buildMode.length > 0) {
+    dependencies.buildPackages(projectRoot, buildMode)
   }
 }
 

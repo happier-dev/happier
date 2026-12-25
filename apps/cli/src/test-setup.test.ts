@@ -126,6 +126,21 @@ describe('CLI test global setup', () => {
         expect(ensureDistBuiltOnce).toHaveBeenCalledWith(projectRoot);
     });
 
+    it('builds only the named packages, and nothing for none', async () => {
+        const { projectRoot, runCommand } = await createSetupFixture();
+        const { setup } = await importSetupModule();
+        const ensureDistBuiltOnce = vi.fn(async () => undefined);
+        const buildPackages = vi.fn();
+        const dependencies = { resolveProjectRoot: () => projectRoot, ensureDistBuiltOnce, buildPackages, runCommand };
+
+        await setup({ buildMode: [], dependencies });
+        expect(buildPackages).not.toHaveBeenCalled();
+
+        await setup({ buildMode: ['@happier-dev/protocol'], dependencies });
+        expect(buildPackages).toHaveBeenCalledExactlyOnceWith(projectRoot, ['@happier-dev/protocol']);
+        expect(ensureDistBuiltOnce).not.toHaveBeenCalled();
+    });
+
     it('consumes prepared full-test artifacts while another publisher holds the protocol lease', async () => {
         delete process.env.HAPPIER_CLI_TEST_SKIP_BUILD;
         const { projectRoot, runCommand } = await createSetupFixture();

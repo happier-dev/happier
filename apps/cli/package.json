@@ -272,7 +272,7 @@
     "test:unit:vitest:local": "node scripts/runVitestShards.mjs --config vitest.config.ts",
     "test:import-cycles": "node scripts/importCycleGuard.mjs",
     "test:integration": "../stack/bin/hstack-exec --script=test:integration:local",
-    "test:integration:local": "node scripts/runVitestShards.mjs --config vitest.integration.config.ts",
+    "test:integration:local": "node scripts/runVitestShards.mjs --config vitest.source.integration.config.ts",
     "test:workspace-sync:real": "../stack/bin/hstack-exec --script=test:workspace-sync:real:local",
     "test:workspace-sync:real:local": "node scripts/runWorkspaceSyncRealIntegration.mjs",
     "test:slow": "../stack/bin/hstack-exec --script=test:slow:local",

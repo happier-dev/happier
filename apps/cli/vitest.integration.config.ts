@@ -83,7 +83,7 @@ export default defineConfig({
                 ? []
                 : [sessionAgentCanaryRealIntegrationTest]),
         ],
-        globalSetup: ['./src/test-setup.integration.ts'],
+        globalSetup: ['./src/test-setup.slow.ts'],
         coverage: {
             provider: 'v8',
             reporter: ['text', 'json', 'html'],
