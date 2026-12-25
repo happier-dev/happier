@@ -94,7 +94,7 @@ import { setApprovalTraceArtifactId, timeApprovalPhase, timeApprovalPhaseSync, t
 import { AccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { parseActionExecuteFailure, projectActionFailureCauseV1, projectUnexpectedActionFailureV1,
   type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readRequesterHomeActionFailure, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
+import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
 import { logger } from '@/ui/logger';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -554,10 +554,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     diagnoseSessionInput('requester_prepare', 'started');
     if (!input.prepareRequesterAccountContext) return refuseExternalActionEnvelope(envelope.data, 'requester_prepare_unavailable');
     trace('requester_prepare.begin');
+    // A busy or unreachable Home means "not now": the request waits for it as long as its caller does.
     const preparedRequester = await runExternalActionPhase('requester_prepare', input.currentMachineId, () =>
-      input.prepareRequesterAccountContext!({ authorization,
+      readRequesterHomeWithinActionLifetime(async () => await input.prepareRequesterAccountContext!({ authorization,
         ...(externalSessionCloudPat ? { ownExternalSessionCloudRead: true as const } : {}),
-        ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
+        ...(input.signal ? { signal: input.signal } : {}) }), input.signal), input.signal);
     trace('requester_prepare.end');
     requesterContext = preparedRequester.ok ? preparedRequester.value : null;
     // A Run hosted on another Machine leaves no custody here: the leaf stays

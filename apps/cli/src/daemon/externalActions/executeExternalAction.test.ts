@@ -898,10 +898,18 @@ describe('executeExternalAction', () => {
     { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, profileFailure: 'upgrade' },
     { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, preparationFailure: 'typed' },
     { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, preparationFailure: 'unexpected' },
+    { kind: 'account', settingsFailure: false, rootFailure: false, rootUnavailable: false, homeBusy: true },
   ] as const)('opens an own-Account E2EE Browser request through installed custody (%s)', async scenario => {
     const { kind, settingsFailure, rootFailure, rootUnavailable } = scenario;
     const profileFailure = 'profileFailure' in scenario ? scenario.profileFailure : undefined;
     const preparationFailure = 'preparationFailure' in scenario ? scenario.preparationFailure : undefined;
+    // The Home refuses the first read because of its request limit: the request waits and is then answered.
+    const homeBusy = 'homeBusy' in scenario;
+    let profileReads = 0;
+    if (homeBusy) {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      onTestFinished(() => { vi.useRealTimers(); });
+    }
     const settingsCause = { phase: 'requester.settings', errorClass: 'Error' as const,
       errorCode: 'requester_account_material_unavailable', httpStatus: null };
     const phaseLog = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
@@ -923,6 +931,7 @@ describe('executeExternalAction', () => {
     const settings = prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {}, envelopeKind: 'encrypted' });
     const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/profile' && ++profileReads === 1 && homeBusy) return { status: 429, data: { error: 'rate_limited' } };
       if (path === '/v1/account/profile') return profileFailure === 'upgrade'
         ? { status: 426, data: AccountStoredContentUpgradeRequiredV1Schema.parse({ error: 'client-upgrade-required',
           requirement: { v: 1, kind: 'account-stored-content', minimumProtocolVersion: 1 } }) }
@@ -948,7 +957,8 @@ describe('executeExternalAction', () => {
     });
     try {
       const executor = createActionExecutor(createUnavailableHostActionDeps());
-      const result = await executeExternalAction({ actionId, envelope, principal: { accountId, authentication,
+      const pending = executeExternalAction({ actionId, envelope, ...(homeBusy ? { signal: new AbortController().signal } : {}),
+        principal: { accountId, authentication,
         authority: kind === 'account' ? 'present_user' : 'account_automation' }, executionAuthorization: authorization,
         currentMachineId: target.machineId, currentServerId: 'browser-profile', currentInstallationId: 'browser-installation',
         externalActionMachineRequestPrivateKey: installation.secretKey, verifyExecutionAuthorization: async () => true,
@@ -962,6 +972,17 @@ describe('executeExternalAction', () => {
             createExecutor: () => executor });
         },
       });
+      if (homeBusy) {
+        // The wait is armed only after other real reads, so time moves on until the request is answered.
+        let answered = false;
+        void pending.finally(() => { answered = true; }).catch(() => {});
+        await vi.waitFor(async () => {
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(answered).toBe(true);
+        }, { timeout: 10_000 });
+        expect(profileReads).toBeGreaterThan(1);
+      }
+      const result = await pending;
       const diagnostics = JSON.stringify(phaseLog.mock.calls);
       expect(diagnostics).not.toContain('private-account-content');
       expect(diagnostics).not.toContain(accountId);
