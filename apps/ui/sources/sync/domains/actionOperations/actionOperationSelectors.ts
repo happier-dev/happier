@@ -61,6 +61,19 @@ export function readActionOperationStartedSessionId(snapshot: ActionOperationSna
     return snapshot.domainRef && 'destinationSessionId' in snapshot.domainRef ? snapshot.domainRef.destinationSessionId : undefined;
 }
 
+/** The setup itself failed, whichever start ran it: its own steps say so. */
+export function isFailedProjectSetup({ state, domainRef }: ActionOperationSnapshotV1): boolean {
+    return state === 'failed' && domainRef?.kind === 'projectCommand' && domainRef.purpose === 'setup'
+        && domainRef.script === undefined && domainRef.steps?.some(step => step.state === 'failed') === true;
+}
+
+/** Another operation, such as a Session start, that ended after running this setup through. Its own result isn't the setup's. */
+function isEndedStartWithRunSetup(snapshot: ActionOperationSnapshotV1): boolean {
+    return snapshot.actionId !== 'projects.prepare' && isActionOperationTerminal(snapshot.state) && snapshot.domainRef?.kind === 'projectCommand'
+        && snapshot.domainRef.steps?.length !== undefined && snapshot.domainRef.steps.length > 0
+        && snapshot.domainRef.steps.every(step => step.state === 'succeeded');
+}
+
 function isLiveStartOf(snapshot: ActionOperationSnapshotV1, sessionId: string | undefined): boolean {
     return sessionId !== undefined && !isActionOperationTerminal(snapshot.state) && readActionOperationStartedSessionId(snapshot) === sessionId;
 }
@@ -608,11 +621,16 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         snapshot.actionId === 'projects.script.run' && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.script !== undefined
     ), (a, b) => b.snapshot.createdAt - a.snapshot.createdAt);
 
-    const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => selectProjectOperation(state, query, snapshot => (
-        // Other operations, such as a Session start, run the same setup. Once they end, their result isn't the setup's.
-        (snapshot.actionId === 'projects.prepare' || !isActionOperationTerminal(snapshot.state))
-        && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
-    ), (a, b) => Number(isLiveStartOf(b.snapshot, query.sessionId)) - Number(isLiveStartOf(a.snapshot, query.sessionId)) || compareOperations(a, b));
+    const selectForProjectSetup = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => {
+        const latest = selectProjectOperation(state, query, snapshot => (
+            // Other operations, such as a Session start, run the same setup. An ended one counts for what its setup did.
+            (snapshot.actionId === 'projects.prepare' || !isActionOperationTerminal(snapshot.state)
+                || isFailedProjectSetup(snapshot) || isEndedStartWithRunSetup(snapshot))
+            && snapshot.domainRef?.kind === 'projectCommand' && snapshot.domainRef.purpose === 'setup' && snapshot.domainRef.script === undefined
+        ), (a, b) => Number(isLiveStartOf(b.snapshot, query.sessionId)) - Number(isLiveStartOf(a.snapshot, query.sessionId)) || compareOperations(a, b));
+        // A setup that worked is read from the checkout's readiness, never from the start around it.
+        return latest && isEndedStartWithRunSetup(latest.snapshot) ? null : latest;
+    };
 
     /** The setup review this checkout is waiting on, whichever standalone preparation or Script run holds it. */
     const selectHeldProjectSetupReview = (state: ActionOperationStoreSnapshot, query: ActionOperationProjectWorkspaceQuery) => {

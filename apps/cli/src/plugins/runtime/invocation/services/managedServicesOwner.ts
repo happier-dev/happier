@@ -430,7 +430,9 @@ function translateError(error: unknown, phase = 'managed_service.establishment')
     }
     // The canonical requester launch owner supplies a closed no-effect reason
     // and retryability. Establishment presentation must not erase that refusal.
-    if (error.code === 'agent_isolation_unavailable' || error.code === 'credential_request_redirect_refused') throw error;
+    if (error.code === 'agent_isolation_unavailable' || error.code === 'credential_request_redirect_refused'
+        // The Project's setup ran and failed before this service could start: the setup is the failure.
+        || error.code === 'project_setup_step_failed') throw error;
     const code = (() => {
         if (
             error.code.startsWith('plugin_managed_service_')

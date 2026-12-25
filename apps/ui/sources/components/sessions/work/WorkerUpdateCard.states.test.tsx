@@ -197,6 +197,13 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
             .toBe(`${t('errors.agentStoppedWithError')} ${t('approvals.failureNoReason')}`);
         expect(card.getTextContent()).not.toContain('execution_run_failed');
     });
+    it('says that the setup failed when that stopped the Run', async () => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'setup-failed', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'project_setup_step_failed', source: 'unknown', occurredAt: 1000 } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children).toBe(t('projects.scripts.setup.failed'));
+    });
     it('says a raw schema failure once, as one line, with the raw text behind Details', async () => {
         const raw = '[\n  {\n    "code": "unrecognized_keys",\n    "keys": ["diagnostics"],\n    "message": "Unrecognized key: \\"diagnostics\\""\n  }\n]';
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'schema-failed', ownerState: 'failed',

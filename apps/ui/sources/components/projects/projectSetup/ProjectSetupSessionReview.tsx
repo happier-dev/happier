@@ -12,7 +12,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
-import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { isFailedProjectSetup, type ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -21,9 +21,10 @@ import { t } from '@/text';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 
 import { decideProjectSetupConsent, type ProjectSetupDecision } from './projectSetupConsentDecision';
+import { ProjectSetupFailedBanner } from './ProjectSetupFailedBanner';
 import { DEFAULT_PROJECT_SETUP_SCOPE, ProjectSetupReviewFacts, ProjectSetupScopeChoice, projectSetupRunLabel } from './ProjectSetupReview';
 import { useProjectSetupMachine } from './useProjectSetupMachine';
-import { isHeldProjectSetupReview, useSessionSetupOperations } from './useSessionSetupReviews';
+import { isHeldProjectSetupReview, useFailedSetupOperations, useSessionSetupOperations } from './useSessionSetupReviews';
 
 type Decision = ProjectSetupDecision;
 
@@ -68,15 +69,17 @@ export const ProjectSetupSessionReviews = React.memo(
       },
       [binding],
     );
+    const failed = useFailedSetupOperations(React.useMemo(() => [...decided.values()].map((entry) => entry.operation), [decided]));
     if (!serverId || !accountId) return null;
     const scope: ServerAccountScope = { serverId, accountId };
     const live = operations.filter(isHeldProjectSetupReview);
     const liveKeys = new Set(live.map(reviewKey));
-    // An answer is shown while the start it belongs to still runs.
-    const runningKeys = new Set(operations.filter(({ snapshot }) => !isActionOperationTerminal(snapshot.state)).map(reviewKey));
+    // An answer is shown while the start it belongs to still runs, or when the setup it allowed failed.
+    const shown = new Map([...operations.filter(({ snapshot }) => !isActionOperationTerminal(snapshot.state)), ...failed]
+      .map((operation) => [reviewKey(operation), operation]));
     const settled = [...decided.values()].filter((entry) => {
       const key = reviewKey(entry.operation);
-      return entry.binding === binding && entry.binding.isCurrent() && !liveKeys.has(key) && runningKeys.has(key);
+      return entry.binding === binding && entry.binding.isCurrent() && !liveKeys.has(key) && shown.has(key);
     });
     if (live.length === 0 && settled.length === 0) return null;
     return (
@@ -84,7 +87,7 @@ export const ProjectSetupSessionReviews = React.memo(
         {settled.map((entry) => (
           <ProjectSetupConsentReviewCard
             key={JSON.stringify([entry.binding.accountId, reviewKey(entry.operation), entry.digest])}
-            operation={entry.operation}
+            operation={shown.get(reviewKey(entry.operation)) ?? entry.operation}
             scope={scope}
             decided={entry.decision}
             onDecided={onDecided}
@@ -181,6 +184,9 @@ export const ProjectSetupConsentReviewCard = React.memo(
     ]);
     const title = t('projects.authoring.sessionAsk', { machine: machineName });
     if (props.decided) {
+      if (isFailedProjectSetup(operation.snapshot)) return (
+        <ProjectSetupFailedBanner operation={operation} machineName={machineName} testID={testID} />
+      );
       return (
         <ApprovalPromptChrome
           testID={testID}

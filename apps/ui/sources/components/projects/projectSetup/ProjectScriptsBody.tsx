@@ -74,6 +74,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 
 import { ProjectCommandOutputHost, useProjectCommandOutputOpener } from '@/components/inbox/actionOperations/projectCommandOutputHost';
+import { ProjectSetupFailedBanner } from './ProjectSetupFailedBanner';
 import { ProjectCommandOutputPane } from '@/components/inbox/actionOperations/ProjectCommandOutputPane';
 import { ProjectCommandOutputFrame } from '@/components/inbox/actionOperations/ProjectCommandOutputFrame';
 import { ProjectManifestEditor } from './ProjectManifestEditor';
@@ -1141,14 +1142,8 @@ function SetupRow(
         )}
       </ExpandableItem>
       {failed && !reviewing && props.operation ? (
-        // Setup failure keeps its output one press away (lab `s-scripts` STATES 6).
         <View style={styles.setupBanner}>
-          <AttentionBanner
-            testID={`${props.testID}.failed`}
-            tone="danger"
-            title={t('projects.scripts.setup.failed')}
-            action={{ label: t('projects.scripts.setup.openOutput'), testID: `${props.testID}.openOutput`, onPress: openOutput }}
-          />
+          <ProjectSetupFailedBanner operation={props.operation} machineName={reviewMachine.machineName} testID={props.testID} />
         </View>
       ) : null}
     </>

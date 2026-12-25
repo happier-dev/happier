@@ -192,6 +192,7 @@ function resolveSessionStartupFailureCause(
     }
     // The Session's own process couldn't prepare the Run; stopping the Session and starting it again replaces that process.
     if (code === 'execution_run_contribution_snapshot_unavailable') return t('session.startFailure.cause.execution_run_contribution_snapshot_unavailable');
+    if (code === 'project_setup_step_failed') return t('projects.scripts.setup.failed');
     // The Agent answered, but the Run couldn't read a result from it; the code stays for Details.
     if (code === 'invalid_output') return t('session.startFailure.cause.invalid_output');
     if (code === EXECUTION_RUN_TOOL_REFUSED) return t('runs.runDetails.toolRefused');

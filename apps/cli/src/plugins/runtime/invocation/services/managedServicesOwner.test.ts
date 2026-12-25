@@ -6758,6 +6758,14 @@ describe('managed-services SVC09 owner', () => {
         expect(releaseFiles).toHaveBeenCalledTimes(3);
     });
 
+    it("names a failed Project setup as itself when it stopped the Agent's own server from starting", async () => {
+        const harness = createLifecycleHarness();
+        harness.exec.spawn.mockRejectedValue(new PluginError({ code: 'project_setup_step_failed', message: 'Project Agent launch preparation was refused' }));
+        const services = harness.owner.bindScope(lifecycleScope({ occurrenceId: 'setup-failed', sessionId: 'session', operationId: 'run' }), harness.exec, {});
+        await expect(services.supervise(lifecycleSpec({ id: 'setup-failed', port: 4_314 }))).rejects.toMatchObject({ code: 'project_setup_step_failed' });
+        await harness.owner.dispose();
+    });
+
     it('retains cleanup custody when credential materialization fails after a file lease is acquired', async () => {
         const harness = createHarness();
         let cleanupAllowed = false;

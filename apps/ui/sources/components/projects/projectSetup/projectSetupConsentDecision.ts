@@ -2,6 +2,7 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { isFailedProjectSetup } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { publishActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationRuntime';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
@@ -114,7 +115,8 @@ export async function decideProjectSetupConsent(
     if (resumed.setupReview) return resumed.setupReview.reviewedEffectDigest !== input.reviewedEffectDigest
       || resumed.setupReview.code === 'project_setup_effect_changed'
       ? { kind: 'changed' } : { kind: 'unavailable', code: resumed.setupReview.code };
-    if (resumed.state === 'failed' || resumed.state === 'cancelled') return { kind: 'unavailable', code: resumed.error?.errorCode ?? 'cancelled' };
+    // A setup that ran and failed took the answer: its failure is shown as the setup's, not as the answer's.
+    if ((resumed.state === 'failed' && !isFailedProjectSetup(resumed)) || resumed.state === 'cancelled') return { kind: 'unavailable', code: resumed.error?.errorCode ?? 'cancelled' };
     return input.decision === 'untilChanged' ? { kind: 'remembered', operation: resumed } : { kind: 'continued' };
   } catch (error) {
     const code = (error instanceof HappyError ? error.code : readRpcErrorCode(error)) ?? 'project_setup_review_unavailable';

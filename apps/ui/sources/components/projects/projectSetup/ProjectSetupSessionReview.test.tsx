@@ -44,6 +44,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 const { storage } = await import('@/sync/domains/state/storage');
 const { Text } = await import('react-native');
 const { Modal } = await import('@/modal');
+const { t } = await import('@/text');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { resolveServerProfileScopeIdForIdentifier } =
   await import('@/sync/domains/server/serverProfiles');
@@ -121,7 +122,7 @@ function heldScript(
 }
 
 describe('Project setup review inside a Session', () => {
-  it.each(['thisTime', 'pushedFirst', 'skip', 'changed', 'retired', 'checkoutMismatch', 'sourceMismatch', 'effectFailed'] as const)('consumes the mounted Session %s choice through the real Action front door without Trust', async choice => {
+  it.each(['thisTime', 'pushedFirst', 'skip', 'changed', 'retired', 'checkoutMismatch', 'sourceMismatch', 'effectFailed', 'setupFailed'] as const)('consumes the mounted Session %s choice through the real Action front door without Trust', async choice => {
     const home = createHomeGovernanceHarness();
     await home.addHome({ name: 'Setup Home', serverUrl: 'https://session-once.test', serverIdentityId: 'srv_session_once', accountId: 'account' });
     let held: ActionOperationSnapshotV1;
@@ -154,7 +155,10 @@ describe('Project setup review inside a Session', () => {
             ? { ...target.sourceWorkspace!, rootPath: '/another-source' } : undefined,
         }, setupReview: choice === 'changed' ? {
           ...held.setupReview!, code: 'project_setup_effect_changed' as const, reviewedEffectDigest: 'current-effect',
-        } : undefined });
+        } : undefined, ...(choice === 'setupFailed' ? { state: 'failed', settledAt: 200,
+          error: { errorCode: 'project_setup_step_failed', error: 'project_setup_step_failed' },
+          domainRef: { ...target, sourceWorkspace: undefined, terminalId: 'setup-terminal', steps: [{ index: 0,
+            source: { kind: 'command', command: 'mise install' }, state: 'failed', exitCode: 3 }] } } : {}) });
         receipts.push(operation);
         // The computer says that the work goes on before it answers the choice.
         if (choice === 'pushedFirst') await act(async () => { actionOperationStore.mergeSnapshots({ serverId: operation.domainRef?.kind === 'projectCommand'
@@ -217,6 +221,14 @@ describe('Project setup review inside a Session', () => {
         // Technical details present the typed code through the one failure-details formatter (a labelled line, not the bare code).
         expect(alert).toHaveBeenLastCalledWith(expect.any(String), formatActionFailureDetails({ code: 'project_source_declaration_unavailable' }));
         expect(screen.findByTestId(`${id}.settled`)).toBeNull();
+      } else if (choice === 'setupFailed') {
+        // The answer arrived and the setup ran: what failed is the setup, with its output one press away.
+        expect(await decisionObservation.mock.results[0]?.value).toEqual({ kind: 'continued' });
+        await vi.waitFor(() => expect(screen.findByTestId(`${id}.failed`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('projects.scripts.setup.failed'));
+        expect(screen.findByTestId(`${id}.openOutput`)).not.toBeNull();
+        expect(screen.findByTestId(`${id}.settled`)).toBeNull();
+        expect(alert).not.toHaveBeenCalled();
       } else if (choice === 'changed') {
         expect(await decisionObservation.mock.results[0]?.value).toEqual({ kind: 'changed' });
         await vi.waitFor(() => expect(actionOperationStore.getSnapshot().operationsByKey.get(actionOperationAddressKey({ serverId,

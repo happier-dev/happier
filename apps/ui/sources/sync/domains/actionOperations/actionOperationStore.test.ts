@@ -460,6 +460,25 @@ describe('action operation store', () => {
         expect(selectors.selectLatestProjectScript(store.getSnapshot(), query)).toBe(selected);
     });
 
+    it('shows a setup that failed inside another start as the setup of its checkout, until a later one worked', () => {
+        const store = createActionOperationStore();
+        const selectors = createActionOperationSelectors();
+        const workspace: WorkspaceAddressV1 = { serverId: SERVER_ID, machineId: 'machine-a', workspaceId: 'workspace', rootPath: '/repo' };
+        const setup = (operationId: string, settledAt: number, step: 'succeeded' | 'failed', state: 'succeeded' | 'failed') => operation({
+            actionId: 'execution.run.start', operationId, state, createdAt: settledAt - 1, startedAt: settledAt - 1, settledAt,
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: SERVER_ID, machineId: 'machine-a', workspaceRefId: 'workspace', cwd: '/repo',
+                sourceWorkspace: workspace, terminalId: `terminal-${operationId}`,
+                steps: [{ index: 0, source: { kind: 'command', command: 'install' }, state: step, exitCode: step === 'failed' ? 3 : 0 }] } });
+        const read = () => selectors.selectForProjectSetup(store.getSnapshot(), { accountId: 'account-a', workspace })?.snapshot.operationId ?? null;
+        // The start failed for its own reason after its setup worked.
+        merge(store, [setup('start-failed-later', 200, 'succeeded', 'failed')]);
+        expect(read()).toBeNull();
+        merge(store, [setup('setup-failed', 300, 'failed', 'failed')]);
+        expect(read()).toBe('setup-failed');
+        merge(store, [setup('setup-worked', 400, 'succeeded', 'succeeded')]);
+        expect(read()).toBeNull();
+    });
+
     it('selects unnamed native Scripts by the entire source reference rather than target text', () => {
         const store = createActionOperationStore();
         const selectors = createActionOperationSelectors();
