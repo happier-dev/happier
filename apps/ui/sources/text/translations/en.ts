@@ -2609,6 +2609,7 @@ const enRuns = {
     failedWithoutCause: "This run stopped with an error.",
     toolRefused: "A tool was refused, and the Agent stopped there without an answer.",
     toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `This run is read-only, so ${tool} was refused.` : `${tool} was refused.`} The Agent stopped there without an answer.`,
+    ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} is an Agent you set up yourself, and this computer can’t read its settings.` : 'This computer can’t read the settings of an Agent you set up yourself.'} Choose another Agent.`,
     httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
     latestToolResultTitle: 'Latest tool result',
     latestToolResultRaw: 'Raw payload',

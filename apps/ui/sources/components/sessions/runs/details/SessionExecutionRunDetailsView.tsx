@@ -1012,7 +1012,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // A failed Run whose transcript page already says its failure (the SubAgentRun marker) says it once there.
     const transcriptStatesFailure = failedTurn === null && transcriptMessage?.kind === 'tool-call'
         && presentExecutionRunResultFailure(transcriptMessage.tool?.result) !== null;
-    const turnFailure = presentExecutionRunFailure(runError);
+    const turnFailure = presentExecutionRunFailure(runError, state.status === 'loaded'
+        ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null);
     const lastMessage = runTranscriptMessages.at(-1);
     // The conversation below ends in a row that says the same sentence.
     const conversationStatesFailure = failedTurn !== null && lastMessage?.kind === 'agent-text'

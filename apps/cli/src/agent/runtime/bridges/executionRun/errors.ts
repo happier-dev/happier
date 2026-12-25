@@ -7,7 +7,7 @@ import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { AgentIdV1Schema } from '@happier-dev/protocol/agents/agentIdV1';
-import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunContextRefusalReasonSchema, ExecutionRunRefusedToolSchema, withExecutionRunStartFailureDetails, type ExecutionRunRefusedTool } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -24,6 +24,7 @@ import axios from 'axios';
 import { normalizeConnectedServiceUxDiagnosticV1, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/cli-common/plugins/errors';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
@@ -211,6 +212,11 @@ export function projectExecutionRunError(
   context?: Readonly<{ runId: string; requestId?: string | null; inputRejected?: true }>,
 ): NonNullable<ExecutionRunState['error']> & Readonly<{ message: string }> {
   recordExecutionRunHttpFailure(error, value => value, context);
+  // A guest's own Agents stay encrypted on somebody else's computer: trying again can't open them.
+  if (error instanceof AcpCatalogUnavailableError && error.reason === 'encryption-material-unavailable') {
+    return { code: EXECUTION_RUN_OWN_AGENT_UNAVAILABLE,
+      message: 'This computer can’t read the settings of an Agent you set up yourself. Choose another Agent.' };
+  }
   const issue = readExecutionRunRuntimeIssue(error);
   const metadataIssue = issue ? projectRuntimeIssueForServer(context?.inputRejected ? { ...issue, inputRejected: true } : issue) : undefined;
   const native = issue && metadataIssue ? readNativeFailureReason(issue, metadataIssue) : undefined;

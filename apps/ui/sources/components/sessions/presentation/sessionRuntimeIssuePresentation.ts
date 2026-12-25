@@ -35,7 +35,7 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
@@ -192,6 +192,7 @@ function resolveSessionStartupFailureCause(
     // The Agent answered, but the Run couldn't read a result from it; the code stays for Details.
     if (code === 'invalid_output') return t('session.startFailure.cause.invalid_output');
     if (code === EXECUTION_RUN_TOOL_REFUSED) return t('runs.runDetails.toolRefused');
+    if (code === EXECUTION_RUN_OWN_AGENT_UNAVAILABLE) return t('runs.runDetails.ownAgentUnavailable', { agent: null });
     const startupRecovery = presentSessionStartupFailureRecovery([code]);
     if (startupRecovery) return startupRecovery.cause;
     // The Machine's own read of the Home went unanswered. With a cause, ECONNREFUSED can be the Agent's own server instead.
@@ -394,9 +395,9 @@ export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFail
 /**
  * A failed Run's one sentence: its typed runtime issue when it carries one, else the cause its typed
  * error code names, else a plain "stopped with an error" with that code, unless the code only says it failed.
- * A failed Run never shows nothing.
+ * A failed Run never shows nothing. `agent` is the Run's Agent as the caller names it.
  */
-export function presentExecutionRunFailure(error: ExecutionRunFailureInput | null | undefined): Readonly<{
+export function presentExecutionRunFailure(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): Readonly<{
     message: string;
     reset: string | null;
     recovery: string | null;
@@ -406,6 +407,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
     if (error.refusedTool) return { reset: null, recovery: null, message: t('runs.runDetails.toolRefusedNamed', {
         tool: error.refusedTool.name, readOnly: error.refusedTool.readOnly }) };
+    if (agent && error.code === EXECUTION_RUN_OWN_AGENT_UNAVAILABLE) return { reset: null, recovery: null,
+        message: t('runs.runDetails.ownAgentUnavailable', { agent }) };
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readUnexplainedTurnReason(issue, error.runtimeIssueV1)
@@ -426,9 +429,9 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
  * carries one, else the first line of its typed cause; with the limit's reset when it names one.
  */
 type ExecutionRunFailureSummary = Readonly<{ summary: string; reset: string | null }>;
-export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput): ExecutionRunFailureSummary;
-export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined): ExecutionRunFailureSummary | null;
-export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined): ExecutionRunFailureSummary | null {
+export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput, agent?: string | null): ExecutionRunFailureSummary;
+export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null;
+export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null {
     if (!error) return null;
     if (error.runtimeIssueV1) {
         const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
@@ -436,7 +439,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         if (issue.summary && !readUnexplainedTurnReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }
-    const presented = presentExecutionRunFailure(error);
+    const presented = presentExecutionRunFailure(error, agent);
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;
 }
 
@@ -452,7 +455,7 @@ export function presentExecutionRunResultFailure(result: unknown): string | null
     if (record.status !== 'failed') return null;
     const error = ExecutionRunErrorSchema.safeParse(record.error);
     if (!error.success) return null;
-    const presented = presentExecutionRunFailure(error.data);
+    const presented = presentExecutionRunFailure(error.data, typeof record.backendId === 'string' ? record.backendId : null);
     return presented ? [presented.message, presented.reset].filter(Boolean).join(' · ') : null;
 }
 

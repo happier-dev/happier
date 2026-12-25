@@ -3348,6 +3348,7 @@ export const fr: TranslationStructure = {
       failedWithoutCause: "Cette exécution s’est arrêtée sur une erreur.",
       toolRefused: "Un outil a été refusé et l’agent s’est arrêté là sans répondre.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Cette exécution est en lecture seule, donc ${tool} a été refusé.` : `${tool} a été refusé.`} L’agent s’est arrêté là sans répondre.`,
+      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} est un agent que vous avez configuré vous-même, et cet ordinateur ne peut pas lire ses réglages.` : 'Cet ordinateur ne peut pas lire les réglages d’un agent que vous avez configuré vous-même.'} Choisissez un autre agent.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Dernier résultat d’outil",
       latestToolResultRaw: "Charge brute",

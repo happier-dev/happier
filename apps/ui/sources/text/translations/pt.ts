@@ -3559,6 +3559,7 @@ export const pt: TranslationStructure = {
       failedWithoutCause: "Esta execução parou com um erro.",
       toolRefused: "Uma ferramenta foi recusada e o agente parou ali sem responder.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Esta execução é somente leitura, por isso ${tool} foi recusado.` : `${tool} foi recusado.`} O agente parou ali sem responder.`,
+      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} é um agente que você configurou, e este computador não consegue ler as configurações dele.` : 'Este computador não consegue ler as configurações de um agente que você configurou.'} Escolha outro agente.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Último resultado da ferramenta",
       latestToolResultRaw: "Carga bruta",

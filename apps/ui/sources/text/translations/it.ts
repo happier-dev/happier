@@ -3337,6 +3337,7 @@ export const it: TranslationStructure = {
       failedWithoutCause: "Questa esecuzione si è interrotta con un errore.",
       toolRefused: "Uno strumento è stato rifiutato e l'agente si è fermato lì senza rispondere.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Questa esecuzione è in sola lettura, quindi ${tool} è stato rifiutato.` : `${tool} è stato rifiutato.`} L'agente si è fermato lì senza rispondere.`,
+      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} è un agente che hai configurato tu e questo computer non può leggerne le impostazioni.` : 'Questo computer non può leggere le impostazioni di un agente che hai configurato tu.'} Scegli un altro agente.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Ultimo risultato dello strumento",
       latestToolResultRaw: "Payload grezzo",

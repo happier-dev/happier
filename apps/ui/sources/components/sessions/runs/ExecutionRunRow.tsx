@@ -73,10 +73,10 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     const { run, onPress } = props;
     // A failed Run says its typed cause (the shared presenter's one line) instead of its process facts, first on
     // its line: a phone row ellipsizes what follows, so the cause stays visible.
-    const failure = run.status !== 'failed' ? null
-        : presentExecutionRunFailureSummary(run.error ?? (run.errorCode ? { code: run.errorCode } : null))?.summary ?? null;
-    const subtitle = failure ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
     const backendLabel = resolveExecutionRunBackendLabel(run.backendTarget);
+    const failure = run.status !== 'failed' ? null
+        : presentExecutionRunFailureSummary(run.error ?? (run.errorCode ? { code: run.errorCode } : null), backendLabel)?.summary ?? null;
+    const subtitle = failure ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
     const agentMarkId = resolveExecutionRunAgentMarkId(run.backendTarget, theme);
     // The run's state in the roster's words (sessionAgentActivityPresentation) and the shared tone (I3).
     const activityStatus = readExecutionRunAgentActivityStatus(run.status);

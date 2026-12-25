@@ -12,7 +12,7 @@ import { resolveSessionStartFailureNotice } from '@/components/sessions/startFai
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
+import { describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentExecutionRunResultFailure, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 import { SESSION_MODEL_TRANSITION_FAILURE_STATUSES, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
@@ -137,6 +137,25 @@ it.each([
     await useLanguage('en');
     expect(presentSessionStartupFailureCause(code)).toMatch(explanation);
     expect(presentExecutionRunFailureSummary({ code }).summary).toMatch(explanation);
+});
+
+it('names the Agent somebody set up themselves that the Run’s computer doesn’t have', async () => {
+    const error = { code: 'own_agent_unavailable_on_machine' };
+    const summaries = new Set<string>();
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const { summary } = presentExecutionRunFailureSummary(error, 'My Agent');
+        expect(summary).toContain('My Agent');
+        expect(presentExecutionRunFailure(error, 'My Agent')?.message).toBe(summary);
+        // The Run's card in the conversation knows only the id the Agent was saved under.
+        expect(presentExecutionRunResultFailure({ status: 'failed', backendId: 'my-agent', error })).toContain('my-agent');
+        summaries.add(summary);
+        // A Workflow step keeps the code and the raw message only.
+        const step = describeKnownWorkflowRunFailure(error.code)?.message;
+        expect(step).toBeTruthy();
+        expect(step).not.toContain(error.code);
+    }
+    expect(summaries.size).toBe(SUPPORTED_LANGUAGE_CODES.length);
 });
 
 it('names the refused tool of a Run that ended there, and says so without the name where only the code is known', async () => {

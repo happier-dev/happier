@@ -3524,6 +3524,7 @@ export const es: TranslationStructure = {
       failedWithoutCause: "Esta ejecución se detuvo con un error.",
       toolRefused: "Se rechazó una herramienta y el agente se detuvo ahí sin responder.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Esta ejecución es de solo lectura, así que se rechazó ${tool}.` : `Se rechazó ${tool}.`} El agente se detuvo ahí sin responder.`,
+      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} es un agente que configuraste tú, y este ordenador no puede leer su configuración.` : 'Este ordenador no puede leer la configuración de un agente que configuraste tú.'} Elige otro agente.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Último resultado de la herramienta",
       latestToolResultRaw: "Carga sin procesar",

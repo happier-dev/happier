@@ -3361,6 +3361,7 @@ export const pl: TranslationStructure = {
           failedWithoutCause: "To uruchomienie zatrzymało się z błędem.",
           toolRefused: "Odmówiono użycia narzędzia i agent zatrzymał się w tym miejscu bez odpowiedzi.",
           toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `To uruchomienie jest tylko do odczytu, więc odmówiono użycia ${tool}.` : `Odmówiono użycia ${tool}.`} Agent zatrzymał się w tym miejscu bez odpowiedzi.`,
+          ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} to agent skonfigurowany przez Ciebie, a ten komputer nie może odczytać jego ustawień.` : 'Ten komputer nie może odczytać ustawień agenta skonfigurowanego przez Ciebie.'} Wybierz innego agenta.`,
           httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
           latestToolResultTitle: "Ostatni wynik narzędzia",
           latestToolResultRaw: "Surowe dane",

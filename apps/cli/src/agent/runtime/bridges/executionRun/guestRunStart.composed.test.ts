@@ -1,10 +1,11 @@
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
 import { retainExecutionRunState, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -26,6 +27,10 @@ const method = SESSION_RPC_METHODS.EXECUTION_RUN_START;
 it('starts the guest\'s Review and other Runs on somebody else\'s computer, and nobody else\'s', { timeout: 120_000 }, async () => {
   let encrypted = false;
   await runRequesterAttributionCase('protected child', false, { parentRuntime: true, computerOwnerAccountId, agentNativeHome: true,
+    runtimePluginIds: ['happier.agent.custom-acp'],
+    acpCatalog: () => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'their-agent', name: 'their-agent', title: 'My Agent',
+      launch: { kind: 'command', command: process.execPath, args: ['-v'] }, env: {}, createdAt: 1, updatedAt: 1,
+      capabilities: { supportsLoadSession: false, supportsModes: 'no', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] }),
     // The Home confirms a signed start only for the guest it lets use this computer.
     registerHomeRoutes: routes => {
       routes.post('/v1/actions/:actionId/execution-authorization/verify', async () => ({ ok: true }));
@@ -46,13 +51,14 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
     fixture.nativeOpen.mockImplementation(native.open);
     let requests = 0;
     const start = async (actionId: 'review.start' | 'subagents.delegate.start', input: Readonly<{
-      accountId?: string; reportedOwner?: string; ownCommand?: boolean; asOwner?: boolean; }> = {}) => {
+      accountId?: string; reportedOwner?: string; ownCommand?: boolean; asOwner?: boolean; ownAgent?: string; }> = {}) => {
       const requestId = `guest-run-${++requests}`;
       const accountId = input.accountId ?? guest.accountId;
       const custodianAccountId = input.reportedOwner ?? computerOwnerAccountId;
       const params = { sessionId, intent: actionId === 'review.start' ? 'review' : 'delegate', instructions: 'Look at the change.',
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-        backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, modelSelection: null, connectedServices: null };
+        backendTarget: input.ownAgent ? { kind: 'configuredAcpBackend', backendId: input.ownAgent }
+          : { kind: 'agent', identity: fixture.agentIdentity }, modelSelection: null, connectedServices: null };
       const callerInputAuthorization = sealExternalActionRequesterAccountContextV1({
         authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: requestId, binding: {
           accountId, custodianAccountId, admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 },
@@ -84,6 +90,11 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
       failureCause: { phase: 'rpc.admission.requester_account_preparation' } });
     encrypted = true;
     expect(await start('subagents.delegate.start')).toMatchObject(started);
+    // The list of Agents the guest set up stays encrypted here, so the Run ends with a reason of its own.
+    const ownAgent = await start('subagents.delegate.start', { ownAgent: 'their-agent' });
+    if (!('runId' in ownAgent)) throw new Error(JSON.stringify(ownAgent));
+    await vi.waitFor(async () => expect(await readRetainedExecutionRunRecord(String(ownAgent.runId))).toMatchObject({ state: {
+      status: 'failed', error: { code: 'own_agent_unavailable_on_machine', inputDispatch: 'not_attempted' } } }), { timeout: 20_000 });
   } });
 });
 

@@ -3203,6 +3203,7 @@ export const de: TranslationStructure = {
             failedWithoutCause: "Dieser Lauf wurde mit einem Fehler beendet.",
             toolRefused: "Ein Tool wurde abgelehnt, und der Agent hat dort ohne Antwort aufgehört.",
             toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Dieser Lauf darf nur lesen, deshalb wurde ${tool} abgelehnt.` : `${tool} wurde abgelehnt.`} Der Agent hat dort ohne Antwort aufgehört.`,
+            ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} ist ein Agent, den du selbst eingerichtet hast, und dieser Computer kann seine Einstellungen nicht lesen.` : 'Dieser Computer kann die Einstellungen eines Agenten nicht lesen, den du selbst eingerichtet hast.'} Wähle einen anderen Agenten.`,
             httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
             latestToolResultTitle: 'Letztes Tool-Ergebnis',
             latestToolResultRaw: 'Rohdaten',

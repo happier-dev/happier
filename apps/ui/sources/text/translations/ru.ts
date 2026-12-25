@@ -3362,6 +3362,7 @@ export const ru: TranslationStructure = {
       failedWithoutCause: "Этот запуск остановился с ошибкой.",
       toolRefused: "В использовании инструмента отказано, и агент остановился на этом без ответа.",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `Этот запуск только для чтения, поэтому в использовании ${tool} отказано.` : `В использовании ${tool} отказано.`} Агент остановился на этом без ответа.`,
+      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} — агент, которого вы настроили сами, и этот компьютер не может прочитать его настройки.` : 'Этот компьютер не может прочитать настройки агента, которого вы настроили сами.'} Выберите другого агента.`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "Последний результат инструмента",
       latestToolResultRaw: "Сырые данные",

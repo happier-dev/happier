@@ -258,6 +258,8 @@ export type ExecutionRunListRequest = ExecutionRunListRequestBase;
 
 /** The turn ended on a tool Happier refused, without an answer; `refusedTool` names it. */
 export const EXECUTION_RUN_TOOL_REFUSED = 'execution_run_tool_refused';
+/** The Run's Agent is one the person set up, and its computer can't open their Agent settings. */
+export const EXECUTION_RUN_OWN_AGENT_UNAVAILABLE = 'own_agent_unavailable_on_machine';
 
 export const ExecutionRunRefusedToolSchema = lazyZodSchema(() => z.looseObject({
   name: z.string().check(z.minLength(1)),
