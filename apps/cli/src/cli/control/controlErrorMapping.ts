@@ -42,6 +42,7 @@ export function mapUnknownErrorToControlError(
     || rawCode === 'mcp_catalog_unavailable'
     || rawCode === 'agent_isolation_unavailable'
     || rawCode === 'client_refused'
+    || rawCode === 'cli_relogin_required'
     || rawCode === 'no_machine_online'
     || rawCode === 'mcp_server_not_found'
     || rawCode === 'mcp_oauth_resource_requires_https'

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { mapUnknownErrorToControlError } from './controlErrorMapping';
 import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
+import { CliReloginRequiredError } from '@/persistence';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 
 describe('mapUnknownErrorToControlError', () => {
@@ -24,6 +25,10 @@ describe('mapUnknownErrorToControlError', () => {
   it('preserves unavailable connected account defaults as an expected domain refusal', () => {
     expect(mapUnknownErrorToControlError(new ConnectedServicesDefaultUnavailableError('connected_services_default_settings_invalid')))
       .toMatchObject({ code: 'connected_services_default_unavailable', unexpected: false });
+  });
+  it('keeps a sign-in the CLI has to renew as an expected refusal', () => {
+    expect(mapUnknownErrorToControlError(new CliReloginRequiredError(), 'none'))
+      .toMatchObject({ code: 'cli_relogin_required', unexpected: false });
   });
   it('preserves an unavailable MCP catalog as an expected domain refusal', () => {
     // This shared boundary accepts unknown errors; reader/store production is

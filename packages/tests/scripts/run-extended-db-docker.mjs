@@ -253,7 +253,7 @@ export async function main(argv = process.argv) {
       '--health-timeout',
       '3s',
       '--health-retries',
-      '60',
+      '120', // a slow disk needs all of the 120 s waited for below
       ...envPairs,
       plan.image,
       ],

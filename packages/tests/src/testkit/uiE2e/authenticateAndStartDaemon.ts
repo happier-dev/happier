@@ -12,7 +12,7 @@ import { createAccountAndReachConnectMachineState } from './createAccountAndReac
 import type { CliTestLaunchSpec } from '../process/cliLaunchSpec';
 import type { EnvOverrides } from '../env';
 
-export async function authenticateAndStartDaemon(params: Readonly<{
+type AuthenticateAndStartDaemonParams = Readonly<{
   page: Page;
   testDir: string;
   cliHomeDir: string;
@@ -32,7 +32,9 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   extraEnv?: EnvOverrides;
   cliLaunchSpec?: CliTestLaunchSpec;
   variant?: 'dev' | 'stable';
-}>): Promise<StartedDaemon> {
+}>;
+
+export async function authenticateTerminal(params: AuthenticateAndStartDaemonParams): Promise<void> {
   await gotoCommittedWithRetries(params.page, params.initialUiUrl ?? params.uiBaseUrl, params.initialUiGotoTimeoutMs);
   await waitForInitialAppUi({
     page: params.page,
@@ -122,7 +124,10 @@ export async function authenticateAndStartDaemon(params: Readonly<{
   } finally {
     await cliLogin.stop().catch(() => {});
   }
+}
 
+export async function authenticateAndStartDaemon(params: AuthenticateAndStartDaemonParams): Promise<StartedDaemon> {
+  await authenticateTerminal(params);
   return await startTestDaemon({
     testDir: params.testDir,
     happyHomeDir: params.cliHomeDir,

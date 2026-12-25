@@ -49,7 +49,7 @@ async function readBrowserAuthDiagnostics(page: BrowserSessionAccessPage): Promi
   });
 }
 
-async function readBrowserBearerToken(page: BrowserSessionAccessPage): Promise<string> {
+export async function readBrowserBearerToken(page: BrowserSessionAccessPage): Promise<string> {
   const token = await page.evaluate(() => {
     if (typeof window === 'undefined' || !window.localStorage) return null;
 
