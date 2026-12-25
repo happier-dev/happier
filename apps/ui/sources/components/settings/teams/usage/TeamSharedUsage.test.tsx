@@ -494,6 +494,10 @@ describe('Budget this month', () => {
     const screen = await usagePage(serverId);
     await vi.waitFor(() => expect(text(screen)).toContain('teams.usage.budget.projectGone'));
     expect(text(screen)).toContain('$25');
+    // Changing it speaks of the same Project in the same words.
+    await act(async () => { screen.pressByTestId('team-usage-budgets-edit'); });
+    expect(text(screen)).toContain('teams.usage.budget.projectGone');
+    await act(async () => { screen.pressByTestId('team-usage-budgets-cancel'); });
     await act(async () => { screen.pressByTestId('team-usage-budget-project:account-gone:project-gone-remove'); });
     await vi.waitFor(() => expect(harness.requestsFor(POLICY_PATH).map((request) => request.input))
       .toEqual([{ v: 1, teamId: 'team-1', usageBudgets: [{ subject, monthlyUsd: null }] }]));

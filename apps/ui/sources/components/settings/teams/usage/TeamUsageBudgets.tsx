@@ -130,6 +130,10 @@ export function TeamUsageBudgets(props: TeamUsagePeople & Readonly<{
     if (monthMembers || sharing.kind !== 'used') return sharing;
     return onRetryMonth ? undefined : null;
   };
+  const fieldLabel = (line: TeamUsageBudgetEditLine, accountIds: readonly string[]) => {
+    const budget = budgets.find((entry) => sameTeamUsageBudgetSubjectV1(entry.subject, line.subject));
+    return budget && useOf(budget)?.kind === 'not_shared' ? t('teams.usage.budget.projectGone') : projectLabel(line.name, accountIds);
+  };
   const meter = (budget: TeamUsageBudgetV1) => {
     const { subject, monthlyUsd } = budget;
     const id = teamUsageBudgetSubjectId(subject);
@@ -171,7 +175,7 @@ export function TeamUsageBudgets(props: TeamUsagePeople & Readonly<{
         <RoundButton testID="team-usage-budgets-edit" size="small" display="inverted" title={t(budgets.length > 0 ? 'teams.usage.budget.manage' : 'teams.usage.budget.set')}
           onPress={() => { setDrafts({}); setError(null); }} />
       )}>
-      {drafts ? budgetFields({ people, lines, drafts, disabled: saving, projectLabel, all: allProjects, onToggleAll: () => setAllProjects((current) => !current),
+      {drafts ? budgetFields({ people, lines, drafts, disabled: saving, projectLabel: fieldLabel, all: allProjects, onToggleAll: () => setAllProjects((current) => !current),
         onChange: (id, text) => { setDrafts((current) => ({ ...current, [id]: text })); setError(null); } }) : (
         <>
           {budgets.length === 0 ? (
@@ -211,7 +215,7 @@ function budgetFields(input: Readonly<{
   lines: readonly TeamUsageBudgetEditLine[];
   drafts: Readonly<Record<string, string>>;
   disabled: boolean;
-  projectLabel: (name: string | null, accountIds: readonly string[]) => string;
+  projectLabel: (line: TeamUsageBudgetEditLine, accountIds: readonly string[]) => string;
   onChange: (id: string, text: string) => void;
   /** Every Project is listed, not only the leading ones. */
   all: boolean;
@@ -228,7 +232,7 @@ function budgetFields(input: Readonly<{
         const { id, subject } = line;
         const text = drafts[id] ?? teamUsageBudgetText(line);
         const title = subject.kind === 'team' ? t('teams.usage.budget.wholeTeam') : subject.kind === 'member' ? people.name(subject.accountId)
-          : projectLabel(line.name, subject.keys.map((key) => key.accountId));
+          : projectLabel(line, subject.keys.map((key) => key.accountId));
         return (
           <Item key={id} title={title} {...(line.repository ? { subtitle: line.repository } : {})} accessoryLayout="adaptive" showChevron={false}
             {...(subject.kind === 'member' ? { leftElement: people.avatar(subject.accountId, AVATAR) } : {})}
