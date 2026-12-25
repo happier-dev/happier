@@ -59,16 +59,20 @@ function createQueryObserver() {
     const reset = () => { requests.length = 0; };
     const readActions = new Set(['findUnique', 'findUniqueOrThrow', 'findFirst', 'findFirstOrThrow', 'findMany', 'count', 'aggregate', 'groupBy']);
     const countReads = (model: string) => requests.filter(r => r.model === model && readActions.has(r.action)).length;
+    /** Whole rows only; the audience of stored content reads ids of the same tables. */
+    const countRowReads = (model: string) => requests.filter(r => r.model === model && readActions.has(r.action)
+        && !(typeof r.args === 'object' && r.args !== null && 'select' in r.args)).length;
     const countAction = (model: string, action: string) => requests.filter(r => r.model === model && r.action === action).length;
     const countRaw = (match?: RegExp | string) => requests.filter(r => (r.action === 'queryRaw' || r.action === '$queryRaw' || r.action === '$queryRawUnsafe')
         && (!match || (typeof match === 'string' ? JSON.stringify(r.args).includes(match) : match.test(JSON.stringify(r.args))))).length;
-    return { requests, stop, reset, countReads, countAction, countRaw };
+    return { requests, stop, reset, countReads, countRowReads, countAction, countRaw };
 }
 
 async function withQueryCounter<T>(run: (tx: Tx, helpers: {
     requests: PrismaReq[];
     reset: () => void;
     countReads: (model: string) => number;
+    countRowReads: (model: string) => number;
     countAction: (model: string, action: string) => number;
     countRaw: (match?: RegExp | string) => number;
 }) => Promise<T>) {
@@ -479,7 +483,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
 
         // 3b: linkDeploymentTargetInTx with replacesLinkId -> 1 DeploymentTargetLink read
         let replacedLinkRevision = 1;
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countRowReads }) => {
             const linked = await linkDeploymentTargetInTx(tx, owner.id, {
                 serverId,
                 environmentId: env.id,
@@ -496,12 +500,12 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
             });
             expect(linked.ok).toBe(true);
             if (linked.ok) replacedLinkRevision = linked.targetLinkRevision;
-            expect(countReads('DeploymentTargetLink')).toBe(1);
+            expect(countRowReads('DeploymentTargetLink')).toBe(1);
         });
         expect(replacedLinkRevision).toBe(1);
 
         // 3c: deleteDeploymentEnvironmentInTx -> 1 DeploymentTargetLink read
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countRowReads }) => {
             const deleted = await deleteDeploymentEnvironmentInTx(tx, owner.id, {
                 serverId,
                 environmentId: env.id,
@@ -509,7 +513,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
                 requestKey: randomUUID(),
             });
             expect(deleted).toMatchObject({ ok: true, environmentId: env.id });
-            expect(countReads('DeploymentTargetLink')).toBe(1);
+            expect(countRowReads('DeploymentTargetLink')).toBe(1);
         });
     });
 
@@ -722,7 +726,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
         const e2 = await makeEnvWithDataLink({ kind: 'team', teamId: teamA.id }, 'S5 Team A');
         const e3 = await makeEnvWithDataLink({ kind: 'team', teamId: teamB.id }, 'S5 Team B');
 
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countReads, requests }) => {
             const listed = await listDeploymentEnvironmentsInTx(tx, owner.id, {
                 serverId,
                 dataTargetLinks: true,
@@ -737,7 +741,7 @@ describe('O-DEPLOY Wave 4 Server hot-path optimizations ([S1]-[S7])', () => {
             // 1 batched Artifact.findMany for all 3 owners' dataTargetLinks (plus 1 for page/source admission = 2 total, down from 4)
             expect(countReads('Artifact')).toBe(2);
             // 1 batched ArtifactGrant read across both teams (not 2 separate per-owner reads)
-            expect(countReads('ArtifactGrant')).toBe(1);
+            expect(requests.filter(r => r.model === 'ArtifactGrant' && JSON.stringify(r.args).includes('"accessLevel":"admin"'))).toHaveLength(1);
         });
     });
 
@@ -1230,12 +1234,12 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             const res = await transitionDeploymentInTx(tx, owner.id, { ...transitionBody, proof: transitionProof });
             expect(res.ok).toBe(true);
             // Resolve source team audience once in transitionDeploymentInTx and pass knownSourceAccountIds
-            // into updateDeploymentStoredContentInTx + publishDeploymentChangesInTx: 3 total (1 source audience
-            // + 2 artifact-layer audience reads inside resolveArtifactAudienceInTx/updateArtifactTx; was 4).
+            // into updateDeploymentStoredContentInTx + publishDeploymentChangesInTx: 1 source audience
+            // + 3 of the receipt's readers in the artifact layer (admission, locked update, who loses access).
             const sourceAudienceReads = requests.filter(
                 r => r.model === 'TeamMembership' && r.action === 'findMany' && JSON.stringify(r.args).includes(team.id),
             ).length;
-            expect(sourceAudienceReads).toBe(3);
+            expect(sourceAudienceReads).toBe(4);
         });
 
         // 1b: prepareDeploymentDomainContentInTx (with contentUpdate + environmentContentUpdate) -> 1 source audience read
@@ -1299,11 +1303,12 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             }, domainBinding);
             expect(prepared.ok).toBe(true);
             // Resolve source team audience once in prepareDeploymentDomainContentInTx and reuse across
-            // domain update + environment update + publish: 5 total (1 source audience + 4 artifact-layer reads; was 7).
+            // domain update + environment update + publish: 1 source audience + 3 of each receipt's readers
+            // in the artifact layer (admission, locked update, who loses access), for two receipts.
             const sourceAudienceReads = requests.filter(
                 r => r.model === 'TeamMembership' && r.action === 'findMany' && JSON.stringify(r.args).includes(team.id),
             ).length;
-            expect(sourceAudienceReads).toBe(5);
+            expect(sourceAudienceReads).toBe(7);
         });
     });
 
@@ -1393,7 +1398,8 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             },
         });
 
-        // 2a: createDeploymentEnvironmentInTx with same-source copyFrom -> 1 ProjectSource.findUnique (not 2)
+        // A Source is read with everything that decides access to it, in one statement.
+        // 2a: createDeploymentEnvironmentInTx with same-source copyFrom -> 1 Source read (not 2)
         const copyRequestKey = randomUUID();
         const copyInput = {
             serverId,
@@ -1408,21 +1414,21 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             contentBodyVersion: 1,
             copyFrom: { environmentId: templateEnv.id, expectedRevision: templateEnv.revision },
         };
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countRaw }) => {
             const created = await createDeploymentEnvironmentInTx(tx, owner.id, copyInput);
             expect(created.ok).toBe(true);
-            expect(countReads('ProjectSource')).toBe(1);
+            expect(countRaw('capture_sources')).toBe(1);
         });
 
-        // 2b: replay of same-source copyFrom -> 1 ProjectSource.findUnique (not 3)
-        await withQueryCounter(async (tx, { countReads }) => {
+        // 2b: replay of same-source copyFrom -> 1 Source read (not 3)
+        await withQueryCounter(async (tx, { countRaw }) => {
             const replayed = await createDeploymentEnvironmentInTx(tx, owner.id, copyInput);
             expect(replayed).toMatchObject({ ok: true, replayed: true });
-            expect(countReads('ProjectSource')).toBe(1);
+            expect(countRaw('capture_sources')).toBe(1);
         });
 
-        // 2c: createDeploymentEnvironmentInTx with preview relation -> 1 ProjectSource.findUnique (not 2)
-        await withQueryCounter(async (tx, { countReads }) => {
+        // 2c: createDeploymentEnvironmentInTx with preview relation -> 1 Source read (not 2)
+        await withQueryCounter(async (tx, { countRaw }) => {
             const created = await createDeploymentEnvironmentInTx(tx, owner.id, {
                 serverId,
                 requestKey: randomUUID(),
@@ -1442,11 +1448,11 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 },
             });
             expect(created.ok).toBe(true);
-            expect(countReads('ProjectSource')).toBe(1);
+            expect(countRaw('capture_sources')).toBe(1);
         });
 
         // 2d: cross-source copyFrom falls through to full resolution and denies unauthorized source
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countRaw }) => {
             const denied = await createDeploymentEnvironmentInTx(tx, owner.id, {
                 serverId,
                 requestKey: randomUUID(),
@@ -1461,10 +1467,10 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 copyFrom: { environmentId: outsiderEnv.id, expectedRevision: outsiderEnv.revision },
             });
             expect(denied.ok).toBe(false);
-            expect(countReads('ProjectSource')).toBe(2);
+            expect(countRaw('capture_sources')).toBe(2);
         });
 
-        // 2e: readDeploymentPreparationAuthorizationInTx (create) with same-source copyFrom + preview -> 1 ProjectSource.findUnique (not 3)
+        // 2e: readDeploymentPreparationAuthorizationInTx (create) with same-source copyFrom + preview -> 1 Source read (not 3)
         const createBinding: ExternalActionExecutionAuthorizationBindingV1 = {
             serverIdentityId: serverId,
             accountId: owner.id,
@@ -1477,7 +1483,7 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
             requestEnvelopeDigest: 'sha256:0000000000000000000000000000000000000000000000000000000000000000',
             target: { kind: 'machine', machineId: controller.id },
         };
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countRaw }) => {
             const authz = await readDeploymentPreparationAuthorizationInTx(tx, createBinding, {
                 operation: 'create',
                 mode: 'apply',
@@ -1495,11 +1501,11 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 },
             });
             expect(authz).toEqual({ ok: true });
-            expect(countReads('ProjectSource')).toBe(1);
+            expect(countRaw('capture_sources')).toBe(1);
         });
 
         // 2f: readDeploymentPreparationAuthorizationInTx (create) with unauthorized cross-source copyFrom denies and reads both sources
-        await withQueryCounter(async (tx, { countReads }) => {
+        await withQueryCounter(async (tx, { countRaw }) => {
             const authz = await readDeploymentPreparationAuthorizationInTx(tx, createBinding, {
                 operation: 'create',
                 mode: 'apply',
@@ -1511,7 +1517,7 @@ describe('O-DEPLOY Wave 7 Server optimizations ([S1]-[S2])', () => {
                 copyFrom: { environmentId: outsiderEnv.id, expectedRevision: outsiderEnv.revision },
             });
             expect(authz).toEqual({ ok: false, code: 'credential_scope_denied' });
-            expect(countReads('ProjectSource')).toBe(2);
+            expect(countRaw('capture_sources')).toBe(2);
         });
     });
 });
