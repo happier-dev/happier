@@ -13,6 +13,8 @@ import { type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 const platform = vi.hoisted(() => {
     const state = {
         OS: 'web',
@@ -160,12 +162,12 @@ describe('creator-local Runner package assembly', () => {
             const installation = tweetnacl.sign.keyPair();
             const payload = {
                 v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding: custody.binding,
-                runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url'),
                 installation: {
                     installationId: 'fixture-installation',
                     publicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({ payload: {
-                        version: 1, installationId: 'fixture-installation', machineId: custody.binding.machineId,
+                        version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'fixture-installation', machineId: custody.binding.machineId,
                         accountId: custody.binding.creatorAccountId,
                     }, privateKey: installation.secretKey }),
                 },
@@ -175,7 +177,8 @@ describe('creator-local Runner package assembly', () => {
                 new TextEncoder().encode(createCanonicalJsonSigningInput(payload)), decodeBase64(secret, 'base64url'),
             ), 'base64url') };
             const invalidClaim = { ...claim, payload: { ...payload,
-                runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url'),
+                installation: { ...payload.installation,
+                    installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(70), 'base64url') },
             } };
             await expect(exportRunnerActivationPackage({ ...input,
                 projection: { ...input.projection, state: 'claimed', claim: invalidClaim },

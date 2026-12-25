@@ -19,7 +19,7 @@ import { signRunnerClaimV1, signRunnerEndpointFactsV1 } from '@happier-dev/proto
 import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
-import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import { openRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { computeRunnerMachineContentKeyFingerprintV1, openRunnerMachineContentKeyVerifierFactV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, decodePlainMachineStoredContent} from '@happier-dev/protocol/machines/machineStoredContent';
@@ -107,6 +107,8 @@ const displayFacts = {
 };
 const connectedServiceReviewBindings = { v: 1 as const, bindings: [] };
 
+const runnerXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
+
 const endpointFactsContent = {
     v: 1 as const,
     directory: '/work/project',
@@ -127,7 +129,6 @@ function claimedFixture(
 ) {
     const activationKey = creatorActivation?.key ?? tweetnacl.sign.keyPair();
     const installationKey = tweetnacl.sign.keyPair();
-    const runnerBox = tweetnacl.box.keyPair();
     const binding = {
         activationId: creatorActivation?.activationId ?? '00000000-0000-4000-8000-000000000007',
         homeServerIdentityId: 'srv_runner',
@@ -141,10 +142,10 @@ function claimedFixture(
     const claim = signRunnerClaimV1({
         payload: {
             v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding,
-            runnerBoxPublicKey: encodeBase64(runnerBox.publicKey, 'base64url'),
             installation: {
                 installationId: 'runner-installation', publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
-                proof: signMachineInstallationProof({ payload: { version: 1, installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId }, privateKey: installationKey.secretKey }),
+                installationXWingPublicKey: encodeBase64(runnerXWing.publicKey, 'base64url'),
+                proof: signMachineInstallationProof({ payload: { version: 1, installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId, installationXWingPublicKey: encodeBase64(runnerXWing.publicKey, 'base64url') }, privateKey: installationKey.secretKey }),
             }, protocolEpoch: 1,
         }, activationSecretKey: activationKey.secretKey,
     });
@@ -154,7 +155,7 @@ function claimedFixture(
             : { t: 'encrypted', c: sealFacts?.(binding) ?? encodeBase64(sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(encryptedContent)), recipientPublicKey: decodeBase64(recipient.contentPublicKey, 'base64url'), randomBytes: tweetnacl.randomBytes }), 'base64url') } },
         activationSecretKey: activationKey.secretKey, installationSecretKey: installationKey.secretKey,
     });
-    return { activationKey, installationKey, runnerBox, binding, claim, projection: {
+    return { activationKey, installationKey, binding, claim, projection: {
         ...binding, draftId: 'draft-a', state: 'claimed' as const, closeReason: null,
         claim, endpointFacts: { status: 'available' as const, facts }, review: null, consent: null, readiness: null, materialization: null,
     } };
@@ -399,8 +400,8 @@ describe('creator Runner review and materialization', () => {
             projection: { ...fixture.projection, state: 'consented', review: prepared.review, consent, readiness },
             custody: prepared.custody, credentials, encryption, accountOwnerContent, tag: 'rotated-runner', agentState: null,
         });
-        const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(request.sealedBootstrap, 'base64url'), recipientSecretKey: fixture.runnerBox.secretKey });
-        const bootstrap = RunnerRuntimeBootstrapV1Schema.parse(JSON.parse(new TextDecoder().decode(opened!)));
+        const bootstrap = RunnerRuntimeBootstrapV1Schema.parse(await openRunnerPacketV1({ packet: 'runtime-bootstrap',
+            claim: fixture.claim.payload, sealed: request.sealedBootstrap, recipient: runnerXWing }));
         expect(bootstrap.storedContent.mode).toBe('e2ee');
         if (bootstrap.storedContent.mode !== 'e2ee') throw new Error('Expected encrypted Runner Session');
         const sessionKey = decodeBase64(bootstrap.storedContent.sessionDataEncryptionKey, 'base64url');
@@ -530,8 +531,8 @@ describe('creator Runner review and materialization', () => {
                 build: async () => { throw new Error('Already committed'); },
             })).resolves.toEqual(request);
         }
-        const opened = openBoxBundleWithSecretKey({ bundle: decodeBase64(request.sealedBootstrap, 'base64url'), recipientSecretKey: fixture.runnerBox.secretKey });
-        const bootstrap = RunnerRuntimeBootstrapV1Schema.parse(JSON.parse(new TextDecoder().decode(opened!)));
+        const bootstrap = RunnerRuntimeBootstrapV1Schema.parse(await openRunnerPacketV1({ packet: 'runtime-bootstrap',
+            claim: fixture.claim.payload, sealed: request.sealedBootstrap, recipient: runnerXWing }));
         expect(bootstrap).toMatchObject({
             homeServerIdentityId: fixture.binding.homeServerIdentityId,
             activationId: fixture.binding.activationId,
@@ -815,6 +816,25 @@ describe('creator Runner review and materialization', () => {
         })).rejects.toMatchObject({ code: 'runner_review_mismatch' });
     });
 
+    it('sends nothing when the Home names another X-Wing key for the Runner', async () => {
+        const fixture = claimedFixture();
+        const storeReview = vi.fn(async (activationId, review) => review);
+        const other = await createXWingDraft11Recipient(new Uint8Array(32).fill(70));
+        const { installation } = fixture.claim.payload;
+        const claim = { ...fixture.claim, payload: { ...fixture.claim.payload,
+            installation: { ...installation, installationXWingPublicKey: encodeBase64(other.publicKey, 'base64url') } } };
+        const { facts } = fixture.projection.endpointFacts;
+        await expect(prepareAndStoreRunnerActivationReviewV1({
+            client: { storeReview } as never,
+            projection: { ...fixture.projection, claim, endpointFacts: { status: 'available',
+                facts: { ...facts, payload: { ...facts.payload, claim: claim.payload } } } },
+            expectedBinding: fixture.binding, preparedAuthoring,
+            credentialSelectionBinding, reviewedProviderModel, displayFacts, connectedServiceReviewBindings,
+            credentials: { token: 'token' }, encryption: null,
+        })).rejects.toMatchObject({ code: 'runner_endpoint_facts_unavailable' });
+        expect(storeReview).not.toHaveBeenCalled();
+    });
+
     it('stores one sealed reviewed manifest, then builds the strict plain materialization request', async () => {
         const fixture = claimedFixture();
         const storeReview = vi.fn(async (activationId, review) => review);
@@ -827,11 +847,8 @@ describe('creator Runner review and materialization', () => {
         expect((prepared.review as unknown as Record<string, unknown>).agentTargetKey)
             .toBe('agent:happier.codex/codex');
         expect(storeReview).toHaveBeenCalledWith(fixture.binding.activationId, prepared.review);
-        const openedManifest = openBoxBundleWithSecretKey({
-            bundle: decodeBase64(prepared.review.sealedLaunchManifest, 'base64url'),
-            recipientSecretKey: fixture.runnerBox.secretKey,
-        });
-        expect(openedManifest && JSON.parse(new TextDecoder().decode(openedManifest))).toEqual(prepared.custody.launchManifest);
+        expect(await openRunnerPacketV1({ packet: 'launch-manifest', claim: fixture.claim.payload,
+            sealed: prepared.review.sealedLaunchManifest, recipient: runnerXWing })).toEqual(prepared.custody.launchManifest);
 
         const consent = signRunnerConsentV1({
             payload: { v: 1, purpose: 'happier.ephemeral-session-runner.consent', allow: true, claim: fixture.claim.payload, launchManifestCommitment: prepared.review.launchManifestCommitment },

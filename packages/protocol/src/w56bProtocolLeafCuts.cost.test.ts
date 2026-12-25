@@ -16,6 +16,8 @@ import { BuildDefaultProfileSchema } from "./organizationPolicy/buildDefaultProf
 import { parseOrganizationPolicyV1 } from "./organizationPolicy/organizationPolicyV1.js";
 import { projectOrganizationPolicy, OrganizationPolicyProjectionSchema } from "./organizationPolicy/organizationPolicyProjection.js";
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), "base64url");
+
 const PROTOCOL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 type DistGraphReport = Readonly<{
@@ -120,7 +122,6 @@ describe("W56-B protocol leaf-cut module-graph cost contracts", () => {
     // Runtime parity: verifyRunnerClaimV1 accepts valid proof and rejects forged machineId
     const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
     const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(12));
-    const boxKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(13));
     const binding = {
       activationId: "00000000-0000-4000-8000-000000000002",
       homeServerIdentityId: "srv_w56b_test",
@@ -139,12 +140,12 @@ describe("W56-B protocol leaf-cut module-graph cost contracts", () => {
       v: 1 as const,
       purpose: "happier.ephemeral-session-runner.claim" as const,
       binding,
-      runnerBoxPublicKey: encodeBase64(boxKey.publicKey, "base64url"),
       installation: {
         installationId: "inst_w56b",
         publicKey: encodeBase64(installationKey.publicKey, "base64url"),
+        installationXWingPublicKey: runnerXWingPublicKey,
         proof: signMachineInstallationProof({
-          payload: { version: 1, installationId: "inst_w56b", machineId: binding.machineId, accountId: binding.creatorAccountId },
+          payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: "inst_w56b", machineId: binding.machineId, accountId: binding.creatorAccountId },
           privateKey: installationKey.secretKey,
         }),
       },

@@ -52,7 +52,7 @@ import { signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import { UserRecipientEnvelopeResponseSchema } from '@happier-dev/protocol/social/friends';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { decryptBox } from '@/encryption/libsodium';
@@ -323,11 +323,9 @@ export async function prepareRunnerActivationReviewV1(input: Readonly<{
         connectedServiceReviewBindings: input.connectedServiceReviewBindings,
     });
     const launchManifestCommitment = computeRunnerLaunchManifestCommitmentV1(launchManifest);
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-        plaintext: new TextEncoder().encode(JSON.stringify(launchManifest)),
-        recipientPublicKey: decodeBase64(projection.claim.payload.runnerBoxPublicKey, 'base64url'),
-        randomBytes: getRandomBytes,
-    }), 'base64url');
+    const sealedLaunchManifest = await sealRunnerPacketV1({
+        packet: 'launch-manifest', claim: projection.claim.payload, value: launchManifest, randomBytes: getRandomBytes,
+    });
     const review = RunnerActivationReviewV1Schema.parse({
         sealedLaunchManifest,
         authoringCommitment: expectedBinding.authoringCommitment,
@@ -614,11 +612,9 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         storedContent: { mode: 'e2ee', sessionDataEncryptionKey: encodeBase64(sessionKey!, 'base64url') },
         machineContent: { mode: 'e2ee', machineContentKeyBase64Url: encodeBase64(input.custody.machineContentKey!, 'base64url'), binding: launchManifest.machineContentKeyBinding! },
     });
-    const sealedBootstrap = encodeBase64(sealBoxBundle({
-        plaintext: new TextEncoder().encode(JSON.stringify(bootstrap)),
-        recipientPublicKey: decodeBase64(projection.claim.payload.runnerBoxPublicKey, 'base64url'),
-        randomBytes: getRandomBytes,
-    }), 'base64url');
+    const sealedBootstrap = await sealRunnerPacketV1({
+        packet: 'runtime-bootstrap', claim: projection.claim.payload, value: bootstrap, randomBytes: getRandomBytes,
+    });
     return RunnerMaterializationRequestV1Schema.parse({
         v: 1, activationId: binding.activationId,
         launchManifestCommitment: projection.review.launchManifestCommitment,

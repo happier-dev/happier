@@ -45,6 +45,8 @@ import { readEphemeralRunnerEndpointProjection } from './endpointProjection';
 import { materializeEphemeralRunner } from './materializeEphemeralRunner';
 import { readVerifiedRunnerBrokerReadinessInTx } from './runnerBrokerReadinessVerification';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 const HOME_SERVER_IDENTITY_ID = 'srv_toast_select_pglite';
 const AGENT_TARGET_KEY = 'agent:happier.agent.codex/codex';
 
@@ -201,7 +203,6 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
         const draftId = randomUUID();
         const activationKey = tweetnacl.sign.keyPair();
         const installationKey = tweetnacl.sign.keyPair();
-        const runnerBoxKey = tweetnacl.box.keyPair();
         const installationId = randomUUID();
         const authoringCommitment = encodeBase64(new Uint8Array(32).fill(51), 'base64url');
         const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(61), 'base64url');
@@ -231,13 +232,13 @@ describe('EphemeralRunnerActivation PostgreSQL TOAST detoast avoidance & envelop
                 v: 1,
                 purpose: 'happier.ephemeral-session-runner.claim',
                 binding,
-                runnerBoxPublicKey: encodeBase64(runnerBoxKey.publicKey, 'base64url'),
                 protocolEpoch: 1,
                 installation: {
                     installationId,
                     publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+                    installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
-                        payload: { version: 1, installationId, machineId, accountId: owner.id },
+                        payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId, accountId: owner.id },
                         privateKey: installationKey.secretKey,
                     }),
                 },

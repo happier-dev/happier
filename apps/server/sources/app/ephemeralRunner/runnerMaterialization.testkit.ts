@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import tweetnacl from 'tweetnacl';
 import { expect } from 'vitest';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
@@ -10,7 +11,7 @@ import { signRunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/conse
 import { signRunnerReadinessV1 } from '@happier-dev/protocol/ephemeralRunner/readiness';
 import { signRunnerBrokerReadinessRequestV1 } from '@happier-dev/protocol/teams';
 import { claimEphemeralRunnerActivation } from './activationClaim';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, decodeBase64, encodeBase64, encodePlainMachineStoredContent, sealBoxBundle, sealEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, signMachineInstallationProof } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, computeContentPublicKeyFingerprint, encodeBase64, encodePlainMachineStoredContent, sealBoxBundle, sealEncryptedDataKeyEnvelopeV1, signAccountContentKeyBindingV1, signMachineInstallationProof } from '@happier-dev/protocol';
 import { computeRunnerMachineContentKeyFingerprintV1, sealRunnerMachineContentKeyVerifierFactV1, signRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import zipVector from '../../../../../packages/release-runtime/tests/fixtures/runnerZipMinisign.json';
 import { mutateSessionDraft as mutateSessionDraftWithAuthentication } from '@/app/account/sessionDrafts/sessionDraftService';
@@ -199,13 +200,13 @@ export async function activationFixture(encryptionMode: 'plain' | 'e2ee' = 'plai
         return { account, draftId, draft, request, options, activationKey, accountSigningKey, contentPublicKey };
 }
 
-export function runnerClaimPayload(binding: RunnerActivationBindingV1, installationKey = tweetnacl.sign.keyPair(), runnerBoxPublicKey = tweetnacl.box.keyPair().publicKey) {
+export function runnerClaimPayload(binding: RunnerActivationBindingV1, installationKey = tweetnacl.sign.keyPair(), installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url')) {
     const installationId = randomUUID();
     return {
         v: 1 as const, purpose: 'happier.ephemeral-session-runner.claim' as const, binding,
-        runnerBoxPublicKey: encodeBase64(runnerBoxPublicKey, 'base64url'), protocolEpoch: 1 as const,
-        installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
-            proof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId: binding.machineId, accountId: binding.creatorAccountId }, privateKey: installationKey.secretKey }),
+        protocolEpoch: 1 as const,
+        installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey,
+            proof: signMachineInstallationProof({ payload: { version: 1, installationId, installationXWingPublicKey, machineId: binding.machineId, accountId: binding.creatorAccountId }, privateKey: installationKey.secretKey }),
         },
     };
 }
@@ -303,9 +304,9 @@ export async function materializationFixture(
     }, options);
     if (created.status !== 'created') throw new Error('Activation setup failed');
     const installationKey = tweetnacl.sign.keyPair();
-    const runnerBoxKey = tweetnacl.box.keyPair();
+    const runnerXWing = await createXWingDraft11Recipient(tweetnacl.randomBytes(32));
     const claim = signRunnerClaimV1({
-        payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey, runnerBoxKey.publicKey),
+        payload: runnerClaimPayload(runnerActivationProjectionBindingV1(created.activation), installationKey, encodeBase64(runnerXWing.publicKey, 'base64url')),
         activationSecretKey: activationKey.secretKey,
     });
     if ((await claimEphemeralRunnerActivation({ activationId: activationRequest.activationId, claim }, options)).status !== 'claimed') {
@@ -518,7 +519,7 @@ export async function materializationFixture(
         provider: { identity: review.credentialSelectionBinding.application.implementationIdentity, definitionRevision: 1 },
         readiness: { kind: 'available' },
     });
-    return { mode, account, accountSigningKey, contentPublicKey, draftId, draft, activationRequest, created, activationKey, installationKey, runnerBoxKey, claim,
+    return { mode, account, accountSigningKey, contentPublicKey, draftId, draft, activationRequest, created, activationKey, installationKey, runnerXWing, claim,
         review, consent, readiness, machineContentKeyBindingPayload,
         team, resource, brokerMachine, brokerEndpointId };
 }
@@ -546,13 +547,8 @@ export function materializationRequest(fixture: Awaited<ReturnType<typeof materi
         },
         machine: {
             metadata: e2ee ? 'opaque-machine-metadata-ciphertext' : encodePlainMachineStoredContent({ v: 1 }),
-            // The fresh Runner-only Machine key travels to the endpoint's box key,
-            // never through the Account-wide Machine key resolver.
             dataEncryptionKey: e2ee
-                ? sealedDataKeyEnvelopeBase64(
-                    RUNNER_MACHINE_CONTENT_KEY,
-                    decodeBase64(fixture.claim.payload.runnerBoxPublicKey, 'base64url'),
-                )
+                ? sealedDataKeyEnvelopeBase64(RUNNER_MACHINE_CONTENT_KEY, fixture.contentPublicKey)
                 : MACHINE_PLAIN_DATA_KEY_MARKER,
             runnerContentKeyBinding: fixture.review.machineContentKeyBinding,
         },

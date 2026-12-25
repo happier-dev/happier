@@ -85,7 +85,6 @@ type Preparation = Readonly<{
 type Materialized = Readonly<{
   runtimeOrigin: string;
   runtimeToken: string;
-  installationProof: Parameters<typeof createRestrictedMachineRpcClient>[0]['installationProof'];
   bootstrap: VerifiedRunnerRuntimeBootstrap;
   principal: ReturnType<typeof VerifiedEphemeralSessionRunnerPrincipalSchema.parse>;
   pluginRuntime: ReviewedRunnerPluginRuntimeHandle;
@@ -418,18 +417,18 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         signal,
       });
     },
-    materialize: async ({ binding, claim, manifest, launchManifestCommitment, runnerBoxSecretKey, preparation, signal, retryTransportErrors }) => {
+    materialize: async ({ binding, claim, manifest, launchManifestCommitment, installationXWing, preparation, signal, retryTransportErrors }) => {
       if (!activeConnection || !activeRuntimeOrigin) throw new Error('runner_control_connection_unavailable');
       const projected = await activeConnection.waitForMaterialization({
         launchManifestCommitment,
         signal,
         ...(retryTransportErrors === undefined ? {} : { retryTransportErrors }),
       });
-      const bootstrap = openSealedRunnerRuntimeBootstrap({
+      const bootstrap = await openSealedRunnerRuntimeBootstrap({
         sealedBootstrap: projected.sealedBootstrap,
-        runnerBoxSecretKey,
+        installationXWing,
+        claim,
         binding,
-        installationId: claim.payload.installation.installationId,
         launchManifestCommitment,
         reviewedMachineContentKeyBinding: manifest.machineContentKeyBinding,
       });
@@ -473,7 +472,6 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
         return Object.freeze({
           runtimeOrigin: activeRuntimeOrigin,
           runtimeToken: projected.runtimeToken,
-          installationProof: claim.payload.installation.proof,
           bootstrap,
           principal,
           pluginRuntime,
@@ -653,8 +651,7 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           serverFeaturesSnapshot: featureSnapshot,
           transportEnvironment: localState.environment,
           irohEndpoint: providerMachineRuntime.endpoint,
-          installationProof: materialized.installationProof,
-          ...(installationPrivateKey ? { installationPrivateKey } : {}),
+          installationPrivateKey,
           transport: materialized.bootstrap.mode === 'plain'
             ? { encryptionMode: 'plain' }
             : { encryptionMode: 'e2ee', encryptionKey: materialized.bootstrap.machineContentKey, encryptionVariant: 'dataKey' },

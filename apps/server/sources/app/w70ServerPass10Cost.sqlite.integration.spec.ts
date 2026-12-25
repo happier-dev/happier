@@ -42,6 +42,8 @@ import { decodeLegacyQualifiedConnectedAccountCredentialEnvelope } from "@/app/a
 import { measureAccountEncryptionTransitionAutomationSourceItemBytes } from "@/app/encryption/accountEncryptionTransitionAutomationStage";
 import type { PolarOrder } from "@/app/billing/polarClient";
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), "base64url");
+
 type TelemetrySummary = NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"]>;
 
 function countTableVerb(summary: TelemetrySummary, verb: string, table: string): number {
@@ -658,7 +660,6 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
 
         const activationKey = tweetnacl.sign.keyPair();
         const installationKey = tweetnacl.sign.keyPair();
-        const runnerBoxKey = tweetnacl.box.keyPair();
         const installationId = randomUUID();
         const authoringCommitment = encodeBase64(new Uint8Array(32).fill(51), "base64url");
         const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(61), "base64url");
@@ -694,14 +695,14 @@ describe("W70-SERVER-P10 Scale-to-500k SQL N+1, Set-Wise CASE/INSERT, P2029 Clif
                     artifact: runnerArtifact,
                     endpointFactsRecipient,
                 },
-                runnerBoxPublicKey: encodeBase64(runnerBoxKey.publicKey, "base64url"),
                 protocolEpoch: 1,
                 installation: {
                     installationId,
                     publicKey: encodeBase64(installationKey.publicKey, "base64url"),
+                    installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
                         payload: {
-                            version: 1,
+                            version: 1, installationXWingPublicKey: runnerXWingPublicKey,
                             installationId,
                             machineId,
                             accountId: account.id,

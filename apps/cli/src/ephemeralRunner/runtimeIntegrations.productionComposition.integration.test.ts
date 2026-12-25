@@ -8,7 +8,6 @@ import {
   PENDING_INPUT_PROTOCOL_VERSION_V3,
   projectSessionAccessCapabilitiesV1,
   SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
-  signMachineInstallationProof,
 } from '@happier-dev/protocol';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunner/runnerMcpMaterial';
@@ -383,15 +382,6 @@ describe('production Ephemeral Runner composition', () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
     const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: 'installation-1',
-        machineId: 'machine-1',
-        accountId: 'account-1',
-      },
-      privateKey: installationPrivateKey,
-    });
 
     const machineSocket = connectableSocket();
     // The Home's registered Runtime Activity publisher transport. The
@@ -731,7 +721,6 @@ describe('production Ephemeral Runner composition', () => {
         materialized: {
           runtimeOrigin: 'https://home.example.test',
           runtimeToken: 'runner-token',
-          installationProof,
           bootstrap: mode === 'plain' ? { mode: 'plain' } : {
             mode: 'e2ee', machineContentKey, sessionDataEncryptionKey: sessionKey,
           },

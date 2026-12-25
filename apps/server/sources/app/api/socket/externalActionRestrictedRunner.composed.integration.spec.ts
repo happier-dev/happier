@@ -8,7 +8,6 @@ import {
     encodeBase64,
     encodePlainMachineStoredContent,
     normalizeActionsSettingsV1,
-    sealBoxBundle,
     sealEncryptedDataKeyEnvelopeV1,
     type ExternalActionExecutionAuthorizationV1,
 } from "@happier-dev/protocol";
@@ -19,6 +18,7 @@ import { formatAccountApiTokenCredentialV1 } from "@happier-dev/protocol/auth/ac
 import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { wrapApiTokenEncryptionAccessV2 } from "@happier-dev/protocol/crypto/apiTokenEncryptionAccess";
 import { decodeBase64 } from "@happier-dev/protocol/crypto/base64";
+import { sealRunnerPacketV1 } from "@happier-dev/protocol/ephemeralRunner/sealedPacketV1";
 import { deriveAccountContentRootV2 } from "@happier-dev/protocol/crypto/keyDerivation";
 import { RunnerRuntimeBootstrapV1Schema } from "@happier-dev/protocol/ephemeralRunner/bootstrap";
 import { signRunnerEndpointProjectionProofV1 } from "@happier-dev/protocol/ephemeralRunner/endpointProjection";
@@ -177,8 +177,9 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
     const contentRoot = deriveAccountContentRootV2(recoverySecret);
     const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: fixture.account.id } });
 
-    const sealedBootstrap = encodeBase64(sealBoxBundle({
-        plaintext: new TextEncoder().encode(JSON.stringify(RunnerRuntimeBootstrapV1Schema.parse({
+    const sealedBootstrap = await sealRunnerPacketV1({
+        packet: "runtime-bootstrap", claim: fixture.claim.payload, randomBytes: tweetnacl.randomBytes,
+        value: RunnerRuntimeBootstrapV1Schema.parse({
             v: 1, purpose: "happier.ephemeral-session-runner.runtime",
             homeServerIdentityId: activation.homeServerIdentityId, activationId: activation.activationId,
             creatorAccountId: fixture.account.id, sessionId: activation.sessionId, machineId: activation.machineId,
@@ -188,10 +189,8 @@ async function createRunnerThroughHome(mode: "plain" | "e2ee", endpoint: string)
                 machineContent: { mode, binding: machineContentKeyBinding,
                     machineContentKeyBase64Url: encodeBase64(RUNNER_MACHINE_CONTENT_KEY, "base64url") },
             }),
-        }))),
-        recipientPublicKey: decodeBase64(fixture.claim.payload.runnerBoxPublicKey, "base64url"),
-        randomBytes: tweetnacl.randomBytes,
-    }), "base64url");
+        }),
+    });
     const { encrypt } = await importTestModule<{
         encrypt: (key: Uint8Array, variant: "dataKey", data: unknown) => Uint8Array;
     }>("../../../../../cli/src/api/encryption.ts");
@@ -306,7 +305,7 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             }>;
         }>("../../../../../cli/src/ephemeralRunner/controlClient");
         const { openSealedRunnerRuntimeBootstrap } = await importTestModule<{
-            openSealedRunnerRuntimeBootstrap: (input: unknown) => TestRunnerBootstrap;
+            openSealedRunnerRuntimeBootstrap: (input: unknown) => Promise<TestRunnerBootstrap>;
         }>("../../../../../cli/src/ephemeralRunner/runtimeBootstrap");
         const { fetchServerFeaturesSnapshot } = await importTestModule<{
             fetchServerFeaturesSnapshot: (input: unknown) => Promise<Readonly<{ status: string; provenance?: string }>>;
@@ -356,11 +355,11 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
         await control.close();
         expect(projected.sealedBootstrap).toBe(sealedBootstrap);
         const { runtimeToken } = projected;
-        const bootstrap = openSealedRunnerRuntimeBootstrap({
+        const bootstrap = await openSealedRunnerRuntimeBootstrap({
             sealedBootstrap: projected.sealedBootstrap,
-            runnerBoxSecretKey: fixture.runnerBoxKey.secretKey,
+            installationXWing: fixture.runnerXWing,
+            claim: fixture.claim,
             binding: fixture.claim.payload.binding,
-            installationId,
             launchManifestCommitment,
             reviewedMachineContentKeyBinding: fixture.review.machineContentKeyBinding,
         });
@@ -400,7 +399,6 @@ describe("protected SDK Session-targeted transport dispatch to a restricted Runn
             runtimeToken,
             serverFeaturesSnapshot,
             transportEnvironment: {},
-            installationProof: fixture.claim.payload.installation.proof,
             installationPrivateKey,
             transport: bootstrap.mode === "plain" ? { encryptionMode: "plain" }
                 : { encryptionMode: "e2ee", encryptionKey: bootstrap.machineContentKey, encryptionVariant: "dataKey" },

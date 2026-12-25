@@ -25,6 +25,8 @@ import {
 } from './controlPlane';
 import { createEphemeralRunnerHttpControlConnection } from './controlClient';
 
+const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
+
 function fixture() {
   const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
   const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
@@ -157,7 +159,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -190,7 +192,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -224,7 +226,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -256,7 +258,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -304,7 +306,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: { ...f, binding },
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation, dependencies: h.deps, ui: h.ui,
+      installation: f.installation, installationXWing, dependencies: h.deps, ui: h.ui,
     });
     const running = controller.run();
     if (kind === 'substituted') {
@@ -337,7 +339,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: { HAPPIER_HOME_DIR: '/runner/home' }, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -402,7 +404,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -428,7 +430,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -471,7 +473,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -511,7 +513,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -531,7 +533,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -558,7 +560,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -588,7 +590,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -636,7 +638,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -722,7 +724,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -756,7 +758,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -788,7 +790,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -814,7 +816,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -861,7 +863,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -901,7 +903,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -926,7 +928,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -948,7 +950,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -973,7 +975,7 @@ describe('ephemeral Runner endpoint control plane', () => {
         unsetEnvironmentVariables: [],
         dispose: vi.fn(async () => { throw new Error('runner_state_cleanup_failed'); }),
       },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -999,7 +1001,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -1033,7 +1035,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -1068,7 +1070,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -1106,7 +1108,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -1130,7 +1132,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -1172,7 +1174,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });
@@ -1205,7 +1207,7 @@ describe('ephemeral Runner endpoint control plane', () => {
       activation: f,
       home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
       localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => undefined) },
-      installation: f.installation,
+      installation: f.installation, installationXWing,
       dependencies: h.deps,
       ui: h.ui,
     });

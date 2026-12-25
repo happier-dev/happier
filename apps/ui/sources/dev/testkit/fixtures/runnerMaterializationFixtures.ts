@@ -4,6 +4,8 @@ import { RunnerActivationProjectionV1Schema } from '@happier-dev/protocol/epheme
 import { encodeBase64 } from '@/encryption/base64';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 /** Accepted HTTP projection fixture; cryptographic proof verification belongs to the activation producer. */
 export function createMaterializedRunnerProjectionFixture(input: Readonly<{
     scope: ServerAccountScope;
@@ -15,7 +17,6 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
 }>) {
     const activationKey = tweetnacl.sign.keyPair();
     const installationKey = tweetnacl.sign.keyPair();
-    const runnerBox = tweetnacl.box.keyPair();
     const signature = encodeBase64(new Uint8Array(64), 'base64url');
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(7), 'base64url');
     const binding = {
@@ -29,8 +30,7 @@ export function createMaterializedRunnerProjectionFixture(input: Readonly<{
     };
     const claimPayload = {
         v: 1 as const, purpose: 'happier.ephemeral-session-runner.claim' as const, binding,
-        runnerBoxPublicKey: encodeBase64(runnerBox.publicKey, 'base64url'),
-        installation: { installationId: 'runner-installation', publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+        installation: { installationId: 'runner-installation', publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
             proof: { version: 1 as const, algorithm: 'ed25519' as const, signature } },
         protocolEpoch: 1 as const,
     };

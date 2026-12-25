@@ -23,6 +23,8 @@ import {
   resolvePublishedMachineDataEncryptionKeyV1,
 } from './machineStoredContent.js';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 function encodeJson(value: unknown): string {
   return encodeBase64(
     new TextEncoder().encode(JSON.stringify(value)),
@@ -670,12 +672,12 @@ describe('machineStoredContent', () => {
             artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
             endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'account-one' },
           },
-          runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(3)).publicKey, 'base64url'),
           installation: {
             installationId: 'installation-one',
             publicKey: encodeBase64(installationSigning.publicKey, 'base64url'),
+            installationXWingPublicKey: runnerXWingPublicKey,
             proof: signMachineInstallationProof({
-              payload: { version: 1, installationId: 'installation-one', machineId, accountId: 'account-one' },
+              payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation-one', machineId, accountId: 'account-one' },
               privateKey: installationSigning.secretKey,
             }),
           },

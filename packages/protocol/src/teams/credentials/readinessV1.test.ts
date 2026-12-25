@@ -20,10 +20,11 @@ import {
 } from './readinessV1.js';
 import { TeamCredentialUsageLimitMetricV1Schema } from './usageV1.js';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 function fixture() {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
   const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
-  const boxKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(3));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
     homeServerIdentityId: 'srv_runner_broker_readiness',
@@ -42,13 +43,13 @@ function fixture() {
     v: 1 as const,
     purpose: 'happier.ephemeral-session-runner.claim' as const,
     binding,
-    runnerBoxPublicKey: encodeBase64(boxKey.publicKey, 'base64url'),
     installation: {
       installationId: 'runner-installation',
       publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
         payload: {
-          version: 1,
+          version: 1, installationXWingPublicKey: runnerXWingPublicKey,
           installationId: 'runner-installation',
           machineId: binding.machineId,
           accountId: binding.creatorAccountId,

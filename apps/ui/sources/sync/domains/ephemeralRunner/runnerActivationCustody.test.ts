@@ -19,6 +19,8 @@ import { renderScreen } from '@/dev/testkit';
 import { NewSessionLaunchSurface } from '@/components/sessions/new/components/NewSessionLaunchSurface';
 import type { TemporaryComputerLaunchController } from '@/components/sessions/new/hooks/useTemporaryComputerLaunch';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -65,13 +67,13 @@ describe('Runner activation custody retirement', () => {
                 v: 1,
                 purpose: 'happier.ephemeral-session-runner.claim',
                 binding,
-                runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url'),
                 installation: {
                     installationId: 'runner-installation',
                     publicKey: encodeBase64(installation.publicKey, 'base64url'),
+                    installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
                         payload: {
-                            version: 1,
+                            version: 1, installationXWingPublicKey: runnerXWingPublicKey,
                             installationId: 'runner-installation',
                             machineId: binding.machineId,
                             accountId: binding.creatorAccountId,

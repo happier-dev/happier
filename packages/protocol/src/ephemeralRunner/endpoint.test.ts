@@ -8,10 +8,11 @@ import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindi
 import { computeContentPublicKeyFingerprint, signMachineInstallationProof } from '../machines/identity/installationIdentity.js';
 import { RunnerClaimPayloadV1Schema, RunnerEndpointFactsContentV1Schema, RunnerEndpointFactsStoredContentV1Schema, signRunnerEndpointFactsV1, verifyRunnerClaimV1, verifyRunnerEndpointFactsV1 } from './endpoint.js';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 function claimFixture() {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
   const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
-  const boxKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(3));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000001',
     homeServerIdentityId: 'srv_runner_claim_test',
@@ -30,12 +31,12 @@ function claimFixture() {
     v: 1,
     purpose: 'happier.ephemeral-session-runner.claim',
     binding,
-    runnerBoxPublicKey: encodeBase64(boxKey.publicKey, 'base64url'),
     installation: {
       installationId: 'runner-installation',
       publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
-        payload: { version: 1, installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId },
+        payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'runner-installation', machineId: binding.machineId, accountId: binding.creatorAccountId },
         privateKey: installationKey.secretKey,
       }),
     },
@@ -135,8 +136,9 @@ describe('Runner claim verification', () => {
       })).toBeNull();
     }
 
-    const substitutedBox = { ...payload, runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url') };
-    expect(verifyRunnerClaimV1({ claim: { ...claim, payload: substitutedBox }, expectedBinding: binding })).toBeNull();
+    const substitutedRecipient = { ...payload, installation: { ...payload.installation,
+      installationXWingPublicKey: encodeBase64(new Uint8Array(1216).fill(70), 'base64url') } };
+    expect(verifyRunnerClaimV1({ claim: { ...claim, payload: substitutedRecipient }, expectedBinding: binding })).toBeNull();
     const substitutedInstallation = {
       ...payload,
       installation: { ...payload.installation, publicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64url') },
@@ -148,7 +150,7 @@ describe('Runner claim verification', () => {
 
   it('requires the installed Ed25519 key as well as the activation key to bind the Runner X-Wing recipient', () => {
     const { binding, payload, installationKey, sign } = claimFixture();
-    const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+    const installationXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(70), 'base64url');
     const unsigned = { ...payload, installation: { ...payload.installation, installationXWingPublicKey } };
     expect(verifyRunnerClaimV1({ claim: { payload: unsigned, signature: sign(unsigned) }, expectedBinding: binding })).toBeNull();
     const proof = signMachineInstallationProof({ payload: {
@@ -160,20 +162,24 @@ describe('Runner claim verification', () => {
     expect(verifyRunnerClaimV1({ claim, expectedBinding: binding })).toEqual(claim);
   });
 
-  it('rejects unknown fields, noncanonical keys, low-order box keys and recipient mode confusion even when signed', () => {
+  it('rejects unknown fields, noncanonical or missing Runner keys and recipient mode confusion even when signed', () => {
     const { binding, payload, sign } = claimFixture();
-    const canonicalKey = payload.runnerBoxPublicKey;
+    const canonicalKey = payload.installation.installationXWingPublicKey;
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
     const noncanonicalKey = canonicalKey.slice(0, -1) + alphabet[alphabet.indexOf(canonicalKey.slice(-1)) + 1];
+    const { installationXWingPublicKey: _key, ...installationWithoutKey } = payload.installation;
+    const withKey = (installationXWingPublicKey: string) => ({ ...payload,
+      installation: { ...payload.installation, installationXWingPublicKey } });
+    const contentPublicKey = encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url');
     for (const changedPayload of [
       { ...payload, unknown: true },
       { ...payload, purpose: 'happier.ephemeral-session-runner.consent' },
-      { ...payload, runnerBoxPublicKey: `${canonicalKey}=` },
-      { ...payload, runnerBoxPublicKey: ` ${canonicalKey}` },
-      { ...payload, runnerBoxPublicKey: noncanonicalKey },
-      { ...payload, runnerBoxPublicKey: encodeBase64(new Uint8Array(32), 'base64url') },
+      withKey(`${canonicalKey}=`),
+      withKey(` ${canonicalKey}`),
+      withKey(noncanonicalKey),
+      { ...payload, installation: installationWithoutKey },
       { ...payload, installation: { ...payload.installation, proof: { ...payload.installation.proof, unknown: true } } },
-      { ...payload, binding: { ...binding, endpointFactsRecipient: { ...binding.endpointFactsRecipient, contentPublicKey: canonicalKey } } },
+      { ...payload, binding: { ...binding, endpointFactsRecipient: { ...binding.endpointFactsRecipient, contentPublicKey } } },
     ]) {
       expect(verifyRunnerClaimV1({
         claim: { payload: changedPayload, signature: sign(changedPayload) }, expectedBinding: binding,

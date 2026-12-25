@@ -32,6 +32,8 @@ import {
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 // The mounted owner retains one API client per Home. Inline boundary fixtures
 // would otherwise create a new client on every hook render and falsely retrigger
 // the client's recovery effect until the worker exhausts its heap.
@@ -49,7 +51,6 @@ const AUTHORING_COMMITMENT = encodeBase64(new Uint8Array(32).fill(3), 'base64url
 
 const activationKey = tweetnacl.sign.keyPair();
 const installationKey = tweetnacl.sign.keyPair();
-const runnerBoxKey = tweetnacl.box.keyPair();
 
 const activationBinding: RunnerActivationBindingV1 = {
     activationId: ACTIVATION_ID,
@@ -85,13 +86,13 @@ const activationClaim = signRunnerClaimV1({
         v: 1,
         purpose: 'happier.ephemeral-session-runner.claim',
         binding: activationBinding,
-        runnerBoxPublicKey: encodeBase64(runnerBoxKey.publicKey, 'base64url'),
         installation: {
             installationId: 'runner-installation',
             publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+            installationXWingPublicKey: runnerXWingPublicKey,
             proof: signMachineInstallationProof({
                 payload: {
-                    version: 1,
+                    version: 1, installationXWingPublicKey: runnerXWingPublicKey,
                     installationId: 'runner-installation',
                     machineId: activationBinding.machineId,
                     accountId: activationBinding.creatorAccountId,

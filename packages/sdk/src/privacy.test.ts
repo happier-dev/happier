@@ -38,6 +38,8 @@ import { connect } from './index.public.js';
 import { HappierClientClosedError, HappierTransportError } from './errors.js';
 import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((accept) => { resolve = accept; });
@@ -98,15 +100,13 @@ function buildRunnerClaim(params: Readonly<{
         artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
         endpointFactsRecipient: { mode: 'plain', creatorAccountId: pins.accountId },
       },
-      runnerBoxPublicKey: encodeBase64(
-        tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(14)).publicKey, 'base64url',
-      ),
       installation: {
         installationId: params.installationId,
         publicKey: encodeBase64(installation.publicKey, 'base64url'),
+        installationXWingPublicKey: runnerXWingPublicKey,
         proof: signMachineInstallationProof({
           payload: {
-            version: 1,
+            version: 1, installationXWingPublicKey: runnerXWingPublicKey,
             installationId: params.installationId,
             machineId: params.machineId,
             accountId: pins.accountId,

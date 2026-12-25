@@ -2305,7 +2305,7 @@ describe('Runner activation and draft lifecycle', () => {
         const binding = runnerActivationProjectionBindingV1(created.activation);
         const payload = runnerClaimPayload(binding);
         const first = signRunnerClaimV1({ payload, activationSecretKey: activationKey.secretKey });
-        const second = signRunnerClaimV1({ payload: { ...payload, runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url') }, activationSecretKey: activationKey.secretKey });
+        const second = signRunnerClaimV1({ payload: runnerClaimPayload(binding), activationSecretKey: activationKey.secretKey });
         const results = await Promise.all([first, second].map((claim) => claimEphemeralRunnerActivation({ activationId: request.activationId, claim }, options)));
         expect(results.filter((result) => result.status === 'claimed')).toHaveLength(1);
         expect(results.filter((result) => result.status === 'unavailable')).toHaveLength(1);

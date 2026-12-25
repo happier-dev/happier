@@ -1,9 +1,9 @@
 import { join } from 'node:path';
 
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { RunnerArtifactIdentityV1 } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 
-import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
-import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import {
   createEphemeralRunnerController,
   type EphemeralRunnerControllerResult,
@@ -38,6 +38,7 @@ export async function runEphemeralRunner<Manifest, Materialized, Preparation>(in
   let localState: EphemeralRunnerLocalState | null = input.localState ?? null;
   const ownsLocalState = input.localState === undefined;
   let restoreProcessLogger: (() => void) | null = null;
+  let installationXWingSeed: Uint8Array | null = null;
   try {
     assertRunnerArtifactMatchesCurrentExecutable(activation.binding.artifact);
     if (localState === null) {
@@ -57,7 +58,7 @@ export async function runEphemeralRunner<Manifest, Materialized, Preparation>(in
     }));
     const installationIdentityPath = join(createdLocalState.homeDirectory, 'installation-identity.json');
     const installation = await readOrCreateInstallationIdentity(installationIdentityPath);
-    const installationXWingPublicKey = await readInstallationXWingPublicKey(installation, installationIdentityPath);
+    installationXWingSeed = await readOrCreateInstallationXWingSeed(installation, installationIdentityPath);
     const controller = createEphemeralRunnerController({
       activation,
       home: activation.document.home,
@@ -70,7 +71,7 @@ export async function runEphemeralRunner<Manifest, Materialized, Preparation>(in
         },
       }),
       installation,
-      installationXWingPublicKey,
+      installationXWing: await createXWingDraft11Recipient(installationXWingSeed),
       dependencies: input.dependencies,
       ui: input.ui,
       ...(input.signal ? { signal: input.signal } : {}),
@@ -87,6 +88,7 @@ export async function runEphemeralRunner<Manifest, Materialized, Preparation>(in
     restoreProcessLogger?.();
     restoreProcessLogger = null;
     if (ownsLocalState) await localState?.dispose().catch(() => undefined);
+    installationXWingSeed?.fill(0);
     activation.dispose();
     // The surface outlives the controller by design — it presents the terminal
     // outcome — so this run owns releasing it. A native shell's stdin reader

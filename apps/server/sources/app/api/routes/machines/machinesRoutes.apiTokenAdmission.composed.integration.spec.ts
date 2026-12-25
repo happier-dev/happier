@@ -22,6 +22,8 @@ import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from "@/t
 import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { encryptWithDataKey } from "../../../../../../cli/src/api/encryption";
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), "base64url");
+
 function createTestApp() {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
@@ -278,15 +280,12 @@ describe("machinesRoutes API-token admission (integration)", () => {
                     artifact,
                     endpointFactsRecipient: { mode: "plain", creatorAccountId: account.id },
                 },
-                runnerBoxPublicKey: encodeBase64(
-                    tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(3)).publicKey,
-                    "base64url",
-                ),
                 installation: {
                     installationId: "installation-1",
                     publicKey: encodeBase64(installationSigning.publicKey, "base64url"),
+                    installationXWingPublicKey: runnerXWingPublicKey,
                     proof: signMachineInstallationProof({
-                        payload: { version: 1, installationId: "installation-1", machineId: "runner-1", accountId: account.id },
+                        payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: "installation-1", machineId: "runner-1", accountId: account.id },
                         privateKey: installationSigning.secretKey,
                     }),
                 },

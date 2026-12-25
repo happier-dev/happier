@@ -253,7 +253,6 @@ function createStartInput(signal: AbortSignal, invalidate?: 'application' | 'del
     materialized: {
       runtimeOrigin: 'https://home.example.test',
       runtimeToken: 'runner-token',
-      installationProof: {},
       bootstrap: { mode: 'plain' },
       principal: {
         kind: 'ephemeral_session_runner',

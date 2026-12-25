@@ -7,7 +7,6 @@ import {
 import type { ManagedConnectionSupervisorConfig } from '@happier-dev/connection-supervisor';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions';
-import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { VerifiedEphemeralSessionRunnerPrincipalSchema } from '@happier-dev/protocol/ephemeralRunner/principal';
 import tweetnacl from 'tweetnacl';
@@ -27,15 +26,6 @@ describe('restricted Runner Machine RPC client', () => {
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
       activationId: '00000000-0000-4000-8000-000000000013', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
-    });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
     });
     const managers: unknown[] = [];
     const sockets: Array<{
@@ -107,7 +97,7 @@ describe('restricted Runner Machine RPC client', () => {
         relayUrls: ['https://relay.example.test'],
         directAddresses: ['192.0.2.10:443'],
       },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => {
         rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true }));
@@ -184,7 +174,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeOrigin: 'https://home.example', runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' }, transport: { encryptionMode: 'plain' },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       registerHandlers: (rpc) => rpc.registerHandler('competing.runner.engine', async () => ({})),
       dependencies,
     })).toThrow('runner_rpc_method_not_classified');
@@ -199,15 +189,6 @@ describe('restricted Runner Machine RPC client', () => {
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
       activationId: '00000000-0000-4000-8000-000000000014', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
-    });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
     });
     const socketHandlers = new Map<string, (payload: unknown) => void>();
     const socket = {
@@ -255,7 +236,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'ready', features },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true })),
       dependencies: {
@@ -300,15 +281,6 @@ describe('restricted Runner Machine RPC client', () => {
       activationId: '00000000-0000-4000-8000-000000000015', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
     });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
-    });
     let didStartSupervisor = false;
     const client = createRestrictedMachineRpcClient({
       principal,
@@ -317,7 +289,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'error', reason: 'network' },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true })),
       dependencies: {
@@ -368,15 +340,6 @@ describe('restricted Runner Machine RPC client', () => {
       activationId: '00000000-0000-4000-8000-000000000016', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
     });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
-    });
     const socket = {
       on: vi.fn(),
       emit: vi.fn(),
@@ -396,7 +359,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true })),
       dependencies: {
@@ -427,15 +390,6 @@ describe('restricted Runner Machine RPC client', () => {
       kind: 'ephemeral_session_runner', authority: 'session_runtime', accountId: 'account-1',
       activationId: '00000000-0000-4000-8000-000000000019', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
-    });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
     });
     const capabilityPayloads: unknown[] = [];
     const createSocket = (outcomes: Array<'success' | 'failure'>) => {
@@ -470,7 +424,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true })),
       dependencies: {
@@ -535,15 +489,6 @@ describe('restricted Runner Machine RPC client', () => {
       activationId: '00000000-0000-4000-8000-000000000017', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
     });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
-    });
     const onTerminalConnectionFailure = vi.fn();
     const supervisorConfiguration: { current: ManagedConnectionSupervisorConfig | null } = { current: null };
     const client = createRestrictedMachineRpcClient({
@@ -553,7 +498,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true })),
       onTerminalConnectionFailure,
@@ -606,15 +551,6 @@ describe('restricted Runner Machine RPC client', () => {
       activationId: '00000000-0000-4000-8000-000000000021', sessionId: 'session-1', machineId: 'machine-1',
       installationId: 'installation-1', installationPublicKey, creatorTokenEpoch: 1,
     });
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: principal.installationId,
-        machineId: principal.machineId,
-        accountId: principal.accountId,
-      },
-      privateKey: installationPrivateKey,
-    });
     const stop = vi.fn(async () => undefined);
     const client = createRestrictedMachineRpcClient({
       principal,
@@ -623,7 +559,7 @@ describe('restricted Runner Machine RPC client', () => {
       runtimeToken: 'runner-token',
       serverFeaturesSnapshot: { status: 'unsupported', reason: 'endpoint_missing' },
       transportEnvironment: { HOME: '/runner-home' },
-      installationProof,
+      installationPrivateKey,
       transport: { encryptionMode: 'plain' },
       registerHandlers: (rpc) => rpc.registerHandler(RPC_METHODS.READ_FILE, async () => ({ ok: true })),
       dependencies: {

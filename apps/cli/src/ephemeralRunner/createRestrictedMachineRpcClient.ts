@@ -8,8 +8,9 @@ import {
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { resolveEphemeralRunnerMachineRpcAuthority } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT } from '@happier-dev/protocol/machines/peer/mediation/tunnel/relay';
-import type { MachineInstallationProofV1, IrohEndpointDescriptorV1, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
+import type { IrohEndpointDescriptorV1, PeerTcpTunnelRelayEnvelope } from '@happier-dev/protocol';
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
 import { classifyTransportErrorToProbeResult } from '@/api/connection/classifyTransportErrorToProbeResult';
 import type { Socket } from 'socket.io-client';
@@ -65,9 +66,8 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
    * and withdraw one side of the projection.
    */
   irohEndpoint?: IrohEndpointDescriptorV1;
-  installationProof: MachineInstallationProofV1;
-  /** Signs the input this Runner admits for its own Session. */
-  installationPrivateKey?: string | Uint8Array;
+  /** Signs each connection of this Runner and the input it admits for its own Session. */
+  installationPrivateKey: string | Uint8Array;
   transport: RestrictedTransport;
   registerHandlers(rpc: RpcHandlerRegistrar): void;
   resolvePreviewApplication?: Parameters<typeof registerMachinePeerTcpTunnelRelayRuntime>[0]['resolvePreviewApplication'];
@@ -196,7 +196,16 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
         startupSource: 'ephemeral-runner',
         installationId: input.principal.installationId,
         installationPublicKey: input.principal.installationPublicKey,
-        installationProof: input.installationProof,
+        // As for every Machine: the Home checks a proof of the connection, without the claim's sealing key.
+        installationProof: signMachineInstallationProof({
+          payload: {
+            version: 1,
+            installationId: input.principal.installationId,
+            machineId: input.principal.machineId,
+            accountId: input.principal.accountId,
+          },
+          privateKey: input.installationPrivateKey,
+        }),
         env: input.transportEnvironment,
       });
       activeSocket = socket;
@@ -253,12 +262,10 @@ export function createRestrictedMachineRpcClient(input: Readonly<{
       if (request.sessionId !== input.principal.sessionId || request.targetMachineId !== input.principal.machineId) {
         return { status: 'rejected' as const, code: 'session_input_unauthorized' as const };
       }
-      const { installationPrivateKey } = input;
       return await enqueueSessionPendingByMachineOnSocket({
         socket: activeSocket,
         machineId: input.principal.machineId,
-        readInstallation: () => installationPrivateKey
-          ? { installationId: input.principal.installationId, privateKey: installationPrivateKey } : null,
+        readInstallation: () => ({ installationId: input.principal.installationId, privateKey: input.installationPrivateKey }),
         request,
         ...(options ? { options } : {}),
       });

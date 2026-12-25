@@ -1,6 +1,8 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { RunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { computeRunnerLaunchManifestCommitmentV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
+import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import tweetnacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -10,6 +12,11 @@ import {
 } from './controlClient';
 
 const agentTargetKey = 'agent:happier.agent.codex/codex';
+const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(69));
+const claim = { payload: { installation: {
+  installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url') } } } as unknown as RunnerClaimV1;
+const sealManifest = (value: unknown) => sealRunnerPacketV1({ packet: 'launch-manifest', claim: claim.payload, value,
+  randomBytes: (length) => new Uint8Array(length).fill(7) });
 const displayFacts = { v: 1, homeId: 'home-a', homeName: 'Acme Home', requesterId: 'account-a', requesterName: 'Alice', teamId: 'team-a', teamName: 'Platform' } as const;
 const endpointFactsProof = {
   activationSignature: encodeBase64(new Uint8Array(64).fill(8), 'base64url'),
@@ -235,13 +242,8 @@ describe('ephemeral Runner HTTP control client', () => {
   });
 
   it('uses only proof-bound endpoint routes and opens the exact immutable review', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = { v: 1, purpose: 'happier.ephemeral-session-runner.launch-manifest', endpointFacts: endpointFactsContent, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const requests: Array<{ path: string; init: RequestInit }> = [];
     let projectionReads = 0;
@@ -269,8 +271,8 @@ describe('ephemeral Runner HTTP control client', () => {
     await connection.storeEndpointFacts({ endpointFacts, endpointFactsContent, signal: new AbortController().signal });
     const review = await connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     });
@@ -297,7 +299,6 @@ describe('ephemeral Runner HTTP control client', () => {
   });
 
   it('rejects a tampered sealed manifest before it reaches consent', async () => {
-    const box = tweetnacl.box.keyPair();
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
       request: async () => ({
@@ -323,21 +324,16 @@ describe('ephemeral Runner HTTP control client', () => {
     await connection.storeEndpointFacts({ endpointFacts, endpointFactsContent, signal: new AbortController().signal });
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_invalid');
   });
 
   it('rejects a Machine content-key sidecar substituted after the manifest was sealed', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = { v: 1, purpose: 'happier.ephemeral-session-runner.launch-manifest', endpointFacts: endpointFactsContent, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
@@ -367,21 +363,16 @@ describe('ephemeral Runner HTTP control client', () => {
 
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_binding_mismatch');
   });
 
   it('rejects a reviewed Agent target substituted after the manifest was sealed', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = { v: 1, purpose: 'happier.ephemeral-session-runner.launch-manifest', endpointFacts: endpointFactsContent, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
@@ -410,21 +401,16 @@ describe('ephemeral Runner HTTP control client', () => {
 
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_invalid');
   });
 
   it('rejects display facts substituted after the committed manifest was sealed', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = { v: 1, purpose: 'happier.ephemeral-session-runner.launch-manifest', endpointFacts: endpointFactsContent, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
@@ -451,15 +437,14 @@ describe('ephemeral Runner HTTP control client', () => {
     await connection.storeEndpointFacts({ endpointFacts, endpointFactsContent, signal: new AbortController().signal });
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_binding_mismatch');
   });
 
   it('rejects a credential selection sidecar substituted after the manifest was sealed', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = {
       v: 1,
       purpose: 'happier.ephemeral-session-runner.launch-manifest',
@@ -468,11 +453,7 @@ describe('ephemeral Runner HTTP control client', () => {
       displayFacts,
       credentialSelectionBinding,
     };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
@@ -497,21 +478,16 @@ describe('ephemeral Runner HTTP control client', () => {
 
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_binding_mismatch');
   });
 
   it('rejects a review prepared from endpoint facts replaced before publication', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = { v: 1, purpose: 'happier.ephemeral-session-runner.launch-manifest', endpointFacts: endpointFactsContent, machineContentKeyBinding: null, displayFacts, credentialSelectionBinding };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const staleEndpointFactsProof = {
       activationSignature: encodeBase64(new Uint8Array(64).fill(10), 'base64url'),
@@ -536,15 +512,14 @@ describe('ephemeral Runner HTTP control client', () => {
 
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_binding_mismatch');
   });
 
   it('rejects endpoint facts substituted inside the opened manifest', async () => {
-    const box = tweetnacl.box.keyPair();
     const manifest = {
       v: 1,
       purpose: 'happier.ephemeral-session-runner.launch-manifest',
@@ -552,11 +527,7 @@ describe('ephemeral Runner HTTP control client', () => {
       machineContentKeyBinding: null,
       displayFacts,
     };
-    const sealedLaunchManifest = encodeBase64(sealBoxBundle({
-      plaintext: new TextEncoder().encode(JSON.stringify(manifest)),
-      recipientPublicKey: box.publicKey,
-      randomBytes: (length) => new Uint8Array(length).fill(7),
-    }), 'base64url');
+    const sealedLaunchManifest = await sealManifest(manifest);
     const launchManifestCommitment = encodeBase64(new Uint8Array(32).fill(9), 'base64url');
     const connection = createEphemeralRunnerHttpControlConnection({
       activationId: '00000000-0000-4000-8000-000000000013',
@@ -577,8 +548,8 @@ describe('ephemeral Runner HTTP control client', () => {
 
     await expect(connection.waitForReview({
       binding: { authoringCommitment } as never,
-      claim: {} as never,
-      runnerBoxSecretKey: box.secretKey,
+      claim,
+      installationXWing,
       directory: '/work',
       signal: new AbortController().signal,
     })).rejects.toThrow('runner_review_binding_mismatch');

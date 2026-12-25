@@ -15,6 +15,8 @@ import { storeRunnerActivationPhase } from './activationProgress';
 import { createEphemeralRunnerActivation, runnerActivationBinding } from './activationService';
 import { createRunnerArtifactPublicationSnapshotStore } from './runnerArtifactAvailability';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 function deferred() {
     let resolve!: () => void;
     const promise = new Promise<void>(done => { resolve = done; });
@@ -40,10 +42,10 @@ async function fixture() {
         const installationId = randomUUID();
         const claim = signRunnerClaimV1({ activationSecretKey: activationKey.secretKey, payload: {
             v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding: runnerActivationBinding(row),
-            runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url'), protocolEpoch: 1,
-            installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+            protocolEpoch: 1,
+            installation: { installationId, publicKey: encodeBase64(installationKey.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
                 proof: signMachineInstallationProof({ payload: {
-                    version: 1, installationId, machineId: row.machineId, accountId: account.id,
+                    version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId: row.machineId, accountId: account.id,
                 }, privateKey: installationKey.secretKey }) },
         } });
         return { claim, installationKey };

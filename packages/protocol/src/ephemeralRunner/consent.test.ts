@@ -7,6 +7,8 @@ import { signMachineInstallationProof } from '../machines/identity/installationI
 import { signRunnerClaimV1, type RunnerClaimPayloadV1 } from './endpoint.js';
 import { verifyRunnerConsentV1 } from './consent.js';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 describe('Runner consent verification', () => {
   it('requires both keys to consent to the same reviewed commitment and exact authenticated claim', () => {
     const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
@@ -28,12 +30,12 @@ describe('Runner consent verification', () => {
         artifact: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
         endpointFactsRecipient: { mode: 'plain', creatorAccountId: 'creator' },
       },
-      runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(13)).publicKey, 'base64url'),
       installation: {
         installationId: 'installation',
         publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+        installationXWingPublicKey: runnerXWingPublicKey,
         proof: signMachineInstallationProof({
-          payload: { version: 1, installationId: 'installation', machineId: 'machine', accountId: 'creator' },
+          payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation', machineId: 'machine', accountId: 'creator' },
           privateKey: installationKey.secretKey,
         }),
       },

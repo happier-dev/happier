@@ -7,12 +7,13 @@ import { signRunnerBrokerReadinessRequestV1 } from '../teams/credentials/readine
 import { signRunnerClaimV1 } from './endpoint.js';
 import { RunnerReadinessPayloadV1Schema } from './readiness.js';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 const commitment = encodeBase64(new Uint8Array(32).fill(4), 'base64url');
 
 function fixture() {
   const activationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
   const installationKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(2));
-  const boxKey = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(3));
   const binding = {
     activationId: '00000000-0000-4000-8000-000000000013',
     homeServerIdentityId: 'srv_runner_readiness_13',
@@ -40,13 +41,13 @@ function fixture() {
     v: 1 as const,
     purpose: 'happier.ephemeral-session-runner.claim' as const,
     binding,
-    runnerBoxPublicKey: encodeBase64(boxKey.publicKey, 'base64url'),
     installation: {
       installationId: 'installation-13',
       publicKey: encodeBase64(installationKey.publicKey, 'base64url'),
+      installationXWingPublicKey: runnerXWingPublicKey,
       proof: signMachineInstallationProof({
         payload: {
-          version: 1 as const,
+          version: 1 as const, installationXWingPublicKey: runnerXWingPublicKey,
           installationId: 'installation-13',
           machineId: 'runner-machine-13',
           accountId: 'creator-13',

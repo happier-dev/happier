@@ -15,6 +15,8 @@ import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture'
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from './machinesRoutes';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 describe('GET /v1/machines ephemeralRunnerActivation chunking (SQLite integration)', () => {
     let harness: LightSqliteHarness;
 
@@ -65,9 +67,8 @@ describe('GET /v1/machines ephemeralRunnerActivation chunking (SQLite integratio
                 activationSecretKey: activationSigning.secretKey,
                 payload: {
                     v: 1, purpose: 'happier.ephemeral-session-runner.claim', binding, protocolEpoch: 1,
-                    runnerBoxPublicKey: encodeBase64(tweetnacl.box.keyPair().publicKey, 'base64url'),
-                    installation: { installationId, publicKey: encodeBase64(installationSigning.publicKey, 'base64url'),
-                        proof: signMachineInstallationProof({ payload: { version: 1, installationId, machineId, accountId: userId },
+                    installation: { installationId, publicKey: encodeBase64(installationSigning.publicKey, 'base64url'), installationXWingPublicKey: runnerXWingPublicKey,
+                        proof: signMachineInstallationProof({ payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId, machineId, accountId: userId },
                             privateKey: installationSigning.secretKey }) },
                 },
             });

@@ -1,7 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { runnerActivationProjectionBindingV1 } from '@happier-dev/protocol/ephemeralRunner/projection';
 import type { RunnerConsentV1 } from '@happier-dev/protocol/ephemeralRunner/consent';
@@ -19,6 +17,7 @@ import { RunnerEndpointDeclineResponseV1Schema, RunnerEndpointProjectionResponse
 import type { RunnerEndpointProjectionRequestV1, RunnerEndpointProjectionResponseV1 } from '@happier-dev/protocol/ephemeralRunner/endpointProjection';
 import { computeRunnerLaunchManifestCommitmentV1, deriveRunnerLaunchManifestAgentTargetKeyV1, RunnerLaunchManifestV1Schema } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
 import type { RunnerLaunchManifestV1 } from '@happier-dev/protocol/ephemeralRunner/launchManifest';
+import { openRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 import type {
   EphemeralRunnerConnectionState,
   EphemeralRunnerControlPlaneConnection,
@@ -222,87 +221,75 @@ export function createEphemeralRunnerHttpControlConnection<Manifest = RunnerLaun
         throw error;
       }
     },
-    async waitForReview({ binding, runnerBoxSecretKey, directory, signal }) {
+    async waitForReview({ binding, claim, installationXWing, directory, signal }) {
       const projected = await waitForProjection(null, (value) => value.status === 'pending' && value.activation.review !== null, signal);
       if (projected.status !== 'pending' || projected.activation.review === null) throw new Error('runner_review_invalid');
       const review = projected.activation.review;
-      const opened = openBoxBundleWithSecretKey({
-        bundle: decodeBase64(review.sealedLaunchManifest, 'base64url'),
-        recipientSecretKey: runnerBoxSecretKey,
-      });
-      if (!opened) throw new Error('runner_review_invalid');
+      const decoded = await openRunnerPacketV1({ packet: 'launch-manifest', claim: claim.payload,
+        sealed: review.sealedLaunchManifest, recipient: installationXWing });
+      if (decoded === null) throw new Error('runner_review_invalid');
+      const manifest = parseManifest(decoded);
+      let manifestAgentTargetKey: string;
       try {
-        let decoded: unknown;
-        try {
-          decoded = JSON.parse(new TextDecoder().decode(opened));
-        } catch {
-          throw new Error('runner_review_invalid');
-        }
-        const manifest = parseManifest(decoded);
-        let manifestAgentTargetKey: string;
-        try {
-          manifestAgentTargetKey = deriveManifestAgentTargetKey(decoded);
-        } catch {
-          throw new Error('runner_review_invalid');
-        }
-        if (manifestAgentTargetKey !== review.agentTargetKey) throw new Error('runner_review_invalid');
-        if (
-          input.expectedBinding
-          && (
-            !manifest
-            || typeof manifest !== 'object'
-            || !('binding' in manifest)
-            || !isDeepStrictEqual(manifest.binding, input.expectedBinding)
-          )
-        ) throw new Error('runner_review_binding_mismatch');
-        if (computeCommitment(manifest) !== review.launchManifestCommitment) throw new Error('runner_review_invalid');
-        if (submittedEndpointFactsProof === null
-          || !isDeepStrictEqual(review.endpointFactsProof, submittedEndpointFactsProof)) {
-          throw new Error('runner_review_binding_mismatch');
-        }
-        if (
-          submittedEndpointFactsContent === null
-          || !manifest
-          || typeof manifest !== 'object'
-          || !('endpointFacts' in manifest)
-          || !isDeepStrictEqual(manifest.endpointFacts, submittedEndpointFactsContent)
-        ) throw new Error('runner_review_binding_mismatch');
-        if (
+        manifestAgentTargetKey = deriveManifestAgentTargetKey(decoded);
+      } catch {
+        throw new Error('runner_review_invalid');
+      }
+      if (manifestAgentTargetKey !== review.agentTargetKey) throw new Error('runner_review_invalid');
+      if (
+        input.expectedBinding
+        && (
           !manifest
           || typeof manifest !== 'object'
-          || !('machineContentKeyBinding' in manifest)
-          || !isDeepStrictEqual(manifest.machineContentKeyBinding, review.machineContentKeyBinding)
-        ) throw new Error('runner_review_binding_mismatch');
-        if (
-          !('displayFacts' in manifest)
-          || !isDeepStrictEqual(manifest.displayFacts, review.displayFacts)
-        ) throw new Error('runner_review_binding_mismatch');
-        // The Home-readable sidecar selection — not the sealed one — is what the
-        // Home projects as broker readiness and later admits, so a substituted
-        // resource/application/revision must fail before this endpoint renders
-        // the review and collects a signed Allow.
-        if (
-          !('credentialSelectionBinding' in manifest)
-          || !isDeepStrictEqual(manifest.credentialSelectionBinding, review.credentialSelectionBinding)
-        ) throw new Error('runner_review_binding_mismatch');
-        reviewedLaunchManifestCommitment = review.launchManifestCommitment;
-        return {
-          manifest,
-          launchManifestCommitment: review.launchManifestCommitment,
-          authoringCommitment: binding.authoringCommitment,
-          directory: (
-            manifest
-            && typeof manifest === 'object'
-            && 'endpointFacts' in manifest
-            && manifest.endpointFacts
-            && typeof manifest.endpointFacts === 'object'
-            && 'directory' in manifest.endpointFacts
-            && typeof manifest.endpointFacts.directory === 'string'
-          ) ? manifest.endpointFacts.directory : directory,
-        };
-      } finally {
-        opened.fill(0);
+          || !('binding' in manifest)
+          || !isDeepStrictEqual(manifest.binding, input.expectedBinding)
+        )
+      ) throw new Error('runner_review_binding_mismatch');
+      if (computeCommitment(manifest) !== review.launchManifestCommitment) throw new Error('runner_review_invalid');
+      if (submittedEndpointFactsProof === null
+        || !isDeepStrictEqual(review.endpointFactsProof, submittedEndpointFactsProof)) {
+        throw new Error('runner_review_binding_mismatch');
       }
+      if (
+        submittedEndpointFactsContent === null
+        || !manifest
+        || typeof manifest !== 'object'
+        || !('endpointFacts' in manifest)
+        || !isDeepStrictEqual(manifest.endpointFacts, submittedEndpointFactsContent)
+      ) throw new Error('runner_review_binding_mismatch');
+      if (
+        !manifest
+        || typeof manifest !== 'object'
+        || !('machineContentKeyBinding' in manifest)
+        || !isDeepStrictEqual(manifest.machineContentKeyBinding, review.machineContentKeyBinding)
+      ) throw new Error('runner_review_binding_mismatch');
+      if (
+        !('displayFacts' in manifest)
+        || !isDeepStrictEqual(manifest.displayFacts, review.displayFacts)
+      ) throw new Error('runner_review_binding_mismatch');
+      // The Home-readable sidecar selection — not the sealed one — is what the
+      // Home projects as broker readiness and later admits, so a substituted
+      // resource/application/revision must fail before this endpoint renders
+      // the review and collects a signed Allow.
+      if (
+        !('credentialSelectionBinding' in manifest)
+        || !isDeepStrictEqual(manifest.credentialSelectionBinding, review.credentialSelectionBinding)
+      ) throw new Error('runner_review_binding_mismatch');
+      reviewedLaunchManifestCommitment = review.launchManifestCommitment;
+      return {
+        manifest,
+        launchManifestCommitment: review.launchManifestCommitment,
+        authoringCommitment: binding.authoringCommitment,
+        directory: (
+          manifest
+          && typeof manifest === 'object'
+          && 'endpointFacts' in manifest
+          && manifest.endpointFacts
+          && typeof manifest.endpointFacts === 'object'
+          && 'directory' in manifest.endpointFacts
+          && typeof manifest.endpointFacts.directory === 'string'
+        ) ? manifest.endpointFacts.directory : directory,
+      };
     },
     async submitConsent({ consent, signal }: { consent: RunnerConsentV1; signal: AbortSignal }) {
       await callIdempotent('consent', 'PUT', consent, signal);

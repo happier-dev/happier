@@ -1,11 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import type { RunnerActivationBindingV1 } from '@happier-dev/protocol/ephemeralRunner/activation';
 import { RunnerRuntimeBootstrapV1Schema } from '@happier-dev/protocol/ephemeralRunner/bootstrap';
+import type { RunnerClaimV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import { computeRunnerMachineContentKeyFingerprintV1, verifyRunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
 import type { RunnerMachineContentKeyBindingV1 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { openRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 
 export type VerifiedRunnerRuntimeBootstrap =
   | Readonly<{ mode: 'plain' }>
@@ -93,29 +95,18 @@ export function openVerifiedRunnerRuntimeBootstrap(input: Readonly<{
   }
 }
 
-/** Opens the bootstrap the Home relayed with the box key this Runner claimed with, then verifies it against its own activation. */
-export function openSealedRunnerRuntimeBootstrap(input: Readonly<{
+/** Opens the bootstrap the Home relayed with the installation key this Runner claimed with, then verifies it against its own activation. */
+export async function openSealedRunnerRuntimeBootstrap(input: Readonly<{
   sealedBootstrap: string;
-  runnerBoxSecretKey: Uint8Array;
+  installationXWing: XWingDraft11Recipient;
+  claim: RunnerClaimV1;
   binding: RunnerActivationBindingV1;
-  installationId: string;
   launchManifestCommitment: string;
   reviewedMachineContentKeyBinding: RunnerMachineContentKeyBindingV1 | null;
-}>): VerifiedRunnerRuntimeBootstrap {
+}>): Promise<VerifiedRunnerRuntimeBootstrap> {
   const { binding } = input;
-  const sealed = openBoxBundleWithSecretKey({
-    bundle: decodeBase64(input.sealedBootstrap, 'base64url'),
-    recipientSecretKey: input.runnerBoxSecretKey,
-  });
-  if (!sealed) throw new Error('runner_runtime_bootstrap_invalid');
-  let bootstrap: unknown;
-  try {
-    bootstrap = JSON.parse(new TextDecoder().decode(sealed));
-  } catch {
-    throw new Error('runner_runtime_bootstrap_invalid');
-  } finally {
-    sealed.fill(0);
-  }
+  const bootstrap = await openRunnerPacketV1({ packet: 'runtime-bootstrap', claim: input.claim.payload,
+    sealed: input.sealedBootstrap, recipient: input.installationXWing });
   return openVerifiedRunnerRuntimeBootstrap({
     bootstrap,
     expected: {
@@ -124,7 +115,7 @@ export function openSealedRunnerRuntimeBootstrap(input: Readonly<{
       creatorAccountId: binding.creatorAccountId,
       sessionId: binding.sessionId,
       machineId: binding.machineId,
-      installationId: input.installationId,
+      installationId: input.claim.payload.installation.installationId,
       launchManifestCommitment: input.launchManifestCommitment,
       reviewedMachineContentKeyBinding: input.reviewedMachineContentKeyBinding,
       // The verifier identity comes from this Runner's own activation

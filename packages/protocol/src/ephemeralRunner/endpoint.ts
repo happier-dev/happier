@@ -18,7 +18,6 @@ import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/
 import {
   RunnerActivationBindingV1Schema,
   type RunnerActivationBindingV1,
-  RunnerBoxPublicKeySchema,
   RunnerPublicKeySchema,
   RunnerResourceIdSchema,
   RunnerSignatureSchema,
@@ -28,11 +27,11 @@ export const RunnerClaimPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   purpose: z.literal('happier.ephemeral-session-runner.claim'),
   binding: RunnerActivationBindingV1Schema,
-  runnerBoxPublicKey: RunnerBoxPublicKeySchema,
   installation: z.strictObject({
     installationId: RunnerResourceIdSchema,
     publicKey: RunnerPublicKeySchema,
-    installationXWingPublicKey: z.optional(MachineInstallationXWingPublicKeySchema),
+    /** The creator seals both Runner packets to this key; the activation key signs it here. */
+    installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
     proof: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineInstallationProofV1Schema, { signature: RunnerSignatureSchema })),
   }),
   protocolEpoch: z.literal(1),
@@ -82,7 +81,7 @@ export function verifyRunnerClaimV1(params: Readonly<{
       installationId: installation.installationId,
       machineId: expected.data.machineId,
       accountId: expected.data.creatorAccountId,
-      ...(installation.installationXWingPublicKey ? { installationXWingPublicKey: installation.installationXWingPublicKey } : {}),
+      installationXWingPublicKey: installation.installationXWingPublicKey,
     },
     proof: installation.proof,
     publicKey: installation.publicKey,

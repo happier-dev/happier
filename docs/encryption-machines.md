@@ -2135,6 +2135,11 @@ without an installation key requires re-pairing.
   `runnerContentKeyBinding`; a Plain endpoint must carry no binding at all. The feature
   remains unreleased, and its composed release checks do not make this implemented path
   absent.
+- The creator seals the launch manifest and the runtime bootstrap to the Runner's
+  installation X-Wing key (`packages/protocol/src/ephemeralRunner/sealedPacketV1.ts`).
+  That key is in the claim, which the activation key signs, so the Home can't name
+  another one. The box context is the whole claim payload and the step, so neither packet
+  opens for another activation, installation or step. There is no classical form.
 - Runner endpoint facts are sealed to the creating Account's signed current X-Wing
   recipient when available. The immutable activation binding selects the tagged
   X-Wing box or the retained classical bundle. The X-Wing context is the exact

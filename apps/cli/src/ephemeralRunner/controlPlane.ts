@@ -6,7 +6,7 @@ import { hostname } from 'node:os';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { sealXWingBoxV1, type XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
@@ -21,7 +21,6 @@ import type { RunnerEndpointDeclineResponseV1 } from '@happier-dev/protocol/ephe
 import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
 import type { PluginRegistryProfileRequirement, PluginResourceSelection } from '@/plugins/daemon/changeContract';
 import type { RunnerActivationProgressPhaseV1 } from '@happier-dev/protocol/ephemeralRunner/progress';
-import tweetnacl from 'tweetnacl';
 
 import packageJson from '../../package.json' with { type: 'json' };
 import type { VerifiedEphemeralRunnerActivationFile } from './activationFile';
@@ -102,7 +101,7 @@ export type EphemeralRunnerControlPlaneConnection<Manifest> = Readonly<{
   waitForReview(input: Readonly<{
     binding: RunnerActivationBindingV1;
     claim: RunnerClaimV1;
-    runnerBoxSecretKey: Uint8Array;
+    installationXWing: XWingDraft11Recipient;
     directory: string;
     signal: AbortSignal;
   }>): Promise<VerifiedEphemeralRunnerReview<Manifest>>;
@@ -205,8 +204,6 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     consent: RunnerConsentV1;
     manifest: Manifest;
     launchManifestCommitment: string;
-    /** Process-local opening key for the endpoint-authenticated sealed bootstrap. */
-    runnerBoxSecretKey: Uint8Array;
     /** Process-local signing custody; the callee must not retain either key. */
     activationSecretKey: Uint8Array;
     installationSecretKey: Uint8Array;
@@ -221,7 +218,7 @@ export type EphemeralRunnerDependencies<Manifest, Materialized, Preparation> = R
     manifest: Manifest;
     launchManifestCommitment: string;
     /** Process-local key that opens the creator-sealed runtime bootstrap. */
-    runnerBoxSecretKey: Uint8Array;
+    installationXWing: XWingDraft11Recipient;
     preparation: Preparation;
     signal: AbortSignal;
     /** Recovery must settle locally when the Home cannot confirm projection. */
@@ -341,7 +338,8 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
   home: HomeConnectionDescriptorV1;
   localState: EphemeralRunnerLocalState;
   installation: MachineInstallationIdentityV1;
-  installationXWingPublicKey?: string;
+  /** This Runner's own installation key. Its public half goes into the signed claim. */
+  installationXWing: XWingDraft11Recipient;
   dependencies: EphemeralRunnerDependencies<Manifest, Materialized, Preparation>;
   ui: EphemeralRunnerEndpointUi<Manifest>;
   signal?: AbortSignal;
@@ -550,7 +548,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
   const run = async (): Promise<EphemeralRunnerControllerResult> => {
     if (runPromise) return runPromise;
     runPromise = (async () => {
-      const runnerBox = tweetnacl.box.keyPair();
       let claim: RunnerClaimV1 | null = null;
       try {
         present('connecting');
@@ -568,15 +565,14 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           input.ui.present(Object.freeze({ phase, connection: connectionState }));
         });
         const installationPrivateKey = decodeBase64(input.installation.privateKey, 'base64url');
-        const installationRecipient = input.installationXWingPublicKey
-          ? { installationXWingPublicKey: input.installationXWingPublicKey } : {};
+        const installationXWingPublicKey = encodeBase64(input.installationXWing.publicKey, 'base64url');
         const installationProof = signMachineInstallationProof({
           payload: {
             version: 1,
             installationId: input.installation.installationId,
             machineId: input.activation.binding.machineId,
             accountId: input.activation.binding.creatorAccountId,
-            ...installationRecipient,
+            installationXWingPublicKey,
           },
           privateKey: input.installation.privateKey,
         });
@@ -585,12 +581,11 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             v: 1,
             purpose: 'happier.ephemeral-session-runner.claim',
             binding: input.activation.binding,
-            runnerBoxPublicKey: encodeBase64(runnerBox.publicKey, 'base64url'),
             installation: {
               installationId: input.installation.installationId,
               publicKey: input.installation.publicKey,
               proof: installationProof,
-              ...installationRecipient,
+              installationXWingPublicKey,
             },
             protocolEpoch: 1,
           },
@@ -700,7 +695,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
         const review = await connection.waitForReview({
           binding: input.activation.binding,
           claim,
-          runnerBoxSecretKey: runnerBox.secretKey,
+          installationXWing: input.installationXWing,
           directory,
           signal: lifetime.signal,
         });
@@ -835,7 +830,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           consent,
           manifest: review.manifest,
           launchManifestCommitment: review.launchManifestCommitment,
-          runnerBoxSecretKey: runnerBox.secretKey,
+          installationXWing: input.installationXWing,
           preparation: preparedAgent,
         };
         const startMaterializedRuntime = async (value: Materialized) => {
@@ -894,7 +889,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
                 consent,
                 manifest: review.manifest,
                 launchManifestCommitment: review.launchManifestCommitment,
-                runnerBoxSecretKey: runnerBox.secretKey,
                 activationSecretKey: input.activation.activationSecretKey,
                 installationSecretKey: readinessInstallationKey,
                 homeDirectory: input.localState.homeDirectory,
@@ -991,7 +985,6 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
         return { status: 'failed', error: failure };
       } finally {
         declineAbort?.abort();
-        runnerBox.secretKey.fill(0);
         await cleanup();
       }
     })();

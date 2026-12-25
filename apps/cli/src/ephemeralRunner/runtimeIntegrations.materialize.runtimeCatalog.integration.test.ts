@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { RunnerClaimPayloadV1 } from '@happier-dev/protocol/ephemeralRunner/endpoint';
 import {
   computeRunnerMachineContentKeyFingerprintV1,
   signRunnerMachineContentKeyBindingV1,
 } from '@happier-dev/protocol/ephemeralRunner/machineContentKeyBinding';
+import { sealRunnerPacketV1 } from '@happier-dev/protocol/ephemeralRunner/sealedPacketV1';
 
 const h = vi.hoisted(() => ({
   acquireTerminalAuthEnrollmentRuntime: vi.fn(),
@@ -137,33 +139,29 @@ async function materializeThroughProductionEndpoint() {
     signal,
   } as never);
 
-  const runnerBoxSeed = new Uint8Array(32).fill(23);
+  const installationXWing = await createXWingDraft11Recipient(new Uint8Array(32).fill(23));
+  const claim = {
+    payload: {
+      installation: {
+        installationId: 'installation-1',
+        publicKey: encodeBase64(
+          tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey,
+          'base64url',
+        ),
+        installationXWingPublicKey: encodeBase64(installationXWing.publicKey, 'base64url'),
+        proof: { v: 1 },
+      },
+    } as unknown as RunnerClaimPayloadV1,
+  };
   h.waitForMaterialization.mockResolvedValue({
     runtimeToken: 'runner-token',
-    sealedBootstrap: encodeBase64(
-      sealBoxBundle({
-        plaintext: new TextEncoder().encode(JSON.stringify(bootstrapDocument())),
-        recipientPublicKey: deriveBoxPublicKeyFromSeed(runnerBoxSeed),
-        randomBytes: (length: number) => new Uint8Array(length).fill(7),
-      }),
-      'base64url',
-    ),
+    sealedBootstrap: await sealRunnerPacketV1({ packet: 'runtime-bootstrap', claim: claim.payload, value: bootstrapDocument(),
+      randomBytes: (length: number) => new Uint8Array(length).fill(7) }),
   });
 
   return await application.dependencies.materialize({
     binding,
-    claim: {
-      payload: {
-        installation: {
-          installationId: 'installation-1',
-          publicKey: encodeBase64(
-            tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13)).publicKey,
-            'base64url',
-          ),
-          proof: { v: 1 },
-        },
-      },
-    },
+    claim,
     manifest: {
       machineContentKeyBinding: reviewedMachineContentKeyBinding,
       preparedAuthoring: {
@@ -175,7 +173,7 @@ async function materializeThroughProductionEndpoint() {
       },
     },
     launchManifestCommitment: LAUNCH_MANIFEST_COMMITMENT,
-    runnerBoxSecretKey: deriveBoxSecretKeyFromSeed(runnerBoxSeed),
+    installationXWing,
     preparation: {
       homeDirectory: '/runner-home',
       pluginRuntime: { selected: { immutableGenerationId: 'bundled:test' } },

@@ -14,7 +14,6 @@ import {
   SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY,
   sealEncryptedDataKeyEnvelopeV1,
   sealRunnerMachineContentKeyVerifierFactV1,
-  signMachineInstallationProof,
   signRunnerMachineContentKeyBindingV1,
   wrapApiTokenEncryptionAccessV1,
 } from '@happier-dev/protocol';
@@ -537,15 +536,6 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(19));
     const installationPublicKey = encodeBase64(installation.publicKey, 'base64url');
     const installationPrivateKey = encodeBase64(installation.secretKey, 'base64url');
-    const installationProof = signMachineInstallationProof({
-      payload: {
-        version: 1,
-        installationId: 'installation-1',
-        machineId: 'machine-1',
-        accountId: 'account-1',
-      },
-      privateKey: installationPrivateKey,
-    });
 
     const machineSocket = connectableSocket();
     // The Home's registered Runtime Activity publisher transport. The
@@ -872,7 +862,6 @@ describe('production Ephemeral Runner composition under an e2ee bootstrap', () =
         materialized: {
           runtimeOrigin: 'https://home.example.test',
           runtimeToken: 'runner-token',
-          installationProof,
           // The e2ee arm of the same production composition: the Machine
           // content key this bootstrap carries is the only material that opens
           // a protected Action sealed for this Runner.

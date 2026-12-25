@@ -45,6 +45,8 @@ import packageJson from '../../package.json';
 import { acquireReviewedRunnerPluginRuntimeLease } from './runnerPluginRuntimeLease';
 import { checkProductionRunnerBrokerReadiness } from './productionRunnerBrokerReadiness';
 
+const runnerXWingPublicKey = encodeBase64(new Uint8Array(1216).fill(69), 'base64url');
+
 function createReadinessFacts() {
     const activation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(71));
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(73));
@@ -67,12 +69,12 @@ function createReadinessFacts() {
         v: 1,
         purpose: 'happier.ephemeral-session-runner.claim',
         binding,
-        runnerBoxPublicKey: encodeBase64(new Uint8Array(32).fill(81), 'base64url'),
         installation: {
           installationId: 'installation-1',
           publicKey: encodeBase64(installation.publicKey, 'base64url'),
+          installationXWingPublicKey: runnerXWingPublicKey,
           proof: signMachineInstallationProof({
-            payload: { version: 1, installationId: 'installation-1', machineId: 'runner-machine', accountId: 'creator' },
+            payload: { version: 1, installationXWingPublicKey: runnerXWingPublicKey, installationId: 'installation-1', machineId: 'runner-machine', accountId: 'creator' },
             privateKey: encodeBase64(installation.secretKey, 'base64url'),
           }),
         },
