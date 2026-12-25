@@ -143,12 +143,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
             expect(sharedRow?.summary).not.toHaveProperty('subjectKey');
             expect(sharedRow?.summary).not.toHaveProperty('subjectKind');
             const admission = artifactReads().filter(({ sql }) => !sql.includes('"AutomationTrigger"'));
-            expect(admission).toHaveLength(1);
+            // One read admits the Workflows, one asks which of the person's Teams own them for the last Run.
+            expect(admission, admission.map(query => query.sql).join('\n')).toHaveLength(2);
             const artifactIds = new Set<unknown>([...smallInventory, ...largeInventory, owned, shared].map(row => row.id));
-            expect(admission.flatMap(query => query.bindings.filter(binding => artifactIds.has(binding))).sort())
+            for (const query of admission) expect([...new Set(query.bindings.filter(binding => artifactIds.has(binding)))].sort())
                 .toEqual([owned.id, shared.id].sort());
-            // The shared candidate may need a discovery probe before the two exact admission reads.
-            expect(await countArtifactRowsVisited()).toBeLessThanOrEqual(3);
+            // Two exact lookups per read, and the shared candidate may need a discovery probe before them.
+            expect(await countArtifactRowsVisited()).toBeLessThanOrEqual(5);
         } finally {
             db.$transaction = originalTransaction;
             await traced.$disconnect();
@@ -225,7 +226,9 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Automation defi
             do {
                 const page = await listAutomationDefinitionsPage({ accountId: otherAccountId, subject, limit: 1, cursor });
                 expect(page.automations).toEqual([]);
-                expect(page.skippedNotSharedCount).toBe(1);
+                // The first page counts them all; a later page stops at its own end and counts only what it read.
+                if (cursor === null) expect(page.skippedNotSharedCount).toBe(1);
+                else expect(page.skippedNotSharedCount).toBeLessThanOrEqual(1);
                 expect(page.attached).toHaveLength(1);
                 const row = page.attached![0]!;
                 expect(row).toMatchObject({ workflowDefinitionId: workflows[0], relation: 'direct',

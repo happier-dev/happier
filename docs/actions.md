@@ -7915,7 +7915,8 @@ available source status and the actor's latest started Run. Workflow visibility
 comes from the existing Artifact header reader, including direct-person grants.
 Unavailable Workflow references contribute only to `skippedNotSharedCount` for
 subjects the viewer can currently read through the resource's existing access owner,
-deduplicated by Trigger across those subjects and independent of pagination.
+deduplicated by Trigger across those subjects. The first page counts all of them,
+a later page only those it reads, so clients keep the highest count.
 Each direct/context subject is admitted independently. Action-wide reads return
 zero for this count because they establish no visible resource scope.
 Private Workflow bodies and other Accounts' authored operands are not returned.
