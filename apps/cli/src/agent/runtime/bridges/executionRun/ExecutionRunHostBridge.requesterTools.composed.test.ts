@@ -35,6 +35,7 @@ import { createCliAgentStartContext } from '@/session/actions/cliActionDeps/agen
 import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActionCallerSession';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 const accountChanges = [
@@ -687,6 +688,49 @@ it('a guest\'s own Run stays the guest\'s when it goes on after its process ende
     expect(opened.map(({ launchEnvironment }) => ({ home: launchEnvironment?.values.ATTRIBUTION_AGENT_HOME,
       hasOwnersKey: 'OPENAI_API_KEY' in (launchEnvironment?.values ?? {}) }))).toEqual(Array(2).fill({
       home: expect.stringContaining('requester-homes'), hasOwnersKey: false }));
+  } });
+}, 240_000);
+
+it.each([
+  { sender: 'the owner', options: {} },
+  { sender: 'another guest', options: { runPendingSender: 'shared editor' } },
+] as const)('a message from $sender that waited through a restart opens a guest\'s kept Run as the guest\'s', async ({ options }) => {
+  vi.stubEnv('OPENAI_API_KEY', 'owner-key');
+  const opened: AgentSessionOpenRequest[] = [];
+  const accounts: unknown[] = [];
+  await withAdmittedSessionRun({ parentRuntime: true, resume: true, agentNativeHome: true, tools: accountTools,
+    connectedAccounts: request => { accounts.push(request.connectedServices); return { ACME_ACCOUNT: 'owner-work' }; },
+    ...options, async run(fixture) {
+    const { agentIdentity, rpc, session, credentials, serverHttpBaseUrl, requesterWorkAttributionV1: { machineId } } = fixture;
+    let turns = 0;
+    const failures = serveRunAgents(fixture, async (_tools, request) => { opened.push(request); turns += 1; });
+    const firstRunId = await startAsGuestInApp(fixture, { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity },
+      instructions: 'Tidy up.', permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
+    await vi.waitFor(async () => { expect([failures, await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: firstRunId },
+      { signal: new AbortController().signal, callerAuthority: 'present_user' } as never)]).toMatchObject([[], {
+      run: { status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } } }]); }, { timeout: 60_000, interval: 500 });
+    // The record of a Run that takes messages, whose process ended while it waited for the next one.
+    const saved = (await readRetainedExecutionRunRecord(firstRunId))?.state;
+    if (!saved) throw new Error('The Run was not saved');
+    const runId = 'kept-run-of-an-ended-process';
+    await retainExecutionRunState({ ...saved, runId, callId: `${runId}-call`, sidechainId: `${runId}-side`, runClass: 'long_lived' });
+
+    // Nobody asks for the Run by name: only the waiting message opens it.
+    const response = await fetch(`${serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${runId}/pending`, { method: 'POST',
+      headers: { authorization: `Bearer ${credentials.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ v: 1, localId: 'waiting', targetMachineId: machineId, requestedAction: { v: 1, kind: 'enqueue' },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on.' },
+          meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }) });
+    expect(response.status, await response.text()).toBe(200);
+    await vi.waitFor(() => { expect([failures, turns]).toEqual([[], 2]); }, { timeout: 60_000 });
+
+    expect(opened[1]).toMatchObject({ kind: 'resume' });
+    expect(accounts).toEqual([]);
+    // Only these two values: a failure must not print the whole environment.
+    expect(opened.map(({ launchEnvironment }) => ({ home: launchEnvironment?.values.ATTRIBUTION_AGENT_HOME,
+      hasOwnersKey: 'OPENAI_API_KEY' in (launchEnvironment?.values ?? {}) }))).toEqual(Array(2).fill({
+      home: expect.stringContaining('requester-homes'), hasOwnersKey: false }));
+    await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }, { verifiedPeerAuthority: 'present_user' });
   } });
 }, 240_000);
 
