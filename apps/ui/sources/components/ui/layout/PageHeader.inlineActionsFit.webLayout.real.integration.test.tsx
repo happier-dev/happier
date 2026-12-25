@@ -73,12 +73,12 @@ it('starts the title and its purpose on the content edge only when the page asks
     ));
     const layout = await measureWebLayout(host, { viewport: { width: 390, height: 600 }, settle: replay => act(replay) });
     const column = layout.rect('column');
-    // By default the words sit on the page's text edge...
-    expect(layout.rect('plain-title').left - column.left).toBeCloseTo(18, 0);
-    expect(layout.rect('plain-purpose').left - column.left).toBeCloseTo(18, 0);
+    // By default the words sit on the page's text edge, 20 px in (DESIGN.md, "Every page shares one set of measures")...
+    expect(layout.rect('plain-title').left - column.left).toBeCloseTo(20, 0);
+    expect(layout.rect('plain-purpose').left - column.left).toBeCloseTo(20, 0);
     // ...and with an inset, on the content's edge, the trailing edge unchanged.
-    expect(layout.rect('inset-title').left - column.left).toBeCloseTo(52, 0);
-    expect(layout.rect('inset-purpose').left - column.left).toBeCloseTo(52, 0);
+    expect(layout.rect('inset-title').left - column.left).toBeCloseTo(54, 0);
+    expect(layout.rect('inset-purpose').left - column.left).toBeCloseTo(54, 0);
 });
 
 /**
@@ -109,7 +109,7 @@ it('runs a hanging header\'s purpose under its controls, whatever the controls h
     const saved = layout.rect('saved-purpose');
     const unsaved = layout.rect('unsaved-purpose');
     // The purpose spans past the controls' start, to the header's edge...
-    expect(saved.right).toBeGreaterThan(900 - 18 - 300);
+    expect(saved.right).toBeGreaterThan(900 - 20 - 300);
     // ...and keeps the same width whether the status is short or long.
     expect(Math.abs(saved.width - unsaved.width)).toBeLessThanOrEqual(0.5);
 });
