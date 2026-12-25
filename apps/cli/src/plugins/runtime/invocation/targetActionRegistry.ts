@@ -1473,6 +1473,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(availability ? { availability } : {}),
                     input: preparedInput.input,
                     ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
+                    ...(environmentAdmission?.targetApproval?.databaseAgentLevel === 'readWriteAsk' ? { targetAsksEveryTime: true as const } : {}),
                     secretInputPaths: registration.definition.secretInputPaths ?? [],
                     ...(registration.definition.secretInputLabels === undefined ? {} : {
                         secretInputLabels: registration.definition.secretInputLabels,

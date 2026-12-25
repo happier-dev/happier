@@ -13,6 +13,7 @@ import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@ha
 import { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 
 import {
@@ -281,11 +282,26 @@ describe('target action invocation registry', () => {
             }).required,
             requestCurrentIntent: async () => ({ status: 'deferred', artifactId: 'person-review' }),
         } satisfies Parameters<typeof registry.invoke>[0];
+        // The question a person is shown for this call, as the approval owner stores it.
+        const askedQuestion = async () => {
+            let asked: TargetActionApprovalRequestV1 | undefined;
+            await registry.invoke({ ...invocation, isApprovalRequiredByActionSettings: () => true,
+                requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+                    create: async request => { asked = request; throw new Error('Only the question matters here'); },
+                    read: async () => null, update: async () => ({ ok: true }) }) });
+            return asked;
+        };
         try {
             expect(await registry.invoke(invocation)).toMatchObject({ status: 'executed', value: { echoed: 'committed' } });
             expect(handler).toHaveBeenCalledTimes(1);
+            const accountAsk = await askedQuestion();
+            expect(accountAsk && readSessionApprovalConsentActionIdV1(accountAsk)).toBe(DATABASE_EDITS_APPLY_ACTION_ID_V1);
             level = 'readWriteAsk';
             expect(await registry.invoke(invocation)).toMatchObject({ status: 'deferred', artifactId: 'person-review' });
+            // The database's own level keeps asking, so its question offers no "next time in this Session".
+            const databaseAsk = await askedQuestion();
+            expect(databaseAsk?.qualifiedActionId).toBe(DATABASE_EDITS_APPLY_ACTION_ID_V1);
+            expect(databaseAsk && readSessionApprovalConsentActionIdV1(databaseAsk)).toBeNull();
             expect(handler).toHaveBeenCalledTimes(1);
             level = 'read';
             expect(await registry.invoke(invocation)).toMatchObject({ status: 'failed', code: 'database_agent_access_read_only',

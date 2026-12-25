@@ -424,7 +424,8 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
       ? applyProfile(applySessionApprovalConsentsV1(settings, sessionConsents), effectiveProfile, 'tighten-only')
       : applySessionApprovalConsentsV1(applyProfile(settings, effectiveProfile, 'full'), sessionConsents);
   const profiled = isReadOnly && sessionConsents?.rows.length ? tightenActionsSettingsV1(settings, inherited) : inherited;
-  const effective = applyAdmittedTargetApproval(settings, profiled, options);
+  // The Session row answers the person's own Account Ask here too; only the target's Ask stands above it.
+  const effective = applyAdmittedTargetApproval(applySessionApprovalConsentsV1(settings, sessionConsents), profiled, options);
   const context = options.context;
   const surface = context?.surface;
   const credentialRequiresApproval = surface != null && credentialAsk?.includes(surface);

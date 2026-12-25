@@ -130,6 +130,13 @@ describe('Session rungs on the approval-preference ladder', () => {
     ).toBe(true);
   });
 
+  it('lets the Session row answer the person\'s own Ask on a database that needs no approval', () => {
+    const settings = normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } });
+    const targetApproval = { databaseAgentLevel: 'readWriteNoApproval' as const };
+    expect(route(agent, { settings, targetApproval })).toBe(true);
+    expect(route({ ...agent, sessionApprovalConsents: consents(always()) }, { settings, targetApproval })).toBe(false);
+  });
+
   // An inherited Team or Group profile is marked by the creation-stamped bit; it is a default,
   // not a lock, so the person's own explicit choice clears it (managedDefaults owner).
   const teamAsk: BoundApprovalProfileV1 = {

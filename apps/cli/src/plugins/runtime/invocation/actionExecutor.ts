@@ -51,6 +51,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   accountId?: string;
   resourceId?: string;
   deciderRequirement?: TargetActionApprovalRequestV1['deciderRequirement'];
+  targetAsksEveryTime?: TargetActionApprovalRequestV1['targetAsksEveryTime'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;

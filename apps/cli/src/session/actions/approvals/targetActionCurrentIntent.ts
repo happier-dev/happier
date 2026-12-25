@@ -78,6 +78,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(replayPlacement === undefined ? {} : { replayPlacement }),
     ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
+    ...(action.targetAsksEveryTime ? { targetAsksEveryTime: true } : {}),
     ...(requesterConfirmation === undefined ? {} : { requesterConfirmation }),
     ...(currentIntent.automaticChecks ? { automaticChecks: currentIntent.automaticChecks } : {}),
     // An Action that asks no question of its own is named by its declared title. One line: readers take a second one

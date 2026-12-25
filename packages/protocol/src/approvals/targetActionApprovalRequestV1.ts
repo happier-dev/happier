@@ -73,6 +73,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   executionOriginV1: z.optional(ApprovalExecutionOriginV1Schema),
   /** Immutable host admission. Older target requests retain ordinary approval delegation. */
   deciderRequirement: z.optional(z.literal('person')),
+  /** The target's own setting asks for every such change (a database set to "asks first"), so no Session answer ends the question. */
+  targetAsksEveryTime: z.optional(z.literal(true)),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   summary: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.summaryUtf16Units)),
   detail: z.optional(z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.detailUtf16Units))),
