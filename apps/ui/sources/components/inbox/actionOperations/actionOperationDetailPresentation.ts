@@ -251,9 +251,12 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const systemSentence = resolveSystemTaskFailureMessage({ code: errorCode, message: error });
     const runFailure = systemSentence === error && observedStepExit === null && snapshot.actionId === 'execution.run.start'
         ? presentExecutionRunFailure({ code: errorCode }) : null;
+    // A start refused with only a code reads the words the composer gave for it.
+    const startRefusal = error === errorCode && snapshot.actionId === 'session.spawn_new'
+        ? resolveActionExecutionFailureMessage({ ok: false, ...failure }, '') || null : null;
     const sentence = own ? own.reason : observedStepExit !== null
         ? t('localServices.actions.failure.exitCode', { code: String(observedStepExit) })
-        : scope ? genericReason : runFailure?.message ?? systemSentence ?? error;
+        : scope ? genericReason : runFailure?.message ?? startRefusal ?? systemSentence ?? error;
     const presented = presentActionFailureOutcome({ ...failure, requestId: failure.requestId ?? snapshot.requestId,
         ...(own ? { error: own.reason } : {}) }, scope, sentence);
     const reason = presented.reason || genericReason;

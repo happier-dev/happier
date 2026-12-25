@@ -283,6 +283,8 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
     switch (code) {
         case 'organization_invalid':
             return cause && !('kind' in cause) && cause.errorCode ? describeSessionListDropReason(cause.errorCode).message : null;
+        case 'REMOTE_RATE_LIMITED':
+            return t('projects.open.githubRateLimited');
         case SPAWN_SESSION_ERROR_CODES.AUTOMATIONS_UNSUPPORTED_ON_RESTRICTED_MACHINE:
             return t('newSession.automationsUnsupportedOnRestrictedMachine');
         case 'session_team_credential_binding_rejected':

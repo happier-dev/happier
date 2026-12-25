@@ -356,6 +356,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
             ? `${t('machineDetailPage.recovery.enrollmentRequired')}. ${t('machineDetailPage.recovery.enrollmentOwner', { command: KEEP_ENCRYPTION_KEYS_COMMAND })}`
             : t('server.homes.accountModeDowngradeUnverifiedTitle');
     }
+    if (code === 'REMOTE_RATE_LIMITED') return t('projects.open.githubRateLimited');
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
     if (code === 'handoff_guest_unsupported') return t('sessionHandoff.failure.guestAgent');
     const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);

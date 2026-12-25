@@ -30,6 +30,14 @@ function operation(overrides: Partial<ActionOperationSnapshot> = {}): ActionOper
 }
 
 describe('action operation detail presentation', () => {
+    it('says in words that GitHub is limiting requests when a start could not clone', () => {
+        const failure = presentFailure(ActionOperationSnapshotV1Schema.parse(operation({
+            actionId: 'session.spawn_new', state: 'failed', settledAt: 2_000,
+            error: { errorCode: 'REMOTE_RATE_LIMITED', error: 'REMOTE_RATE_LIMITED' },
+        })));
+        expect(failure?.reason).toBe(t('projects.open.githubRateLimited'));
+    });
+
     it('shows the typed recovery for a settled deployment activation failure', () => {
         // Round 17's failed staging activation, with fixture identities and no raw Compose output.
         const failureCause = {

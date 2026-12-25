@@ -1797,6 +1797,30 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await hook.unmount();
   });
 
+  it('says why above the composer when the start is refused and its operation is already settled as failed', async () => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const requestId = 'request-refused-with-settled-operation';
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    sessionSpawnNewRpcSpy.mockImplementationOnce(async () => {
+      actionOperationStore.mergeSnapshots({ serverId: 'server-a', snapshots: [{
+        version: 1, operationId: 'operation-refused', revision: 1, actionId: 'session.spawn_new', state: 'failed',
+        scope: { accountId: 'account-a', machineId: 'm1' }, title: 'Create session', requestId,
+        createdAt: 1, settledAt: 2, cancellation: 'supported',
+        error: { errorCode: 'REMOTE_RATE_LIMITED', error: 'REMOTE_RATE_LIMITED' },
+      }] });
+      // The Machine answers with the Action envelope of the refusal.
+      return { ok: false, error: 'REMOTE_RATE_LIMITED', errorCode: 'REMOTE_RATE_LIMITED' } as never;
+    });
+    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      draftScope: { serverId: 'server-a', accountId: 'account-a' },
+      launchUserAttemptId: requestId,
+    }) as any));
+    await act(async () => { await hook.getCurrent().handleCreateSession({ initialMessage: 'skip' }); });
+    expect(hook.getCurrent().startFailureLine).toMatchObject({ text: 'projects.open.githubRateLimited' });
+    actionOperationStore.reset();
+    await hook.unmount();
+  });
+
   it.each(['unmount', 'edit'] as const)('retains canonical custody when the observer retires during an accepted operation (%s)', async (retire) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy } = await setupHarness();
     const requestId = 'request-owned-by-accepted-operation';

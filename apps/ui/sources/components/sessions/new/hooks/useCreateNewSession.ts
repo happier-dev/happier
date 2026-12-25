@@ -3034,7 +3034,9 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    if (!observedCanonicalSettlement && adoptCanonicalActionOperationSettlement()) {
+                    // An operation that already settled as failed is this same refusal: the composer still says why.
+                    const operationFailed = readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.state === 'failed';
+                    if (!observedCanonicalSettlement && !operationFailed && adoptCanonicalActionOperationSettlement()) {
                         if (mountedRef.current) {
                             current.setIsCreating(false);
                         }
