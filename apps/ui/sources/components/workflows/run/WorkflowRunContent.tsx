@@ -1056,6 +1056,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         canStop: props.run.availability.cancel && props.onCancel !== undefined && props.cancelRequested !== true,
         remedy: failureRemedy,
         resumeChoicesPending: props.machineReachable === false,
+        canStartMachine: props.waitingMachine != null,
     });
     // The failure is already open beside the Run: its step carries the way forward as the pane's primary, so
     // the header's stays visible but bordered, and See failures would only point at the step already showing.
@@ -1349,6 +1350,20 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             size="md"
         />
     ) : null;
+    // An interrupted Run goes on with this press; it stays in its place, busy, until its computer is up.
+    const interruptedStart = props.run.state === 'interrupted' ? props.waitingMachine ?? null : null;
+    const startMachineAction = interruptedStart ? (
+        <ToolbarButton
+            key="start-machine"
+            testID={`${testIDPrefix}-machine-start`}
+            disabled={interruptedStart.action === undefined}
+            busy={interruptedStart.action === undefined}
+            onPress={interruptedStart.action?.onPress}
+            label={interruptedStart.action?.label ?? t('workflows.recovery.retry')}
+            {...(headerPrimaryAction === 'start_machine' ? { tone: 'primary' as const } : {})}
+            size="md"
+        />
+    ) : null;
     const resumeAction = canResume ? (
         <ToolbarButton
             key="resume"
@@ -1429,7 +1444,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const primaryElement = headerPrimaryAction === 'outcome' ? outcomeAction
         : headerPrimaryAction === 'resume' ? resumeAction
             : headerPrimaryAction === 'run_again' ? runAgainAction
-                : headerPrimaryAction === 'remedy' ? remedyAction : null;
+                : headerPrimaryAction === 'remedy' ? remedyAction
+                    : headerPrimaryAction === 'start_machine' ? startMachineAction : null;
     const phonePage = phone && props.embedded !== true;
     // One primary in the page (lab P1). On a phone page, and beside an open details pane where the header has a
     // narrow column, Run again and Another round fold into `⋯` unless one of them is the state's primary; a
@@ -1444,7 +1460,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const runAgainFolded = compactActions && runAgainAction !== null && !runAgainIsStateAction;
     const anotherRoundFolded = compactActions && anotherRoundAction !== null;
     const secondaryElements = [resumeAction, runAgainFolded ? null : runAgainAction, anotherRoundFolded ? null : anotherRoundAction, outcomeAction,
-        remedyAction]
+        remedyAction, startMachineAction]
         .filter((element) => element !== null && element !== primaryElement);
     const sourceFolded = phonePage;
     const dockStep = activeAttentionIndexRows[0]?.invocation;
@@ -1499,8 +1515,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         />
     ) : null;
     // Keep Stop fixed on an active phone Run when Pause at boundary changes to Resume.
-    // A resumable interruption starts with its primary Continue action.
-    const stopLeads = phonePage && !(props.run.state === 'interrupted' && primaryAction === 'resume');
+    // An interruption that can go on starts with its primary Continue or Retry action.
+    const stopLeads = phonePage && !(props.run.state === 'interrupted' && (primaryAction === 'resume' || primaryAction === 'start_machine'));
     const stateControls = (
         <>
             {stopLeads ? stopControl : null}
@@ -1532,7 +1548,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     );
     // A phone's navigation bar keeps only `⋯`; the state's own actions (Run again, See failures, Stop) stay
     // in the page under the outcome they answer, so the failed page's next step is never behind a menu (lab P1).
-    const hasStateControls = canResume || remedyAction !== null
+    const hasStateControls = canResume || remedyAction !== null || startMachineAction !== null
         || (onRunAgain !== undefined && !runAgainFolded) || (onAnotherRound !== undefined && !anotherRoundFolded)
         || (terminalOutcome !== null && (terminalOutcome.kind !== 'result_absent' || props.view !== 'steps' || resultIsReview))
         || (props.run.availability.pause && props.onPause !== undefined)
@@ -1611,7 +1627,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {props.waitingMachine?.reason ? <Text testID={`${testIDPrefix}-machine-reason`} style={[styles.provenance, styles.outcomeDetail]}>
                     {props.waitingMachine.reason}
                 </Text> : null}
-                {props.waitingMachine?.action ? <HappierPressable testID={`${testIDPrefix}-machine-start`} accessibilityRole="button"
+                {interruptedStart === null && props.waitingMachine?.action ? <HappierPressable testID={`${testIDPrefix}-machine-start`} accessibilityRole="button"
                     onPress={props.waitingMachine.action.onPress}
                     style={({ pressed }) => [styles.actionTarget, styles.outcomeDetail, pressed ? styles.pressed : null]}>
                     <Text style={styles.action}>{props.waitingMachine.action.label}</Text>

@@ -2672,7 +2672,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 machineLastSeenAt={runMachineLastSeenAt}
                 // A Run that waits to start says what its computer does for it, not only the computer's state.
                 machineStatus={computerStart === null ? runMachineStatus : undefined}
-                waitingMachine={runMachineStatus?.state === 'stopped' || retryStarting ? waitingMachine : null}
+                // Once the pressed Retry has the computer starting, there is nothing more to press.
+                waitingMachine={runMachineStatus?.state === 'stopped' ? waitingMachine
+                    : retryStarting && waitingMachine ? { ...waitingMachine, action: undefined } : null}
                 {...(runMachineId === null
                     ? {}
                     : { machineReachable: runMachineReachable })}

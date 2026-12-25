@@ -62,7 +62,7 @@ export function formatWorkflowFailureRemedyLabel(remedy: WorkflowFailureRemedy):
 }
 
 /** The one action a Run's header leads with; every other eligible action stays secondary (UX §1, §3.3). */
-export type WorkflowRunPrimaryAction = 'outcome' | 'resume' | 'run_again' | 'remedy' | 'stop' | null;
+export type WorkflowRunPrimaryAction = 'outcome' | 'resume' | 'run_again' | 'remedy' | 'start_machine' | 'stop' | null;
 
 /**
  * One dominant action per state. A failed Run's way forward is to run it again, so Run again leads
@@ -81,12 +81,15 @@ export function resolveWorkflowRunPrimaryAction(params: Readonly<{
     remedy?: WorkflowFailureRemedy | null;
     /** The Run's Machine is away, so what it could resume is not known until it reconnects. */
     resumeChoicesPending?: boolean;
+    /** The page offers to start the Run's sleeping Machine; an interrupted Run goes on from there. */
+    canStartMachine?: boolean;
 }>): WorkflowRunPrimaryAction {
     if (params.state === 'failed') {
         if (params.remedy != null) return 'remedy';
         if (params.canResume) return 'resume';
         if (params.canRunAgain) return 'run_again';
     }
+    if (params.state === 'interrupted' && params.canStartMachine === true && !params.canResume) return 'start_machine';
     if (params.terminalOutcome === 'result_absent') return null;
     if (params.terminalOutcome !== null) return 'outcome';
     if (params.canResume) return 'resume';

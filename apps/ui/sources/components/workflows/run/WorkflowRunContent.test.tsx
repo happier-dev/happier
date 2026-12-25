@@ -1212,16 +1212,23 @@ describe('WorkflowRunContent', () => {
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
       invocationPath: { blockId: 'analyze', scope: [] }, blockKind: 'step', attempt: '0', logicalInvocationRecordId: step.id,
       reason: { code: 'command_failed', message: 'The command failed.' } });
-    const asleep = await renderContent({
+    const interrupted = {
       run: createWorkflowRunSummaryFixture({ state: 'interrupted' }), machineName: 'Build box', machineReachable: false,
       invocations: [step], invocationProgressById: new Map([[step.id, progress]]), firstFailedInvocationId: step.id,
       firstFailedInvocationResolution: 'resolved' as const, selectedInvocationId: step.id, selectedInvocationProgress: progress,
       machineStatus: { state: 'stopped', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Asleep' },
-      waitingMachine: { title: 'Waiting for Build box', tone: 'neutral', action: { label: 'Retry', onPress: vi.fn() } },
-    });
-    expect(asleep.findByTestId('workflow-run-machine-start')).not.toBeNull();
+    } as const;
+    const retry = vi.fn();
+    const asleep = await renderContent({ ...interrupted,
+      waitingMachine: { title: 'Waiting for Build box', tone: 'neutral', action: { label: 'Retry', onPress: retry } } });
+    await asleep.pressByTestIdAsync('workflow-run-machine-start');
+    expect(retry).toHaveBeenCalledOnce();
     expect(asleep.findByTestId('workflow-run-recovery-card')).not.toBeNull();
     expect(asleep.getTextContent()).not.toContain('workflows.recovery.choicesOnReconnect');
+    await asleep.unmount();
+    // Pressed: the same button stays in its place and waits for the computer.
+    const starting = await renderContent({ ...interrupted, waitingMachine: { title: 'Starting Build box', tone: 'neutral' } });
+    expect(starting.findByTestId('workflow-run-machine-start')?.props.accessibilityState).toMatchObject({ busy: true });
   });
 
   it('names the failed step the Map marks while the first-failure lookup is still settling (LABPARITY-ACCEPT-F fix 2)', async () => {
