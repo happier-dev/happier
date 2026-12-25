@@ -30,6 +30,8 @@ export type VoiceSpokenDecisionLedger = Readonly<{
   markReadoutBegun(keys: ReadonlySet<string>): void;
   /** Whether the person heard this question at least begin, so that a short one can stand for it. */
   hasReadoutBegun(requestKey: string): boolean;
+  /** Whether the person heard another question of this family, but not this one: their answer was for the other. */
+  heardOnlyAnother(requestKey: string, family: string): boolean;
   /** Host-only: called only when the spoken reply finishes audio playback without interruption. */
   markObservedRequestsReadOut(keys?: ReadonlySet<string>): void;
   canDecide(requestKey: string, turnOrigin: VoiceSpokenTurnOrigin | undefined, personTurnSeq: number | undefined): boolean;
@@ -48,6 +50,8 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     for (const key of presentedAtTurn.keys()) superseded.add(key);
     presentedAtTurn.clear();
   };
+
+  const heard = (requestKey: string) => begun.has(requestKey) || presentedAtTurn.has(requestKey) || superseded.has(requestKey);
 
   const canDecide = (
     requestKey: string,
@@ -92,6 +96,8 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
       for (const key of keys) begun.add(key);
     },
     hasReadoutBegun: requestKey => begun.has(requestKey),
+    heardOnlyAnother: (requestKey, family) => !heard(requestKey)
+      && [...begun, ...presentedAtTurn.keys(), ...superseded].some(key => key.startsWith(family)),
     markObservedRequestsReadOut(keys) {
       if (pendingReadout.size === 0) return;
       const targets = keys ? [...keys].filter(key => pendingReadout.has(key)) : [...pendingReadout];
@@ -191,7 +197,7 @@ export function isVoiceSpokenDecisionAction(actionId: ActionId, input: unknown):
   return false;
 }
 
-/** Canonical request key for Voice approval, permission, and plan-approval decisions. */
+/** Canonical request key for Voice approvals, permissions, and question answers. */
 export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: unknown): string | null {
   const record = readRecord(input);
   if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
@@ -208,7 +214,7 @@ export function resolveVoiceSpokenDecisionRequestKey(actionId: ActionId, input: 
     const requestId = readTrimmedId(record.requestId);
     return runId && requestId ? `run_permission:${runId}:${requestId}` : null;
   }
-  if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && record.decision === 'approve') {
+  if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1) {
     const sessionId = readTrimmedId(record.sessionId);
     const requestId = readTrimmedId(record.requestId);
     return sessionId && requestId ? `user_action:${sessionId}:${requestId}` : null;

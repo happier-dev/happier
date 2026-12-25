@@ -63,7 +63,7 @@ import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { t } from '@/text';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
-import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { placeMemoryHits } from './actionImpl/placeMemoryHits';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
@@ -76,7 +76,8 @@ import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voice
 import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
 import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
-import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { getVoiceContextFormatterPrefs, selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { formatUserActionRequest } from '@/voice/context/contextFormatters';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
@@ -874,11 +875,29 @@ export function createVoiceToolHandlers(
     const explicitSessionIdProvided = Boolean(normalizeId(sessionIdParam));
     const resolved = await resolveSessionIdOrError(sessionIdParam);
     if (!resolved.ok) return jsonError('session_not_selected', resolved.error);
+    const ledger = resolveDecisionLedger();
+    const readQuestion = (sessionId: string, request: SessionPendingRequest | null) => {
+      if (!request || context?.turnOrigin !== 'person') return null;
+      const key = resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId, requestId: request.id });
+      if (key) ledger.recordRequestObserved(key);
+      const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionId });
+      if (!prefs.voiceSharePermissionRequests) return null;
+      return { nextStep: formatUserActionRequest(sessionId, request.id, request.tool, request.arguments, prefs) };
+    };
     const selected = await resolvePendingRequestSession(resolved.sessionId, 'user_action', data.requestId, {
       explicitSessionIdProvided,
     });
     if (!selected.ok) {
-      return jsonError(selected.errorCode, selected.errorCode, { sessionId: resolved.sessionId, ...(selected.payload ?? {}) });
+      const sessionId = resolved.sessionId;
+      if (selected.errorCode === 'permission_request_not_found' && context?.turnOrigin === 'person' && data.disposition !== 'pass_up') {
+        const session = storage.getState().sessions[sessionId];
+        const replacement = selectPendingRequestId(sessionId, session, 'user_action', undefined);
+        if (replacement.ok) {
+          const question = readQuestion(sessionId, resolvePendingRequestRecord(sessionId, session, 'user_action', replacement.requestId));
+          if (question) return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, details: question });
+        }
+      }
+      return jsonError(selected.errorCode, selected.errorCode, { sessionId, ...(selected.payload ?? {}) });
     }
     const sessionId = selected.sessionId;
     const answers = Array.isArray(data.answers)
@@ -920,6 +939,12 @@ export function createVoiceToolHandlers(
       return jsonError('invalid_parameters', 'invalid_parameters', { sessionId });
     }
 
+    // The question the person heard was replaced: their answer isn't for the new one, which is read out now.
+    if (context?.turnOrigin === 'person' && !disposition && answers.length > 0
+      && ledger.heardOnlyAnother(`user_action:${sessionId}:${requestId}`, `user_action:${sessionId}:`)) {
+      return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, requestId, details: readQuestion(sessionId, requestRecord) ?? undefined });
+    }
+
     const targetServerId = resolvePreferredServerIdForSessionId(sessionId);
     const res = await executeSpokenAction(
       actionExecute,
@@ -946,9 +971,10 @@ export function createVoiceToolHandlers(
       },
       context?.turnOrigin,
       deps.playHostText,
-      { ledger: resolveDecisionLedger(), personTurnSeq: context?.personTurnSeq },
+      { ledger, personTurnSeq: context?.personTurnSeq },
     );
-    return serializeVoiceActionExecuteResult('session.user_action.answer', res, {
+    const question = !res.ok && res.errorCode === 'spoken_decision_required' ? readQuestion(sessionId, requestRecord) : null;
+    return serializeVoiceActionExecuteResult('session.user_action.answer', question ? { ...res, details: question } : res, {
       failurePayload: { sessionId, requestId },
       executedPayload: { status: 'done', sessionId, requestId },
     });

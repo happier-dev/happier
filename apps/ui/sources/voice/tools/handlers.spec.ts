@@ -2908,6 +2908,62 @@ describe('voice tool handlers', () => {
     } finally { resetVoiceSessionStoreForTests(); }
   });
 
+  it.each([
+    { tool: 'named', staleId: undefined },
+    { tool: 'generic', staleId: undefined },
+    { tool: 'generic', staleId: 'old' },
+  ] as const)('binds a spoken answer to the exact question ($tool, requestId=$staleId)', async ({ tool, staleId }) => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true });
+    account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
+    state = storage.getState();
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const show = (id: string, question: string) => {
+      state.sessions.s1.agentState.requests = {
+        [id]: { id, tool: 'AskUserQuestion', kind: 'user_action',
+          arguments: { questions: [{ question, options: [{ label: 'Yes' }] }] } },
+      };
+      sessionDetailReplies.set('s1', createSessionFixture({ ...state.sessions.s1, agentState: state.sessions.s1.agentState }));
+    };
+    daemonRpc.mockImplementation(async request => {
+      if (request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) return { ok: true };
+      throw new Error(`Unexpected Voice RPC: ${request.method}`);
+    });
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const seen = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: createVoiceSpokenDecisionLedger() });
+    show('seen', 'Which one?');
+    expect(JSON.parse(await seen.answerUserActionRequest({ answers: [{ question: 'Which one?', values: ['Yes'] }] },
+      { callId: 'seen', turnOrigin: 'person', personTurnSeq: 1 }))).toMatchObject({ ok: true });
+    daemonRpc.mockClear();
+    show('old', 'Start the draft?');
+    const spoken = await readOutSpokenDecision('user_action:s1:old');
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', decisionLedger: spoken.ledger });
+    const answer = async (question: string, personTurnSeq: number, requestId?: string) => {
+      const input = { requestId, answers: [{ question, values: ['Yes'] }] };
+      const context = { callId: `answer-${personTurnSeq}`, turnOrigin: 'person' as const, personTurnSeq };
+      return JSON.parse(await (tool === 'named' ? tools.answerUserActionRequest(input, context)
+        : tools.action_execute!({ actionId: 'session.user_action.answer', input }, context)));
+    };
+    show('new', 'Send the draft?');
+    const stale = await answer('Send the draft?', spoken.replyTurn, staleId);
+    expect(stale).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(JSON.stringify(stale)).toContain('Send the draft?');
+    expect(daemonRpc).not.toHaveBeenCalled();
+    spoken.ledger.markObservedRequestsReadOut();
+    expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: true });
+
+    show('next', 'Send the draft?');
+    spoken.ledger.recordRequestObserved('user_action:s1:next');
+    spoken.ledger.markObservedRequestsReadOut();
+    expect(await answer('Send the draft?', spoken.ledger.beginPersonTurn())).toMatchObject({ ok: true });
+    expect(daemonRpc.mock.calls.map(([request]) => request.payload)).toEqual([
+      expect.objectContaining({ id: 'new' }),
+      expect.objectContaining({ id: 'next' }),
+    ]);
+  });
+
   describe('question answers with a saved Voice Action waiver', () => {
   beforeEach(() => {
     // Voice opt-out removes present-user authority; the saved Action waiver
