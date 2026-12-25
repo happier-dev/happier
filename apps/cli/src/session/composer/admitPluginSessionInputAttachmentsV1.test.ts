@@ -194,6 +194,7 @@ describe('a direct plugin Session send, from authored draft to persisted envelop
 
   it('refuses when no attachment target is reachable at all', async () => {
     expect(await admit({ attachments: null }))
-      .toEqual({ status: 'rejected', code: 'session_input_target_unavailable' });
+      .toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable',
+        failureCause: { phase: 'session.message.attachment_registry' } });
   });
 });

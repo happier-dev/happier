@@ -63,7 +63,7 @@ function readPluginSdkPublicEntrypoints(): readonly Readonly<{
             packageSpecifier: packageExport === '.'
                 ? '@happier-dev/plugin-sdk'
                 : `@happier-dev/plugin-sdk/${packageExport.slice('./'.length)}`,
-            sourcePath: resolve(sourceRoot, sourceSubpath, 'index.public.ts'),
+            sourcePath: resolve(sourceRoot, sourceSubpath, 'index.ts'),
         }];
     });
 }
@@ -74,7 +74,7 @@ describe('CLI Vitest workspace package source resolution', () => {
         expect(workspacePackageSourcesPlugin.name).toBe('happier-cli-workspace-package-sources');
     });
 
-    it('resolves every declared public Plugin SDK index entrypoint to its authored public leaf', () => {
+    it('resolves every declared public Plugin SDK index entrypoint to the source its export names', () => {
         const entrypoints = readPluginSdkPublicEntrypoints();
         expect(entrypoints.length).toBeGreaterThan(0);
 
@@ -115,7 +115,7 @@ describe('CLI Vitest workspace package source resolution', () => {
                 connection ?? undefined,
             ) ?? ''),
         ).toBe(normalize(resolve(
-            '../../packages/plugin-sdk/src/connected-accounts/index.public.ts',
+            '../../packages/plugin-sdk/src/connected-accounts/index.ts',
         )));
     });
 

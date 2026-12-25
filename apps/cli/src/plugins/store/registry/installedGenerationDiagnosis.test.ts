@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../configuration', () => ({
-  configuration: { happyHomeDir: join(tmpdir(), 'unused-installed-doctor-home') },
+  configuration: { happyHomeDir: join(tmpdir(), 'unused-installed-doctor-home'), currentCliVersion: '0.3.0' },
 }));
 
 import { resolvePluginStorePaths } from '../paths';
