@@ -101,7 +101,7 @@ describe('catalog mutation acknowledgement', () => {
 
     it('serves a finite metadata read and leaves legacy Settings maintenance to the first observer', async () => {
         const { profileDefaults } = await import('@/sync/domains/profiles/profile');
-        const { useStorage } = await import('@/sync/domains/state/storageStore');
+        const { storage } = await import('@/sync/domains/state/storageStore');
         const rawSettings = { dismissedCLIWarnings: { global: { 'known-warning': true } } };
         let countReads = false;
         let settingsReads = 0;
@@ -136,7 +136,7 @@ describe('catalog mutation acknowledgement', () => {
         const scope = context.accountLifetime.scope;
         let stopObserving: (() => void) | undefined;
         try {
-            await vi.waitFor(() => expect(useStorage.getState().isDataReady).toBe(true));
+            await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
             retainAccountSettingsRawSnapshot(scope, 7, rawSettings);
             countReads = true;
             const first = await readConnectedMetadataCatalogSnapshot(scope);
@@ -309,7 +309,7 @@ describe('catalog mutation acknowledgement', () => {
                         publishHomeAccountChange(scope.serverId, [observation.key], {
                             entityRevisions: { [observation.key]: 6 }, feedPageConsumed: true,
                         });
-                        await expect.poll(observation.get).toMatchObject({ revision: 6, stale: false });
+                        await expect.poll(() => observation.get()).toMatchObject({ revision: 6, stale: false });
                         expect(postWriteReadCount).toBe(1);
                     } finally { release(); }
                 } else if (domain === 'providers') {

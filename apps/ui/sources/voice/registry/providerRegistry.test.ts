@@ -212,9 +212,9 @@ describe('voice provider registry', () => {
     const readiness = (billingMode: 'byo' | 'custom', providerConnectionId: string) =>
       projectVoiceProviderSettings(openAi, { schemaVersion: 1, config: { ...defaults, billingMode, providerConnectionId } });
 
-    expect(readiness('byo', '').status).toBe('ready');
-    expect(readiness('custom', 'selected-connection').status).toBe('ready');
-    expect(readiness('custom', '').status).toBe('missing_required_setting');
+    expect(readiness('byo', '')?.status).toBe('ready');
+    expect(readiness('custom', 'selected-connection')?.status).toBe('ready');
+    expect(readiness('custom', '')?.status).toBe('missing_required_setting');
   });
 
   it('uses a bundled public settings declaration as the current projection owner', () => {

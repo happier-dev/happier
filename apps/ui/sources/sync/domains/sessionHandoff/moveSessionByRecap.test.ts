@@ -4,7 +4,8 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 
 import { createSessionDataKeyFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import type { Metadata, Session } from '@/sync/domains/state/storageTypes';
+import type { Metadata } from '@happier-dev/session-core/state';
+import type { Session } from '@/sync/domains/state/storageTypes';
 
 import { moveSessionByRecap } from './moveSessionByRecap';
 
