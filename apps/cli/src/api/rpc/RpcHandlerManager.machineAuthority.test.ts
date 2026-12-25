@@ -528,9 +528,9 @@ it('admits a Backup receiver Setup child only on the Manage receiver its root re
   const image = createDeploymentChildExecutionProofV1(packet, { environmentId: 'environment', deploymentId: 'deployment',
     holderMachineId: 'receiver', holderInstallationId: installed.installationId });
   const setup = request('receiver');
-  const params = await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ method: setup.method, routing: image,
+  const params = StrictJsonValueSchema.parse(await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ method: setup.method, routing: image,
     destination: { machineId: 'receiver', installationId: installed.installationId, installationPublicKey: installed.publicKey } }),
-  plan('receiver'), { method: setup.method, callId: '72'.repeat(16) });
+  plan('receiver'), { method: setup.method, callId: '72'.repeat(16) }));
   expect(await receiver('receiver').handleRequest({ ...setup, params, workspaceSyncSourceExecution: {
     ...setup.workspaceSyncSourceExecution, params, externalActionExecution: {
       ...setup.workspaceSyncSourceExecution.externalActionExecution, deploymentChildExecution: image } } }))
