@@ -1215,6 +1215,25 @@ describe('one selected money basis across Usage bodies', () => {
     // The earlier period is as exact as this one, so its change shows only when the money is exact.
     expect(figure('period.hero').props.comparison?.value).toBe(atLeast ? undefined : '▲ 2×');
   });
+  it.each([
+    { name: 'one record names no model', missing: [], complete: true },
+    { name: 'some history was not read', missing: ['incomplete_history'], complete: false },
+  ] as const)('says what was paid, and "partial history" only when usage is missing: $name', async ({ missing, complete }) => {
+    const props = mountedCosts();
+    const accounting = repriceUsageAnalyticsResponse({ ...props.slice.accounting!,
+      coverage: { ...periodCoverage(complete), status: 'partial', reasons: ['unattributed_model', ...missing] },
+      contributions: props.slice.accounting!.contributions!.map((row, index) => index === 1 ? { ...row, modelId: null } : row),
+    }, bundledUsageModelPriceCatalog);
+    const slice = resolveUsagePageAggregation({ queries: [props.query], accounting: [
+      { query: props.query, status: 'available', value: accounting }] }, bundledUsageModelPriceCatalog).results[0]!;
+    let headline: WidgetSummaryReading | undefined;
+    const screen = await renderScreen(<WidgetFrameBodySummaryContext.Provider value={(reading) => { if (reading) headline = reading; }}>
+      <UsageCostFactsWidget {...props} slice={slice} id="usage_cost_facts" testID="facts" />
+    </WidgetFrameBodySummaryContext.Provider>);
+    expect(headline?.sentence?.includes(t('usage.board.page.youPaid')) ?? false).toBe(complete);
+    const invoice = readCostFacts(screen, 'facts').chip.split('\n').find(line => line.startsWith(t('usage.board.page.factInvoice')));
+    expect(invoice?.includes(t('usage.board.page.factIncomplete'))).toBe(!complete);
+  });
   // Happier was installed lately, or the history is still being read: the earlier period is only "at least".
   it.each([
     { earlier: true, now: true, scale: 40, shown: ['▲ 10×', '▲ 40×', '▲ 4×'] },

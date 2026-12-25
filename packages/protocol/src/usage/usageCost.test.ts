@@ -63,11 +63,13 @@ it('admits shared coverage once for all individual price facts', () => {
       sessionId: null, turnId: null, agentId: null, machineId: null, projectKey: null, workspaceId: null, source: null,
     })),
   });
+  const evidence = vi.spyOn(baseline.coverage!.reasons, 'map');
   const reasons = vi.spyOn(baseline.coverage!.reasons, 'every');
   const result = repriceUsageAnalyticsResponse(baseline, bundledUsageModelPriceCatalog);
   expect(result.costFacts).toContainEqual(expect.objectContaining({ kind: 'reported', complete: true, eventCount: count }));
-  // The aggregate coverage reuses the same reasons once when it projects the result.
-  expect(reasons).toHaveBeenCalledTimes(2);
+  expect(evidence).toHaveBeenCalledTimes(1);
+  // Only the aggregate coverage reads the reasons again, once, when it projects the result.
+  expect(reasons).toHaveBeenCalledTimes(1);
 });
 
 it('preserves partial request categories while omitting them from tariff operands and classifying the missing evidence', () => {

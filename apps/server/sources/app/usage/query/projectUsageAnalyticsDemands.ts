@@ -1,7 +1,6 @@
 import { getUsageAnalyticsScopeKeyDimensions } from '@happier-dev/protocol/usage/usageFilterOptions';
 import { hasUsageAccountingCalendarDemand, hasUsageEngineTimelineDemand, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { hasCompleteUsageCostEvidence } from '@happier-dev/protocol/usage/usageCost';
 import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import { compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext } from '../usageQueryService';
@@ -50,19 +49,13 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
     Promise<(query: UsageAnalyticsQueryRequest, captured: UsageAnalyticsProjectionContext) => Promise<UsageAnalyticsQueryResponse>> {
     const union = unionUsageAnalyticsProjectionDemands(queries);
     const prepared = await completeUsageAnalyticsProjection(prepareUsageAnalyticsProjectionSteps(snapshot, union, catalog, population, timing, groupPrices, retainContributions), isReaderClosed);
-    // Completeness of total-price evidence can differ with a truncated requested
-    // ranking. It has two states, not one row pass per requesting widget.
-    const summaries = new Map<boolean, UsageAnalyticsSummary>();
+    // A requested ranking never changes the money that was read: one row pass serves every requesting widget.
+    let summary: UsageAnalyticsSummary | undefined;
     return async (query: UsageAnalyticsQueryRequest, captured: UsageAnalyticsProjectionContext) => {
         const value = prepared.select(query, captured);
         if (!prepareSummary) return value;
-        const complete = hasCompleteUsageCostEvidence(value);
-        let summary = summaries.get(complete);
-        if (!summary) {
-            summary = (await completeUsageAnalyticsProjection(prepareUsageAnalyticsSummarySteps({ ...prepared.value,
-                coverage: value.coverage, costFacts: value.costFacts }, union, prepared.pricingPartitions), isReaderClosed))!;
-            summaries.set(complete, summary);
-        }
+        summary ??= (await completeUsageAnalyticsProjection(prepareUsageAnalyticsSummarySteps({ ...prepared.value,
+            coverage: value.coverage, costFacts: value.costFacts }, union, prepared.pricingPartitions), isReaderClosed))!;
         const pricing = summary.pricing && Object.fromEntries(Object.entries(summary.pricing).filter(([key]) =>
             !key.startsWith('series:') || query.includeSeries));
         const rankedPricing = summary.rankedPricing && Object.fromEntries(Object.entries(summary.rankedPricing).filter(([key]) => {

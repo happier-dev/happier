@@ -297,6 +297,25 @@ describe('captured usage query projection', () => {
             expect(result.costFacts?.find(fact => fact.kind === 'reported')?.amountUsd).toBe(0.6);
         }
     });
+    // A record that names no model leaves no reported or billed money out; usage that was not read does.
+    it.each([true, false])('calls reported and billed money complete when only a model name is missing (history read %s)', async historyComplete => {
+        const rows = [null, 'known-model'].map((modelId, index) => ({
+            ...row(String(index), 10, { usageAccounting: { path: 'runtime', status: historyComplete ? 'available' : 'partial', historyComplete } }),
+            modelId, reportedCostUsd: 1, estimatedCostUsd: null, invoiceCostUsd: 2, costSource: 'provider_reported',
+        }));
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 }, includeSeries: false });
+        const compact = (await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+            snapshots: new Map([[getUsageAnalyticsQueryRequestKey(query), snapshot]]) }, [query], false, true)).results[0]!;
+        if (!('value' in compact)) throw new Error('Expected an admitted accounting answer');
+        for (const value of [projectUsageAnalytics(snapshot, query), compact.value]) {
+            expect(value.coverage).toMatchObject({ status: 'partial', reasons: expect.arrayContaining(['unattributed_model']) });
+            for (const [kind, amountUsd] of [['reported', 2], ['invoice', 4]] as const)
+                expect(value.costFacts?.find(fact => fact.kind === kind)).toMatchObject({ amountUsd, complete: historyComplete });
+        }
+        expect(compact.value.summary?.pricing?.totals?.groups.map(group => group.complete)).toEqual([historyComplete, historyComplete]);
+    });
     it.each(['auto', 'reported', 'estimated', 'api_equivalent'] as const)(
         'measures an empty accounting population as zero through JSON and page-cost selection in %s mode', costMode => {
             const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 }, costMode, includeSeries: false });

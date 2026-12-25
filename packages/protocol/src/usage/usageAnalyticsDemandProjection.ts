@@ -1,18 +1,23 @@
-import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsCoverage,
+import { getUsageAnalyticsQueryRequestKey, readUsageCoverageTotalBound, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsCoverage,
     type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { getUsageAnalyticsScopeKeyDimensions, selectUsageScopeKeys } from './usageFilterOptions.js';
 
-/** Price availability does not change the completeness of the acquired money evidence. */
+/** Money read in full: the coverage owner says which gaps leave an amount out. */
 export function hasCompleteUsageCostEvidence(value: Pick<UsageAnalyticsQueryResponse, 'coverage'>): boolean {
-  return value.coverage?.status === 'complete' || value.coverage?.status === 'partial'
-    && value.coverage.reasons.every(reason => reason === 'unpriced_tokens');
+  return readUsageCoverageTotalBound(value.coverage, 'cost') === 'exact';
+}
+
+/** Whether nothing but a missing price keeps this coverage from being complete. */
+function isCompleteExceptPrices(coverage: UsageAnalyticsQueryResponse['coverage']): boolean {
+  return coverage?.status === 'complete' || coverage?.status === 'partial'
+    && coverage.reasons.every(reason => reason === 'unpriced_tokens');
 }
 
 /** Pricing owns completeness after a demand has selected its coverage/rankings. */
 export function repriceUsageAnalyticsCoverage(admitted: UsageAnalyticsQueryResponse['coverage'],
   ranked: UsageAnalyticsQueryResponse['coverage'], unpriced: boolean): UsageAnalyticsQueryResponse['coverage'] {
-  return ranked && { ...ranked, status: unpriced && hasCompleteUsageCostEvidence({ coverage: admitted }) ? 'partial' as const
-    : !unpriced && hasCompleteUsageCostEvidence({ coverage: ranked }) ? 'complete' as const : ranked.status,
+  return ranked && { ...ranked, status: unpriced && isCompleteExceptPrices(admitted) ? 'partial' as const
+    : !unpriced && isCompleteExceptPrices(ranked) ? 'complete' as const : ranked.status,
     reasons: [...ranked.reasons.filter(reason => reason !== 'unpriced_tokens'), ...(unpriced ? ['unpriced_tokens' as const] : [])] };
 }
 
