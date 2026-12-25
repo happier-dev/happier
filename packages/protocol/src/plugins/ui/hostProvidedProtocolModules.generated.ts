@@ -3754,6 +3754,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/workflows/workflowRunDataKeyV1': () => import('../../workflows/workflowRunDataKeyV1.js'),
     '@happier-dev/protocol/workflows/workflowRunDisplayMetadataV1': () => import('../../workflows/workflowRunDisplayMetadataV1.js'),
     '@happier-dev/protocol/workflows/workflowRunKeyV1': () => import('../../workflows/workflowRunKeyV1.js'),
+    '@happier-dev/protocol/workflows/workflowRunProvidersV1': () => import('../../workflows/workflowRunProvidersV1.js'),
     '@happier-dev/protocol/workflows/workflowRunSignInsV1': () => import('../../workflows/workflowRunSignInsV1.js'),
     '@happier-dev/protocol/workflows/workflowRunSourcesV1': () => import('../../workflows/workflowRunSourcesV1.js'),
     '@happier-dev/protocol/workflows/workflowRunStateV1': () => import('../../workflows/workflowRunStateV1.js'),
