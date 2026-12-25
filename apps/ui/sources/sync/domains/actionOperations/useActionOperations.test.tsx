@@ -16,7 +16,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 describe('useActionOperations', () => {
     let tree: renderer.ReactTestRenderer | null = null;
-    beforeEach(() => operationRpc.mockReset());
+    // Braces: a returned mock would be called again as the cleanup.
+    beforeEach(() => { operationRpc.mockReset(); });
 
     it('pushes destination Session progress without rendering it for unrelated operations', async () => {
         const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'spawn', revision: 1,
