@@ -17,13 +17,13 @@ import { sealManagedControllerActionCodecV1, openManagedControllerActionCodecV1,
 import { projectExternalActionManagedAdmissionV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { waitForSessionWebhook } from '../spawn/waitForSessionWebhook';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture } from '@/testkit/backends/latestTurnInputs';
@@ -771,10 +771,17 @@ const updateSessionMarkerAgentRuntimeSessionOpenAttestationMock = vi.hoisted(
 const getConnectedServiceRuntimeAuthAdapterMock = vi.hoisted(
     () => vi.fn(),
 );
-const recoveryIntentFileStoresMock = vi.hoisted(() => ({
-    storesByPath: new Map<string, Map<string, unknown>>(),
-    effectClaimsByPath: new Map<string, Map<string, string>>(),
-}));
+const recoveryIntentFiles = vi.hoisted(() => ({ directory: '' }));
+/** Where the real store keeps a recovery file in this test: the same path, below the test's own folder. */
+const recoveryIntentFile = (path: string) => join(recoveryIntentFiles.directory, path);
+function saveRecoveryIntents(path: string, intentsBySessionId: Readonly<Record<string, unknown>>): void {
+    const file = recoveryIntentFile(path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify({ v: 1, intentsBySessionId }), { mode: 0o600 });
+}
+function readSavedRecoveryIntents(path: string): Readonly<Record<string, unknown>> {
+    return (JSON.parse(readFileSync(recoveryIntentFile(path), 'utf8')) as { intentsBySessionId: Record<string, unknown> }).intentsBySessionId;
+}
 const getActiveAccountSettingsSnapshotActual = vi.hoisted(() => ({
     current: null as null | (() => ActiveAccountSettingsSnapshot | null),
 }));
@@ -1257,102 +1264,13 @@ vi.mock(
     },
 );
 
-vi.mock('../connectedServices/recoveryScheduler/recoveryIntentFileStore', () => ({
-    createRecoveryIntentFileStore: vi.fn((path: string) => {
-        const store = recoveryIntentFileStoresMock.storesByPath.get(path) ?? new Map<string, unknown>();
-        const effectClaims = recoveryIntentFileStoresMock.effectClaimsByPath.get(path)
-            ?? new Map<string, string>();
-        recoveryIntentFileStoresMock.storesByPath.set(path, store);
-        recoveryIntentFileStoresMock.effectClaimsByPath.set(path, effectClaims);
-        const applyMutation = (mutation: Readonly<{
-            sessionId: string;
-            intent: unknown | null;
-            effectClaimToken: string | null;
-        }>) => {
-            if (mutation.intent === null) {
-                store.delete(mutation.sessionId);
-                effectClaims.delete(mutation.sessionId);
-                return;
-            }
-            store.set(mutation.sessionId, mutation.intent);
-            if (mutation.effectClaimToken === null) effectClaims.delete(mutation.sessionId);
-            else effectClaims.set(mutation.sessionId, mutation.effectClaimToken);
-        };
-        return {
-            read: (sessionId: string) => store.get(sessionId) ?? null,
-            readAuthoritative: (sessionId: string) => store.get(sessionId) ?? null,
-            readKeysAuthoritative: (sessionIds: readonly string[]) => new Map(
-                sessionIds.map((sessionId) => [sessionId, store.get(sessionId) ?? null]),
-            ),
-            readAll: () => [...store.entries()],
-            write: (sessionId: string, intent: unknown) => {
-                store.set(sessionId, intent);
-            },
-            remove: (sessionId: string) => {
-                store.delete(sessionId);
-                effectClaims.delete(sessionId);
-            },
-            transact: async (
-                sessionId: string,
-                transaction: (current: Readonly<{
-                    intent: unknown | null;
-                    effectClaimToken: string | null;
-                }>) => Readonly<{
-                    intent: unknown | null;
-                    effectClaimToken: string | null;
-                    result: unknown;
-                }>,
-            ) => {
-                const next = transaction({
-                    intent: store.get(sessionId) ?? null,
-                    effectClaimToken: effectClaims.get(sessionId) ?? null,
-                });
-                applyMutation({
-                    sessionId,
-                    intent: next.intent,
-                    effectClaimToken: next.effectClaimToken,
-                });
-                return next.result;
-            },
-            transactKeys: async (
-                sessionIds: readonly string[],
-                transaction: (
-                    currentBySessionId: ReadonlyMap<string, Readonly<{
-                        intent: unknown | null;
-                        effectClaimToken: string | null;
-                    }>>,
-                    allCurrentBySessionId: ReadonlyMap<string, Readonly<{
-                        intent: unknown | null;
-                        effectClaimToken: string | null;
-                    }>>,
-                ) => Readonly<{
-                    mutations: ReadonlyArray<Readonly<{
-                        sessionId: string;
-                        intent: unknown | null;
-                        effectClaimToken: string | null;
-                    }>>;
-                    result: unknown;
-                }>,
-            ) => {
-                const readEntries = (sessionIdsToRead: Iterable<string>) => new Map(
-                    [...sessionIdsToRead].map((sessionId) => [
-                        sessionId,
-                        {
-                            intent: store.get(sessionId) ?? null,
-                            effectClaimToken: effectClaims.get(sessionId) ?? null,
-                        },
-                    ]),
-                );
-                const next = transaction(
-                    readEntries(sessionIds),
-                    readEntries(new Set([...store.keys(), ...effectClaims.keys()])),
-                );
-                next.mutations.forEach(applyMutation);
-                return next.result;
-            },
-        };
-    }),
-}));
+vi.mock('../connectedServices/recoveryScheduler/recoveryIntentFileStore', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../connectedServices/recoveryScheduler/recoveryIntentFileStore')>();
+    return {
+        ...actual,
+        createRecoveryIntentFileStore: ((path: string) => actual.createRecoveryIntentFileStore(recoveryIntentFile(path))) as typeof actual.createRecoveryIntentFileStore,
+    };
+});
 
 vi.mock('../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal', () => ({
     isConnectedServiceRestartSignalStaleProcessError: (error: unknown) => {
@@ -9424,8 +9342,11 @@ describe('startDaemonSessionControlRuntime', () => {
     }));
 
     beforeEach(() => {
-        recoveryIntentFileStoresMock.storesByPath.clear();
-        recoveryIntentFileStoresMock.effectClaimsByPath.clear();
+        const directory = mkdtempSync(join(tmpdir(), 'happier-recovery-intents-'));
+        recoveryIntentFiles.directory = directory;
+        return () => { rmSync(directory, { recursive: true, force: true, maxRetries: 3 }); };
+    });
+    beforeEach(() => {
         getConnectedServiceRuntimeAuthAdapterMock.mockClear();
         updateSessionMarkerActiveTurnMock.mockClear();
         vi.mocked(startDaemonControlServer).mockClear();
@@ -22443,9 +22364,9 @@ describe('startDaemonSessionControlRuntime', () => {
         // Exact V2/four-part-key persistence vector produced by remote-dev at
         // 6e6ecb42e7f9ab8607b5710547563bbc9c232728. Startup may redeliver its
         // pending presentation custody, but must not run provider recovery.
-        recoveryIntentFileStoresMock.storesByPath.set(
+        saveRecoveryIntents(
             '/tmp/happier-test-home/servers/default/connected-services/runtime-auth-recovery.json',
-            new Map([
+            Object.fromEntries([
                 [
                     'runtime-auth:v1:WyJzZXNzLXJ1bnRpbWUtcHJlZGVjZXNzb3IiLCJvcGVuYWktY29kZXgiLG51bGwsImNvZGV4LW1haW4iXQ',
                     {
@@ -22602,10 +22523,10 @@ describe('startDaemonSessionControlRuntime', () => {
         await vi.waitFor(() => {
             expect(stageRuntimeAuthRecoveryTranscriptEvent).toHaveBeenCalled();
         });
-        const durableIntentStore = recoveryIntentFileStoresMock.storesByPath.get(
+        const readSavedRecoveries = () => Object.values(readSavedRecoveryIntents(
             '/tmp/happier-test-home/servers/default/connected-services/runtime-auth-recovery.json',
-        );
-        expect(Array.from(durableIntentStore?.values() ?? [])).toEqual(expect.arrayContaining([
+        ));
+        expect(readSavedRecoveries()).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 pendingVisibleEvents: expect.arrayContaining([
                     expect.objectContaining({
@@ -22636,7 +22557,7 @@ describe('startDaemonSessionControlRuntime', () => {
                     sessionId: 'sess-runtime-predecessor',
                     eventId: expect.any(String),
             }));
-            expect(Array.from(durableIntentStore?.values() ?? [])).not.toEqual(expect.arrayContaining([
+            expect(readSavedRecoveries()).not.toEqual(expect.arrayContaining([
                 expect.objectContaining({
                     pendingVisibleEvents: expect.arrayContaining([
                         expect.objectContaining({
@@ -24202,9 +24123,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 metadataVersion: 3,
             };
             fetchSessionByIdCompatMock.mockResolvedValue(rawSession);
-            recoveryIntentFileStoresMock.storesByPath.set(
+            saveRecoveryIntents(
                 '/tmp/happier-test-home/servers/default/connected-services/temporary-throttle-recovery.json',
-                new Map([
+                Object.fromEntries([
                     ['sess-temporary-throttle-hydrated', {
                         v: 1,
                         sessionId: 'sess-temporary-throttle-hydrated',
@@ -24323,9 +24244,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 }),
                 metadataVersion: 3,
             });
-            recoveryIntentFileStoresMock.storesByPath.set(
+            saveRecoveryIntents(
                 '/tmp/happier-test-home/servers/default/connected-services/temporary-throttle-recovery.json',
-                new Map([
+                Object.fromEntries([
                     ['sess-temporary-throttle-stop', {
                         v: 1,
                         sessionId: 'sess-temporary-throttle-stop',
@@ -24424,9 +24345,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 }),
                 metadataVersion: 3,
             });
-            recoveryIntentFileStoresMock.storesByPath.set(
+            saveRecoveryIntents(
                 '/tmp/happier-test-home/servers/default/connected-services/temporary-throttle-recovery.json',
-                new Map([
+                Object.fromEntries([
                     ['sess-temporary-throttle-inactive', {
                         v: 1,
                         sessionId: 'sess-temporary-throttle-inactive',
@@ -25017,7 +24938,7 @@ describe('startDaemonSessionControlRuntime', () => {
         expect(waitingBefore).toMatchObject({ status: 'waiting' });
         return { sessionId, chosen, resetsAtMs, runtime, startDaemon, controlServerInput, recovery, waitingBefore, sentMessages,
             readMetadata: () => metadata,
-            readSavedWait: () => recoveryIntentFileStoresMock.storesByPath.get(join(serverDirectory, 'connected-services', 'temporary-throttle-recovery.json'))?.get(sessionId) as { status: string } | undefined,
+            readSavedWait: () => readSavedRecoveryIntents(join(serverDirectory, 'connected-services', 'temporary-throttle-recovery.json'))[sessionId] as { status: string } | undefined,
             showLatestTurn: (turn: Record<string, unknown>) => { latestTurn = { ...latestTurn, ...turn }; },
             /** `replaced` null: the Home doesn't answer which computers were replaced. */
             moveToComputer: (machineId: string, replaced: readonly unknown[] | null) => { metadata = { ...metadata, machineId }; replacedComputers = replaced; } };
