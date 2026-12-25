@@ -69,13 +69,15 @@ describe.skipIf(process.platform === 'win32')('native startup launcher exit', ()
                 isOccurrenceCurrent: () => true, resolvePath: async () => directory,
                 resolveExecutable: async () => ({ command: 'fixture-native-codex' }),
             });
-            const server = await createCodexSharedAppServer({ processEnv: {}, exec: { ...exec,
+            // Creating the server already asks for the features, so the held probe holds it too.
+            const creating = createCodexSharedAppServer({ processEnv: {}, exec: { ...exec,
                 systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: 'fixture-native-codex' }) },
             } });
-            if (!server) throw new Error('Expected Unix native shared startup');
             let failure: unknown;
-            const opening = server.createClient({ cwd: directory, processEnv: {}, configOverrides: [], disableUserMcpServers: false })
-                .catch(error => { failure = error; return null; });
+            const opening = creating.then(server => {
+                if (!server) throw new Error('Expected Unix native shared startup');
+                return server.createClient({ cwd: directory, processEnv: {}, configOverrides: [], disableUserMcpServers: false });
+            }).catch(error => { failure = error; return null; });
             let child: FixtureChild | undefined;
             try {
                 await vi.waitFor(() => expect(boundary.children).toHaveLength(1));
@@ -110,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('native startup launcher exit', ()
                     launcher.emit('close', 17, null);
                     launcher.stdout.destroy(); launcher.stderr.destroy(); launcher.stdin.destroy();
                 }
-                await server.dispose();
+                await creating.then(server => server?.dispose(), () => undefined);
             }
         });
     });
