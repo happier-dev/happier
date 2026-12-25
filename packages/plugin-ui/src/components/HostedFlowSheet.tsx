@@ -69,6 +69,8 @@ function HostedFlowSheetDialog(
     const node = dialog.current;
     if (!node) return;
     node.showModal();
+    // The page around the guest may show only part of its frame: bring the sheet's head into view, not the focused field.
+    if (sheet) cardNode()?.scrollIntoView?.({ block: 'start' });
     const entering = reducedMotion
       ? undefined
       : cardNode()?.animate?.(

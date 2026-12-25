@@ -285,6 +285,26 @@ describe('FlowSheet in a hosted guest realm on a phone', () => {
     } finally { mount.unmount(); }
   });
 
+  it('opens at its top where the page around the guest shows only part of it', () => {
+    resize(390, 844);
+    // jsdom scrolls nothing: record what the opened sheet asks the browser to bring into view.
+    const shown: Array<[Element, unknown]> = [];
+    const saved = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true,
+      value(this: Element, options: unknown) { shown.push([this, options]); } });
+    const mount = mountSaveToLibrary();
+    try {
+      const { dialog, title } = parts(mount.container);
+      const [target, options] = shown.at(-1)!;
+      expect(dialog.contains(target) && target.contains(title)).toBe(true);
+      expect(options).toMatchObject({ block: 'start' });
+    } finally {
+      mount.unmount();
+      if (saved) Object.defineProperty(Element.prototype, 'scrollIntoView', saved);
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+    }
+  });
+
   it('scrolls the question head with the body and keeps the close pinned', () => {
     resize(390, 844);
     const mount = mountSaveToLibrary();
