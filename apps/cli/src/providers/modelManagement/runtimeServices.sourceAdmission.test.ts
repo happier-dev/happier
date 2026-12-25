@@ -205,7 +205,7 @@ it('reads a Team Provider source whose Saved Secret catalog an overlapping refre
       },
     });
 
-    // Another operation's read the Home didn't answer withdraws the shared catalog.
+    // Another operation's read the Home refused withdraws the shared catalog.
     expect(
       withdrawActiveSavedSecretCatalog({
         scopeKey,

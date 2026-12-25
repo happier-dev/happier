@@ -564,7 +564,7 @@ describe('closed startup-failure recovery copy', () => {
         expect(outcome).not.toContain('private source diagnostic');
         expect(presentSessionRuntimeIssue(issue({ code })).message).toContain(t('teams.credentials.recovery.ownerHandoff'));
     });
-    it.each(['provider_catalog_unavailable', 'provider_rpc_response_invalid', 'provider_model_not_found'])(
+    it.each(['provider_catalog_unavailable', 'provider_secret_unavailable', 'provider_rpc_response_invalid', 'provider_model_not_found'])(
         'keeps the canonical %s reason and guidance in the Action outcome', async code => {
             await useLanguage('en');
             const message = resolveSessionSpawnNewResultFailureMessage({

@@ -3,6 +3,8 @@ import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protoco
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema, type TeamCredentialBrokerApplicationFailureCodeV1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { ConnectedServiceUxDiagnosticCodeV1Schema, type ConnectedServiceUxDiagnosticCodeV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { projectSessionRuntimeFailureCause, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, type SessionPreparationFailureCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { isActionOutcomeUnknownErrorCodeV1, UNEXPECTED_ACTION_FAILURE_CODES_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type TeamCredentialLaunchFailureCode = TeamCredentialBrokerApplicationFailureCodeV1
@@ -56,6 +58,8 @@ export class SessionTeamCredentialLaunchUnavailableError extends Error {
     readonly phase: TeamCredentialLaunchFailurePhase = 'binding', cause?: unknown) {
     super(code === 'broker_unavailable'
       ? SESSION_PREPARATION_FAILURE_PREVIEWS.broker_unavailable
+      : code === 'provider_secret_unavailable' || code === 'provider_secret_missing'
+      ? describeProviderRefusalV1(createProviderErrorV1(code))
       : `The Team credential could not be used (${code}). Choose an available credential for this Session.`);
     // The runner may fail before its webhook. Its existing stderr cause record
     // must retain this closed refusal independently of the process exit code.

@@ -24,6 +24,13 @@ type SharedCatalogReads = Readonly<{
     multiApplicationAgents: ReadonlySet<string>;
 }>;
 
+type ConnectionKeyFailure = 'provider_secret_unavailable' | 'provider_secret_missing';
+
+function readConnectionKeyFailure(failure: TeamCredentialSourceModelProjectionFailureV1): ConnectionKeyFailure | null {
+    const code = failure.error?.code;
+    return code === 'provider_secret_unavailable' || code === 'provider_secret_missing' ? code : null;
+}
+
 function createSharedCatalogReads(applications: readonly CatalogApplication[]): SharedCatalogReads {
     const agents = applications.map(application => application.agentTargetKey);
     return { nativeQualificationByMachine: new Map(), projectionByKey: new Map(),
@@ -60,7 +67,7 @@ export async function projectTeamCredentialCatalogModels(
 ) {
     const resourcesById = new Map(result.page.resources.map(resource => [resource.id, resource] as const));
     const { presenceByAccount, poolSnapshots } = result.brokerReadiness;
-    type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty';
+    type ProjectionFailureReason = TeamCredentialSourceModelProjectionFailureV1['reason'] | 'catalog_empty' | ConnectionKeyFailure;
     const projectionFailuresByResourceId = new Map<string, ProjectionFailureReason[]>();
     await Promise.all(result.projectionRequests.map(async projectionRequest => {
         const resource = resourcesById.get(projectionRequest.resourceId);
@@ -149,7 +156,7 @@ export async function projectTeamCredentialCatalogModels(
             return {
                 machineId,
                 models: [...projection.models],
-                failure: projection.status === 'unavailable' ? projection.reason : null,
+                failure: projection.status === 'unavailable' ? readConnectionKeyFailure(projection) ?? projection.reason : null,
                 sourcePresentation: projection.status === 'success' ? projection.sourcePresentation ?? null : null,
             };
         };
@@ -222,6 +229,13 @@ export async function projectTeamCredentialCatalogModels(
             }
             const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && reason !== 'shared_connection_changed');
             const reason = brokerReasons.every(candidate => candidate === brokerReasons[0]) ? brokerReasons[0]! : 'projection_unavailable';
+            // The computer answered; what it could not open is the connection's key, and that is the cause to name.
+            if (reason === 'provider_secret_unavailable' || reason === 'provider_secret_missing') {
+                resource.readiness = { kind: 'broker_unavailable', reason: 'projection_unavailable' };
+                resource.deliveryUnavailableReason = reason;
+                resource.recoveryAction = reason === 'provider_secret_missing' ? 'source_owner_action' : 'retry';
+                continue;
+            }
             resource.readiness = { kind: 'broker_unavailable', reason };
             resource.recoveryAction = reason === 'not_granted' || reason === 'incompatible'
                 ? 'source_owner_action' : 'retry';

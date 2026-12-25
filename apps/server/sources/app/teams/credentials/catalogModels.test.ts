@@ -5,6 +5,7 @@ import { DaemonProviderModelProjectionRequestV1Schema, type DaemonProviderModelP
 import type { Fastify } from '@/app/api/types';
 import type { TeamCredentialCatalogReadinessProjection } from './brokerReadiness';
 import { projectTeamCredentialCatalogApplications, projectTeamCredentialCatalogModels } from './catalogModels';
+import { readTeamCredentialLaunchReadinessRefusal } from '@happier-dev/protocol/teams/credentials/readTeamCredentialLaunchReadinessV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { PrivateLabelStoredV1Schema, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 
@@ -89,7 +90,7 @@ it.each([0, 1, 2])('keeps Direct declaration discovery separate from broker obse
     expect(requests.filter(request => request.includeDirectMaterialization === undefined)).toHaveLength(1);
 });
 
-it.each(['offered', 'key_unavailable'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
+it.each(['offered', 'key_unavailable', 'key_missing'] as const)('asks a connection once for every application of one Agent (%s)', async outcome => {
     const source = TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection', connectionId: 'pc-1',
         connectionSecurityFingerprint: `connection-security:v1:${'a'.repeat(43)}`, credentialSlotId: 'apiKey' });
     if (source.kind !== 'provider_connection') throw new Error('expected Provider Connection source fixture');
@@ -113,7 +114,7 @@ it.each(['offered', 'key_unavailable'] as const)('asks a connection once for eve
     const app: Pick<Fastify, 'forwardRpcForUser'> = { forwardRpcForUser: async request => {
         const { agentTargetKey, application } = DaemonProviderModelProjectionRequestV1Schema.parse(request.params);
         requests.push(DaemonProviderModelProjectionRequestV1Schema.parse(request.params));
-        if (outcome === 'key_unavailable') return { ok: true, result: { status: 'error', error: createProviderErrorV1('provider_secret_unavailable') } };
+        if (outcome !== 'offered') return { ok: true, result: { status: 'error', error: createProviderErrorV1(`provider_secret_${outcome === 'key_missing' ? 'missing' : 'unavailable'}`) } };
         const own = (['openai-chat', 'openai-responses'] as const).map(protocol => ({ ...applicationOf('gateway', protocol), agentTargetKey }));
         return { ok: true, result: { status: 'success', agentTargetKey, currentSelectionRecovery: null,
             groups: own.filter(candidate => !application || JSON.stringify(candidate) === JSON.stringify(application)).map(candidate => ({
@@ -134,9 +135,14 @@ it.each(['offered', 'key_unavailable'] as const)('asks a connection once for eve
     expect(requests).toHaveLength(1);
     expect(pages.flatMap(page => page.resources[0]!.providerModels.map(model => model.application))).toEqual(
         outcome === 'offered' ? [applicationOf('gateway', 'openai-chat'), applicationOf('gateway', 'openai-responses')] : []);
-    // A key the computer can't open right now is never "this Agent can't use it".
-    if (outcome === 'key_unavailable') {
-        for (const page of pages) expect(page.resources[0]!.readiness).toEqual({ kind: 'broker_unavailable', reason: 'projection_unavailable' });
+    // A key the computer can't open is neither "this Agent can't use it" nor "this computer can't be reached".
+    if (outcome !== 'offered') {
+        for (const page of pages) {
+            expect(page.resources[0]).toMatchObject({ readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+                recoveryAction: outcome === 'key_missing' ? 'source_owner_action' : 'retry' });
+            expect(readTeamCredentialLaunchReadinessRefusal(page.resources[0]!, 'brokered'))
+                .toBe(outcome === 'key_missing' ? 'provider_secret_missing' : 'provider_secret_unavailable');
+        }
         return;
     }
 

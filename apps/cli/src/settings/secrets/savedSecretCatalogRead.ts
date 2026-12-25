@@ -1,6 +1,6 @@
 import axios from '@/api/client/credentialAxios';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
@@ -132,10 +132,11 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
   // Teams availability controls Team audiences, not private resource access.
   if (!snapshot || snapshot.scopeKey !== scopeKey) throw new Error('saved_secret_account_snapshot_unavailable');
   // The Home's answer decides, not the question: rows other operations were admitted
-  // with stay usable until this read observes them changed, withdrawn or unreadable.
+  // with stay usable until the Home answers that they changed, are gone or are no longer allowed.
   const serverBaseUrl = context?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const resources: SavedSecretCatalogResourceInputV1[] = [];
   let settled = false;
+  let refusedByHome = false;
   try {
     const parts = buildSavedSecretResourceMaterialReadPartsV1({
       ...(input.includeReferenceCensus ? { includeReferenceCensus: true } : {}),
@@ -157,8 +158,11 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         timeout: 15_000,
         validateStatus: () => true,
       });
-      if (response.status === 404 && parts.length === 1) break;
+      // A proxy's own error page, sent while the Home behind it restarts, says nothing about the keys.
+      const homeRefusal = isHomeRefusalBody(response.data);
+      if (homeRefusal && response.status === 404 && parts.length === 1) break;
       if (response.status < 200 || response.status >= 300) {
+        refusedByHome = homeRefusal && isAuthenticationStatus(response.status);
         const message = `saved_secret_catalog_http_${response.status}`;
         throw isAuthenticationStatus(response.status)
           ? createAuthenticationHttpStatusError(response.status, message, response.data)
@@ -218,17 +222,16 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
     settled = true;
     const committed = (context ? context.readSnapshot() : getActiveAccountSettingsSnapshot())?.savedSecretResources ?? [];
     return Object.freeze({ resources: Object.freeze([...committed]), state: 'ready' });
-  } finally {
-    // Any unsettled refresh (transport failure, non-success or malformed Home
-    // answer, unopenable envelope) ends with the fail-closed state published.
-    if (!settled) {
-      for (const resource of resources) resource.resourceDataKey?.fill(0);
-      // A canceled read observed nothing about the material others hold.
-      if (!input.signal?.aborted) {
-        if (context) context.withdrawCatalog();
-        else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
-      }
+  } catch (error) {
+    // Only the Home's own refusal says this Account may no longer read its keys. A read that got no
+    // usable answer (network, timeout, restarting Home, cancelled) fails here and changes nothing.
+    if (refusedByHome) {
+      if (context) context.withdrawCatalog();
+      else withdrawActiveSavedSecretCatalog({ scopeKey, lifetimeToken: lifetimeToken! });
     }
+    throw error;
+  } finally {
+    if (!settled) for (const resource of resources) resource.resourceDataKey?.fill(0);
   }
 }
 

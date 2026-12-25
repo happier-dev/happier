@@ -722,7 +722,7 @@ describe('Saved Secret catalog hydration', () => {
     });
   });
 
-  it('fails stale shared material closed while preserving it for a retryable refresh', async () => {
+  it.each([401, 403])('withdraws shared material when the Home refuses the read (%s), keeping its row for a retry', async status => {
     const token = 'account-token';
     const resourceId = 'resource-revoked-during-refresh';
     const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
@@ -755,10 +755,10 @@ describe('Saved Secret catalog hydration', () => {
         materialStatus: 'ready',
       }],
     });
-    vi.mocked(axios.get).mockRejectedValue(new Error('network unavailable'));
+    vi.mocked(axios.get).mockResolvedValue({ status, data: { error: 'forbidden' } });
 
     await expect(hydrateSavedSecretCatalog({ token }))
-      .rejects.toThrow('network unavailable');
+      .rejects.toMatchObject({ response: { status } });
 
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('expected active Account snapshot');
@@ -768,6 +768,49 @@ describe('Saved Secret catalog hydration', () => {
     expect(createSavedSecretMaterializerFromSnapshotV1(snapshot).resolve(ref)).toEqual({
       status: 'temporarily_unavailable',
     });
+  });
+
+  it.each([
+    ['the daemon', 'network'], ['the daemon', 'timeout'], ['the daemon', 'restarting Home'],
+    ['one person\'s Run', 'network'], ['one person\'s Run', 'restarting Home'],
+    // A proxy answers with its own page while the Home behind it restarts.
+    ['the daemon', 'proxy page 404'], ['one person\'s Run', 'proxy page 404'], ['the daemon', 'proxy page 403'],
+  ] as const)('keeps the key of %s through one failed read between two starts: %s', async (holder, failure) => {
+    const token = 'account-token';
+    const resourceId = 'resource-home-away';
+    const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+    const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
+    const credentials = { token, encryption: null };
+    persistenceMocks.readStoredCredentials.mockResolvedValue(credentials);
+    const initial = { source: 'network' as const, settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
+      settingsSecretsReadKeys: [], scopeKey };
+    setActiveAccountSettingsSnapshot(initial);
+    const operationContext = holder === 'the daemon' ? undefined : createInvocationSavedSecretOperationContextV1({ credentials,
+      snapshot: null, loadSettingsSnapshot: async () => initial, serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true });
+    await operationContext?.prepareSettings?.();
+    const materials = { status: 200, data: { resources: [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+      entry: { ref, source: 'shared_resource', relationship: 'recipient', name: 'Team key', kind: 'apiKey',
+        ownerAccountId: 'owner-account', revision: 1, materialStatus: 'ready',
+        capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+        content: { v: 1, name: 'Team key', kind: 'apiKey', value: 'team-value' } }) }] } };
+    const start = async () => {
+      const snapshot = await refreshSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey, references: [{ ref }],
+        ...(operationContext ? { operationContext } : {}) });
+      return { snapshot, key: createSavedSecretMaterializerFromSnapshotV1(snapshot, { operationContext }) };
+    };
+    vi.mocked(axios.get).mockResolvedValue(materials);
+    const running = await start();
+
+    if (failure === 'restarting Home') vi.mocked(axios.get).mockResolvedValueOnce({ status: 503, data: 'Service Unavailable' });
+    else if (failure === 'proxy page 404' || failure === 'proxy page 403') vi.mocked(axios.get).mockResolvedValueOnce({
+      status: failure === 'proxy page 404' ? 404 : 403, data: '<html><body>Not here</body></html>' });
+    else vi.mocked(axios.get).mockRejectedValueOnce(Object.assign(new Error(failure), { code: failure === 'timeout' ? 'ECONNABORTED' : 'ECONNREFUSED' }));
+    // The start that asked is not admitted on an unanswered question.
+    await expect(start()).rejects.not.toMatchObject({ reason: 'reference_forbidden' });
+    // What was admitted before keeps its key, and the next start works.
+    expect(running.key.resolve(ref)).toMatchObject({ status: 'ready', value: 'team-value' });
+    expect((await start()).key.resolve(ref)).toMatchObject({ status: 'ready', value: 'team-value' });
   });
 
   it.each(['daemon', 'one person\'s operation'] as const)('keeps an admitted encrypted key through overlapping reads of the same Account: %s', async holder => {
@@ -840,7 +883,7 @@ describe('Saved Secret catalog hydration', () => {
     await expect(read()).rejects.toMatchObject({ reason: 'reference_forbidden' });
   });
 
-  it('withdraws and zeroes an opened resource DEK when refresh loses authoritative observation', async () => {
+  it('withdraws and zeroes an opened resource DEK when the Home refuses the read', async () => {
     const token = 'account-token';
     const resourceDataKey = new Uint8Array(32).fill(19);
     setActiveAccountSettingsSnapshot({
@@ -863,10 +906,10 @@ describe('Saved Secret catalog hydration', () => {
         resourceDataKey,
       }],
     });
-    vi.mocked(axios.get).mockRejectedValue(new Error('observer gap'));
+    vi.mocked(axios.get).mockResolvedValue({ status: 403, data: { error: 'credential_scope_denied' } });
 
     await expect(hydrateSavedSecretCatalog({ token }))
-      .rejects.toThrow('observer gap');
+      .rejects.toMatchObject({ code: 'credential_scope_denied' });
 
     const snapshot = getActiveAccountSettingsSnapshot();
     if (!snapshot) throw new Error('expected active Account snapshot');
@@ -1515,28 +1558,24 @@ describe('Saved Secret catalog hydration', () => {
       expect(createSavedSecretMaterializerFromSnapshotV1(getActiveAccountSettingsSnapshot()!).resolve(unrelatedRef))
         .toMatchObject({ status: 'ready', value: 'unrelated-value' });
 
-      // A lost observation withdraws and publishes once; repeating it changes nothing.
+      // A read the Home did not answer, or answered with something unreadable, says nothing about the key.
       vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
       await hydrateSavedSecretCatalog({ token });
       expect(publications).toHaveBeenCalledTimes(3);
-      vi.mocked(axios.get).mockResolvedValue({ status: 503, data: {} });
-      await expect(hydrateSavedSecretCatalog({ token }))
-        .rejects.toThrow('saved_secret_catalog_http_503');
-      expect(publications).toHaveBeenCalledTimes(4);
-      expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
-      await expect(hydrateSavedSecretCatalog({ token }))
-        .rejects.toThrow('saved_secret_catalog_http_503');
-      expect(publications).toHaveBeenCalledTimes(4);
+      for (const answer of [{ status: 503, data: {} }, { status: 200, data: { resources: 'malformed' } }]) {
+        vi.mocked(axios.get).mockResolvedValue(answer);
+        await expect(hydrateSavedSecretCatalog({ token })).rejects.toThrow();
+        expect(publications).toHaveBeenCalledTimes(3);
+        expect(resolveActive()).toMatchObject({ status: 'ready', value: 'shared-value' });
+      }
 
-      // A malformed Home answer also ends the refresh with the withdrawn state published.
-      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: [row] } });
-      await hydrateSavedSecretCatalog({ token });
-      expect(publications).toHaveBeenCalledTimes(5);
-      vi.mocked(axios.get).mockResolvedValue({ status: 200, data: { resources: 'malformed' } });
-      await expect(hydrateSavedSecretCatalog({ token }))
-        .rejects.toThrow();
-      expect(publications).toHaveBeenCalledTimes(6);
-      expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
+      // The Home's refusal withdraws and publishes once; repeating it changes nothing.
+      vi.mocked(axios.get).mockResolvedValue({ status: 401, data: { error: 'Invalid authentication token' } });
+      for (let refusal = 0; refusal < 2; refusal++) {
+        await expect(hydrateSavedSecretCatalog({ token })).rejects.toThrow('saved_secret_catalog_http_401');
+        expect(publications).toHaveBeenCalledTimes(4);
+        expect(resolveActive()).toEqual({ status: 'temporarily_unavailable' });
+      }
     } finally {
       unsubscribe();
     }

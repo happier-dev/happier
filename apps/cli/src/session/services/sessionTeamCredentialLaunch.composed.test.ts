@@ -39,6 +39,8 @@ import { projectTeamCredentialLaunchFailure } from './sessionTeamCredentialLaunc
 import { teamCredentialDisplayNamePrivateLabelBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { projectAgentProviderBrokerApplications, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 
 const target = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' });
 const selection = { source: 'team_resource', resourceId: 'resource-a', deliveryMode: 'brokered' } as const;
@@ -593,6 +595,19 @@ describe('Session Team launch composition', () => {
       errorMessage: error.code,
     })).toMatchObject({ type: 'error', retryable: true, launchError: { message: 'broker_unavailable' } });
     expect(reads).toBe(1);
+  });
+
+  it('names the key, not the computer, when the shared connection\'s key could not be read', async () => {
+    const error = await normalizeSessionTeamCredentialLaunch({ options: { ...options, connectedServices: undefined,
+      teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
+        teamId: resource.teamId, expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered' }],
+    }, agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: async () => [{ ...resource, providerModels: [], deliveryUnavailableReason: 'provider_secret_unavailable',
+        readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' }, recoveryAction: 'retry',
+      }],
+    }).catch((error: unknown) => error);
+    expect(error).toMatchObject({ code: 'provider_secret_unavailable', phase: 'readiness',
+      message: describeProviderRefusalV1(createProviderErrorV1('provider_secret_unavailable')) });
   });
 
   it('refuses a stale brokered selection when the current source cannot project its models', async () => {
