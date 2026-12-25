@@ -12,6 +12,8 @@ import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/clie
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { normalizeDeploymentTargetLinkOriginV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { readDeploymentTargetLinkForHost } from './readTargetLinkForHost';
+import { readDeploymentEnvironmentContentForHost } from './readEnvironmentForHost';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 
 type LinkIntent = (DeploymentTargetLinkIntentInputV1 & { provider?: never; contentArtifactId?: never })
     | (DeploymentTargetLinkProviderIntentInputV1 & { contentArtifactId?: never })
@@ -131,6 +133,16 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             const existing = await readExistingTargetLink(input, current.environment.owner, context, host, next => { step = next; });
             if (existing) return existing;
         }
+        let secretMark: string | undefined;
+        // A computer needs no mark: its secrets are sealed to it. A link that names only its target id says no source.
+        if (input.source?.kind === 'plugin') {
+            step = 'environment_read';
+            const { contentArtifactId } = current.environment;
+            const opened = readDeploymentEnvironmentContentForHost(current.environment, await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () =>
+                host.artifacts.read(contentArtifactId, { signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
+                    allowHostedDeploymentRead: context.authority !== 'account_automation', authorizationHeaders: host.artifactAuthorization(context) })), context);
+            if (opened.ok && opened.content.secretAnchor) secretMark = environmentSecretMarkV1(opened.content.secretAnchor, 'target');
+        }
         step = 'content_publish';
         const binding = context.externalActionExecutionAuthorization?.binding;
         const admission = binding?.deploymentLinkAdmission;
@@ -138,7 +150,7 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
         }
         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-            artifacts: host.artifacts, owner: current.environment.owner, projectSourceId: current.environment.projectSourceId, environmentId: input.environmentId, assertCurrent: () => host.assertCurrent(context), publication: 'create',
+            artifacts: host.artifacts, owner: current.environment.owner, projectSourceId: current.environment.projectSourceId, environmentId: input.environmentId, ...(secretMark ? { secretMark } : {}), assertCurrent: () => host.assertCurrent(context), publication: 'create',
             content: { ...(binding?.actionId === 'deployments.targets.link' && admission
                     ? { artifactId: createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission }) } : {}),
         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title },

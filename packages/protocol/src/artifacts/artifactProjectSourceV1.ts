@@ -20,10 +20,11 @@ export function readArtifactProjectSourceV1(header: unknown): ArtifactProjectSou
 /** A save leaves the content where it belongs: it says nothing about the Project, the Environment or the deployment target,
  * or it names whose Project it is now. Content never moves into another Project. */
 export function keepArtifactProjectSourceV1<H extends Readonly<Record<string, unknown>>>(previous: Readonly<Record<string, unknown>>, next: H): H {
-  const { projectSource, environmentId, targetLinkArtifactId } = previous;
+  const { projectSource, environmentId, targetLinkArtifactId, secretMark } = previous;
   const project = readArtifactProjectSourceV1(previous);
   const leaves = project && readArtifactProjectSourceV1(next)?.id !== project.id;
-  return { ...(projectSource === undefined ? {} : { projectSource }), ...(environmentId === undefined ? {} : { environmentId }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }), ...next,
+  return { ...(projectSource === undefined ? {} : { projectSource }), ...(environmentId === undefined ? {} : { environmentId }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }),
+    ...(secretMark === undefined ? {} : { secretMark }), ...next,
     ...(leaves ? { projectSource } : {}) };
 }
 

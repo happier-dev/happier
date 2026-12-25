@@ -714,7 +714,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     const admission = await readEnvironmentDomainSecretLaunchAdmissionForHost({
                         credentials: host.installedCredentials ?? host.credentials, serverId: host.serverId,
                         serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId, installationId: identity.installationId,
-                        environmentId: job.input.environmentId, targetLinkId: job.capture.placement.targetLinkId,
+                        environmentId: job.input.environmentId, environment: { content: environmentContent }, targetLinkId: job.capture.placement.targetLinkId,
                         context, signal, materialization: { kind: 'domain', domainId: job.input.domainId,
                             expectedDomainRevision: job.expectedDomainRevision, actionOperationId: job.actionOperationId!, capture: job.capture, use } });
                     let seed: Uint8Array | undefined;

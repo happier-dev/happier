@@ -340,9 +340,10 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 if (settled.status === 'rejected') throw settled.reason;
                 const content = readDeploymentTargetLinkForHost(targetLink, settled.value, context, detail.environment);
                 if (!content.ok) return refuse(content.error, undefined, content.failureCause);
-                return { targetLink, content: content.content };
+                return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
             });
             return { environment: detail.environment, content: detail.content, targetLinks,
+                ...(detail.plainContent ? { plainContent: true as const } : {}),
                 ...(custodianOpenedEnvironmentContent ? { custodianOpenedEnvironmentContent: true } : {}),
                 ...(detail.savedSecretRevisions === undefined ? {} : { savedSecretRevisions: detail.savedSecretRevisions }) };
         },

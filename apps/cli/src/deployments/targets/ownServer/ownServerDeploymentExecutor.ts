@@ -690,7 +690,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (input.copySource) {
                         if (!recovery.runtime.acquireCopySourceSecrets) refuse('unsupported_action');
                         copySecrets = await recovery.runtime.acquireCopySourceSecrets!({
-                            environmentId: input.copySource.environment.environment.id,
+                            environmentId: input.copySource.environment.environment.id, environment: input.copySource.environment,
                             targetLinkId: input.copySource.targetLinkId,
                             deploymentId: input.copySource.receipt.deployment.id,
                             actionOperationId: input.copySource.receipt.deployment.actionOperationId });
@@ -1489,7 +1489,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const selectedSnapshot = { ...snapshot,
                 environment: restored && selectedBasis ? { ...snapshot.environment, content: { ...snapshot.environment.content,
                     bindings: selectedBasis.bindings, ownServer: selectedBasis.ownServer } } : snapshot.environment,
-                content: { ...receipt.content, sourceIntent: selected.content.sourceIntent,
+                content: { ...receipt.content, sourceIntent: selected.content.sourceIntent, secretMark: selected.content.secretMark,
                 ...((selected.content.previewDomain ?? receipt.content.previewDomain)
                     ? { previewDomain: selected.content.previewDomain ?? receipt.content.previewDomain } : {}),
                 domainUrlFacts: selected.content.domainUrlFacts,

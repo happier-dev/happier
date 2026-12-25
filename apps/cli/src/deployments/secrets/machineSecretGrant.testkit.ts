@@ -10,6 +10,10 @@ import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol/machin
 
 export const machineSecretGrantTestIssuer = { homeId: 'home', accountId: 'account' };
 
+/** The stored form of the mark an encrypted Environment gives a secret, a platform target or a deployment. */
+export const environmentSecretMarkFixture = (value: string, use: 'grant' | 'target' | 'deployment') =>
+    createHash('sha256').update(`happier:environment-secret-mark:v1\0${use}\0${value}`).digest('hex');
+
 /** One installation's grant keys: its Ed25519 signer and its independent `machine-secret-grant` X-Wing recipient. */
 export type MachineSecretGrantTestInstallation = Readonly<{
     seed: Uint8Array;

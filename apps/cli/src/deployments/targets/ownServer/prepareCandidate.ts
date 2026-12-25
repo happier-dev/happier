@@ -2,6 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DeploymentOwnServerContentV1Schema, type DeploymentOwnServerContentV1, type DeploymentEnvironmentDetailV1, type DeploymentMachineResultV1, type DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createNativeComposeLifecycle } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { deploymentSecretMarkForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
 import { createDeploymentExecEnvPortForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
@@ -21,7 +22,7 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
     services?: string[];
     sha?: string;
     onFailure?: DeploymentOwnServerContentV1['onFailure'];
-    stageContent(sourceIntent: DeploymentSourceIntentV1): Promise<string>;
+    stageContent(sourceIntent: DeploymentSourceIntentV1, sourceRepository?: DeploymentOwnServerContentV1['sourceRepository']): Promise<string>;
     runtime: OwnServerDeploymentRuntime; context: ActionExecutorContext;
     readReferenceEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
     readPreviewDomain?: OwnServerDeploymentTargetHostInput['readPreviewDomain'];
@@ -71,6 +72,7 @@ export async function prepareOwnServerDeploymentCandidate(input: Readonly<{
                     ...(input.context.invocationServices?.deploymentDomainUrlFacts
                         ? { domainUrlFacts: input.context.invocationServices.deploymentDomainUrlFacts } : {}),
                     ...(input.services ? { services: input.services } : {}),
+                    ...deploymentSecretMarkForEnvironment(environment.content.secretAnchor),
                     buildMachineId: environment.environment.buildMachineId,
                     ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}),
                     onFailure: input.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, images, machineResults: input.machineResults ?? [], steps: [] });

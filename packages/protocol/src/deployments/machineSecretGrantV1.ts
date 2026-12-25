@@ -11,6 +11,7 @@ import {
     verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { EnvironmentSecretMarkV1Schema } from './environmentSecretMarkV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ED25519_SECRET_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES,
     signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
@@ -115,6 +116,8 @@ export function machineSecretGrantSubjectKey(subject: MachineSecretGrantSubjectS
 const environmentMachineSecretGrantIssuer = z.strictObject({ homeId: id, accountId: id });
 const environmentMachineSecretGrantEnvelope = z.strictObject({
     v: z.literal(2), issuer: environmentMachineSecretGrantIssuer, ciphertext: z.string().check(z.minLength(1)),
+    /** The encrypted Environment content this was saved with; also part of the sealed context. */
+    secretMark: z.optional(EnvironmentSecretMarkV1Schema),
 });
 export type MachineSecretGrantIssuerV1 = z.infer<typeof environmentMachineSecretGrantIssuer>;
 
@@ -130,6 +133,7 @@ export function readEnvironmentMachineSecretGrantEnvelope(sealedContent: string)
 export function encodeEnvironmentMachineSecretGrantEnvelope(input: Readonly<{
     issuer: MachineSecretGrantIssuerV1;
     ciphertext: string;
+    secretMark?: string;
 }>): string {
     return JSON.stringify(environmentMachineSecretGrantEnvelope.parse({ v: 2, ...input }));
 }
@@ -140,12 +144,13 @@ export function encodeEnvironmentMachineSecretGrantEnvelope(input: Readonly<{
  * Subject-only context is retained for predecessor fixtures.
  */
 export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1): Uint8Array;
-export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1): Uint8Array;
+export function machineSecretGrantXWingContextV1(subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1, issuer: MachineSecretGrantIssuerV1, secretMark?: string): Uint8Array;
 export function machineSecretGrantXWingContextV1(
     subject: MachineSecretGrantSubjectStoredReadV1 | MachineSessionSecretGrantSubjectV1,
     issuer?: MachineSecretGrantIssuerV1,
+    secretMark?: string,
 ): Uint8Array {
-    const scope = issuer ? `${JSON.stringify([issuer.homeId, issuer.accountId])}\0` : '';
+    const scope = issuer ? `${JSON.stringify([issuer.homeId, issuer.accountId, ...(secretMark === undefined ? [] : [secretMark])])}\0` : '';
     return new TextEncoder().encode(`happier:machine-secret-grant:v1\0${scope}${machineSecretGrantSubjectKey(subject)}`);
 }
 

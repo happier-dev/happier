@@ -32,6 +32,7 @@ import { readScmRequesterCredentials, runWithAdmittedScmRequesterCredentials, se
 import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
+import { requireRepositorySavedForEnvironment } from './secrets/environmentSecretAnchor';
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -205,6 +206,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         if (result.source.id !== sourceId) return refuse('target_mismatch');
         if (sourceRevision !== undefined && result.source.revision !== sourceRevision) return refuse('deployment_conflict');
         if (!result.source.repository) return refuse('deployment_source_unavailable');
+        requireRepositorySavedForEnvironment(environment, result.source.repository);
         sourceRepository = result.source.repository;
         sourceRevision ??= result.source.revision;
         const { defaultRef, subdir } = result.source;

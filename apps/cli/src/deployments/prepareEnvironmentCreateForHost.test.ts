@@ -38,6 +38,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -142,6 +143,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const template = createDeploymentEnvironmentDetailV1();
     template.environment.id = 'preview-template';
+    template.content.secretAnchor = { value: 'A'.repeat(43) };
     template.targetLinks[0]!.targetLink.environmentId = template.environment.id;
     template.environment.projectSourceId = 'source';
     template.environment.revision = 7;
@@ -237,6 +239,11 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
         definition: { kind: 'repository', ref: 'a'.repeat(40), compose: template.content.definition.compose } } });
     if (!opened.ok) throw new Error(opened.error);
     for (const key of ['backup', 'ingress', 'previewTemplate']) expect(opened.content).not.toHaveProperty(key);
+    // The preview's targets are linked for the preview's own value, never for the template's.
+    const anchor = opened.content.secretAnchor;
+    expect(anchor === undefined).toBe(mode === 'plain');
+    expect(anchor?.value).not.toBe(template.content.secretAnchor!.value);
+    for (const link of [copiedData, runtimeLink]) expect(link?.header.secretMark).toBe(anchor && environmentSecretMarkV1(anchor, 'target'));
     // An automatic Create takes the data link from content protected like its Account.
     const automatic = () => resolveEnvironmentCreatePreviewForHost({ input, context: { authority: 'account_automation' } }, host);
     await expect(automatic()).resolves.toMatchObject({ dataTargetLinks: [{ content: providerContent }] });
@@ -355,6 +362,8 @@ describe('authored Environment creation through protected preparation and the ex
             composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
             profiles: ['web'], services: ['app', 'db'], primaryService: 'app' };
         source.content.retainPreviousDeployments = 7;
+        source.content.secretAnchor = { value: 'A'.repeat(43), repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'base/app', cloneUrl: 'https://github.com/base/app.git' }, protocol: 'https' } };
         source.content.ownServer = { rollout: 'startFirst', autoRestorePreviousRelease: false,
             migration: { service: 'app', argv: ['migrate'] },
             serviceExports: [{ key: 'db-read', service: 'app', containerPort: 5432, scheme: 'postgres', exposure: 'loopback',
@@ -493,6 +502,8 @@ describe('authored Environment creation through protected preparation and the ex
         expect(artifact?.provenance?.savedBy).toEqual({ kind: 'person', accountId: 'owner' });
         expect(opened.content).not.toHaveProperty('previewProvenance');
         expect(opened.content).not.toHaveProperty('backup');
+        expect(opened.content.secretAnchor).toEqual(mode === 'plain' ? undefined
+            : { value: expect.not.stringMatching(new RegExp(source.content.secretAnchor!.value, 'u')) });
         for (const key of ['activeDeploymentId', 'runtimeTargetLinkId', 'preview', 'grants']) expect(prepared).not.toHaveProperty(key);
         expect(sourceReads).toEqual([`/v1/deployments/environments/${source.environment.id}`,
             `/v1/artifacts/${source.environment.contentArtifactId}`]);

@@ -41,6 +41,8 @@ export type OpenedDeploymentEnvironmentDetailV1<
     Detail extends Pick<DeploymentEnvironmentDetailV1, 'content'> = DeploymentEnvironmentDetailV1,
 > = Omit<Detail, 'content'> & Readonly<{
     content: NonNullable<Detail['content']>;
+    /** The opened content is stored unencrypted, so the Home can read and change it. */
+    plainContent?: true;
 }>;
 
 /** Fail closed when a host path requires private Environment content (e.g. Link-only Guest redacted detail). */
@@ -97,6 +99,7 @@ export async function readDeploymentEnvironmentForHost(
     if (request.includeBackupTarget === 'required' && !backupTarget)
         throw deploymentUnavailableError('deployment.environment.read.backup_target', 'binding_missing');
     return { environment: detail.environment, content: content.content, targetLinks: detail.targetLinks,
+        ...(opened?.encryptionMode === 'plain' ? { plainContent: true as const } : {}),
         ...(backupTarget && backup && !('notNeeded' in backup) ? {
             backupTarget: { serverId: detail.environment.serverId, ...backupTarget }, backupPolicy: deploymentBackupPolicyV1(backup),
         } : {}),
@@ -135,7 +138,7 @@ export async function executeOpenedDeploymentEnvironmentGetForHost(
         return projectDeploymentFailure('server_scope_mismatch');
     }
     try {
-        const { content, ...detail } = await readDeploymentEnvironmentForHost({ ...selected.data, context }, {
+        const { content, plainContent: _plainContent, ...detail } = await readDeploymentEnvironmentForHost({ ...selected.data, context }, {
             readMetadata: request => host.readMetadata({
                 serverId: selected.data.serverId,
                 environmentId: request.environmentId,

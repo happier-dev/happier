@@ -115,6 +115,14 @@ describe('Environment backup occurrence projection', () => {
             id => open(id, environment.id))).rejects.toMatchObject({ errorCode: 'saved_content_authorship_required' });
     });
 
+    it('says when the opened content is plain, which the Home can read and write itself', async () => {
+        const f = fixture();
+        const read = (encryptionMode: 'plain' | 'e2ee') => readDeploymentEnvironmentForHost({ environmentId: f.request.environmentId, context: {} },
+            { ...f.host, open: async (...args) => ({ ...(await f.host.open(...args))!, encryptionMode }) });
+        expect(await read('plain')).toMatchObject({ plainContent: true });
+        expect(await read('e2ee')).not.toHaveProperty('plainContent');
+    });
+
     it('resolves each occurrence from the current Environment and retains the actual destination policy', async () => {
         const f = fixture();
         expect(await readDeploymentEnvironmentForHost(f.request, f.host)).toMatchObject({

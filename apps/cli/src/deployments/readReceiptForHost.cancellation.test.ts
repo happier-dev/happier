@@ -1,7 +1,22 @@
 import { expect, it } from 'vitest';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost, readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
+import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost, readOwnServerDeploymentReceiptHistoryForHost, readRunningDeploymentForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
+
+it('reads the running deployment only while none is in progress, and finds one that settles meanwhile', async () => {
+    const receipt = createDeploymentReceiptDetailV1();
+    let active: string | undefined = 'before', inProgress: string[] = ['candidate'];
+    const read = () => readRunningDeploymentForHost({
+        async readInProgress() { const found = inProgress; if (!found.length) active = active && 'settled-meanwhile'; return found; },
+        async readActiveDeploymentId() { return active; },
+        async readReceipt(id) { return { ...receipt, deployment: { ...receipt.deployment, id } }; },
+    });
+    expect(await read()).toBeUndefined();
+    inProgress = [];
+    expect((await read())?.deployment.id).toBe('settled-meanwhile');
+    active = undefined;
+    expect(await read()).toBeNull();
+});
 
 it('refuses a foreign Environment receipt before yielding any row from its page', async () => {
     const { deployment } = createDeploymentReceiptDetailV1();

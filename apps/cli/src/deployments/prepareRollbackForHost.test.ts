@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { prepareRollbackForHost } from './prepareRollbackForHost';
+import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { requireDeploymentSavedForEnvironment, runningDeploymentDigestForEnvironment } from './secrets/environmentSecretAnchor';
+import { environmentSecretMarkFixture } from './secrets/machineSecretGrant.testkit';
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -107,6 +110,36 @@ it('preserves readEnvironment and missing runtimeTargetLinkId error precedence o
     await expect(missingLinkPromise).rejects.toMatchObject({
         code: 'deployment_unavailable',
     });
+});
+
+it('rolls back to the deployment recorded with the secret value, and gives the new one this Environment\'s mark', async () => {
+    const environment = createDeploymentEnvironmentDetailV1(), retained = createDeploymentReceiptDetailV1();
+    // The digest covers the approved inputs, which the new candidate doesn't inherit.
+    retained.content.ownServer = { approvedInputBasis: { v: 1, environmentId: environment.environment.id, environmentRevision: 1, targetLinkId: 'link', targetLinkRevision: 1,
+        sourceIntent: retained.content.sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        services: ['app'], profiles: [], members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [], images: retained.content.images } };
+    const value = 'A'.repeat(43), own = environmentSecretMarkFixture(value, 'deployment');
+    const rollback = async (runningDeployment: string | undefined, secretMark?: string) => {
+        environment.content.secretAnchor = { value, ...(runningDeployment ? { runningDeployment } : {}) };
+        const candidates: unknown[] = [];
+        return prepareRollbackForHost({ input: { serverId: environment.environment.serverId, environmentId: environment.environment.id,
+            deploymentId: retained.deployment.id }, context: {} }, {
+            async readEnvironment() { return environment; },
+            async readReceipt() { return { ...retained, content: { ...retained.content, ...(secretMark ? { secretMark } : {}) } }; },
+            async createCandidate(_environment, content) {
+                const created = DeploymentOwnServerContentV1Schema.parse(content);
+                candidates.push(created.secretMark);
+                // Every later use of the new deployment, a backup for example, asks this check.
+                requireDeploymentSavedForEnvironment(environment.content.secretAnchor, created);
+                return { contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
+            },
+        }).then(() => candidates, error => error.details?.requiredFact ?? error);
+    };
+    const recorded = runningDeploymentDigestForEnvironment(retained.content);
+    expect(await rollback(recorded)).toEqual([own]);
+    expect(await rollback(undefined, own)).toEqual([own]);
+    expect(await rollback(undefined)).toBe('deploymentPreparedForEnvironment');
+    expect(await rollback(recorded, environmentSecretMarkFixture('B'.repeat(43), 'deployment'))).toBe('deploymentPreparedForEnvironment');
 });
 
 it('prepares deployments.rollback for a currently active retained stored image release without requiring a repository SHA', async () => {

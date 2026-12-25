@@ -660,7 +660,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                 seed = await readOrCreateInstallationXWingSeed(installation);
                 const repositoryAdmission = admission = await readManagedBackupRepositoryAdmissionForHost({
                     credentials: host.credentials, serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl,
-                    environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+                    environmentId: environment.environment.id, environment, expectedRevision: environment.environment.revision,
                     machineId: host.machineId, installationId: installation.installationId, targetLinkId, context, signal,
                 });
                 const resolvedCwd = cwd;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { createDeploymentProjectRepositoryChangedRefusalV1, DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -617,6 +617,23 @@ it('names the service a backup could not read, in words another language can pla
         remedy: expect.stringContaining('database-2'), nextAction: { destination: 'settings' } });
     expect(readDeploymentFailureRecoverySentencesV1('backup_source_not_running', details).remedy)
         .toEqual({ id: 'backup_service_not_running', values: { service: 'database-2' } });
+});
+
+it.each([['environmentVariablesSavedForContent', 'variables', /save them once/], ['targetLinkedForEnvironment', 'settings', /Link it again/],
+    ['deploymentPreparedForEnvironment', 'review', /Deploy its Environment once/]] as const)(
+    'says the one thing to do when %s is missing', (requiredFact, destination, remedy) => {
+        expect(readDeploymentRefusalRecoveryV1('client_required', { requiredFact }))
+            .toMatchObject({ remedy: expect.stringMatching(remedy), nextAction: { kind: 'navigate', destination } });
+    });
+
+it('names the repository the Project uses now, in words another language can place', () => {
+    const { errorCode, details: refused } = createDeploymentProjectRepositoryChangedRefusalV1('owner/moved');
+    // An Action result keeps only these closed facts.
+    const details = DeploymentFailureRecoveryV1Schema.parse(refused);
+    expect(readDeploymentRefusalRecoveryV1(errorCode, details)).toMatchObject({
+        remedy: 'This Project now uses owner/moved. If that is right, save the variables once.', nextAction: { destination: 'variables' } });
+    expect(readDeploymentFailureRecoverySentencesV1(errorCode, details).remedy)
+        .toEqual({ id: 'environment_repository_changed', values: { repository: 'owner/moved' } });
 });
 
 it('never sends a failed backup to the deployment log, which belongs to the last deployment', () => {

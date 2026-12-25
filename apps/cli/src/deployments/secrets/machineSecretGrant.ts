@@ -21,6 +21,8 @@ export type MachineSecretGrantContentV1 = z.infer<typeof contentSchema>;
 const envelopeSchema = z.strictObject({ subject: MachineSecretGrantSubjectV1Schema, content: contentSchema });
 type SealInput<Subject, Content> = Readonly<{
     issuer: MachineSecretGrantIssuerV1;
+    /** The mark of the encrypted Environment content this is saved with. */
+    secretMark?: string;
     subject: Subject;
     /** The installation's independent X-Wing recipient key, as registered on its Machine. */
     installationXWingPublicKey: Uint8Array;
@@ -40,9 +42,9 @@ export async function sealMachineSecretGrant(input: SealInput<MachineSecretGrant
         throw new PluginError({ code: 'secret_missing', message: 'Installation grant subject is unavailable' });
     }
     return await sealMachineSecretGrantEnvelopeV1({ ...admitted.data, seal: async plaintext => encodeEnvironmentMachineSecretGrantEnvelope({
-        issuer: input.issuer, ciphertext: await sealMachineSecretGrantBoxV1({
+        issuer: input.issuer, ...(input.secretMark ? { secretMark: input.secretMark } : {}), ciphertext: await sealMachineSecretGrantBoxV1({
             plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
-            context: machineSecretGrantXWingContextV1(admitted.data.subject, input.issuer),
+            context: machineSecretGrantXWingContextV1(admitted.data.subject, input.issuer, input.secretMark),
             randomBytes: length => new Uint8Array(randomBytes(length)),
         }),
     }) });
@@ -69,7 +71,7 @@ export async function openMachineSecretGrant(input: Readonly<{
     let plaintext: Uint8Array | null = null;
     try {
         plaintext = await openMachineSecretGrantBoxV1({ sealedContent: envelope.ciphertext,
-            recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(parsed.data, envelope.issuer) });
+            recipientXWingSeed: input.installationXWingSeed, context: machineSecretGrantXWingContextV1(parsed.data, envelope.issuer, envelope.secretMark) });
         if (!plaintext) return null;
         const decoded: unknown = JSON.parse(new TextDecoder().decode(plaintext));
         const opened = envelopeSchema.safeParse(decoded);

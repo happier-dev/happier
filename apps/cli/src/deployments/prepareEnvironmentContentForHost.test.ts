@@ -606,8 +606,10 @@ describe('opened Environment content preparation', () => {
             else candidate.previewProvenance = provenance;
             expect(await prepare(request)).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
         }
+        candidate = { ...original, name: 'Edited preview', secretAnchor: { value: 'B'.repeat(43) } };
+        expect(await prepare(request)).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
         expect(reads.filter(path => path.includes('/v1/artifacts/')))
-            .toEqual(Array.from({ length: 4 }, () => [
+            .toEqual(Array.from({ length: 5 }, () => [
                 '/v1/artifacts/preview-candidate', `/v1/artifacts/${environment.environment.contentArtifactId}`]).flat());
     });
 });

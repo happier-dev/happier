@@ -75,6 +75,7 @@ export type DeploymentRecoveryNamedSentenceV1 =
     | Readonly<{ id: 'backup_service_not_running'; values: Readonly<{ service: string }> }>
     | Readonly<{ id: 'installation_key_unbound_on'; values: Readonly<{ machine: string }> }>
     | Readonly<{ id: 'secret_recipient_review_required_of'; values: Readonly<{ person: string }> }>
+    | Readonly<{ id: 'environment_repository_changed'; values: Readonly<{ repository: string }> }>
     | Readonly<{ id: 'domain_admin_access_on_machine'; values: Readonly<{ machine: string }> }>;
 
 function recovery(remedy: string, destination: DeploymentFailureRecoveryDestinationV1, label: string, machineId?: string) {
@@ -397,6 +398,20 @@ function recoveryDetails(details: Record<string, unknown>): Record<string, unkno
         ? details.failure : details;
 }
 
+/** Secrets of an encrypted Environment met something that wasn't saved for it. */
+const secretsSavedForFactsV1 = { variables: 'environmentVariablesSavedForContent', target: 'targetLinkedForEnvironment', deployment: 'deploymentPreparedForEnvironment' } as const;
+export function createDeploymentSecretsSavedForRefusalV1(subject: keyof typeof secretsSavedForFactsV1) {
+    return { ok: false as const, errorCode: 'client_required', error: 'client_required', effectAttempted: false as const,
+        details: { requiredFact: secretsSavedForFactsV1[subject], remedy: secretsSavedForRecoveries()[subject].remedy } };
+}
+/** Saved variables meet another repository than the one they were saved with. The person confirms it by name. */
+export function createDeploymentProjectRepositoryChangedRefusalV1(projectRepository: string) {
+    return { ok: false as const, errorCode: 'client_required', error: 'client_required', effectAttempted: false as const,
+        details: projectDeploymentFailureRecoveryV1({ projectRepository }, 'client_required') };
+}
+const secretsSavedForRecoveries = () => ({ variables: cases.environment_variables_save_again,
+    target: cases.environment_target_link_again, deployment: cases.environment_deploy_once });
+
 /** An encrypted Environment that can't be opened for this person: its owner recorded no choice of deployers for them, or they change its addresses. */
 export const deploymentEnvironmentNeedsOwnerV1 = { errorCode: 'artifact_encryption_material_unavailable', requiredFact: 'environmentOpenedForDeployer' } as const;
 export function createDeploymentEnvironmentOwnerDeployRefusalV1() {
@@ -484,6 +499,9 @@ const cases = {
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
     environment_project_needs_sharing: recovery('This computer belongs to somebody else and can’t open your encrypted Environment. Share the Project with its owner, then deploy again.', 'project', 'Open Project'),
     environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.', 'permissions', 'View permissions'),
+    environment_variables_save_again: recovery('Happier can’t confirm that these variables belong to this Environment. Open its variables and save them once, then try again.', 'variables', 'Open Variables'),
+    environment_target_link_again: recovery('Happier can’t confirm that this target belongs to this Environment. Link it again in the Environment’s settings.', 'settings', 'Open targets'),
+    environment_deploy_once: recovery('Happier can’t confirm which Environment this earlier deployment belongs to. Deploy its Environment once, then use the new deployment.', 'review', 'Review deployment'),
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
     folder_compose_unreadable: recovery('Happier could not read the Compose file in this folder. Check the file and its permissions, then deploy again.', 'review', 'Review deployment'),
@@ -612,6 +630,14 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         return cases.environment_deploy_needs_owner;
     if (errorCode === deploymentEnvironmentNeedsOwnerV1.errorCode && fact === environmentClosedToComputerFactV1)
         return cases.environment_project_needs_sharing;
+    if (errorCode === 'client_required') {
+        const repository = DeploymentFailureRecoveryV1Schema.shape.projectRepository.safeParse(details.projectRepository).data;
+        if (repository) return namedRecovery({ id: 'environment_repository_changed', values: { repository } },
+            `This Project now uses ${repository}. If that is right, save the variables once.`, 'variables', 'Open Variables');
+        const subject = (['variables', 'target', 'deployment'] as const).find(value => secretsSavedForFactsV1[value] === fact);
+        if (subject) return secretsSavedForRecoveries()[subject];
+        if (failureCause?.phase === 'deployment.secrets.regrant') return cases.environment_variables_save_again;
+    }
     return code ? recoveries[code] : fallback;
 }
 

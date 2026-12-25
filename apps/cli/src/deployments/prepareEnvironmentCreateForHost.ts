@@ -33,6 +33,8 @@ import { admitPreviewEnvironmentForHost } from './previewAdmissionForHost';
 import type { readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { preparePreviewCompanionTemplateCreationForHost, preparePreviewTemplateCreationForHost, type PreviewTemplateCreationPlanForHost } from './templates/previewCreate';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createEnvironmentSecretAnchorForHost } from '@/deployments/secrets/environmentSecretAnchor';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import { createDeploymentPreparationContentArtifactIdV1, type DeploymentPreparationContentSlotV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { deploymentPreparationOperationForActionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import type { AutomationEventAdmitDefinitionSelectorV1 } from '@happier-dev/protocol/automations/automationEventV1';
@@ -258,6 +260,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
             const previewDataLinks = preview.dataTargetLinks ?? [];
             const preparedEnvironmentId = prepareDeploymentEnvironmentId(context);
+            const secretAnchor = createEnvironmentSecretAnchorForHost({ credentials, mode, owner: projectOwner, environmentId: preparedEnvironmentId });
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {
                     const createContent = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
@@ -269,6 +272,8 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
                             artifacts, owner: projectOwner, environmentId: preparedEnvironmentId,
                             projectSourceId: input.projectSourceId ?? newProjectSourceIdV1(preparedEnvironmentId),
+                            ...(secretAnchor && kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1
+                                ? { secretMark: environmentSecretMarkV1(secretAnchor, 'target') } : {}),
                             publication: 'create', assertCurrent: () => host.assertCurrent(context), content: {
                                 ...(artifactId === undefined ? {} : { artifactId }),
                                 header: { kind, title: input.name }, body: JSON.stringify(body), signal: context.signal,
@@ -288,7 +293,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                             expectedTemplateTargetLinkRevision: data.targetLink.revision,
                             ...await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, data.content, { templateDataTargetLinkId: data.targetLink.id }),
                         }))),
-                        createContent(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content, 'environment'),
+                        createContent(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { ...content, ...(secretAnchor ? { secretAnchor } : {}) }, 'environment'),
                         input.firstTargetLink === undefined
                             ? Promise.resolve(undefined)
                             : createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, targetLinkContent, 'runtimeLink'),

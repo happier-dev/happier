@@ -24,7 +24,7 @@ import type { ActionExecutorContext, DeploymentActionIdV1, DeploymentBindingsSet
 type DeploymentEnvironmentGetResultV1 = ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>;
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentTargetLinkForHost } from '../readTargetLinkForHost';
-import { isDeploymentEnvironmentBindingsOnlyUpdateV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentTargetLinkContentV1, type DeploymentTargetLinkHeaderV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { isDeploymentEnvironmentBindingsOnlyUpdateV1, isEnvironmentSecretBindingManagedByBindingsWriterV1, readRetainedOperationalEnvironmentBindingGrantsV1, type DeploymentTargetLinkContentV1, type DeploymentTargetLinkHeaderV1, type DeploymentEnvironmentContentV1, type DeploymentOwnServerContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentContentForHost } from '../readEnvironmentForHost';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -41,6 +41,9 @@ import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCus
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { DeploymentBindingPreparationRequestV1, PreparedDeploymentBindingStorageV1 } from '../createCliDeploymentActionDeps';
 import { createDeploymentArtifactForHost } from '../createArtifactForHost';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
+import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { createEnvironmentSecretAnchorForHost, requireTargetLinkSavedForEnvironment, runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
 import { prepareEnvironmentSecretBindings, type EnvironmentSecretInstallation } from './environmentSecretBindingService';
 import { createSecretRecipientProof } from './proveSecretRecipient';
 import { assertDeploymentSecretInvocationCurrent, readEnvironmentSecretBindingPreparationForHost } from './readEnvironmentSecretLaunchAdmissionForHost';
@@ -93,6 +96,9 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     prepareDataRoleBindings?: PrepareDataRoleBindingsForHost;
     preparePlatformBindings?: PreparePlatformBindingsForHost;
+    readProjectRepository?(projectSourceId: string, context: ActionExecutorContext): Promise<ProjectSourceRepositorySelectorV1 | undefined>;
+    /** The opened deployment that is running now, or null. Undefined while another one is in progress. */
+    readRunningDeployment?(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>): Promise<Readonly<{ content: DeploymentOwnServerContentV1 }> | null | undefined>;
     resolveRequestHeaders(context: ActionExecutorContext, actionId: DeploymentActionIdV1,
         request: Parameters<ArtifactRequestAuthorizationHeaders>[0]):
         Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
@@ -206,6 +212,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     await sealAdmission.assertCurrent();
                 };
                 const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
+                    ...(opened.content.secretAnchor ? { secretAnchor: opened.content.secretAnchor } : {}),
                     bindings: backupBindings, previousBindings: backupBindings, existingGrants: [],
                     recipientProof: proofFor([recipient.machineId], { ownOnly: true }),
                     runtimeInstallations: [{ ...recipient, publicKey: decodeBase64(recipient.publicKey, 'base64url'),
@@ -276,6 +283,29 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const keep = new Set(input.providerVariables.keepTheirs);
                 candidate.content.bindings = candidate.content.bindings.filter(binding => binding.purpose !== 'variable' || !keep.has(binding.name));
             }
+            if ('set' in input && currentDocument?.encryptionMode === 'e2ee') {
+                // The first save of an encrypted Environment's variables starts the value its secrets are saved for.
+                // A platform target linked before that is saved again in this same step, or the value waits.
+                const linkedBefore = loaded.targetLinks.some(link => link.source.kind === 'plugin' && link.deletedAtMs === undefined
+                    && link.detachedAtMs === undefined && !(platformBindingWrite && !managedPlatformBindings && link.id === platformLink.id));
+                const startValue = async () => {
+                    const started = linkedBefore ? undefined
+                        : createEnvironmentSecretAnchorForHost({ credentials, mode: 'e2ee', owner: loaded.environment.owner, environmentId: input.environmentId });
+                    if (!started || !runtimeLink || platformLink) return started;
+                    // The running deployment is recorded with the value. While another one is in progress, or if this can't be read here, the value waits too.
+                    const running = await host.readRunningDeployment?.({ environmentId: input.environmentId, context }).catch(() => undefined);
+                    return running ? { ...started, runningDeployment: runningDeploymentDigestForEnvironment(running.content) } : running === null ? started : undefined;
+                };
+                const secretAnchor = candidate.content.secretAnchor ?? await startValue();
+                if (secretAnchor) {
+                    // A person saving the variables also confirms the Project's repository. Without an answer the last one stays.
+                    const repository = child && secretAnchor.repository ? undefined
+                        : await host.readProjectRepository?.(loaded.environment.projectSourceId, context).catch(() => undefined);
+                    context.signal?.throwIfAborted();
+                    candidate.content.secretAnchor = { ...secretAnchor, ...(repository ? { repository } : {}) };
+                }
+            }
+            const { secretAnchor } = candidate.content;
             const managedBackupLinkIds = backupBindingsChild ? [...new Set(candidate.content.bindings.flatMap(binding =>
                 binding.purpose === 'backupDestination' && binding.managedTargetLinkId ? [binding.managedTargetLinkId] : []))] : [];
             const retainsManagedBackup = !backupBindingsChild && current.content.bindings.some(binding =>
@@ -332,6 +362,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const opened = readDeploymentTargetLinkForHost(platformLink, platformLinkSettled.value, context,
                     { id: input.environmentId, owner: loaded.environment.owner });
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
+                requireTargetLinkSavedForEnvironment(current.content.secretAnchor,
+                    { targetLink: platformLink, content: opened.content, savedFor: opened.savedFor });
                 const synchronized = await host.preparePlatformBindings({ input, environment: loaded, content: candidate.content,
                     previousContent: current.content, targetLink: platformLink, linkContent: opened.content, context,
                     ...(telemetryChild ? { async acknowledgeTelemetryBearer(source: Readonly<{ ref: string; resourceRevision: number }>) {
@@ -354,7 +386,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                     ? createDeploymentLinkContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                         deploymentLinkAdmission: { environmentId: input.environmentId } }) : undefined;
                 const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, projectSourceId: loaded.environment.projectSourceId,
-                    environmentId: input.environmentId, assertCurrent,
+                    environmentId: input.environmentId, assertCurrent, ...(secretAnchor ? { secretMark: environmentSecretMarkV1(secretAnchor, 'target') } : {}),
                     ...(artifactId ? { publication: 'create' as const } : {}), content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: candidate.content.name },
                         body: JSON.stringify(synchronized.linkContent), signal: context.signal, beforeWrite: assertCurrent, authorizationHeaders: headers } });
@@ -394,7 +426,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             // decides which uses need a destination; no secret is acquired without one.
             if (!targetLinkId && !loaded.environment.buildMachineId && !request.buildMachineId
                 && dataRoleTargetLinkIds.length === 0 && managedBackupLinkIds.length === 0 && !retainsManagedBackup) {
-                const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
+                const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId, secretAnchor,
                     bindings: candidate.content.bindings, previousBindings: current.content.bindings,
                     runtimeInstallations: [], existingGrants: [], assertCurrent });
                 return await complete(prepared.grants);
@@ -473,7 +505,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 ...(domainDestinations?.domains.flatMap(domain => domain.installations) ?? []),
                 ...operationalDestinations.flatMap(destination => destination.installations)].map(item => item.machineId),
                 { environment: { id: input.environmentId, content: current.content } });
-            const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId,
+            const prepared = await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environmentId, secretAnchor,
                 bindings: preparedBindings, previousBindings, recipientProof,
                 runtimeInstallations: retainedAdmission.bindingPreparation.runtimeInstallations.map(decodeInstallation),
                 ...(managedBackupInstallations ? { managedBackupInstallations } : {}),

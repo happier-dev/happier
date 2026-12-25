@@ -162,4 +162,23 @@ describe('installed Machine grant custody', () => {
             expect(opened).toEqual([null, null]);
         }
     });
+
+    it('cannot be opened once the Environment content it was saved with is changed on the grant', async () => {
+        const { sealMachineSecretGrant, openMachineSecretGrant } = await import('./machineSecretGrant.js');
+        const installation = await createInstallationKeys();
+        const secretMark = 'a'.repeat(64);
+        const grant = await sealMachineSecretGrant({ issuer, secretMark, installationXWingPublicKey: installation.xWingPublicKey,
+            subject: { v: 1, kind: 'secret', machineId: 'machine', installationId: 'installation', environmentId: 'environment',
+                resourceId: 'resource', resourceRevision: 1 }, content: { kind: 'secret', value: 'environment-secret' } });
+        const recipient = { machineId: 'machine', installationId: 'installation', installationXWingSeed: installation.xWingSeed };
+        const sealed = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
+        if (!sealed) throw new Error('Expected issuer metadata');
+        expect(sealed).toMatchObject({ secretMark });
+        expect(await openMachineSecretGrant({ ...recipient, grant })).toEqual({ kind: 'secret', value: 'environment-secret' });
+        const { secretMark: _mark, ...unmarked } = sealed;
+        for (const changed of [unmarked, { ...sealed, secretMark: 'b'.repeat(64) }]) {
+            expect(await openMachineSecretGrant({ ...recipient, grant: { ...grant,
+                sealedContent: encodeEnvironmentMachineSecretGrantEnvelope(changed) } })).toBeNull();
+        }
+    });
 });

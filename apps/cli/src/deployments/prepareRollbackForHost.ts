@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { ActionExecutorContext, DeploymentArtifactContentReferenceV1, DeploymentRollbackInputV1, DeploymentRollbackIntentInputV1 } from '@happier-dev/protocol';
-import { DeploymentContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentContentV1Schema, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { readPromotionSelectionForHost } from './storedPromotionCandidate';
 import { deploymentUnavailableError } from './deploymentFailure';
+import { deploymentSecretMarkForEnvironment, requireDeploymentSavedForEnvironment } from './secrets/environmentSecretAnchor';
 
 /** The native preparation owner derives a fresh candidate from the selected retained receipt. */
 export async function prepareRollbackForHost(request: Readonly<{
@@ -22,10 +23,13 @@ export async function prepareRollbackForHost(request: Readonly<{
     if (!link) throw deploymentUnavailableError('deployment.rollback.prepare.runtime_target_link', 'not_found');
     if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
     const retained = retainedOutcome.value;
+    // The whole retained receipt is checked here, once; the new one then belongs to this Environment.
+    const secretAnchor = link.source.kind === 'plugin' ? undefined : environment.content?.secretAnchor;
+    if (secretAnchor) requireDeploymentSavedForEnvironment(secretAnchor, DeploymentOwnServerContentV1Schema.parse(retained.content));
     // Keep provenance, not the previous approval or observed outcomes. Native
     // review still proves this candidate against the selected retained content.
     const { ownServer: _priorReview, ...provenance } = retained.content;
-    const content = DeploymentContentV1Schema.parse({ ...provenance, machines: link.machines,
+    const content = DeploymentContentV1Schema.parse({ ...provenance, ...deploymentSecretMarkForEnvironment(secretAnchor), machines: link.machines,
         // Keep the selected provider identity, but start a new traffic change.
         // The retained deployment is supplied separately as priorDeployment.
         ...(provenance.platform ? { platform: { ...provenance.platform, targetLinkRevision: link.revision,

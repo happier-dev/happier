@@ -13,7 +13,8 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+import { runningDeploymentDigestForEnvironment } from './environmentSecretAnchor';
+import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
@@ -1406,6 +1407,101 @@ it.each(['plain', 'e2ee'] as const)(
         expect(admittedDataRoleLinkIds).toEqual([[activeDataLink.id], [retiredDataLink.id]]);
     },
 );
+
+it('starts the value an encrypted Environment\'s secrets are saved for with its variables, and keeps it', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const serverId = 'srv_secret_anchor', serverHttpBaseUrl = 'https://home.test';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const machineKey = new Uint8Array(32).fill(49);
+    const credentials: StoredCredentials = { token, encryption: { type: 'dataKey', machineKey,
+        publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot: deriveAccountContentRootV2(machineKey) } };
+    const currentness = await createAccountSealCurrentnessFixture(credentials, serverId);
+    const documents = new Map<string, Record<string, unknown>>();
+    let mode: 'e2ee' | 'plain' = 'e2ee';
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname } = new URL(url, serverHttpBaseUrl);
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: mode === 'plain'
+            ? createAccountEncryptionCurrentnessFixture({ mode }) : currentness };
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
+        const document = documents.get(pathname.split('/').at(-1)!);
+        return document ? { status: 200, data: document } : { status: 404, data: {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body: unknown) => {
+        const record = body as { id: string };
+        documents.set(record.id, { ...record, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: mode,
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        return { status: 200, data: { id: record.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    const storeFor = (person: StoredCredentials) => createCredentialedAccountArtifactStore(person, { serverIdentityId: serverId });
+    let artifacts = storeFor(credentials);
+    const environment = { ...detail.environment, serverId, owner: { kind: 'account' as const, accountId: 'owner' }, buildMachineId: undefined, runtimeTargetLinkId: undefined as string | undefined,
+        contentHeaderVersion: 1, contentBodyVersion: 1 };
+    const running = createDeploymentReceiptDetailV1();
+    let readRunning = async (): Promise<typeof running | null | undefined> => running;
+    let targetLinks: ReturnType<typeof createDeploymentTargetLinkHeaderV1>[] = [];
+    vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => ({ status: 200, data: url?.endsWith('/secret-launch-admission')
+        ? { ok: true, grants: [], bindingPreparation: { runtimeInstallations: [] } } : { ok: true, environment, targetLinks } }));
+    vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1, installationId: 'installation-a',
+        publicKey: Buffer.alloc(32).toString('base64url'), privateKey: Buffer.alloc(64).toString('base64url') });
+    const repository = (nameWithOwner: string) => ({ provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner, cloneUrl: `https://github.com/${nameWithOwner}.git` }, protocol: 'https' as const });
+    let readRepository = async () => repository('owner/app');
+    const prepareFor = (person: StoredCredentials) => createPrepareDeploymentBindingsForHost({ credentials: person, serverId, serverHttpBaseUrl, machineId: 'machine-a',
+        accountArtifacts: storeFor(person), readProjectRepository: () => readRepository(), readRunningDeployment: () => readRunning(), resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    let prepare = prepareFor(credentials);
+    const seed = async (secretAnchor?: unknown) => {
+        const created = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.create({ body: JSON.stringify(secretAnchor ? { ...detail.content, secretAnchor } : detail.content),
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Staging', environmentId: environment.id } }));
+        environment.contentArtifactId = created.artifactId;
+    };
+    const save = async (value: string) => {
+        const result = await prepare({ input: { serverId, environmentId: environment.id, expectedRevision: environment.revision, remove: [],
+            set: [{ purpose: 'variable', phase: 'runtime', name: 'LOG_LEVEL', source: { kind: 'value', value } }] },
+        context: { surface: 'cli', authority: 'present_user' } });
+        if (!('contentArtifactId' in result) || !result.contentArtifactId) throw new Error(JSON.stringify(result));
+        environment.contentArtifactId = result.contentArtifactId;
+        const opened = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(environment.contentArtifactId,
+            { prepareRecipients: false, includeSharedAudience: false }));
+        return JSON.parse(String(opened?.body)).secretAnchor;
+    };
+    await seed();
+    const first = await save('debug');
+    expect(first).toEqual({ value: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), repository: repository('owner/app') });
+    // Saving again confirms the Project's repository; without an answer the last one stays.
+    readRepository = async () => repository('owner/renamed');
+    expect(await save('info')).toEqual({ value: first.value, repository: repository('owner/renamed') });
+    readRepository = async () => { throw new Error('offline'); };
+    expect(await save('warn')).toEqual({ value: first.value, repository: repository('owner/renamed') });
+    // A platform target linked before can't show the value, so it waits instead of asking for the link again.
+    targetLinks = [createDeploymentTargetLinkHeaderV1({ id: 'linked-database', environmentId: environment.id, role: 'data', targetKind: 'neon', machines: [], members: [],
+        source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.neon', localId: 'database' } } })];
+    await seed();
+    expect(await save('debug')).toBeUndefined();
+    // The deployment that is already running has no mark: it is recorded with the value. If that can't be said now, the value waits.
+    environment.runtimeTargetLinkId = 'runtime';
+    targetLinks = [createDeploymentTargetLinkHeaderV1({ id: 'runtime', environmentId: environment.id, activeDeploymentId: running.deployment.id })];
+    readRepository = async () => repository('owner/app');
+    for (const unknown of [async () => { throw new Error('offline'); }, async () => undefined]) {
+        readRunning = unknown;
+        expect(await save('info')).toBeUndefined();
+    }
+    readRunning = async () => null;
+    expect(await save('info')).toEqual({ value: first.value, repository: repository('owner/app') });
+    await seed();
+    readRunning = async () => running;
+    const recorded = { value: first.value, repository: repository('owner/app'), runningDeployment: runningDeploymentDigestForEnvironment(running.content) };
+    expect(await save('warn')).toEqual(recorded);
+    readRunning = async () => { throw new Error('An ordinary save asks nothing.'); };
+    expect(await save('debug')).toEqual(recorded);
+    // Encryption turned off: the Home accepts only the variables to change.
+    mode = 'plain';
+    artifacts = storeFor({ token, encryption: null });
+    prepare = prepareFor({ token, encryption: null });
+    for (const kept of [{ value: first.value }, { value: first.value, repository: repository('owner/before') }]) {
+        await seed(kept);
+        expect(await save('info')).toEqual(kept);
+    }
+});
 
 it.each(['another_environment', 'unencrypted_content'] as const)('does not save the %s a Home answers with as this Environment\'s variables', async answer => {
     const detail = createDeploymentEnvironmentDetailV1();

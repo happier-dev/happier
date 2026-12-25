@@ -1,3 +1,5 @@
+import { EnvironmentSecretMarkV1Schema } from './environmentSecretMarkV1.js';
+import { ProjectSourceRepositorySelectorV1Schema } from '../projects/sources/projectSourceV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentReceiptMetadataV1Schema } from './deploymentHeadersV1.js';
@@ -185,6 +187,10 @@ export const DeploymentOwnServerContentV1Schema = z.strictObject({
     onFailure: DeploymentOnFailureV1Schema, images,
     machineResults: z.array(DeploymentMachineResultV1Schema), steps: z.array(DeploymentStepV1Schema),
     ownServer: z.optional(OwnServerDeploymentDetailsV1Schema),
+    /** The encrypted Environment this was prepared for; a rollback keeps the mark of the deployment it repeats. */
+    secretMark: z.optional(EnvironmentSecretMarkV1Schema),
+    /** The repository a repository source was read from. */
+    sourceRepository: z.optional(ProjectSourceRepositorySelectorV1Schema),
     teardown: z.optional(DeploymentTeardownContentV1Schema),
     platform: z.optional(z.never()),
 }).check(z.refine(content => new Set(content.machines).size === content.machines.length

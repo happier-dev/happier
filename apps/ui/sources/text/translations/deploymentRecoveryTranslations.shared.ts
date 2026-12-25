@@ -35,6 +35,7 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
                 service_exited_variable_missing: fillTranslation<{ service: string; exitStatus: number; variable: string }>(remedy.service_exited_variable_missing),
                 installation_key_unbound_on: fillTranslation<{ machine: string }>(remedy.installation_key_unbound_on),
                 secret_recipient_review_required_of: fillTranslation<{ person: string }>(remedy.secret_recipient_review_required_of),
+                environment_repository_changed: fillTranslation<{ repository: string }>(remedy.environment_repository_changed),
                 domain_admin_access_on_machine: fillTranslation<{ machine: string }>(remedy.domain_admin_access_on_machine),
             },
             action: copy.action,

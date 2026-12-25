@@ -81,6 +81,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import { ArtifactAccessGrantSetInputV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { DeploymentActionInputSchemasV1, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentTeardownInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -1323,6 +1324,8 @@ describe('installed deployment storage and target composition', () => {
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...provider, providerIdentity }) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
         }
+        const saved = new Map<string, Record<string, unknown>>();
+        const readDocument = (id: string) => saved.get(id) ?? documents.get(id);
         const reads: string[] = [];
         const associations: unknown[] = [];
         vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -1330,7 +1333,7 @@ describe('installed deployment storage and target composition', () => {
             if (sealCurrentness && url.endsWith(ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1)) return { status: 200, data: sealCurrentness };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
-            const row = documents.get(path.split('/').at(-1)!);
+            const row = readDocument(path.split('/').at(-1)!);
             if (!row) throw new Error(`Unexpected link read ${path}`);
             return { status: 200, data: row };
         });
@@ -1338,8 +1341,8 @@ describe('installed deployment storage and target composition', () => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/artifacts/read') {
                 const ids = z.object({ artifactIds: z.array(z.string()) }).parse(raw).artifactIds;
-                return { status: 200, data: { items: ids.map(artifactId => documents.has(artifactId)
-                    ? { artifactId, ok: true, artifact: documents.get(artifactId), recipientCensus: null }
+                return { status: 200, data: { items: ids.map(artifactId => readDocument(artifactId)
+                    ? { artifactId, ok: true, artifact: readDocument(artifactId), recipientCensus: null }
                     : { artifactId, ok: false, status: 404, error: 'not_found', retryable: false }) } };
             }
             expect(path).toBe('/v1/artifacts');
@@ -1375,6 +1378,15 @@ describe('installed deployment storage and target composition', () => {
             return { status: 200, data: { ok: true, environmentId: input.environmentId,
                 revision: input.expectedRevision + 1, targetLinkId: 'data-link', targetLinkRevision: 1 } };
         });
+        const artifacts = createCredentialedAccountArtifactStore(credentials);
+        const secretAnchor = mode === 'e2ee' ? { value: Buffer.alloc(32, 7).toString('base64url') } : undefined;
+        const content = await runWithServerHttpBaseUrl('https://link.test', () => artifacts.create({
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environment.content.name, environmentId: input.environmentId },
+            body: JSON.stringify({ ...environment.content, ...(secretAnchor ? { secretAnchor } : {}) }) }));
+        environment.environment = { ...environment.environment, contentArtifactId: content.artifactId,
+            contentHeaderVersion: content.revision.headerVersion, contentBodyVersion: content.revision.bodyVersion };
+        saved.set(content.artifactId, documents.get(content.artifactId)!);
+        documents.delete(content.artifactId);
         const runtime = createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://link.test',
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
             machineId: 'controller', acquirePluginRuntimeRegistryLease: async () => { throw new Error('A link has no native execution'); } });
@@ -1405,9 +1417,9 @@ describe('installed deployment storage and target composition', () => {
         expect(associations[0]).not.toHaveProperty('provider');
         expect(documents.size).toBe(comparesExisting ? 2 : 1);
         const id = [...documents.keys()].at(-1)!;
-        const artifacts = createCredentialedAccountArtifactStore(credentials);
         const opened = await runWithServerHttpBaseUrl('https://link.test', () => artifacts.read(id, { prepareRecipients: false, includeSharedAudience: false }));
         if (!opened || typeof opened.body !== 'string') throw new Error('Expected text link content');
+        expect(opened.header.secretMark).toBe(secretAnchor && environmentSecretMarkV1(secretAnchor, 'target'));
         expect(opened.header).toMatchObject({ kind: 'deployment-target-link.v1', title: managed ? 'Customer database' : '' });
         expect(JSON.parse(opened.body)).toEqual(managed ? provider : {});
         if (mode === 'e2ee') expect(JSON.stringify(documents.get(id))).not.toContain('providerResourceId');

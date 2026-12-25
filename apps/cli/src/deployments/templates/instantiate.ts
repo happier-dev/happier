@@ -134,6 +134,9 @@ type Host = Readonly<{
     deploy?(input: DeploymentDeployIntentInputV1, context: ActionExecutorContext, source?: Readonly<{ id: string; revision: number }>): ReturnType<NonNullable<ActionExecutorDeps['deploymentAction']>>;
     readEnvironment(request: Readonly<{ environmentId: string; context: ActionExecutorContext }>): Promise<DeploymentEnvironmentDetailV1>;
     readCreationDefaultInputs(request: DeploymentCreationDefaultRequestForHost): Promise<DeploymentCreationDefaultInputsForHost>;
+    /** What a new encrypted Environment's secrets are saved for. */
+    createSecretAnchor?(owner: DeploymentEnvironmentDetailV1['environment']['owner'], environmentId: string, context: ActionExecutorContext):
+        Promise<NonNullable<DeploymentEnvironmentDetailV1['content']>['secretAnchor']>;
     createContent(content: unknown, kind: string, context: ActionExecutorContext, authority: Readonly<{
         owner: DeploymentEnvironmentDetailV1['environment']['owner'];
         /** Left out for a Project made together with this Environment. */
@@ -515,9 +518,11 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 environmentId = parsed.environmentId; revision = parsed.revision;
             };
             // The bindings writer mints each new variable's grant reference and seals to it.
-            // A later content write carries its stored bindings, never this local copy.
-            const readCommittedBindings = async () =>
-                requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: environmentId!, context })).content.bindings;
+            // A later content write carries what it stored, never this local copy.
+            const readCommittedBindings = async () => {
+                const { bindings, secretAnchor } = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: environmentId!, context })).content;
+                return { bindings, ...(secretAnchor ? { secretAnchor } : {}) };
+            };
             const commit = async (actionId: 'deployments.environments.create' | 'deployments.environments.update', input: Parameters<Host['storage']>[1]) => {
                 const result = await host.storage(actionId, input, context, storagePreparation);
                 if ('ok' in result && !result.ok && 'errorCode' in result) return refuse(result);
@@ -550,7 +555,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 await commitBindings(content.bindings);
                 phase = 'metadata';
                 const metadata = await commitTemplateMetadata(DeploymentEnvironmentContentV1Schema.parse({ ...content,
-                    bindings: await readCommittedBindings(), template: { ...finalPrepared.template, definition: current.content.definition } }), environmentId, revision, input, context, plan.contentAuthority);
+                    ...await readCommittedBindings(), template: { ...finalPrepared.template, definition: current.content.definition } }), environmentId, revision, input, context, plan.contentAuthority);
                 return { kind: 'pullRequest', environmentId, revision: metadata.revision, savedSecrets,
                     pullRequest: published.pullRequest, headCommit: published.headCommit, branchName: published.branchName };
             }
@@ -561,6 +566,9 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
             effectIssued = true;
             const preparedEnvironmentId = input.environment.kind === 'existing'
                 ? input.environment.environmentId : prepareDeploymentEnvironmentId(context);
+            const secretAnchor = input.environment.kind === 'existing' ? undefined
+                : await host.createSecretAnchor?.(plan.contentAuthority.owner, preparedEnvironmentId, context);
+            if (secretAnchor) content = { ...content, secretAnchor };
             const artifact = await createContent(content, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, 'environment', preparedEnvironmentId);
             if (input.environment.kind === 'existing') {
                 await commit('deployments.environments.update', { serverId: input.serverId, environmentId: input.environment.environmentId,
@@ -606,7 +614,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 phase = 'metadata';
                 const finalContent = DeploymentEnvironmentContentV1Schema.parse({
                     ...reconcileDeploymentAddedDataServicesV1(content, { ...finalPrepared.template, definition: appliedDefinition }),
-                    bindings: await readCommittedBindings() });
+                    ...await readCommittedBindings() });
                 const result = await commitTemplateMetadata(finalContent, environmentId!, revision!, input, context, plan.contentAuthority);
                 environmentId = result.environmentId; revision = result.revision;
             }

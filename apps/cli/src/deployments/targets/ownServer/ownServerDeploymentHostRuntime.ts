@@ -38,6 +38,7 @@ import { readAdmittedDeploymentUrlForHost, resolveEnvironmentDeploymentFactForHo
 import { resolveDaemonRegistryConfigRoot } from '@/deployments/secrets/environmentRegistryConfig';
 import { preparePreviewDomainFactForHost } from '@/deployments/previewDomainForHost';
 import type { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
+import { requireDeploymentSavedForEnvironment, type requireSecretsSavedForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
 import { readEnvironmentSecretLaunchAdmissionForHost } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import type { OwnServerDeploymentMaterialization, OwnServerDeploymentRuntime, OwnServerDeploymentRuntimeAcquisition, OwnServerDeploymentRuntimeRequest } from './ownServerDeploymentTarget';
 import { resolveDeploymentSourcePathForHost, createDeploymentSourceMaterializationPort,
@@ -68,6 +69,8 @@ export type OwnServerSecretLaunchAdmissionRequest = Readonly<{
     machineId: string;
     installationId: string;
     environmentId: string;
+    /** The opened Environment these secrets will be used with, or null when none of them is opened. */
+    environment: Parameters<typeof requireSecretsSavedForEnvironment>[0]['environment'] | null;
     materialization: OwnServerDeploymentMaterialization
         | Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'copySourceRead' }>;
     /** Restoration consumes the current receipt's original accepted generation. */
@@ -124,7 +127,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
     }> & (Pick<OwnServerDeploymentRuntimeRequest, 'materialization'> | Readonly<{
         sourceIntent?: DeploymentSourceIntentV1;
         sha?: string;
-        stageContent(sourceIntent: DeploymentSourceIntentV1): Promise<string>;
+        stageContent(sourceIntent: DeploymentSourceIntentV1, sourceRepository?: DeploymentOwnServerContentV1['sourceRepository']): Promise<string>;
     }>), snapshot: Readonly<{ environment: DeploymentEnvironmentDetailV1; content?: DeploymentOwnServerContentV1;
         retainedSourceIntent?: DeploymentOwnServerContentV1['sourceIntent'] | null;
         retainedFolderSource?: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<DeploymentOwnServerContentV1['ownServer']>['sources']> }>;
@@ -136,6 +139,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         }>> {
             const environment = requireOpenedDeploymentEnvironmentForHost(snapshot.environment);
             const { content } = snapshot;
+            if (content) requireDeploymentSavedForEnvironment(environment.content.secretAnchor, content);
             const hostSignal = host.signal ?? new AbortController().signal;
             const signal = request.context.signal ? AbortSignal.any([hostSignal, request.context.signal]) : hostSignal;
             signal.throwIfAborted();
@@ -231,7 +235,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 // Persist the actual resolved source intent before P42 re-admits
                 // this exact candidate Artifact. Discovery later updates that head.
                 const materialization = 'stageContent' in request
-                    ? { kind: 'review' as const, contentArtifactId: await request.stageContent(intent) }
+                    ? { kind: 'review' as const, contentArtifactId: await request.stageContent(intent, captured.sourceRepository) }
                     : request.materialization;
                 const materializationId = materialization.kind === 'review' ? materialization.contentArtifactId
                     : materialization.kind === 'restoration' ? materialization.sourceDeploymentId : materialization.deploymentId;
@@ -240,7 +244,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     ? request.context.operationAcceptance?.operationId ?? request.context.actionRequestId ?? undefined : undefined;
                 const admission = secretAdmission = await readSecretAdmission({ credentials: host.credentials,
                     serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId,
-                    installationId: identity.installationId, environmentId: environment.environment.id,
+                    installationId: identity.installationId, environmentId: environment.environment.id, environment,
                     materialization: materialization.kind === 'restoration' ? { kind: 'deployment',
                         deploymentId: materialization.deploymentId } : materialization,
                     ...(materialization.kind === 'restoration' ? { actionOperationId: snapshot.deployment?.actionOperationId } : {}),
@@ -488,7 +492,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         await assertCurrent();
                         return readSecretAdmission({ credentials: host.credentials, serverId: host.serverId,
                             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId,
-                            installationId: identity.installationId, environmentId: source.environmentId,
+                            installationId: identity.installationId, environmentId: source.environmentId, environment: source.environment,
                             targetLinkId: source.targetLinkId, materialization: { kind: 'copySourceRead',
                                 deploymentId: source.deploymentId, actionOperationId: source.actionOperationId },
                             context: request.context, signal });

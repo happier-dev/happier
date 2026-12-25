@@ -1074,6 +1074,40 @@ describe('deployment children retain their controller Action authority', () => {
         }, { input })).rejects.toMatchObject({ code: 'credential_scope_denied' });
     });
 
+    it('lets a variables save ask only for the deployments of its own Environment', async () => {
+        const f = await fixture(), other = await fixture();
+        const target = { kind: 'machine' as const, machineId: f.controller.id };
+        const mint = async (actionId: string, input: unknown) => {
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            return auth.mintExternalActionExecutionAuthorization({ serverIdentityId: serverId, accountId: f.account.id,
+                authentication: { kind: 'account', tokenEpoch: f.account.tokenEpoch }, actionId, machineId: f.controller.id, target,
+                requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) }, { input });
+        };
+        const save = await mint('deployments.bindings.set', getActionSpec('deployments.bindings.set').inputSchema.parse({ serverId,
+            environmentId: f.environment.id, expectedRevision: f.environmentRevision,
+            set: [{ purpose: 'variable', name: 'LABEL', phase: 'runtime', source: { kind: 'value', value: 'one' } }], remove: [] }));
+        const elsewhere = await mint('machines.list', {});
+        const { serverTransport, inputSchema } = getActionSpec('deployments.receipts.list');
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const list = (authorization: typeof save, environmentId: string) => {
+                const { path } = bindHomeDomainHttpRequestV1({ transport: serverTransport!, inputSchema,
+                    input: { serverId, environmentId, inProgressOnly: true } });
+                return app.inject({ method: 'GET', url: path, headers: { ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'deployments.receipts.list',
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+                        effectActionId: 'deployments.receipts.list', target, installationId: f.controller.installationId,
+                        requestId: authorization.binding.requestId, method: 'GET', path, privateKey: f.controller.keys.secretKey }) } });
+            };
+            const own = await list(save, f.environment.id);
+            expect(own.statusCode, own.body).toBe(200);
+            expect(own.json()).toMatchObject({ ok: true });
+            expect((await list(save, other.environment.id)).statusCode).toBe(401);
+            expect((await list(elsewhere, f.environment.id)).statusCode).toBe(401);
+        }, { authentication: 'real' });
+    });
+
     it('admits reviewed remote read-role setup only on the current serving member and limits child reads', async () => {
         const f = await fixture('team', 'account', { separateMemberCustodian: true });
         await db.machineGrant.updateMany({ where: { principalKind: 'team', machineId: f.member.id, teamId: f.team!.id }, data: { accessLevel: 'admin' } });

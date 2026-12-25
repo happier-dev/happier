@@ -29,6 +29,7 @@ import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequ
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
+import { requireSecretsSavedForEnvironment } from './environmentSecretAnchor';
 import { createSecretRecipientProof, type SecretDeliveryContext } from './proveSecretRecipient';
 import type { StoredCredentials } from '@/persistence';
 import { assertMachineConnectorSecretInvocationCurrent, type InstalledSecretContext } from './secretInvocationCurrentness';
@@ -46,7 +47,7 @@ type HostSecretAdmissionRequest = Omit<OwnServerSecretLaunchAdmissionRequest, 'm
     materialization: OwnServerSecretLaunchAdmissionRequest['materialization']
         | Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'bindings' | 'domain' | 'dataRole' | 'managedBackupRepository' }>;
 }>;
-type BindingPreparationAdmissionRequest = Omit<HostSecretAdmissionRequest, 'targetLinkId' | 'materialization'> & Readonly<{
+type BindingPreparationAdmissionRequest = Omit<HostSecretAdmissionRequest, 'targetLinkId' | 'materialization' | 'environment'> & Readonly<{
     targetLinkId?: string;
     materialization: Extract<EnvironmentSecretLaunchAdmissionBodyV1['materialization'], { kind: 'bindings' }>;
     createRequestHeaders?: (body: unknown) => Promise<Readonly<Record<string, string>>>;
@@ -274,6 +275,12 @@ async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionR
         return { grants, ...(bindingPreparation ? { bindingPreparation } : {}), ...(domainAdmission ? { domainAdmission } : {}) };
     };
     const admitted = await read();
+    // Saving seals again what it can't keep; every other use needs secrets saved for this Environment.
+    if ('environment' in input) {
+        if (!input.environment) return { ...admitted, grants: [], assertCurrent: custody.assertCurrent, release: custody.release };
+        try { requireSecretsSavedForEnvironment({ environment: input.environment, targetLinkId: input.targetLinkId, grants: admitted.grants }); }
+        catch (error) { custody.release(); throw error; }
+    }
     return { ...admitted, assertCurrent: custody.assertCurrent, release: custody.release };
 }
 

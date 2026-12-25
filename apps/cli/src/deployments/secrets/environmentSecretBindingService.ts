@@ -5,6 +5,7 @@ import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contra
 import { readEnvironmentMachineSecretGrantEnvelope, type MachineSecretGrantIssuerV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { SavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { LaunchSecretReferenceOverlayError, materializeSavedSecretReferenceBinding } from '@/settings/secrets/secretReferenceOverlay';
+import { environmentSecretMarkV1, type EnvironmentSecretAnchorV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
 import { sealMachineSecretGrant } from './machineSecretGrant';
 import type { SecretRecipientProof } from './proveSecretRecipient';
 
@@ -30,6 +31,8 @@ type Destinations = Readonly<{
 export async function prepareEnvironmentSecretBindings(input: Destinations & Readonly<{
     issuer: Readonly<{ homeId: MachineSecretGrantIssuerV1['homeId']; accountId: MachineSecretGrantIssuerV1['accountId'] | null }>;
     environmentId: string;
+    /** From the encrypted content that is saved with these secrets. */
+    secretAnchor?: EnvironmentSecretAnchorV1;
     bindings: readonly EnvironmentSecretBindingV1[];
     previousBindings: readonly EnvironmentSecretBindingV1[];
     /** Placement mutations supply the prior admitted assignment for exact retained-use comparison. */
@@ -45,15 +48,19 @@ export async function prepareEnvironmentSecretBindings(input: Destinations & Rea
     const materializerFactory = typeof input.materializer === 'function' ? input.materializer : undefined;
     let materializer: SavedSecretMaterializerV1 | undefined = typeof input.materializer === 'function' ? undefined : input.materializer;
     let materializerPromise: Promise<SavedSecretMaterializerV1> | undefined;
+    const secretMark = input.secretAnchor && environmentSecretMarkV1(input.secretAnchor, 'grant');
     try { return await prepareEnvironmentSecretBindingsV1({ ...input,
-        existingGrants: input.existingGrants.filter(grant =>
-            readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent)?.issuer.homeId === input.issuer.homeId),
+        existingGrants: input.existingGrants.filter(grant => {
+            const envelope = readEnvironmentMachineSecretGrantEnvelope(grant.sealedContent);
+            return envelope?.issuer.homeId === input.issuer.homeId
+                && (envelope.secretMark === undefined || envelope.secretMark === secretMark);
+        }),
         sealGrant: async draft => {
             const { homeId, accountId } = input.issuer;
             if (!accountId) throw new PluginError({ code: 'client_required', message: 'Grant issuer custody is unavailable' });
             await input.recipientProof?.prove({ machineId: draft.subject.machineId, installationId: draft.subject.installationId,
                 xWingPublicKey: draft.installationXWingPublicKey });
-            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId } });
+            return sealMachineSecretGrant({ ...draft, issuer: { homeId, accountId }, ...(secretMark ? { secretMark } : {}) });
         },
         ...(input.materializer ? { resolveSecret: async (binding) => {
             const resolvedMaterializer = materializer ?? (materializerFactory

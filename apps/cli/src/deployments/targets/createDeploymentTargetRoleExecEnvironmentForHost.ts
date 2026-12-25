@@ -53,7 +53,7 @@ export function createDeploymentTargetRoleExecEnvironmentForHost(input: Readonly
                 custody = await readEnvironmentSecretLaunchAdmissionForHost({ credentials: host.credentials,
                     serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl,
                     machineId: placement.machineId, installationId: placement.installationId,
-                    environmentId: admission.environment.environment.id, targetLinkId: admission.receipt.deployment.targetLinkId,
+                    environmentId: admission.environment.environment.id, environment: admission.environment, targetLinkId: admission.receipt.deployment.targetLinkId,
                     materialization: { kind: 'deployment', deploymentId: admission.receipt.deployment.id },
                     actionOperationId: admission.receipt.deployment.actionOperationId, context: input.context, signal });
                 const environmentContent = requireOpenedDeploymentEnvironmentForHost(admission.environment).content;

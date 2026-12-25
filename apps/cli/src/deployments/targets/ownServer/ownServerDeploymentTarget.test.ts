@@ -172,7 +172,8 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFAC
 import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
 import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
-import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { runningDeploymentDigestForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
+import { environmentSecretMarkFixture, machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => {
     // Each fixture owns a different checkout, not a mutation of the preceding
@@ -359,6 +360,8 @@ describe('own-server target at the Action host boundary', () => {
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused'] as const)
+            .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         { scenario: 'standalone_public_restore_legacy_vault_over_quota' as const, sourceKind: 'repository' as const },
         { scenario: 'standalone_public_restore_volume_upload_activation_failure' as const, sourceKind: 'repository' as const },
@@ -1176,6 +1179,12 @@ describe('own-server target at the Action host boundary', () => {
             },
         } };
         const memberFailures: string[] = [];
+        /** A save starts the value while an older deployment, which has no mark, is running. */
+        const startSecretValue = () => {
+            const value = 'A'.repeat(43);
+            environment.content.secretAnchor = { value, runningDeployment: runningDeploymentDigestForEnvironment(serving.content) };
+            receipt.content.secretMark = environmentSecretMarkFixture(value, 'deployment');
+        };
         const target: ReturnType<typeof createOwnServerDeploymentTargetForHost> = createOwnServerDeploymentTargetForHost({
             ...measuredHost,
             // Same-Machine transport forwards into the incumbent builder. Its
@@ -2288,6 +2297,7 @@ describe('own-server target at the Action host boundary', () => {
                 request = { ...request, input: { ...request.input, contentArtifactId: receipt.deployment.contentArtifactId },
                     receipt: { ...request.receipt, deploymentId: receipt.deployment.id, deploymentRevision: 1 },
                     context: { ...request.context, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
+                if (scenario === 'candidate_backup_configured_before_value') startSecretValue();
                 const review = await target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext });
                 receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -5026,6 +5036,8 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
             if (startFirst) {
                 receipt.deployment.state = 'running';
                 receipt.content.ownServer = { approvedInputBasis: review.inputBasis };
+                const otherEnvironment = scenario === 'candidate_start_first_restore_other_environment';
+                if (scenario === 'candidate_start_first_restore_before_value' || otherEnvironment) startSecretValue();
                 const before = (await docker.readInvocations()).length;
                 phase('start-first-member');
                 const assertOwnStopsExpected = followReplacedServices();
@@ -5082,6 +5094,16 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                         expect(replicas).toEqual(forwardNativeIds.map(id => expect.objectContaining({ Id: id, Image: firstImage.Id,
                             State: expect.objectContaining({ Status: 'running', Health: { Status: 'unhealthy' } }) })));
                         phase('confirmed-unhealthy-candidate');
+                    }
+                    if (otherEnvironment) {
+                        // The Home names a deployment somebody else prepared for another Environment.
+                        serving.content.secretMark = environmentSecretMarkFixture('B'.repeat(43), 'deployment');
+                        const nativeBefore = (await docker.readInvocations()).length;
+                        expect(await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                            phase: 'restore', selectedDeploymentId: serving.deployment.id })).toMatchObject({ ok: false, errorCode: 'client_required' });
+                        expect((await docker.readInvocations()).slice(nativeBefore).some(call => call.args.includes('up'))).toBe(false);
+                        expect(await docker.readContainerIds()).toEqual(forwardNativeIds);
+                        return;
                     }
                     const restoreRefused = scenario === 'candidate_start_first_restore_refused';
                     const forwardNetworks = restoreRefused ? await docker.readNetworkIds() : [];

@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createStoredPromotionReceiptContentForHost, prepareStoredPromotionCandidate, readPromotionSelectionForHost, readStoredPromotionCandidateForHost, usesCapturedPromotionImages, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { projectDeploymentFailure } from './deploymentFailure';
+import { preparePromotionForHost } from './preparePromotionForHost';
+import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
+import { environmentSecretMarkFixture } from './secrets/machineSecretGrant.testkit';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
 const definition = (document: string, contentRevision: number) => ({ kind: 'stored' as const, document, contentRevision,
@@ -27,6 +30,62 @@ describe('stored promotion destination candidate', () => {
             .resolves.toMatchObject({ link: { id: link.id }, artifact: 'image' });
         await expect(readPromotionSelectionForHost({ input: { ...input, artifact: 'rebuild' }, context: {} }, readers))
             .rejects.toMatchObject({ code: 'unsupported' });
+    });
+
+    it('promotes a deployment with its new Environment mark only when it was prepared for the Environment it comes from', async () => {
+        const source = createDeploymentReceiptDetailV1();
+        source.content.sourceIntent = definition('{"services":{"app":{"image":"app:receipt"}}}', 1);
+        const destination = createDeploymentEnvironmentDetailV1();
+        destination.content.definition = definition('{"services":{"app":{"image":"app:old"}}}', 1);
+        destination.environment.runtimeTargetLinkId = destination.targetLinks[0].targetLink.id;
+        const [from, to] = ['A'.repeat(43), 'B'.repeat(43)];
+        let current: NonNullable<typeof source.content.sourceRepository> | undefined;
+        const promote = async (secretMark: string | undefined, sourceContent: Readonly<{ secretAnchor?: { value: string }; trusted: boolean }>) => {
+            source.content.secretMark = secretMark;
+            const published: unknown[] = [];
+            return preparePromotionForHost({ input: { serverId: destination.environment.serverId, environmentId: destination.environment.id,
+                sourceEnvironmentId: source.deployment.environmentId, sourceDeploymentId: source.deployment.id, artifact: 'image' }, context: {} }, {
+                async readEnvironmentMetadata() { return { ...destination.environment, id: source.deployment.environmentId, protection: 'nonProduction' }; },
+                async readEnvironment() { return destination; }, async readReceipt() { return source; },
+                async readSourceContent() { return sourceContent; }, async readProjectRepository() { return current; },
+                async createCandidate(_environment, content) {
+                    published.push('secretMark' in content ? content.secretMark : undefined);
+                    return { contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 };
+                },
+            }).then(() => published, error => error.details?.projectRepository ?? error.details?.requiredFact ?? error);
+        };
+        // A plain destination asks nothing.
+        expect(await promote(undefined, { trusted: false })).toEqual([undefined]);
+        destination.content.secretAnchor = { value: to };
+        expect(await promote(environmentSecretMarkFixture(from, 'deployment'), { secretAnchor: { value: from }, trusted: true }))
+            .toEqual([environmentSecretMarkFixture(to, 'deployment')]);
+        expect(await promote(undefined, { secretAnchor: { value: from }, trusted: true })).toBe('deploymentPreparedForEnvironment');
+        expect(await promote(environmentSecretMarkFixture(to, 'deployment'), { secretAnchor: { value: from }, trusted: true }))
+            .toBe('deploymentPreparedForEnvironment');
+        expect(await promote(environmentSecretMarkFixture(from, 'deployment'), { secretAnchor: { value: from }, trusted: false }))
+            .toBe('environmentVariablesSavedForContent');
+
+        // Production's secrets go only to the repository its variables were saved with, not to the one the Project names now.
+        const repository = (nameWithOwner: string) => ({ provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner, cloneUrl: `https://github.com/${nameWithOwner}.git` }, protocol: 'https' as const });
+        const own = { secretAnchor: { value: from }, trusted: true }, mark = environmentSecretMarkFixture(from, 'deployment');
+        source.content.sourceIntent = { kind: 'repository', projectSourceId: destination.environment.projectSourceId, sha: 'a'.repeat(40), sourceRevision: 1,
+            compose: { path: 'compose.yml', profiles: [], services: ['app'] } };
+        destination.environment.id = 'production';
+        destination.environment.protection = 'production';
+        destination.targetLinks[0].targetLink.environmentId = 'production';
+        destination.content.secretAnchor = { value: to, repository: repository('owner/app') };
+        source.content.sourceRepository = repository('owner/app');
+        expect(await promote(mark, own)).toEqual([environmentSecretMarkFixture(to, 'deployment')]);
+        destination.content.bindings = [createDeploymentSecretVariableBindingV1({ name: 'TOKEN', phase: 'runtime', resourceId: 'secret', resourceRevision: 1 })];
+        expect(await promote(mark, own)).toEqual([environmentSecretMarkFixture(to, 'deployment')]);
+        // The Project moved on: the variables are saved for the former repository, or the deployment comes from it.
+        current = source.content.sourceRepository = repository('owner/other');
+        expect(await promote(mark, own)).toBe('owner/other');
+        current = repository('owner/app');
+        expect(await promote(mark, own)).toBe('deploymentPreparedForEnvironment');
+        delete source.content.sourceRepository;
+        expect(await promote(mark, own)).toBe('deploymentPreparedForEnvironment');
     });
 
     it('refuses promotion when the destination Environment content is unavailable', () => {

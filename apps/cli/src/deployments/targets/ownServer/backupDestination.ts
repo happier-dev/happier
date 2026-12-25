@@ -346,6 +346,7 @@ export function createPrepareDeploymentBackupConfigurationDestinationForHost(hos
                 publicKey: decodeBase64(identity.publicKey, 'base64url'), xWingPublicKey: recipient.publicKey };
             const managedTargetLinkId = readDeploymentBackupManagedTargetLinkIdV1(input.configuration.sources);
             const prepared = captured.backupVaultCredentials ? { grants: [] } : await prepareEnvironmentSecretBindings({ issuer, environmentId: input.environment.environment.id,
+                ...(input.environment.content?.secretAnchor ? { secretAnchor: input.environment.content.secretAnchor } : {}),
                 bindings: captured.preparation.backupDestinationUses, previousBindings: [], existingGrants: [],
                 runtimeInstallations: [installation],
                 ...(managedTargetLinkId ? { managedBackupInstallations: new Map([[managedTargetLinkId, installation]]) } : {}),

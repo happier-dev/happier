@@ -59,7 +59,7 @@ export async function openOwnServerDatabaseConnectionForHost(input: Readonly<{
                 effect => machineNativeEffectAdmission.runStage(effect, execute));
         // Home grants the exact deployment role before native exclusion is needed.
         const admission = await readEnvironmentDataRoleLaunchAdmissionForHost({ credentials: host.credentials, serverId: host.serverId,
-            serverHttpBaseUrl: host.serverHttpBaseUrl, environmentId: target.environment.environmentId,
+            serverHttpBaseUrl: host.serverHttpBaseUrl, environmentId: target.environment.environmentId, environment: input.environment,
             targetLinkId: target.targetLinkId, machineId: host.machineId, installationId: input.installationId,
             expectedRevision: input.environment.environment.revision, deploymentId: target.deploymentId, service: target.serviceId, context, signal });
         const connection = await machineNativeEffectAdmission.run({ operation: { ...operation, signal }, keys }, async effect => {

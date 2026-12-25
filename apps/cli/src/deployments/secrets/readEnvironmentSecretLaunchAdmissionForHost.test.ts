@@ -1,4 +1,4 @@
-import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { environmentSecretMarkFixture, machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios, { AxiosError } from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, decodeReviewedActionChild
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretLaunchAdmissionResultV1Schema, MachineConnectorSecretGrantInputV1Schema, type EnvironmentDomainSecretLaunchAdmissionV1, type EnvironmentSecretLaunchAdmissionResultV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -35,7 +36,7 @@ describe('installed Environment secret launch reader', () => {
     const request: OwnServerSecretLaunchAdmissionRequest = { credentials: { token, encryption: null },
         serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'machine', installationId: 'installation',
         environmentId: 'environment', targetLinkId: 'link', materialization: { kind: 'deployment', deploymentId: 'deployment' },
-        context: { operationAcceptance: { operationId: 'operation', accept() {} } }, signal: new AbortController().signal };
+        environment: { content: {} }, context: { operationAcceptance: { operationId: 'operation', accept() {} } }, signal: new AbortController().signal };
     const binding: EnvironmentSecretBindingV1 = { purpose: 'variable', name: 'S0_SECRET', phase: 'runtime', grantRef: crypto.randomUUID(),
         source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('resource'), resourceRevision: 1 } };
 
@@ -825,6 +826,41 @@ describe('installed Environment secret launch reader', () => {
         const afterRelease = boundary.mock.calls.length;
         await expect(admission.assertCurrent()).rejects.toMatchObject({ code: 'secret_missing' });
         expect(boundary.mock.calls.length).toBe(afterRelease);
+    });
+
+    it('uses secrets only with the Environment content and the platform target they were saved for', async () => {
+        const reader = await import('./readEnvironmentSecretLaunchAdmissionForHost');
+        install();
+        const value = 'A'.repeat(43);
+        const seal = async (secretMark?: string) => sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, ...(secretMark ? { secretMark } : {}),
+            subject: { v: 1, kind: 'secret', environmentId: 'environment', resourceId: 'resource', resourceRevision: 1, machineId: 'machine', installationId: 'installation' },
+            installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, content: { kind: 'secret', value: 'saved' } });
+        const [own, other, unmarked] = await Promise.all([seal(environmentSecretMarkFixture(value, 'grant')),
+            seal(environmentSecretMarkFixture('B'.repeat(43), 'grant')), seal()]);
+        let grant = own;
+        vi.spyOn(axios, 'request').mockImplementation(async () => ({ status: 200, data: { ok: true, grants: [grant] } }));
+        const link = createDeploymentTargetLinkHeaderV1({ id: 'link', environmentId: 'environment', targetKind: 'railway', machines: [], members: [],
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.railway', localId: 'project' } } });
+        const read = (content: NonNullable<OwnServerSecretLaunchAdmissionRequest['environment']>['content'],
+            savedFor?: Readonly<{ secretMark?: string; ownAccount?: true }>, targetLink = createDeploymentTargetLinkHeaderV1({ id: 'link' })) =>
+            reader.readEnvironmentSecretLaunchAdmissionForHost({ ...request, environment: { content,
+                targetLinks: [{ targetLink, content: {}, ...(savedFor ? { savedFor } : {}) }] } })
+                .then(async admission => { await admission.release?.(); return admission.grants.length; }, error => error.details?.requiredFact ?? error);
+        const saved = { secretAnchor: { value } };
+        expect(await read(saved)).toBe(1);
+        // Saved before the Environment had such a value: still used, nobody has to save it again.
+        grant = unmarked;
+        expect(await read(saved)).toBe(1);
+        expect(await read({})).toBe(1);
+        for (const [selected, content] of [[other, saved], [own, {}]] as const) {
+            grant = selected;
+            expect(await read(content)).toBe('environmentVariablesSavedForContent');
+        }
+        grant = own;
+        expect(await read(saved, undefined, link)).toBe('targetLinkedForEnvironment');
+        expect(await read(saved, { secretMark: environmentSecretMarkFixture(value, 'grant') }, link)).toBe('targetLinkedForEnvironment');
+        expect(await read(saved, { secretMark: environmentSecretMarkFixture(value, 'target') }, link)).toBe(1);
+        expect(await read(saved, { ownAccount: true }, link)).toBe(1);
     });
 
     it('refuses a substituted recipient and preserves a terminal transport refusal without retrying', async () => {

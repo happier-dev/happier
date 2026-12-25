@@ -376,6 +376,45 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   also so for an Environment made from a template or a preview. A computer that holds no Account
   key (a restricted or hosted one) can't open it for anybody else. Changing an Environment's
   addresses (Domains) and rewriting it in a promotion stay with the owner.
+- **An Environment's secrets** are saved for one Environment content. The encrypted content holds
+  `secretAnchor`: a value derived from the saving person's content root and the Environment's id,
+  and the repository of the last variables save. The Home can't read it. A create, a copy, a
+  template and each preview get their own value; an older Environment gets it at its next
+  variables save. If a deployment is running then, the content also records its digest
+  (`runningDeployment`). While another deployment is in progress, or if the saving computer can't
+  read these facts, the value waits for a later save; the save itself goes through. That is also so
+  for the save inside a backup or telemetry setup and for a save that the CLI runs without a daemon.
+  The value is made only when the content has none. After that every save copies it from
+  the content, so replacing the recovery key or a save by another Team member keeps it. An ordinary
+  content update can't change it.
+  Everything that lets code or a target use the secrets carries a mark made from that value
+  (`environmentSecretAnchorV1.ts`): the sealed grant of a computer, the encrypted header of a
+  platform target, and the encrypted receipt of an own-server deployment. The computer that
+  deploys compares the marks with the content it opened, in `environmentSecretAnchor.ts`:
+  - A grant with another mark isn't opened, and a platform target with another mark gets no
+    variables. A grant without a mark was saved before the Environment had a value and still works.
+  - Deploying another repository than the recorded one waits until the variables are saved again.
+    The App names the new repository when it asks for that, or its address if only that changed.
+  - The running deployment is replaced, backed up, restored and rolled back to only if its receipt
+    has the mark or is the one recorded with the value. A rollback checks the whole earlier receipt
+    while it is prepared, and the new receipt gets this Environment's mark. An automatic restore
+    checks the receipt it starts, not the one it replaces. For any other deployment from before the
+    value, deploy once.
+  - A promotion needs a source receipt that has the mark of its own source Environment, if the
+    destination has a value. The new receipt gets the destination's mark. A receipt also names the
+    repository its source was read from (`sourceRepository`). If the destination has secrets, that
+    repository must be the one its variables were last saved with. If only the source deployment is
+    older than the Project's present repository, deploy the source once.
+  A refusal is `client_required` and names the step: save the variables again, link the target
+  again, or deploy once. An ordinary deployment, an automatic one, a setting change and a
+  promotion need no extra step.
+  The value stays the same when access changes or encryption is turned off and on again. While the
+  content is plain, a save changes neither the value nor its repository, and the repository isn't
+  compared: the Home can change plain content itself. The value says which Environment something
+  was saved for, not who may use it: everybody who can open the content can make the marks. The
+  marks don't cover: a different commit of the same repository, a Project whose repository was added after the last
+  variables save, and platform rollbacks and promotions, which only name a deployment that the
+  platform already has.
   A Project made together with its first Environment has the id `project-<Environment id>`, because
   the content is sealed before either exists. Content without a Project name waits for its next
   save, except a Project setup, which its owner names by attaching it.

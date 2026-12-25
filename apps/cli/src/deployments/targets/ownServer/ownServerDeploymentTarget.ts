@@ -149,7 +149,7 @@ export type OwnServerDeploymentRuntime = Readonly<{
     acquireCandidate?(request: Readonly<{ environmentId: string; targetLinkId: string;
         sourceIntent?: DeploymentSourceIntentV1;
         sha?: string;
-        stageContent(sourceIntent: DeploymentSourceIntentV1): Promise<string>;
+        stageContent(sourceIntent: DeploymentSourceIntentV1, sourceRepository?: DeploymentOwnServerContentV1['sourceRepository']): Promise<string>;
         context: ActionExecutorContext;
         readReferenceEnvironment?: OwnServerDeploymentTargetHostInput['readEnvironment'];
         readTelemetryCollectorDomain?: OwnServerDeploymentTargetHostInput['readTelemetryCollectorDomain'];
@@ -196,7 +196,7 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
         /** Review-only fact. Launch opens the route under the accepted Receipt. */
         deferredTelemetryCollectorMachineId?: string;
         /** Source backup credentials retain their original Environment/installation subjects. */
-        acquireCopySourceSecrets?(input: Readonly<{ environmentId: string; targetLinkId: string;
+        acquireCopySourceSecrets?(input: Readonly<{ environmentId: string; environment: DeploymentEnvironmentDetailV1; targetLinkId: string;
             deploymentId: string; actionOperationId: string }>): Promise<import('./ownServerDeploymentHostRuntime').OwnServerSecretLaunchAdmission>;
         /** Reopen captured nonsecret transport without selecting the current backup configuration. */
         openBackupDestination?(configuration: import('@happier-dev/deployments/contracts/v1').DeploymentBackupConfigurationV1,

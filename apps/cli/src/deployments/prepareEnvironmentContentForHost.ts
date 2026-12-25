@@ -284,6 +284,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     || !isDeepStrictEqual(desiredTelemetryFunnel, candidate.content.telemetryFunnel)
                     || !isDeepStrictEqual(desiredSavedHealthWatcherPins, candidate.content.savedHealthWatcherPins)
                     || !isDeepStrictEqual(previous.content.confirmedSecretRecipients, candidate.content.confirmedSecretRecipients)
+                    || !isDeepStrictEqual(previous.content.secretAnchor, candidate.content.secretAnchor)
                     || previous.content.eventsPublicKey !== candidate.content.eventsPublicKey
                     || !isDeepStrictEqual(previous.content.previewProvenance, candidate.content.previewProvenance)
                     || !isDeepStrictEqual(desiredBackup, candidate.content.backup)

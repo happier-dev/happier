@@ -1,4 +1,6 @@
-import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { runningDeploymentDigestForEnvironment } from '@/deployments/secrets/environmentSecretAnchor';
+import { environmentSecretMarkFixture, machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import axios from 'axios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import nacl from 'tweetnacl';
@@ -863,6 +865,7 @@ describe('own-server installed host acquisition', () => {
                         actionOperationId: kind === 'restoration' ? 'original-operation' : 'operation' }]);
                 if (kind === 'copySourceRead') {
                     const source = await acquired.acquireCopySourceSecrets!({ environmentId: 'source-environment',
+                        environment: { ...environment, environment: { ...environment.environment, id: 'source-environment' } },
                         targetLinkId: 'source-link', deploymentId: 'failed-source-capture', actionOperationId: 'source-operation' });
                     try {
                         expect(materializations.at(-1)).toEqual({ kind: 'copySourceRead',
@@ -1406,6 +1409,45 @@ describe('own-server installed host acquisition', () => {
             async acquirePluginRuntimeRegistryLease() { throw new Error('Native runtime must remain untouched for stale Source'); } });
         await expect(runtime.acquire({ ...request, context: sourceRequester.context }, { deployment: receipt.deployment, environment,
             content: receipt.content })).rejects.toMatchObject({ code: 'deployment_conflict' });
+    });
+
+    it('runs only a deployment prepared for this Environment, from the repository its secrets were saved for', async () => {
+        const sourceRequester = physicalOwnerSourceRequester();
+        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, installationId: 'installation',
+            createdAt: 1, publicKey: Buffer.alloc(32).toString('base64url'), privateKey: Buffer.alloc(64).toString('base64url') });
+        vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
+        const { projectSourceId, sourceRevision } = receipt.content.sourceIntent;
+        const repository = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+            repository: { nameWithOwner: 'owner/source', cloneUrl: 'https://github.com/owner/source.git' }, protocol: 'https' as const };
+        const network = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { ok: true, canManage: true,
+            source: { id: projectSourceId, revision: sourceRevision, name: 'Source', owner: { kind: 'account', accountId: 'owner' }, audience: [],
+                createdByAccountId: 'owner', repository } } });
+        const runtime = createOwnServerDeploymentRuntimeForHost({ credentials: { token: 'token', encryption: null }, serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test', machineId: 'machine', resolveRequesterIdentity: sourceRequester.resolveRequesterIdentity,
+            async readEnvironmentSecretLaunchAdmission() { throw new Error('Secrets are not reached'); },
+            async acquirePluginRuntimeRegistryLease() { throw new Error('Native runtime is not reached'); } });
+        const value = 'A'.repeat(43);
+        const acquire = (secretMark: string | undefined, nameWithOwner: string, runningDeployment?: string, plainContent?: true, address = {}) => runtime.acquire({ ...request, context: sourceRequester.context }, {
+            deployment: receipt.deployment, content: { ...receipt.content, ...(secretMark ? { secretMark } : {}) },
+            environment: { ...environment, ...(plainContent ? { plainContent } : {}), content: { ...environment.content!, secretAnchor: { value, ...(runningDeployment ? { runningDeployment } : {}),
+                repository: { ...repository, repository: { ...repository.repository, nameWithOwner, ...address } } },
+                bindings: [{ purpose: 'variable', name: 'TOKEN', phase: 'runtime', grantRef: '00000000-0000-4000-8000-000000000001',
+                    source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('resource'), resourceRevision: 1 } }] } } })
+            .then(() => 'acquired', error => error.details?.projectRepository ?? error.details?.requiredFact ?? 'later step');
+        expect(await acquire(undefined, 'owner/source')).toBe('deploymentPreparedForEnvironment');
+        expect(await acquire(environmentSecretMarkFixture('B'.repeat(43), 'deployment'), 'owner/source')).toBe('deploymentPreparedForEnvironment');
+        // The deployment that ran when the value was started stays usable. No other one without a mark does.
+        expect(await acquire(undefined, 'owner/source', runningDeploymentDigestForEnvironment({ ...receipt.content, services: ['another'] }))).toBe('deploymentPreparedForEnvironment');
+        expect(network).not.toHaveBeenCalled();
+        expect(await acquire(undefined, 'owner/source', runningDeploymentDigestForEnvironment(receipt.content))).toBe('later step');
+        const own = environmentSecretMarkFixture(value, 'deployment');
+        // The refusal names the repository the Project has now. The Home can read plain content anyway, so nothing is compared there.
+        expect(await acquire(own, 'owner/replaced')).toBe('owner/source');
+        // Under the same name only the address changed, so the refusal shows that.
+        expect(await acquire(own, 'owner/source', undefined, undefined, { cloneUrl: 'https://git.example/owner/source.git' })).toBe('https://github.com/owner/source.git');
+        expect(await acquire(own, 'owner/replaced', undefined, true)).toBe('later step');
+        expect(await acquire(own, 'owner/source')).toBe('later step');
     });
 
     it('refuses a receipt Source substituted from another Environment before network reads', async () => {

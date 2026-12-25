@@ -105,7 +105,7 @@ export async function prepareCloudflareDomainForHost(input: Readonly<{
         const orderedAdmissions = await mapWithConcurrency(memberCaptures, 4, async capture => {
             const admitted = await readEnvironmentDomainSecretLaunchAdmissionForHost({ credentials: host.installedCredentials ?? host.credentials,
                 serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId,
-                installationId: identity.installationId, environmentId: domain.environmentId, targetLinkId: capture.placement.targetLinkId,
+                installationId: identity.installationId, environmentId: domain.environmentId, environment: null, targetLinkId: capture.placement.targetLinkId,
                 context, signal: context.signal ?? new AbortController().signal, materialization: { kind: 'domain', domainId: domain.id,
                     expectedDomainRevision: domain.revision, actionOperationId: capture.placement.actionOperationId, capture } });
             if (settled) {

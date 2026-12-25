@@ -25,6 +25,8 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     content: Parameters<ArtifactStore['create']>[0];
     /** The Environment this content was saved for, named in its header. */
     environmentId?: string;
+    /** The mark of the encrypted Environment a platform target is linked for. */
+    secretMark?: string;
     /** Link jobs publish an immutable identity; native candidates may replace a head before receipt. */
     publication?: 'create';
     assertCurrent(): Promise<void>;
@@ -37,7 +39,8 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     const content = { ...input.content, header: { ...named,
         ...(projectOwner && input.owner.kind !== 'team' ? { projectSource: { ...named.projectSource, owner: projectOwner } } : {}),
         ...(targetLinkArtifactId ? { targetLinkArtifactId } : {}),
-        ...(input.environmentId ? { environmentId: input.environmentId } : {}) },
+        ...(input.environmentId ? { environmentId: input.environmentId } : {}),
+        ...(input.secretMark ? { secretMark: input.secretMark } : {}) },
         ...(input.receiptOf ? { receiptEnvironmentOwner: input.owner } : {}) };
     const resource = content.artifactId && input.publication !== 'create' ? await input.artifacts.readForUpdate(content.artifactId, {
         signal: input.content.signal, prepareRecipients: false, includeSharedAudience: false,

@@ -9,6 +9,7 @@ import { WorkflowRunIdV1Schema } from '../workflows/workflowIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { readDeploymentArtifactContentV1, readDeploymentArtifactHeaderV1, type DeploymentArtifactContentReferenceV1,
     type DeploymentArtifactDocumentV1, type DeploymentArtifactHeaderV1, type DeploymentArtifactReadResultV1 } from './deploymentArtifactContentReferenceV1.js';
+import { EnvironmentSecretAnchorV1Schema } from './environmentSecretAnchorV1.js';
 import { DeploymentEnvironmentHeaderV1Schema, hasCompleteDeploymentPreviewRelationV1 } from './deploymentHeadersV1.js';
 import { deploymentStoredContentV1Schema } from './deploymentStoredContentV1.js';
 import { DeploymentEnvironmentBackupV1Schema } from './deploymentBackupActionsV1.js';
@@ -58,6 +59,8 @@ const environmentContentShape = () => ({
      * who holds this content's key can write here, so each list is sealed with its own Account's secret.
      */
     confirmedSecretRecipients: z.optional(z.array(z.strictObject({ accountId: text, c: text }))),
+    /** Encrypted content only. Every later save keeps it; a template, a repository file and a copy never carry it. */
+    secretAnchor: z.optional(EnvironmentSecretAnchorV1Schema),
     savedHealthWatcherPins: z.optional(z.array(DeploymentSavedHealthWatcherPinV1Schema)),
     template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),
     previewTemplate: z.optional(DeploymentPreviewTemplateV1Schema),

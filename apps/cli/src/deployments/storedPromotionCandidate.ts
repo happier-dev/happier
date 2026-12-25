@@ -3,6 +3,7 @@ import { DEPLOYMENT_PROMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/deploymen
 import { isNativeDeploymentPromotionSourceV1, isDeploymentProductionPromotionPairV1, resolveDeploymentStoredDefinitionRevisionV1, DeploymentOwnServerContentV1Schema, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext, DeploymentPromoteActionInputV1 } from '@happier-dev/protocol';
 import type { OwnServerDeploymentTargetHostInput } from './targets/ownServer/ownServerDeploymentTarget';
+import { deploymentSecretMarkForEnvironment } from './secrets/environmentSecretAnchor';
 import { requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
 import { requireOpenedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 
@@ -86,6 +87,8 @@ export function createStoredPromotionReceiptContentForHost(
         sourceIntent: promotion.destination.environment.protection === 'production' ? selected.sourceIntent : definition,
         ...(selected.commitSubject === undefined ? {} : { commitSubject: selected.commitSubject }),
         ...(selected.services === undefined ? {} : { services: selected.services }),
+        ...deploymentSecretMarkForEnvironment(promotion.destination.content.secretAnchor),
+        ...(selected.sourceRepository && promotion.destination.environment.protection === 'production' ? { sourceRepository: selected.sourceRepository } : {}),
         machines: promotion.link.machines, buildMachineId: promotion.buildMachineId,
         ...(promotion.destination.content.ingress ? { ingress: promotion.destination.content.ingress } : {}),
         onFailure,

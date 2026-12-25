@@ -94,6 +94,8 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
         targetLink: DeploymentTargetLinkHeaderV1Schema,
         // Custody headers remain available without demanding private link bodies.
         content: z.optional(DeploymentTargetLinkContentV1Schema),
+        /** How the opened link shows which Environment it was saved for. Never part of the link's own content. */
+        savedFor: z.optional(z.strictObject({ secretMark: z.optional(z.string()), ownAccount: z.optional(z.literal(true)) })),
     })),
     /** Opened protected pending intent, scoped to the Environment detail demand. */
     pendingDeployment: z.optional(z.discriminatedUnion('status', [

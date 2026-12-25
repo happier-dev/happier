@@ -53,7 +53,7 @@ export function createManagedDataRoleSecretReaderForHost(input: Readonly<{
         return async () => {
             const admission = await readEnvironmentDataRoleLaunchAdmissionForHost({ credentials: input.host.credentials,
                 serverId: input.host.serverId, serverHttpBaseUrl: input.host.serverHttpBaseUrl,
-                environmentId: input.environment.environment.id, targetLinkId: input.query.targetLinkId,
+                environmentId: input.environment.environment.id, environment: input.environment, targetLinkId: input.query.targetLinkId,
                 machineId: input.host.machineId, installationId: installation.installationId,
                 expectedRevision: input.query.expectedRevision, ...(role === 'write' ? { role } : {}), context: input.context, signal });
             let seed: Uint8Array | undefined;

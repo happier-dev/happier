@@ -145,6 +145,20 @@ export async function* readUnsettledOwnServerDeploymentReceiptHistoryForHost(
     }
 }
 
+/**
+ * The deployment that is running now, or null. Undefined while another one is in progress. That is asked first, so one
+ * that settles meanwhile is already the active one.
+ */
+export async function readRunningDeploymentForHost<Receipt>(host: Readonly<{
+    readInProgress(): Promise<readonly unknown[]>;
+    readActiveDeploymentId(): Promise<string | undefined>;
+    readReceipt(deploymentId: string): Promise<Receipt>;
+}>): Promise<Receipt | null | undefined> {
+    if ((await host.readInProgress()).length > 0) return undefined;
+    const deploymentId = await host.readActiveDeploymentId();
+    return deploymentId ? host.readReceipt(deploymentId) : null;
+}
+
 /** One mode-correct private receipt opener for exact execution/history reads.
  * Storage and Artifact authorization remain with their existing caller. */
 export async function openDeploymentReceiptForHost(deployment: DeploymentReceiptHeaderV1,

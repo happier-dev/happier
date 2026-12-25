@@ -40,6 +40,7 @@ function remedyText(sentence: DeploymentRecoverySentenceV1): string {
     case 'backup_service_not_running': return t('deploymentRecovery.remedy.backup_service_not_running', sentence.values);
     case 'installation_key_unbound_on': return t('deploymentRecovery.remedy.installation_key_unbound_on', sentence.values);
     case 'secret_recipient_review_required_of': return t('deploymentRecovery.remedy.secret_recipient_review_required_of', sentence.values);
+    case 'environment_repository_changed': return t('deploymentRecovery.remedy.environment_repository_changed', sentence.values);
     case 'domain_admin_access_on_machine': return t('deploymentRecovery.remedy.domain_admin_access_on_machine', sentence.values);
   }
 }

@@ -152,6 +152,7 @@ import { DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, prepareOwnServerDeploymentCan
 import { admitOwnServerDeploymentTargetLink, requireOwnServerDeploymentBuildMachine } from './targets/ownServer/ownServerTargetAdmission';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { assertReviewedDeploymentSource } from './reviewedSource';
+import { createEnvironmentSecretAnchorForHost, deploymentSecretMarkForEnvironment } from './secrets/environmentSecretAnchor';
 import { createDaemonDeploymentChildExecutor, readDeploymentChildResult as readChildResult } from './deploymentChild';
 import { projectDeploymentTransitionOutcomeUnknownForHost, projectDeploymentTransitionResultForHost } from './deploymentTransitionResult';
 import { createDeploymentTemplateInstantiationForHost } from './templates/instantiate';
@@ -177,7 +178,7 @@ import {
 import { createPlatformVariablesForHost } from './targets/platformVariablesForHost';
 import { readDeploymentObservationForHost } from './readObservationForHost';
 import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost,
-    openSettledDeploymentReceiptPageForHost,
+    openSettledDeploymentReceiptPageForHost, readRunningDeploymentForHost,
     readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost,
     type DeploymentLiveReferencesForHost } from './readReceiptForHost';
 import { readDeploymentCreationDefaultInputsForHost, prepareDeploymentCreationDefaultsForHost, prepareDeploymentEnvironmentDefaultsForHost,
@@ -373,6 +374,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         readHostAdmittedReviewedChildV1(context)?.role === DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1
             ? DEPLOYMENT_ROLLBACK_ACTION_ID_V1 : isTemplateDeploymentRoot(context)
             ? 'deployments.deploy' : context.externalActionExecutionAuthorization?.binding.actionId ?? 'deployments.deploy', request);
+    const readProjectRepository = async (projectSourceId: string, context: ActionExecutorContext) => {
+        const read = await publicationSources.projectSourcesRead!({ serverId: host.serverId, sourceId: projectSourceId }, context);
+        return read.ok ? read.source.repository : undefined;
+    };
     const publicationSources = createCliProjectSourceActionDeps({ serverHttpBaseUrl: host.serverHttpBaseUrl,
         admitAccount: async (serverId, context) => { await assertHttpAuthority(context); return serverId === host.serverId ? null : failure('server_scope_mismatch'); },
         resolveRequestHeaders: headers });
@@ -472,7 +477,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         environment: TargetLinkEnvironment) => {
         const content = readDeploymentTargetLinkForHost(targetLink, await open(targetLink.contentArtifactId, context), context, environment);
         if (!content.ok) return refuse(failure(content.error, content));
-        return { targetLink, content: content.content };
+        return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
     };
     const readTargetLinks = async (targetLinks: readonly DeploymentTargetLinkHeaderV1[], context: ActionExecutorContext,
         environment: TargetLinkEnvironment) => {
@@ -497,7 +502,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return targetLinks.map(targetLink => {
             const content = readDeploymentTargetLinkForHost(targetLink, documentsById.get(targetLink.contentArtifactId) ?? null, context, environment);
             if (!content.ok) return refuse(failure(content.error, content));
-            return { targetLink, content: content.content };
+            return { targetLink, content: content.content, ...(content.savedFor ? { savedFor: content.savedFor } : {}) };
         });
     };
     const assertEnvironmentContentOwnerCurrent = async (request: Readonly<{ environmentId: string; context: ActionExecutorContext }>,
@@ -505,6 +510,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         await assertCurrent(request.context);
         const current = (await readEnvironmentMetadata(request)).environment;
         if (!isDeepStrictEqual(current.owner, owner)) return refuse('deployment_conflict');
+    };
+    const readReceiptsInProgress = async (environmentId: string, context: ActionExecutorContext) => {
+        const result = await storage('deployments.receipts.list', { serverId: host.serverId, environmentId, inProgressOnly: true }, context);
+        if ('ok' in result && !result.ok && 'errorCode' in result) return refuse(result);
+        const page = DeploymentReceiptListResultV1Schema.parse(result);
+        return page.ok ? page.items : refuse(page.error);
     };
     const readReceiptMetadata = async (environmentId: string, deploymentId: string, context: ActionExecutorContext) => {
         const loaded = await storage('deployments.receipts.get', { serverId: host.serverId, environmentId, deploymentId }, context);
@@ -595,6 +606,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         async readReceipt(request: Parameters<OwnServerDeploymentTargetHostInput['readReceipt']>[0]): ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']> {
             return narrowNativeReceipt(await targetHostReaders.readAnyReceipt(request));
         },
+    };
+    /** `trusted`: this Account saved the content itself, or somebody else owns it and answers for it. */
+    const readPromotionSourceContent = async ({ environmentId, context }: Readonly<{ environmentId: string; context: ActionExecutorContext }>) => {
+        const { environment } = await readEnvironmentMetadata({ environmentId, context });
+        const opened = await open(environment.contentArtifactId, context);
+        const read = readDeploymentEnvironmentContentForHost(environment, opened, context);
+        if (!read.ok) return refuse(failure(read.error, read));
+        const { secretAnchor } = read.content;
+        const own = createEnvironmentSecretAnchorForHost({ credentials: host.credentials, mode: 'e2ee', owner: environment.owner, environmentId });
+        const trusted = environment.owner.kind === 'team' || !own || opened?.encryptionMode === 'plain' || secretAnchor?.value === own.value
+            || opened?.authoredBy === 'account' && opened.header.environmentId === environmentId;
+        return { secretAnchor, trusted };
     };
     const sendChild = async (job: DeploymentChildRpcV1, context: ActionExecutorContext, effectSignal = context.signal): Promise<unknown> => {
         await assertCurrent(context);
@@ -1099,13 +1122,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         readOperation: host.readOperation,
                         readReceipt: (header, context) => openDeploymentReceiptForHost(header, context, { open, assertCurrent }),
                         writeTransition: targetHost.writeTransition,
-                        async readInProgress() {
-                            const result = await storage('deployments.receipts.list', { serverId: input.serverId,
-                                environmentId, inProgressOnly: true }, context);
-                            if ('ok' in result && !result.ok && 'errorCode' in result) return refuse(result);
-                            const page = DeploymentReceiptListResultV1Schema.parse(result);
-                            return page.ok ? page.items : refuse(page.error);
-                        },
+                        readInProgress: () => readReceiptsInProgress(environmentId, context),
                     });
                     if (recovered) return recovered;
                 }
@@ -1538,6 +1555,15 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         prepareEnvironment: createPrepareEnvironmentContentForHost({ ...host, accountArtifacts: artifacts, resolveRequestHeaders: headers,
             listEnvironments: (input, context) => storage('deployments.environments.list', input, context) }),
         prepareBindings: createPrepareDeploymentBindingsForHost({ ...host, resolveRequestHeaders: headers, preparePlatformBindings: platformVariables.sync,
+            readProjectRepository,
+            readRunningDeployment: ({ environmentId, context }) => readRunningDeploymentForHost({
+                readInProgress: () => readReceiptsInProgress(environmentId, context),
+                async readActiveDeploymentId() {
+                    const { environment, targetLinks } = await readEnvironmentMetadata({ environmentId, context });
+                    return targetLinks.find(link => link.id === environment.runtimeTargetLinkId)?.activeDeploymentId;
+                },
+                readReceipt: deploymentId => targetHostReaders.readReceipt({ environmentId, deploymentId, context }),
+            }),
             prepareDataRoleBindings: dataRoleBindings.prepare }),
         async admitTeardown(input: DeploymentTeardownInputV1, context: ActionExecutorContext, onSubject) {
             const dataAdmission = await dataTeardown.admit(input, context);
@@ -1730,6 +1756,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         },
         readEnvironment: targetHostReaders.readEnvironment,
         readCreationDefaultInputs,
+        createSecretAnchor: async (owner, environmentId, context) => createEnvironmentSecretAnchorForHost({ credentials: host.credentials, owner, environmentId,
+            mode: await atHome(() => artifacts.readCreateMode({ signal: context.signal, authorizationHeaders: artifactAuthorization(context) })) }),
         async createContent(content, kind, context, authority, slot, environmentId) {
             // A signed Template Apply or Environment Create root publishes create-only ids bound to its invocation.
             const binding = context.externalActionExecutionAuthorization?.binding;
@@ -1918,17 +1946,19 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (!isDeepStrictEqual(opened.content, candidate.content)) return failure('target_mismatch');
                 return candidate;
             }
-            const staging: { artifact?: Awaited<ReturnType<typeof artifacts.create>> } = {};
+            const staging: { artifact?: Awaited<ReturnType<typeof artifacts.create>>; sourceRepository?: import('@happier-dev/deployments/contracts/v1').DeploymentOwnServerContentV1['sourceRepository'] } = {};
             const candidateContext = urlFacts.previewDomain || urlFacts.domainUrlFacts ? { ...request.context, invocationServices: {
                 ...request.context.invocationServices, deploymentPreviewDomain: urlFacts.previewDomain,
                 deploymentDomainUrlFacts: urlFacts.domainUrlFacts } } : request.context;
             const content = await prepareOwnServerDeploymentCandidate({ ...request, context: candidateContext, sourceIntent, environment, runtime: host.runtime,
                 machineId: host.machineId, machineResults, readReferenceEnvironment: targetHostReaders.readEnvironment,
                 readPreviewDomain: targetHost.readPreviewDomain,
-                async stageContent(sourceIntent) {
+                async stageContent(sourceIntent, sourceRepository) {
+                    staging.sourceRepository = sourceRepository;
                     const initial = DeploymentContentV1Schema.parse({ sourceIntent, machines: link.machines,
                         ...urlFacts,
                         ...(request.services ? { services: request.services } : {}),
+                        ...deploymentSecretMarkForEnvironment(environment.content.secretAnchor),
                         buildMachineId: builder, ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}),
                         onFailure: request.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, images: [], machineResults, steps: [] });
                     const receiptOf = await readReceiptOf(environment.environment, link.contentArtifactId, request.context);
@@ -1948,7 +1978,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             await assertCandidateCurrent();
             const staged = staging.artifact;
             if (!staged) return failure('deployment_content_unavailable');
-            const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
+            const durableContent = stripDurableDeploymentReceiptTextExcerpts({ ...content, ...(staging.sourceRepository ? { sourceRepository: staging.sourceRepository } : {}) });
             const updated = await atHome(() => artifacts.update({ artifactId: staged.artifactId, expectedRevision: staged.revision,
                 header: createDeploymentReceiptArtifactHeaderV1(environment.content.name, durableContent), body: JSON.stringify(durableContent),
                 signal: request.context.signal, beforeWrite: assertCandidateCurrent,
@@ -3401,7 +3431,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     if (originalInput.serverId !== host.serverId) return failure('server_scope_mismatch');
                     if (replayingDeployment) return failure('invalid_parameters');
                     const prepared = await preparePromotionForHost({ input: originalInput, context: originalRequest.context }, {
-                        ...targetHostReaders, readReceipt: targetHostReaders.readAnyReceipt,
+                        ...targetHostReaders, readReceipt: targetHostReaders.readAnyReceipt, readSourceContent: readPromotionSourceContent, readProjectRepository,
                         async createCandidate(environment, content, targetLinkArtifactId) {
                             if (usesCapturedPromotionSource(originalRequest.actionId, environment.environment.protection)) {
                                 await definitionRole(originalRequest.context);
@@ -3584,6 +3614,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     }
                     const { ownServer: _review, ...unreviewed } = nativeCandidate;
                     content = createStoredPromotionReceiptContentForHost(promotion, nativeCandidate.onFailure);
+                    // Only the preparation that checked where the deployment came from marks it for this Environment.
+                    if (content.secretMark !== nativeCandidate.secretMark) return failure('target_mismatch');
                     if (nativeCandidate.ownServer) {
                         if (nativeCandidate.previewDomain) content = { ...content, previewDomain: nativeCandidate.previewDomain };
                         if (nativeCandidate.domainUrlFacts) content = { ...content, domainUrlFacts: nativeCandidate.domainUrlFacts };
