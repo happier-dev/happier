@@ -459,7 +459,8 @@ mode, so a request the person allows runs in the mode in which the Agent asked.
 That Agent can message the person's other Sessions on the same Machine. The Machine
 opens such a Session with the key it already keeps to run it (`openOwnSessionHere`),
 never with an Account key. A Session on another Machine stays out of reach, also for
-a plain Account, and the refusal says to send the message from the App.
+a plain Account, and the refusal says to send the message from the App. A stopped
+target starts, unless its person stopped it ([Pending delivery](pending-delivery.md)).
 
 That Machine can't open the requester's Account rows either. For a Sync link it runs
 for an encrypted person, their own device opens and writes those rows

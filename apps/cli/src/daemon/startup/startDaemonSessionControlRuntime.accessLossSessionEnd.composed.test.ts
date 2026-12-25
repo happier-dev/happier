@@ -15,7 +15,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readProcessIdentityByPid } from '../processIdentity';
-import { hashProcessCommand, readSessionMarker, writeSessionMarker } from '../sessionRegistry';
+import { readKeptScopedSession, hashProcessCommand, readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createRunnerIsolationIdentity } from '../agentRuntime/runnerIsolationIdentity';
 import { readOrCreateDeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkProducerV1 } from '../lifecycle/managedActivity';
@@ -363,6 +363,8 @@ it.each([
             await connect();
             expect({ started, resume: resume.status }).toEqual(guestStop === 'pressed'
               ? { started: [], resume: 'failed' } : { started: ['before-the-stop'], resume: 'waiting' });
+            // Only their own Stop is kept with what runs the Session again.
+            expect((await readKeptScopedSession(sessionId))?.stoppedByPerson).toBe(guestStop === 'pressed' ? true : undefined);
             return;
           }
           if (ownerPresses) {

@@ -25,6 +25,7 @@ import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAut
 import type { ComposerAttachmentSendPreparationRegistryV1 } from '@/session/composer/prepareComposerAttachmentDraftsForSendV1';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
+import type { OwnSessionHere } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
 import type { SessionMetadataCryptoContext, SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -448,7 +449,7 @@ export type CliActionDepsParams = Readonly<{
    */
   resolveExactSessionEncryptionMaterial?: (sessionId: string) => SessionTransportEncryptionMaterial | null;
   /** Another person's Agent here sends to another Session of that person: its key, when this computer runs that one too. The sender clears it. */
-  openRequesterSessionHere?: (sessionId: string, signal?: AbortSignal) => Promise<Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }> | undefined>;
+  openRequesterSessionHere?: (sessionId: string, signal?: AbortSignal) => Promise<OwnSessionHere | undefined>;
   /** Session bearer for content Actions only; never grants Account Artifact/settings authority. */
   sessionContentCredentials?: StoredCredentials;
   /** Existing daemon authority owner shared with coordinator effect currentness. */

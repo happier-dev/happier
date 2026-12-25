@@ -85,16 +85,19 @@ export async function openKeptScopedSession(kept: StoppedScopedSession, home: Pa
     sessionKeyDigest: requester.sessionKeyDigest, signal }) };
 }
 
+export type OwnSessionHere = Readonly<{ material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>; stoppedByPerson: boolean }>;
+
 /**
  * The key of another encrypted Session that runs here for the same person, for a message their Agent sends to it.
  * It opens as that Session's own start here opens it. Undefined for everybody else's Session, and for one that isn't here.
+ * The person's Stop stands in what doesn't open here, so the Machine's own mark says it.
  */
 export async function openOwnSessionHere(input: Readonly<{
   sessionId: string;
   person: Pick<ScopedSessionRequester, 'attribution' | 'homeServerIdentityId'>;
   home: Parameters<typeof readScopedSessionHomeAuthority>[0];
   signal?: AbortSignal;
-}>): Promise<Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }> | undefined> {
+}>): Promise<OwnSessionHere | undefined> {
   const { sessionId, person, home, signal } = input;
   const kept = await readKeptScopedSession(sessionId);
   const runsFor = kept?.scopedSessionRequester;
@@ -102,7 +105,7 @@ export async function openOwnSessionHere(input: Readonly<{
     || runsFor.attribution.accountId !== person.attribution.accountId || runsFor.attribution.machineId !== person.attribution.machineId
     || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
   const material = (await openKeptScopedSession(kept, home, signal))?.opened?.material;
-  return material?.mode === 'e2ee' ? material : undefined;
+  return material?.mode === 'e2ee' ? { material, stoppedByPerson: kept.stoppedByPerson === true } : undefined;
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */

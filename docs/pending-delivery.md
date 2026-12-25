@@ -19,6 +19,12 @@ The person's own Stop of such a Session does write a hold, but this computer can
 read it. Their client therefore says `stopIntent: 'explicit_stop'` in the Stop it
 sends to the computer, and the daemon gives the earlier start up in the same way.
 Without that word (a restart, a cleanup, an older client) the start stays waiting.
+With that word the daemon also marks what it keeps to run the Session again
+(`keepScopedSessionStoppedByPerson`). A message from that person's Agent in another
+of their Sessions on this computer reads the mark: a stopped Session waits, and the
+Agent reads that its person stopped it; any other Session asks the Home for the start
+with `resumeWhenAvailable: true`. The mark goes when the Session runs again. A Stop
+pressed while this computer is off leaves no mark, so such a message starts the Session.
 
 The App submits ordinary input for a scoped Session to Home, including input
 that arrives while the Session starts. The Machine holds no sign-in of that

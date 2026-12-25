@@ -293,6 +293,11 @@ type SendSessionMessageParams = Readonly<{
   expectedSessionAddress?: ActionSessionAddressV1;
   /** This computer's own sign-in, only for a limited API token's call it has proven. It wakes a stopped Session. */
   provenSenderCredentials?: StoredCredentials;
+  /**
+   * Another Session of the asking person, which this computer runs without their sign-in. Its Stop isn't readable here,
+   * so the computer's own mark says it, and the Home is asked for the start.
+   */
+  targetRunsHere?: Readonly<{ stoppedByPerson: boolean }>;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   /**
@@ -2006,7 +2011,9 @@ export async function sendSessionMessage(
   } as const;
 
   const explicitSessionSend = executionRunRecipient === undefined && params.explicitMessageSend === true;
-  const stop = receiverControlled || explicitSessionSend ? readSessionExplicitStopV1FromMetadata(decryptedMetadata) : null;
+  const stop = !receiverControlled && !explicitSessionSend ? null
+    : params.targetRunsHere ? params.targetRunsHere.stoppedByPerson ? { managerSessionId: undefined } : null
+    : readSessionExplicitStopV1FromMetadata(decryptedMetadata);
   const explicitSendHasHold = explicitSessionSend && stop !== null && !('status' in stop);
   const crossesStopHold = explicitSendHasHold && params.executionAuthority === 'present_user';
   const heldExplicitSend = explicitSendHasHold && !crossesStopHold;
@@ -2044,7 +2051,7 @@ export async function sendSessionMessage(
       }) : null;
   const startMetadata = namedModel?.metadata ?? decryptedMetadata;
   // Home owns activation for shared Account Pending input: a guest's message only asks it for the start.
-  const shouldResumeInactiveSession = !usesSharedAccountPending && messageStartsInactiveSession;
+  const shouldResumeInactiveSession = !usesSharedAccountPending && !params.targetRunsHere && messageStartsInactiveSession;
   const authoredRequestedAction = resolveSessionUserMessageRequestedAction({
     ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
@@ -2492,6 +2499,11 @@ export async function sendSessionMessage(
     };
   }
 
+  if (heldExplicitSend && params.targetRunsHere) {
+    const message = 'Its person stopped this Session. The message is read when they resume it or write to it';
+    return { ok: false, code: 'held_by_person', message, ...(admissionResult ? { admissionResult } : {}),
+      startFailure: { kind: 'launch_error', code: 'held_by_person', message } };
+  }
   if (heldExplicitSend) {
     // A managing Session's Stop holds the Session for that manager, not a person.
     // Only its Resume restarts it (resolveSessionResumeControlIntent); a send never does.
@@ -2504,13 +2516,6 @@ export async function sendSessionMessage(
           actionId: SESSION_OPEN_ACTION_ID_V1, input: { sessionId, intent: 'resume' as const } } } : {}) } };
   }
 
-  if (receiverDelivery?.disposition === 'hold' && receiverDelivery.reason === 'receiver_unavailable' && !informationDelivery
-    && !decryptedMetadata && sessionTarget.rawSession.active !== true) {
-    // Whether the person stopped it stands in what only their own devices open.
-    const message = 'The message waits and the Session was not started: this computer can’t see whether its person stopped it. The message is read when the person resumes that Session or writes to it';
-    return { ok: false, code: 'resume_failed', message, ...(admissionResult ? { admissionResult } : {}),
-      startFailure: { kind: 'launch_error', code: 'encryption_material_unavailable', message }, receiverDelivery };
-  }
   if (receiverDelivery?.disposition === 'hold' || receiverDelivery?.disposition === 'next_turn') {
     return { ok: true, sessionId, localId, waited: false, admissionResult, receiverDelivery };
   }

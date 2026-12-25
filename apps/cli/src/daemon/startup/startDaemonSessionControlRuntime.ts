@@ -546,6 +546,7 @@ import { findTrackedSessionByRunnerPid } from '../sessions/sessionReportCorrelat
 import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCorrelation';
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
+  keepScopedSessionStoppedByPerson,
   readSessionMarker,
   removeSessionMarker,
   removeSessionMarkerIfOwned,
@@ -8971,8 +8972,10 @@ export async function startDaemonSessionControlRuntime(
       sessionRunnerRespawnManager.markStopRequested(sessionId, request);
     }
     if (options?.stopIntent === 'explicit_stop') {
-      // This computer can't read the hold their person's Stop wrote, so a Resume from before it ends here.
+      // This computer can't read the hold their person's Stop wrote, so it keeps a mark and a Resume from before it ends here.
       const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+      if (!tracked || startsOnlyByItsPerson(tracked)) await keepScopedSessionStoppedByPerson(sessionId).catch(error =>
+        logger.warn('[DAEMON STOP] The Stop of a scoped Session was not recorded', { sessionId, error: serializeAxiosErrorForLog(error) }));
       if (startsOnlyByItsPerson(tracked)) await reportGivenUpStart(sessionId, tracked);
     }
     const result = await disconnectedTerminalHostResumeLifecycle.runStop(

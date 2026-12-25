@@ -114,6 +114,8 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   linuxLaunchUnit: z.optional(z.string().check(z.refine(unit => unit.startsWith('happier-') && !unit.includes('/') && unit.endsWith('.scope')))),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionStoredReadV1Schema),
   scopedSessionRequester: z.optional(ScopedSessionRequesterSchema),
+  // The person of a scoped Session pressed Stop on this runner. Their own record of it doesn't open on this Machine.
+  stoppedByPerson: z.optional(z.literal(true)),
   // Legacy positive-classification witness and diagnostic snapshot. Mutable command text is not process generation.
   processCommandHash: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
   // Canonical OS process-generation witness paired with the PID.
@@ -199,6 +201,8 @@ const StoppedScopedSessionSchema = lazyZodSchema(() => z.strictObject({
   respawn: SessionRunnerRespawnDescriptorV1Schema,
   /** The Agent's own conversation id. */
   conversationId: z.optional(z.string().check(z.minLength(1))),
+  /** The person stopped it, so a message of their Agent waits for them. */
+  stoppedByPerson: z.optional(z.literal(true)),
 }));
 export type StoppedScopedSession = z.infer<typeof StoppedScopedSessionSchema>;
 
@@ -216,7 +220,8 @@ function readStoppedScopedSessionFromMarker(marker: StoredDaemonSessionMarker): 
     ?? marker.respawn.vendorResumeId ?? marker.respawn.resume;
   return StoppedScopedSessionSchema.parse({ v: 1, sessionId: marker.happySessionId,
     scopedSessionRequester: marker.scopedSessionRequester,
-    respawn: writeSessionRunnerRespawnDescriptorForPersistence(marker.respawn), ...(conversationId ? { conversationId } : {}) });
+    respawn: writeSessionRunnerRespawnDescriptorForPersistence(marker.respawn), ...(conversationId ? { conversationId } : {}),
+    ...(marker.stoppedByPerson ? { stoppedByPerson: true } : {}) });
 }
 
 async function keepStoppedScopedSession(marker: StoredDaemonSessionMarker): Promise<void> {
@@ -293,6 +298,22 @@ export async function keepsNoScopedSession(sessionId: string): Promise<boolean> 
   return !await isRecorded()
     && !(await listSessionMarkers({ requireComplete: true })).some(({ happySessionId }) => happySessionId === sessionId)
     && !await isRecorded();
+}
+
+/** The person of this scoped Session pressed Stop. The mark goes when the Session runs again: that runner has a marker of its own. */
+export async function keepScopedSessionStoppedByPerson(sessionId: string): Promise<void> {
+  for (const { trackingKey, happySessionId } of await listSessionMarkers()) {
+    if (happySessionId !== sessionId) continue;
+    await runWithSessionMarkerMutationLock(trackingKey, async () => {
+      const existing = await readSessionMarker(trackingKey);
+      if (!existing?.scopedSessionRequester || existing.happySessionId !== sessionId) return;
+      const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
+      await writeSessionMarkerUnlocked({ ...rest, stoppedByPerson: true });
+    });
+  }
+  const path = stoppedScopedSessionPath(sessionId);
+  const stopped = await readStoppedScopedSessionFile(path);
+  if (stopped) await writeJsonAtomic(path, { ...stopped, stoppedByPerson: true });
 }
 
 /** Drops what this stopped scoped Session kept to run again: the Session is gone, or runs elsewhere now. */
@@ -782,6 +803,7 @@ async function writeSessionMarkerUnlocked(
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(scopedSessionRequester ? { scopedSessionRequester } : {}),
+    ...(existingScopedSessionRequester && existingMarkerFromDisk?.stoppedByPerson ? { stoppedByPerson: true } : {}),
     ...(preservedConnectedServiceRestartIntent
       ? { connectedServiceRestartIntent: preservedConnectedServiceRestartIntent }
       : {}),

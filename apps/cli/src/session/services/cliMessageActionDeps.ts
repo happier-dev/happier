@@ -827,7 +827,7 @@ export function createCliMessageActionDeps(
           ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
           ...provenSender,
           ...hostTargetMachine,
-          ...(ownSessionHere ? { exactSessionMaterial: { sessionId, material: ownSessionHere },
+          ...(ownSessionHere ? { exactSessionMaterial: { sessionId, material: ownSessionHere.material }, targetRunsHere: ownSessionHere,
             ...(params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {}) } : {}),
           message: admittedMessageText,
           ...(recipient ? { recipient } : {}),
@@ -854,7 +854,7 @@ export function createCliMessageActionDeps(
           ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
           ...sendModelSelection,
           ...(signal ? { signal } : {}),
-        }).finally(() => ownSessionHere?.dataEncryptionKey.fill(0));
+        }).finally(() => ownSessionHere?.material.dataEncryptionKey.fill(0));
         if (!protectedResult.ok && (protectedResult.code === 'machine_admission_transport_unavailable'
           || protectedResult.code === 'session_reply_return_unavailable'
           || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'encryption_material_unavailable'

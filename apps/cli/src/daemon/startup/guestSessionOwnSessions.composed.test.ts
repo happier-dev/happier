@@ -84,7 +84,8 @@ import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntime
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
-import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { keepScopedSessionStoppedByPerson, readKeptScopedSession, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { reopenWaitingScopedSessions } from '@/daemon/sessions/reopenScopedSession';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
 import { createFilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
@@ -729,20 +730,22 @@ async function startSessionHere({ home, serverId, cleanups }: Home, guest: Await
     installation: { homeId: home.serverId, accountId: home.accountId, machineId: home.machineId, installationId: home.installationId,
       installationXWingPk: await readInstallationXWingPublicKey(installation) } });
   await db.accessKey.updateMany({ where: { sessionId }, data: { machineEnvelope: machineEnvelope! } });
-  await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs: 1, happySessionId: sessionId,
+  const keepRunner = (pid: number) => writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs: 1, happySessionId: sessionId,
     respawn: { version: 1, directory: home.baseDir }, scopedSessionRequester: { homeServerIdentityId: home.serverId, start: { v, token, binding },
       attribution: { serverId: home.serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId },
       sessionKeyDigest: digestScopedSessionKey(sessionId, key) } });
+  await keepRunner(pid);
   if (active) await runSession({ home, serverId, cleanups } as Home, { token: guest.credentials.token, sessionId, machineId: home.machineId, key });
-  return { sessionId, key };
+  return { sessionId, key, keepRunner };
 }
 
-it.each(['running', 'stopped'] as const)("lets an encrypted guest's Agent message their other %s Session on this computer, and nobody else's", async state => {
+it.each(['running', 'stopped by itself', 'stopped by its person'] as const)("lets an encrypted guest's Agent message their other Session on this computer (%s), and nobody else's", async state => {
   const journey = await openGuestJourney('e2ee');
   const { fixture, guest, ownId, unsharedId, createExecutor } = journey;
   const other = await startSessionHere(fixture, guest, state === 'running');
   // Another guest's Session, which this computer holds just as well.
   const somebodyElses = await startSessionHere(fixture, await addGuest(fixture, 'e2ee'), state === 'running', 12_373);
+  if (state === 'stopped by its person') await keepScopedSessionStoppedByPerson(other.sessionId);
   const device = await openGuestDevice(fixture, guest, createExecutor);
   await device.saveActions({ 'session.message.send': {} });
   await device.sendAnyRequest();
@@ -755,12 +758,32 @@ it.each(['running', 'stopped'] as const)("lets an encrypted guest's Agent messag
   const sent = await send(other.sessionId, 'told');
   expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
   // A message nobody reads yet is never only "accepted".
-  expect(JSON.stringify(sent).includes('the Session was not started'), JSON.stringify(sent)).toBe(state === 'stopped');
+  expect(JSON.stringify(sent).includes('Its person stopped this Session'), JSON.stringify(sent)).toBe(state === 'stopped by its person');
+  // The Home asks this computer for the start only when the person left the Session to end by itself.
+  const startedFor: Array<string | undefined> = [];
+  const start = () => reopenWaitingScopedSessions({ token: fixture.ownerCredentials.token, serverId: fixture.serverId, machineId: fixture.home.machineId,
+    serverHttpBaseUrl: fixture.home.baseUrl, spawnSession: async options => {
+      startedFor.push(options.scopedSessionReopen?.waitingMessageId); return { type: 'success', sessionId: other.sessionId }; } });
+  await start();
+  expect(startedFor).toEqual(state === 'stopped by itself' ? ['told'] : []);
   const waiting = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: other.sessionId, localId: 'told' } } });
   // The Home holds it sealed under that Session's own key.
   expect(JSON.stringify(waiting.content)).not.toContain('It is done.');
   const { c: ciphertextBase64 } = waiting.content as { c: string };
   expect(JSON.stringify(decryptSessionPayload({ ctx: { encryptionKey: other.key, encryptionVariant: 'dataKey' }, ciphertextBase64 }))).toContain('It is done.');
+
+  if (state === 'stopped by its person') {
+    // Their own message starts it, and with its new runner the mark is gone.
+    await db.session.update({ where: { id: other.sessionId }, data: { active: false } });
+    const own = await axios.post(`${fixture.home.baseUrl}/v2/sessions/${other.sessionId}/pending`, { localId: 'own', ciphertext: ciphertextBase64,
+      messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true },
+    { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
+    expect(own.status, JSON.stringify(own.data)).toBe(200);
+    await start();
+    expect(startedFor).toEqual(['own']);
+    await other.keepRunner(12_374);
+    expect((await readKeptScopedSession(other.sessionId))?.stoppedByPerson).toBeUndefined();
+  }
 
   for (const sessionId of [unsharedId, somebodyElses.sessionId, ownId]) {
     const refused = await send(sessionId, 'refused');
