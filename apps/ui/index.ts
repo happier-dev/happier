@@ -6,7 +6,6 @@ import { installUtf8TextDecoder } from './sources/boot/installUtf8TextDecoder';
 import { installWorkspaceBrowserHistory } from './sources/components/appShell/workspace/workspaceBrowserHistory';
 import { desktopHostKind, getDesktopHostWindowLabel } from './sources/utils/platform/desktopHost';
 import { resolveDesktopWindowContext } from './sources/desktop/window/isDesktopAuxiliaryWindowContext';
-import { installWebReactPerformanceMeasureCleanup } from './sources/dev/webReactPerformanceMeasures';
 import { captureConnectedAccountOAuthCallbackUrl } from './sources/sync/ops/connectedAccounts/connectedAccountOAuthCallbackUrl';
 import { syncPerformanceTelemetry } from './sources/sync/runtime/syncPerformanceTelemetry';
 
@@ -50,10 +49,6 @@ if (typeof window !== 'undefined') {
 }
 
 if (process.env.EXPO_OS === 'web' && typeof window !== 'undefined') {
-    if (typeof __DEV__ !== 'undefined' && __DEV__ && typeof document !== 'undefined') {
-        installWebReactPerformanceMeasureCleanup();
-    }
-
     try {
         const mod = require('./sources/dev/webHmrOptOut/webHmrOptOut');
         if (typeof mod === 'object' && mod !== null && 'installWebHmrOptOutForWebTab' in mod) {

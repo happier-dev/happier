@@ -3805,7 +3805,6 @@
     "sources/dev/webHmrOptOut/expoAsyncRequireSetupShim.ts",
     "sources/dev/webHmrOptOut/expoMessageSocketShim.ts",
     "sources/dev/webHmrOptOut/webHmrOptOut.ts",
-    "sources/dev/webReactPerformanceMeasures.ts",
     "sources/dev/why-is-node-running.d.ts",
     "sources/embed/EmbedSessionViewport.tsx",
     "sources/embed/bridge/EmbedBridgeRuntime.tsx",

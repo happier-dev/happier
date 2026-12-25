@@ -7958,7 +7958,6 @@
     "sources/dev/webHmrOptOut/expoAsyncRequireSetupShim.test.ts",
     "sources/dev/webHmrOptOut/expoMessageSocketShim.test.ts",
     "sources/dev/webHmrOptOut/webHmrOptOut.test.ts",
-    "sources/dev/webReactPerformanceMeasures.test.tsx",
     "sources/dev/why-is-node-running.d.ts",
     "sources/dev/withNodeHeapLimit.test.ts",
     "sources/embed/bridge/embedBridgeGuest.test.ts",

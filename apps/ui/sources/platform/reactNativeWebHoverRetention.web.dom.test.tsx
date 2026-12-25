@@ -42,7 +42,7 @@ describe('react-native-web hover listener registry', () => {
         await settleAndCollect();
         expect(replacedRef.deref()).toBeUndefined();
         // The replacement element is the live hover target.
-        await act(async () => { current!.dispatchEvent(new MouseEvent('mouseenter')); });
+        await act(async () => { current!.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' })); });
         expect(hoverIns).toBe(1);
         await act(async () => root.unmount());
         container.remove();
@@ -65,9 +65,9 @@ describe('react-native-web hover listener registry', () => {
         pane.appendChild(document.createElement('p'));
         document.body.appendChild(pane);
         const paneRef = new WeakRef(pane);
-        await act(async () => { row.dispatchEvent(new MouseEvent('mouseenter', { relatedTarget: pane!.firstChild })); });
+        await act(async () => { row.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse', relatedTarget: pane!.firstChild })); });
         expect(hovered).toBe(true);
-        await act(async () => { row.dispatchEvent(new MouseEvent('mouseleave', { relatedTarget: document.body })); });
+        await act(async () => { row.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse', relatedTarget: document.body })); });
         expect(hovered).toBe(false);
         pane.remove();
         pane = null;
