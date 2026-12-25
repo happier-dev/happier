@@ -1330,8 +1330,8 @@ describe('saved source finite native producer binding', () => {
                     contributionLocalId: 'database', targetKind: 'database', state: 'configured', ...targetContent } });
                 await db.deploymentDomain.update({ where: { id: domain.id }, data: { targetLinkId: otherLink.id,
                     revision: { increment: 1 } } });
-                expect(await ownerService.read({ sourceInstanceId: 'health:subject', checkIds: [kind] }))
-                    .toMatchObject([{ checkId: kind, result: { status: 'unknown', cause: { reason: 'health_check_subject_mismatch' } } }]);
+                await expect(ownerService.read({ sourceInstanceId: 'health:subject', checkIds: [kind] }))
+                    .rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
                 expect(requests).toHaveLength(2);
                 expect(openDomainArtifact).toHaveBeenCalledTimes(3);
             } finally {
@@ -1399,13 +1399,11 @@ describe('saved source finite native producer binding', () => {
             const remoteHost = createSavedHealthChecksHost({ serverId: 'server', homeServerIdentityId: 'server', resolveAdoptedDefinitionSet: () => remote.owner,
                 readObserver: () => remote.observer, now: () => 2200, readHeartbeatReceipt: receipts,
                 openDomainArtifact: async () => null }).bind(remote.seed, { actions, http });
-            // Another computer never reads its own loopback in place of the service's; the other two are read there.
-            expect(await remoteHost!.read({ sourceInstanceId: 'health:subject', checkIds: ['tcp', 'dns', 'heartbeat'] }))
-                .toMatchObject([{ checkId: 'tcp', result: { status: 'unknown', cause: { reason: 'health_check_subject_mismatch' } } },
-                    { checkId: 'dns', result: { status: 'up' } }, { checkId: 'heartbeat', result: { status: 'up' } }]);
+            await expect(remoteHost!.read({ sourceInstanceId: 'health:subject', checkIds: ['tcp', 'dns', 'heartbeat'] }))
+                .rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
             expect(connections).toBe(1);
-            expect(dns).toHaveBeenCalledTimes(2);
-            expect(receipts).toHaveBeenCalledTimes(2);
+            expect(dns).toHaveBeenCalledTimes(1);
+            expect(receipts).toHaveBeenCalledTimes(1);
         } finally {
             dns.mockRestore();
             await new Promise<void>(resolve => server.close(() => resolve()));
