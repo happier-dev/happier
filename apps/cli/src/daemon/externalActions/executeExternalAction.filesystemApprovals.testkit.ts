@@ -218,6 +218,12 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const deploymentAction = actionId.startsWith('deployments.') || actionId === 'projects.readiness.read';
   const workflowAction = actionId === 'workflow.trigger.run_now' || actionId === 'workflow.run.start';
   let deploymentChildDelivery: ((job: ReturnType<typeof DeploymentChildRpcV1Schema.parse>, result: unknown) => Promise<void>) | undefined;
+  const accountSockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
+  // Home tells the Account's connected clients about a changed Artifact after the write has answered.
+  const announceArtifact = (artifactId: string) => setImmediate(() => {
+    for (const socket of accountSockets) socket.trigger('update', { id: `update-${artifactId}`, seq: 1, createdAt: 1,
+      body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [artifactId] } });
+  });
   vi.spyOn(syncClient, 'createHappierSocket').mockImplementation(params => {
     // Substitute only the Home socket boundary; the transport adapter, RPC
     // codecs and real loopback requester-currentness connection remain real.
@@ -691,6 +697,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       const input = readCarrierMutation(body);
       artifact = { ...input, ownerAccountId: 'account', access: 'owner', encryptionMode: 'plain',
         publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      announceArtifact(String(artifact.id));
       return { status: 200, data: { ...artifact, created: true } };
     }
     if (artifact && path === '/v1/artifacts/' + artifact.id) {
@@ -700,6 +707,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       }
       const headerVersion = Number(artifact.headerVersion) + 1; const bodyVersion = Number(artifact.bodyVersion) + 1;
       artifact = { ...artifact, ...input, headerVersion, bodyVersion };
+      announceArtifact(String(artifact.id));
       return { status: 200, data: { success: true, headerVersion, bodyVersion } };
     }
     if (path.includes('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
@@ -966,6 +974,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       }
     } });
     if (options?.auth?.clientType === 'machine-scoped') installedSocket = boundary;
+    if (options?.auth?.clientType === 'user-scoped') accountSockets.push(boundary);
     const socket = Object.assign(boundary, {
       emitWithAck: async (event: string, packet: Readonly<{ method: string; params: unknown; requestId?: string;
         timeoutMs?: SocketRpcRequestPayload['timeoutMs'];
