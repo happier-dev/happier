@@ -234,7 +234,8 @@ type StoredOnDemandScope = Readonly<{
   allowTransferId: (transferId: string) => boolean;
   resolvePayloadSourceOnOpen: DirectPeerOnDemandTransferScope['resolvePayloadSourceOnOpen'];
   maxResolvedTransfers: number;
-  resolvedTransferIds: Set<string>;
+  /** The files of this copy fetched so far. They live and end with it and take no place of their own. */
+  resolved: Map<string, StoredPublishedTransfer>;
   filesystemScope?: PreparedFilesystemTransferScope;
 }>;
 
@@ -300,7 +301,9 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
   };
 
   const clearPublishedTransfersForToken = (token: string): boolean => {
+    const scope = onDemandScopesByToken.get(token);
     let changed = onDemandScopesByToken.delete(token);
+    for (const entry of scope?.resolved.values() ?? []) disposePayloadSourceBestEffort(entry.payloadSource, token);
 
     for (const [candidateId, entry] of publishedTransfers.entries()) {
       if (entry.transferToken !== token) {
@@ -437,7 +440,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         allowTransferId: input.onDemandScope.allowTransferId,
         resolvePayloadSourceOnOpen: input.onDemandScope.resolvePayloadSourceOnOpen,
         maxResolvedTransfers: input.onDemandScope.maxResolvedTransfers ?? 10_000,
-        resolvedTransferIds: new Set<string>(),
+        resolved: new Map<string, StoredPublishedTransfer>(),
         ...(input.filesystemScope ? { filesystemScope: input.filesystemScope } : {}),
         ...(input.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: input.finiteCarrierGrantId } : {}),
       });
@@ -460,7 +463,8 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     finiteCarrierGrantId?: string;
     requesterAccountId?: string;
   }>): StoredPublishedTransfer | null {
-    const stored = publishedTransfers.get(input.transferId);
+    const stored = onDemandScopesByToken.get(input.transferToken)?.resolved.get(input.transferId)
+      ?? publishedTransfers.get(input.transferId);
     if (!stored || stored.finiteCarrierGrantId !== undefined && stored.finiteCarrierGrantId !== input.finiteCarrierGrantId) return null;
     if (stored.requesterAccountId !== undefined && input.requesterAccountId !== stored.requesterAccountId) return null;
     if (input.requesterAccountId && stored.filesystemScope && stored.filesystemScope.requesterAccountId !== input.requesterAccountId) return null;
@@ -503,11 +507,11 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       return null;
     }
 
-    const existing = publishedTransfers.get(input.transferId);
+    const existing = scope.resolved.get(input.transferId) ?? publishedTransfers.get(input.transferId);
     if (existing?.transferToken === input.transferToken) {
       return existing.payloadSource;
     }
-    if (scope.resolvedTransferIds.size >= scope.maxResolvedTransfers) {
+    if (scope.resolved.size >= scope.maxResolvedTransfers) {
       throw new Error('Direct peer on-demand transfer scope exceeded max resolved transfers');
     }
     const inFlightKey = `${input.transferToken}\0${input.transferId}`;
@@ -535,17 +539,11 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         throw new Error(`${IN_MEMORY_TRANSFER_SIZE_LIMIT_ERROR}:${inMemoryMaxBytes}`);
       }
 
-      if (!scope.resolvedTransferIds.has(input.transferId) && scope.resolvedTransferIds.size >= scope.maxResolvedTransfers) {
+      if (!scope.resolved.has(input.transferId) && scope.resolved.size >= scope.maxResolvedTransfers) {
         disposePayloadSourceBestEffort(payloadSource);
         throw new Error('Direct peer on-demand transfer scope exceeded max resolved transfers');
       }
 
-      try {
-        assertRegistryHasCapacityForTransferId(input.transferId);
-      } catch (error) {
-        disposePayloadSourceBestEffort(payloadSource);
-        throw error;
-      }
       // Another phase may already own the same retained export ID. Its token and
       // carrier binding must be settled through the existing publication owner.
       const currentPublication = publishedTransfers.get(input.transferId);
@@ -553,7 +551,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         disposePayloadSourceBestEffort(payloadSource);
         return null;
       }
-      storePublication(input.transferId, {
+      scope.resolved.set(input.transferId, {
         requiredEnvelopeFormat: scope.requiredEnvelopeFormat,
         transferToken: input.transferToken,
         transferTokenDigest: hashTransferToken(input.transferToken),
@@ -562,7 +560,6 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         ...(scope.filesystemScope ? { filesystemScope: scope.filesystemScope } : {}),
         ...(scope.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: scope.finiteCarrierGrantId } : {}),
       });
-      scope.resolvedTransferIds.add(input.transferId);
       emitPublishedTransfersChanged();
       return payloadSource;
     })();
@@ -603,8 +600,9 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     for (const entry of publishedTransfers.values()) {
       entry.filesystemSettlement?.settle({ success: false, error: 'Prepared filesystem export owner stopped', errorCode: 'indeterminate' });
     }
+    const retainedPayloadSources = [...publishedTransfers.values(),
+      ...[...onDemandScopesByToken.values()].flatMap(scope => [...scope.resolved.values()])];
     onDemandScopesByToken.clear();
-    const retainedPayloadSources = [...publishedTransfers.values()];
     const inFlightResolutions = [...inFlightOnDemandTransfers.values()].map(entry => entry.request);
     publishedTransfers.clear();
     finiteCarrierPublications.clear();

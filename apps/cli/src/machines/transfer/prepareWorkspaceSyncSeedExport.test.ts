@@ -15,9 +15,11 @@ import { prepareWorkspaceSyncSeedExport } from './prepareWorkspaceSyncSeedExport
 afterEach(() => { vi.unstubAllEnvs(); });
 
 describe('the first copy of a project', () => {
-  it('reaches the other computer with a list of files above the in-memory limit, and leaves nothing behind', async () => {
+  it.each([
+    { name: 'a list of files above the in-memory limit', folder: Array.from({ length: 4 }, (_, part) => `${part}`.repeat(200)).join('/'), text: () => 'same' },
+    { name: 'thousands of different files', folder: 'src', text: (index: number) => `file ${index}` },
+  ])('reaches the other computer with $name, and leaves nothing behind', async ({ folder, text }) => {
     const files = 3_000;
-    const folder = Array.from({ length: 4 }, (_, part) => `${part}`.repeat(200)).join('/');
     const root = await mkdtemp(join(tmpdir(), 'happier-first-copy-'));
     const temporary = join(root, 'temporary');
     const sourcePath = join(root, 'source');
@@ -31,7 +33,7 @@ describe('the first copy of a project', () => {
     const operationId = 'first-copy';
     try {
       await mkdir(join(sourcePath, folder), { recursive: true });
-      for (let index = 0; index < files; index += 1) await writeFile(join(sourcePath, folder, `${index}.txt`), 'same');
+      for (let index = 0; index < files; index += 1) await writeFile(join(sourcePath, folder, `${index}.txt`), text(index));
 
       const published = await prepareWorkspaceSyncSeedExport({ lifecycle,
         request: { operationId, sourceWorkspaceRefId: 'source', targetMachineId: 'target', contentPolicy: {
@@ -45,7 +47,7 @@ describe('the first copy of a project', () => {
       await custody.commit();
 
       expect(await readdir(join(targetPath, folder))).toHaveLength(files);
-      expect(await readFile(join(targetPath, folder, `${files - 1}.txt`), 'utf8')).toBe('same');
+      expect(await readFile(join(targetPath, folder, `${files - 1}.txt`), 'utf8')).toBe(text(files - 1));
       lifecycle.clearPublishedTransfer(operationId);
       await vi.waitFor(async () => expect(await readdir(getHappierTempRoot(temporary))).toEqual([]));
     } finally {
