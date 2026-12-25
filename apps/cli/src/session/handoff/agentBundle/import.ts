@@ -8,6 +8,7 @@ import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/s
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
+import { requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
@@ -148,7 +149,9 @@ export async function readSessionHandoffGuestRefusal(
   const placement = resolveMachineAgentExecutionPlacementV1({ policy: agentIsolation?.read() ?? { enabled: false }, platform: process.platform });
   const admission = context?.machineAdmission;
   // Whoever works as the user everybody's Agents run as reaches everybody's files there: that is Full access.
-  if (placement === 'sharedAgent' && admission?.role !== 'manage' || placement === 'member' && operation === 'importBundle' && !admission) {
+  if (placement === 'sharedAgent' && admission?.role !== 'manage'
+    || placement === 'daemon' && operation === 'importBundle' && admission && requiresRequesterWorkspaceCapture(admission)
+    || placement === 'member' && operation === 'importBundle' && !admission) {
     return { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
       error: 'Everybody\'s Sessions on that computer run as the same user. Moving one needs Full access to it. You can start a new one instead.' };
   }

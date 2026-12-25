@@ -170,6 +170,7 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     { actor: 'guest', role: 'manage', placement: 'member', member: true, refused: false },
     { actor: 'guest', role: 'use', placement: 'sharedAgent', member: true, refused: true },
     { actor: 'guest', role: 'manage', placement: 'sharedAgent', member: true, refused: false },
+    { actor: 'guest', role: 'use', placement: 'daemon', member: false, refused: true },
     { actor: 'owner', role: 'manage', placement: 'member', member: false, refused: false },
   ] as const)("a Claude conversation of $actor ($role, $placement) stays out of the owner's folder, refused: $refused", async ({ actor, role, placement, member, refused }) => {
     const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
