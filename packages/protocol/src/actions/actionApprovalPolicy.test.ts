@@ -140,6 +140,26 @@ describe('mounted Design Discussion approval', () => {
     expect(route({ context: { ...mounted, callerSurface: 'foreign_session_html' } })).toBe(true);
   });
 
+  it('takes the press that answers, resolves or reopens a Design comment, and still asks anyone else', () => {
+    const authored = input.firstMessage.content;
+    if (!('kind' in authored) || authored.kind !== 'canvas_node_comment') throw new Error('Expected a canvas comment');
+    const reply = { discussionId: 'thread', localId: 'answer', content: authored, replyTarget: { kind: 'message', messageId: 'first' } };
+    for (const [id, value] of [['discussion.reply', reply], ['discussion.archive', { discussionId: 'thread' }],
+      ['discussion.restore', { discussionId: 'thread' }]] as const) {
+      const pressed = { actionId: id, spec: getActionSpec(id), input: value };
+      expect(route(pressed), id).toBe(false);
+      expect(route({ ...pressed, context: { ...mounted, mountedHostedUiEffect: undefined } }), id).toBe(true);
+      expect(route({ ...pressed, settings: normalizeActionsSettingsV1({ v: 1, actions: {
+        [id]: { approvalRequiredSurfaces: ['plugin'] } } }) }), id).toBe(true);
+    }
+    const replies = (value: object) => route({ actionId: 'discussion.reply', spec: getActionSpec('discussion.reply'), input: value });
+    // A message to a Session starts work, and a reply elsewhere is not a Design comment.
+    expect(replies({ ...reply, mentionedSessionIds: ['reviewer'] })).toBe(true);
+    expect(replies({ ...reply, content: { ...authored, content: { ...authored.content, parts: [...authored.content.parts,
+      { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }] } } })).toBe(true);
+    expect(replies({ ...reply, content: { v: 1, parts: [{ t: 'text', text: 'Elsewhere' }] } })).toBe(true);
+  });
+
   it('lets the mounted owner list links, reply and hide without prompting again', () => {
     for (const id of ['artifact.public_link.list', 'artifact.public_link.comments.reply',
       'artifact.public_link.comments.set_hidden'] as const) {

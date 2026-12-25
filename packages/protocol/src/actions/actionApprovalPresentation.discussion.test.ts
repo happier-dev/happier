@@ -88,6 +88,17 @@ describe('Discussion message approval', () => {
     ]);
   });
 
+  it.each([['discussion.post', 'Message'], ['discussion.reply', 'Reply']] as const)('reads the words of a Design comment sent by %s', (actionId, title) => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+      discussionId: 'd-1', localId: 'l-1', replyTarget: { kind: 'message', messageId: 'm-1' },
+      content: { kind: 'canvas_node_comment', node: { v: 1, ref: { serverId: 'home', artifactId: 'design' }, baseRevision: revision,
+        frameId: 'frame', frameRevision: 1, nodeId: 'title' }, content: { v: 1, parts: [{ t: 'text', text: 'Yes, it is ours.' }] } },
+    });
+    const visible = describeApprovalActionFields({ actionId, actionArgs }).rows.filter(row => row.kind !== 'value' || !row.technical);
+    expect(visible).toContainEqual(expect.objectContaining({ title, value: 'Yes, it is ours.' }));
+  });
+
   it('shows the proposed before/after and reason without passage routing or retry identities', () => {
     const actionArgs = getActionSpec('doc.edit.propose').inputSchema.parse({
       target: { ref: { kind: 'doc', artifactId: 'doc-1', serverId: 'home-1' },

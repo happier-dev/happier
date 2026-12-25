@@ -20,7 +20,7 @@ function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
       .some(part => part.t === 'mention' && part.participant.kind === 'session');
 }
 
-/** The person's own answer on a design comment. A message to a Session starts work, so that still asks. */
+/** The person's own answer on a design comment. Mentioning a Session starts work, so that still asks. */
 function isMountedCanvasCommentReplyWithoutSessions(input: unknown): boolean {
   const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].safeParse(input);
   if (!parsed.success) return false;
