@@ -294,6 +294,18 @@ describe('projectWork', () => {
         }
     });
 
+    it.each([['waiting', 'waiting', 1], ['running', undefined, 0]] as const)('counts a Run and its own setup steps once (%s)', (status, asks, needsYou) => {
+        const operation = { serverId: 'home', snapshot: { version: 1, operationId: 'delegate', revision: 1, actionId: 'execution.run.start', title: 'Start execution run',
+            state: 'running', scope: { accountId: 'account', machineId: 'machine', sessionId: 'lead' }, createdAt: 1, cancellation: 'supported',
+            domainRef: { kind: 'projectCommand', purpose: 'setup', serverId: 'home', machineId: 'machine', workspaceRefId: 'workspace', cwd: '/repo' },
+            ...(asks ? { setupReview: { kind: 'pendingApproval', code: 'project_setup_consent_required', reviewedEffectDigest: 'digest', reviewedEffect: { commands: ['setup'] } } } : {}),
+        } satisfies ActionOperationSnapshotV1 };
+        const projection = projectWork(input({ serverId: 'home', accountId: 'account', actionOperations: [operation],
+            agentEntries: [agentEntry({ id: 'run:delegate', kind: 'execution_run', status, runId: 'delegate' })] }));
+        expect(projection.projectCommands).toHaveLength(1);
+        expect(projection.summary).toMatchObject({ outstanding: 1, needsYou, runs: 1 });
+    });
+
     it('keeps workflow command leaves in the represented run and excludes own trigger, foreign Home, Account and sessionless work', () => {
         const store = createActionOperationStore();
         const command = (id: string, runId?: string): ActionOperationSnapshotV1 => ({

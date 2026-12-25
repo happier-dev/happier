@@ -532,10 +532,16 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
         } else projectCommands.push(item);
     }
 
+    // A Run's start operation carries its setup steps under the Run's own id: one piece of work, already counted by the Run's row.
+    const runRowById = new Map(backgroundRuns.flatMap((item) => item.open.kind === 'agent_activity' && item.open.runId ? [[item.open.runId, item] as const] : []));
+    const readOwnRunRow = (item: WorkItem) => item.operation?.snapshot.actionId === 'execution.run.start'
+        ? runRowById.get(item.operation.snapshot.operationId) : undefined;
     let outstanding = 0;
     let needsYou = 0;
     let stalled = 0;
     for (const item of [...sessions, ...workflows, ...backgroundRuns, ...agents, ...projectCommands]) {
+        const runRow = readOwnRunRow(item);
+        if (runRow && (isWorkNeedsYouStatus(runRow.status) || !isWorkNeedsYouStatus(item.status))) continue;
         const itemStalled = item.kind === 'session' ? stalledKeys.has(item.key) : item.status.bucket === 'offline';
         if (item.status.bucket === 'needs_you' && !isWorkNeedsYouStatus(item.status)) continue;
         if (item.kind === 'session' ? !isOutstandingSession(item.status.bucket, itemStalled) : !isOutstanding(item.status.bucket)) continue;
@@ -556,7 +562,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             needsYou,
             stalled,
             sessions: sessions.length,
-            runs: workflows.length + backgroundRuns.length + projectCommands.length,
+            runs: workflows.length + backgroundRuns.length + projectCommands.filter((item) => !readOwnRunRow(item)).length,
         },
     };
     if (!previous) return next;
