@@ -65,7 +65,6 @@ describe('FX plugin manifest', () => {
         instances: [{ kind: 'default', constants: {} }],
       }],
     });
-    expect(agent.surfaces?.externalSession).not.toHaveProperty('externalLinkedTakeover');
     expect(agent).toMatchObject({ primary: 'sessions', runtime: { kind: 'custom' } });
     expect(agent.capabilities.sessions?.open).toContain('resume');
   });

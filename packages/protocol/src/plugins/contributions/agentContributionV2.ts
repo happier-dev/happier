@@ -32,7 +32,6 @@ import { PluginAgentAcpTransportSchema } from './agentAcpTransport.js';
 import { PluginAgentCliMetadataSchema } from './agentCliMetadata.js';
 import { MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION } from '../contributionLimits.js';
 import {
-  PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema,
   PluginBackendExternalSessionSourceDeclarationV1Schema,
 } from '../backendDefinitionV1.js';
 import { findAgentResumeOnlyExternalSourceContractIssue } from './agentResumeOnlySources.js';
@@ -537,9 +536,6 @@ const PluginAgentDisplayV2Shape = {
   surfaces: z.optional(z.strictObject({
     externalSession: z.strictObject({
       sources: z.array(PluginBackendExternalSessionSourceDeclarationV1Schema).check(z.minLength(1), z.maxLength(MAX_PLUGIN_TRANSCRIPT_SOURCES_PER_CONTRIBUTION)),
-      externalLinkedTakeover: z.optional(z.strictObject({
-        writerSafety: PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema,
-      })),
     }),
   })),
   cli: z.optional(PluginAgentCliMetadataSchema),

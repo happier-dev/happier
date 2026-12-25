@@ -15375,12 +15375,10 @@ fabricated output. Older readers keep the failure code but omit these details.
 This corrects private result retention without changing safe Event evidence, the
 metadata-only finite-command carrier, wire epoch, or persisted envelope format.
 
-The unreleased 0.3 Machine Agent catalog's closed V2 `externalSessions`
-projection carries optional `writerSafety` from the Agent manifest. Nothing reads
-it any more: whether a linked Session can be taken over without an import comes
-from the Agent's own launch plan, through the Machine's status answer
-(`canTakeOverDirect`). The manifest field stays accepted until built plugins no
-longer carry it.
+Whether a linked Session can be taken over without an import comes from the
+Agent's own launch plan, through the Machine's status answer
+(`canTakeOverDirect`). The unreleased 0.3 manifest field
+`externalLinkedTakeover.writerSafety` and its projection are gone.
 
 Unreleased 0.3 Triage descriptors add optional `accountDataInstance`, reusing the
 existing source-instance draft and UUID schemas within a closed declaration.

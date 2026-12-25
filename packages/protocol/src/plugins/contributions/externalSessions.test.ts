@@ -115,42 +115,6 @@ describe('Agent External Sessions contribution limits', () => {
       : null).toEqual([{ kind: 'default', constants: {} }]);
   });
 
-  it('accepts only native prevention or unsupported external-linked takeover writer safety', () => {
-    const agent = agentWithSources(1);
-    for (const writerSafety of ['native_prevention', 'unsupported'] as const) {
-      expect(PluginAgentContributionV2Schema.parse({
-        ...agent,
-        surfaces: {
-          externalSession: {
-            ...agent.surfaces.externalSession,
-            externalLinkedTakeover: {
-              writerSafety,
-            },
-          },
-        },
-      }).surfaces?.externalSession.externalLinkedTakeover).toEqual({
-        writerSafety,
-      });
-    }
-
-    for (const writerSafety of [
-      'writer_qualified_detection_and_fence',
-      'path_change_detection',
-    ] as const) {
-      expect(PluginAgentContributionV2Schema.safeParse({
-        ...agent,
-        surfaces: {
-          externalSession: {
-            ...agent.surfaces.externalSession,
-            externalLinkedTakeover: {
-              writerSafety,
-            },
-          },
-        },
-      }).success).toBe(false);
-    }
-  });
-
   it('accepts an auxiliary-only Agent without a fake primary runtime', () => {
     const auxiliaryOnly = {
       id: 'external-agent',

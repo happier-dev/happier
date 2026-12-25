@@ -386,21 +386,8 @@ export const PluginBackendExternalSessionSourceDeclarationV1Schema = lazyZodSche
 export type PluginBackendExternalSessionSourceDeclarationV1 =
   z.infer<typeof PluginBackendExternalSessionSourceDeclarationV1Schema>;
 
-export const PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema = lazyZodSchema(() => z.enum([
-  'native_prevention',
-  'unsupported',
-]));
-export type PluginAgentExternalLinkedTakeoverWriterSafetyV1 = z.infer<
-  typeof PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema
->;
-
-const PluginAgentExternalLinkedTakeoverV1Schema = lazyZodSchema(() => z.strictObject({
-  writerSafety: PluginAgentExternalLinkedTakeoverWriterSafetyV1Schema,
-}));
-
 export const PluginBackendExternalSessionSurfaceV1Schema = lazyZodSchema(() => z.strictObject({
   sources: z._default(z.array(PluginBackendExternalSessionSourceDeclarationV1Schema), []).check(z.refine((sources) => new Set(sources.map((source) => source.sourceKind)).size === sources.length, 'External-session source kinds must be unique within an Agent contribution')),
-  externalLinkedTakeover: z.optional(PluginAgentExternalLinkedTakeoverV1Schema),
 }));
 export type PluginBackendExternalSessionSurfaceV1 =
   z.infer<typeof PluginBackendExternalSessionSurfaceV1Schema>;
