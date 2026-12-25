@@ -113,6 +113,28 @@ function readDumpPayload(outFile: string): DumpScriptPayload {
     return JSON.parse(readFileSync(outFile, 'utf8')) as DumpScriptPayload;
 }
 
+/**
+ * A `tmux` for the search path. Inside a window it runs `inWindow` before the real tool. Outside, the client that
+ * waits for a new window is ended as soon as `clientEndsWhen` holds, so no case depends on how fast the computer is.
+ */
+function writeTmuxWithEndingClient(helperDir: string, input: Readonly<{ inWindow: string; clientEndsWhen: string }>): void {
+    mkdirSync(helperDir, { recursive: true });
+    writeFileSync(join(helperDir, 'tmux'), [
+        '#!/bin/sh',
+        `real=${shellSingleQuote(resolveRealTmuxPath())}`,
+        `if [ -n "$TMUX" ]; then ${input.inWindow}; exec "$real" "$@"; fi`,
+        'case " $* " in *" wait-for "*) ;; *) exec "$real" "$@" ;; esac',
+        '"$real" "$@" &',
+        'client=$!',
+        `until ${input.clientEndsWhen}; do sleep 0.05; done`,
+        'kill "$client"',
+        'wait "$client"',
+        // A client that is told to end answers 0, as if the window had reported itself.
+        'exit 1',
+        '',
+    ].join('\n'), { encoding: 'utf8', mode: 0o700 });
+}
+
 async function withCleanTmuxClientEnv<T>(fn: () => Promise<T>): Promise<T> {
     const originalTmux = process.env.TMUX;
     const originalTmuxPane = process.env.TMUX_PANE;
@@ -844,23 +866,18 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
         const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
         const socketPath = join(dir, 'tmux.sock');
         const helperDir = join(dir, 'helper-bin');
-        const helperPath = join(helperDir, 'tmux');
+        const helperFailed = join(dir, 'helper-failed');
         const targetMarker = join(dir, 'target-executed');
         const sessionName = `happy-it-${process.pid}-${Date.now()}`;
-        const originalTimeout = process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS;
 
         try {
-            mkdirSync(helperDir, { recursive: true });
-            writeFileSync(helperPath, [
-                '#!/bin/sh',
-                'if [ -n "$TMUX" ]; then exit 23; fi',
-                `exec ${shellSingleQuote(resolveRealTmuxPath())} "$@"`,
-                '',
-            ].join('\n'), { encoding: 'utf8', mode: 0o700 });
+            writeTmuxWithEndingClient(helperDir, {
+                inWindow: `: > ${shellSingleQuote(helperFailed)}; exit 23`,
+                clientEndsWhen: `[ -e ${shellSingleQuote(helperFailed)} ] && ! "$real" -S ${shellSingleQuote(socketPath)} list-windows -a -F '#{window_name}' | grep -qx failed-ready`,
+            });
             const utils = new TmuxUtilities('happy', {
                 PATH: `${helperDir}:${process.env.PATH ?? ''}`,
             }, socketPath);
-            process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS = '300';
 
             const result = await utils.spawnInTmux(
                 ['/bin/sh', '-c', `printf executed > ${shellSingleQuote(targetMarker)}`],
@@ -874,38 +891,33 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             });
             expect(existsSync(targetMarker)).toBe(false);
         } finally {
-            if (originalTimeout === undefined) delete process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS;
-            else process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS = originalTimeout;
             killIsolatedTmuxServer(socketPath);
             await removeTmuxTempDir(dir);
         }
     });
 
-    it('recovers the exact live pane when delayed readiness outlives the tmux client', async () => {
+    it('recovers the exact live pane when delayed readiness outlives the tmux client', async ({ signal }) => {
         const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
         const socketPath = join(dir, 'tmux.sock');
         const helperDir = join(dir, 'helper-bin');
-        const helperPath = join(helperDir, 'tmux');
+        const helperWaiting = join(dir, 'helper-waiting');
+        const helperReleased = join(dir, 'helper-released');
         const targetMarker = join(dir, 'target-executed');
         const sessionName = `happy-it-${process.pid}-${Date.now()}`;
         const windowName = `delayed-ready-${process.pid}-${Date.now()}`;
-        const originalTimeout = process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS;
 
         try {
-            mkdirSync(helperDir, { recursive: true });
-            writeFileSync(helperPath, [
-                '#!/bin/sh',
-                'if [ -n "$TMUX" ]; then sleep 0.5; fi',
-                `exec ${shellSingleQuote(resolveRealTmuxPath())} "$@"`,
-                '',
-            ].join('\n'), { encoding: 'utf8', mode: 0o700 });
+            writeTmuxWithEndingClient(helperDir, {
+                inWindow: `: > ${shellSingleQuote(helperWaiting)}; until [ -e ${shellSingleQuote(helperReleased)} ]; do sleep 0.05; done`,
+                clientEndsWhen: `[ -e ${shellSingleQuote(helperWaiting)} ]`,
+            });
             const utils = new TmuxUtilities('happy', {
                 PATH: `${helperDir}:${process.env.PATH ?? ''}`,
             }, socketPath);
-            process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS = '150';
 
+            // The target stays until the server ends in `finally`.
             const result = await utils.spawnInTmux(
-                ['/bin/sh', '-c', `printf executed > ${shellSingleQuote(targetMarker)}; sleep 2`],
+                ['/bin/sh', '-c', `printf executed > ${shellSingleQuote(targetMarker)}; exec cat`],
                 { sessionName, windowName, windowNameIsUnique: true, cwd: dir },
                 {},
             );
@@ -917,13 +929,17 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
             });
             if (!result.success) throw new Error(result.error ?? 'expected recovered tmux launch');
             expect(result.sessionId).toBe(`${sessionName}:${result.windowId}`);
-            await waitForFile(targetMarker, 2_000);
+            expect(existsSync(targetMarker)).toBe(false);
+            writeFileSync(helperReleased, '');
+            // Ends with the file; a target that never runs ends with the case's own limit.
+            while (!existsSync(targetMarker)) {
+                signal.throwIfAborted();
+                await new Promise((resolve) => setTimeout(resolve, 50));
+            }
             const panes = runTmux(['-S', socketPath, 'list-panes', '-t', `${sessionName}:${windowName}`, '-F', '#{window_id}\t#{pane_pid}']);
             expect(panes.status).toBe(0);
             expect(panes.stdout.trim()).toBe(`${result.windowId}	${result.pid}`);
         } finally {
-            if (originalTimeout === undefined) delete process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS;
-            else process.env.HAPPIER_CLI_TMUX_COMMAND_TIMEOUT_MS = originalTimeout;
             killIsolatedTmuxServer(socketPath);
             await removeTmuxTempDir(dir);
         }

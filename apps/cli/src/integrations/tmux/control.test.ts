@@ -110,7 +110,9 @@ describe('createTmuxTerminalControlPort', () => {
 
   it('captures the FULL pane with SGR styling (-e) and strips ANSI via the shared normalizer (ported S-8)', async () => {
     const esc = String.fromCharCode(0x1b);
-    const rawPane = `${esc}[32mline1${esc}[0m\nline2\nline3   \n`;
+    const styledRows = `${esc}[32mline1${esc}[0m\nline2\nline3   `;
+    // tmux ends the pane with blank rows; no reader needs them, and they hid a dialog at the bottom.
+    const rawPane = `${styledRows}\n\n`;
     const calls: string[][] = [];
     const executor: TmuxControlCommandExecutor = async (args) => {
       calls.push([...args]);
@@ -127,7 +129,7 @@ describe('createTmuxTerminalControlPort', () => {
     ]);
     expect(result).toEqual({
       status: 'captured',
-      capture: { text: 'line1\nline2\nline3', styledText: rawPane, cursor: { x: 2, y: 1 }, capturedAtMs: 4242, hostKind: 'tmux' },
+      capture: { text: 'line1\nline2\nline3', styledText: styledRows, cursor: { x: 2, y: 1 }, capturedAtMs: 4242, hostKind: 'tmux' },
     });
   });
 
