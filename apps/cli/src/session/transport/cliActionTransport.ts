@@ -256,7 +256,7 @@ export function createCliSessionActionTransport(
     const author = { ...(executionAuthority ? { executionAuthority } : {}),
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
     const { requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
-    return await requestInactiveSessionResume({
+    const resumed = await requestInactiveSessionResume({
       credentials: params.credentials,
       sessionId: input.transport.sessionId,
       localId: input.localId,
