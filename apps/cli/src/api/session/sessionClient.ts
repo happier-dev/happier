@@ -681,6 +681,8 @@ export class ApiSessionClient extends EventEmitter {
     private readonly transport: SessionClientTransport;
     private readonly serverBinding: SessionClientServerBinding;
     private readonly machineAdmissionTransport: ApiSessionClientOptions['machineAdmissionTransport'];
+    private readonly runtimePrincipalCredentials: ApiSessionClientOptions['runtimePrincipalCredentials'];
+    private readonly localMachineId: ApiSessionClientOptions['localMachineId'];
     private readonly readServerFeaturesSnapshot: () => CliServerFeaturesSnapshot | undefined;
     private readonly readInjectedOwnerCredentials: (() => Promise<StoredCredentials | null>) | null;
     private mcpRequestAuth: import('@/mcp/runtime/mcpRequestAuth').McpRequestAuthPort | undefined;
@@ -927,9 +929,11 @@ export class ApiSessionClient extends EventEmitter {
     bindAgentStateRequestStore(store: AgentStateRequestStore): void {
         if (this.agentStateRequestStore) store.adoptAppliedCompletions(this.agentStateRequestStore);
         this.agentStateRequestStore = store;
-        if (this.hasOwnerMetadataAuthority() && !this.questionAnswerDeliveryRegistered) {
+        if (!this.questionAnswerDeliveryRegistered) {
             registerSessionQuestionAnswerDelivery({ store, sessionId: this.sessionId,
-                serverUrl: this.transport.serverUrl, readCredentials: () => this.readCurrentOwnerCredentials(),
+                serverUrl: this.transport.serverUrl, readCredentials: () => this.readSessionPersonCredentials(),
+                // A lent sign-in opens neither here; the owner's own opens both itself.
+                ...(this.runtimePrincipalCredentials ? this.readHeldSessionSendTarget() : {}),
                 readAdmittedCause: async source => {
                     // Durable question custody names its own turn, not the currently
                     // active turn or the manager that eventually supplied the answer.
@@ -1347,6 +1351,8 @@ export class ApiSessionClient extends EventEmitter {
 	        this.transport = options.transport;
             this.releaseSignIn = options.transport.holdSignIn?.() ?? null;
             this.machineAdmissionTransport = options.machineAdmissionTransport;
+            this.runtimePrincipalCredentials = options.runtimePrincipalCredentials;
+            this.localMachineId = options.localMachineId;
 	        this.serverBinding = Object.freeze({
                 serverId: options.transport.serverId,
                 serverUrl: options.transport.serverUrl,
@@ -1892,12 +1898,8 @@ export class ApiSessionClient extends EventEmitter {
                         })
                     : undefined;
                 const protectedAdmission = inputAdmission ?? buildTrustedHostSessionInputAdmissionV1('ui');
-                const crypto = this.storedContentCrypto;
                 const protectedHostRun = recipient?.kind === 'execution_run'
                     && protectedLaunch?.sessionId === this.sessionId;
-                const exactSessionMaterial = protectedHostRun && crypto.mode === 'e2ee' && crypto.ctx.encryptionVariant === 'dataKey'
-                    ? { sessionId: this.sessionId, material: { mode: 'e2ee' as const, dataEncryptionKey: crypto.ctx.encryptionKey } }
-                    : undefined;
                 const sourceEvidence = this.captureSessionFollowRuleEvidence({ kind: 'person_wrote' });
                 const sourceMeta = prepareSessionFollowHumanInputMetadata({ meta, admission: protectedAdmission,
                     evidence: sourceEvidence });
@@ -1917,8 +1919,7 @@ export class ApiSessionClient extends EventEmitter {
                     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
                     credentials,
                     idOrPrefix: this.sessionId,
-                    ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
-                    ...(exactSessionMaterial && options.localMachineId ? { targetMachineId: options.localMachineId } : {}),
+                    ...(protectedHostRun ? this.readHeldSessionSendTarget() : {}),
                     serverId: this.serverBinding.serverId,
                     serverIdentityId: this.getServerIdentityId(),
                     message: text,
@@ -2091,7 +2092,7 @@ export class ApiSessionClient extends EventEmitter {
             ...(this.runtimePrincipalAccountId
                 ? { runtimePrincipalAccountId: this.runtimePrincipalAccountId }
                 : {}),
-            readOwnerAccountCredentials: async () => options.runtimePrincipalCredentials ?? await this.readCurrentOwnerCredentials(),
+            readOwnerAccountCredentials: () => this.readSessionPersonCredentials(),
             ...(options.actionsSettingsProvider ? { actionsSettingsProvider: options.actionsSettingsProvider } : {}),
             metadataPath: options.workingDirectory ?? this.metadata?.path ?? sessionWorkingDirectory(),
             metadata: this.metadata,
@@ -3061,6 +3062,21 @@ export class ApiSessionClient extends EventEmitter {
         return this.ownerCredentials?.token === this.token
             ? this.ownerCredentials
             : null;
+    }
+
+    /** The sign-in of the person this Session belongs to: the one a guest lent it, or its owner's. Never the Machine's for a guest. */
+    private async readSessionPersonCredentials(): Promise<StoredCredentials | null> {
+        return this.runtimePrincipalCredentials ?? await this.readCurrentOwnerCredentials();
+    }
+
+    /** This runner's own Session key and Machine, for a send whose sign-in may open neither. */
+    private readHeldSessionSendTarget() {
+        const crypto = this.storedContentCrypto;
+        if (crypto.mode !== 'e2ee' || crypto.ctx.encryptionVariant !== 'dataKey') return {};
+        return {
+            exactSessionMaterial: { sessionId: this.sessionId, material: { mode: 'e2ee' as const, dataEncryptionKey: crypto.ctx.encryptionKey } },
+            ...(this.localMachineId ? { targetMachineId: this.localMachineId } : {}),
+        };
     }
 
     private supportsSessionFollowWakeAdmission(): boolean {

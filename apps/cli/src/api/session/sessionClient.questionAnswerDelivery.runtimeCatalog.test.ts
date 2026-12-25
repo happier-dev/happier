@@ -12,6 +12,13 @@ import { createAccountEncryptionCurrentnessFixture, createMockSession, createSes
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { ApiSessionClient } from './sessionClient';
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { getRandomBytes } from '@/api/encryption';
+import type { StoredCredentials } from '@/persistence';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 // The Session's portable Home identity, distinct from the transport's local profile id.
@@ -362,5 +369,146 @@ describe('Session-owned question answer return', () => {
         expect(pending.at(-1)).not.toHaveProperty('reply');
         recovered.store.replayCompletedResponseTargets();
         expect(pending).toHaveLength(failure === 'original-read' ? 1 : 2);
+    });
+
+    describe('of a guest on somebody else’s computer', () => {
+        const sessionId = `c${'g'.repeat(24)}`;
+        const home = 'https://guest-question-home.test';
+        const token = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.sig`;
+        const [guestSignIn, computerToken, computerId] = [token('bob'), token('ana'), 'anas-computer'];
+        const sessionKey = new Uint8Array(32).fill(23);
+        const encryption = { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(1), machineKey: new Uint8Array(32).fill(2) };
+        const contentRoot = new Uint8Array(32).fill(3);
+
+        /**
+         * Bob's Session runs on Ana's computer with the sign-in he lent. A plain guest's runner connects with it. An encrypted
+         * guest's runner connects as the computer, and holds this Session's key and none of his Account keys.
+         */
+        function openGuestHome(mode: 'plain' | 'e2ee') {
+            const crypto = mode === 'plain' ? { mode, ctx: null }
+                : { mode, ctx: { encryptionKey: sessionKey, encryptionVariant: 'dataKey' as const } };
+            const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: mode === 'e2ee' ? 1 : null }),
+                credentials: { token: guestSignIn, encryption: mode === 'plain' ? null : { ...encryption, contentRoot } }, accountEncryptionMode: mode,
+                metadata: createTestMetadata({ path: '/bobs/private', machineId: computerId }), agentState: null,
+                ...(mode === 'plain' ? { storedContentMode: 'plain' } : { storedContentMode: 'e2ee', encryptionKey: sessionKey, encryptionVariant: 'dataKey' }) });
+            const original = { id: 'bob-message', localId: 'bob-input', seq: 7, sidechainId: null, createdAt: 1, updatedAt: 1, messageRole: 'user',
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'bob', sessionRelationship: 'owner' },
+                content: sealSessionStoredContent({ ...crypto, payload: { role: 'user', content: { type: 'text', text: 'Buy fruit' }, meta: {} } }) };
+            const reads: Array<Readonly<{ path: string; authorization: unknown }>> = [];
+            vi.mocked(axios.get).mockImplementation(async (url, config) => {
+                const { origin, pathname } = new URL(String(url));
+                expect(origin).toBe(home);
+                reads.push({ path: pathname, authorization: config?.headers?.Authorization });
+                if (pathname.endsWith('/messages/by-local-id/bob-input')) return { status: 200, data: { message: original } };
+                if (pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+                if (pathname.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+                if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
+                    id: sessionId, encryptionMode: mode, active: true, metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
+                    ownerMetadata: fields.ownerMetadata, share: null, dataEncryptionKey: mode === 'plain' ? null : Buffer.from(sealOwnResourceDataKeyEnvelopeV1({
+                        purpose: 'session', dataKey: sessionKey, contentRoot, randomBytes: getRandomBytes })).toString('base64') }) } };
+                return { status: 404, data: {} };
+            });
+            const credentials: StoredCredentials = { token: guestSignIn, encryption: mode === 'plain' ? null : encryption,
+                requesterSessionCredentialScope: { serverId: 'guest-home', serverHttpBaseUrl: home, requesterSession: { sessionId,
+                    attribution: { accountId: 'bob', serverId: 'guest-home', machineId: computerId, installationId: 'anas-installation' } } } };
+            const sent: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
+            let state: AgentState = { requests: {}, completedRequests: {} };
+            const startRunner = async (runner: Readonly<{ signIn: boolean; homeAnswers?: boolean; ownComputer?: string }>) => {
+                const ownsSession = mode === 'plain' || runner.ownComputer !== undefined;
+                const socket = createApiSessionSocketStub();
+                const client = new ApiSessionClient(ownsSession ? guestSignIn : computerToken, createMockSession({ id: sessionId, metadataLayoutVersion: 1, encryptionMode: mode,
+                    ...(mode === 'plain' ? {} : { encryptionKey: sessionKey, encryptionVariant: 'dataKey' }) }), {
+                    ...(ownsSession ? { metadataAuthority: { kind: 'owner' as const, credentials: runner.ownComputer === undefined ? credentials
+                        : { token: guestSignIn, encryption: { ...encryption, contentRoot } } } }
+                        : { metadataAuthority: { kind: 'shared_editor' as const }, runtimePrincipalAccountId: 'bob',
+                            ...(runner.signIn ? { runtimePrincipalCredentials: credentials } : {}) }),
+                    localMachineId: runner.ownComputer ?? computerId, durableMutationDeliveryInitiallyActive: false,
+                    getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+                        capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
+                    machineAdmissionTransport: async request => {
+                        sent.push(request);
+                        if (runner.homeAnswers === false) throw new Error('Home is away');
+                        return { status: 'accepted', localId: request.localId };
+                    },
+                    transport: { serverId: 'guest-home', serverUrl: home,
+                        ...(ownsSession ? {} : { sessionDetailProof: { 'x-happier-session-detail-proof': 'signed' } }),
+                        createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+                });
+                clients.push(client);
+                const store = new AgentStateRequestStore({ target: { scopeId: sessionId,
+                    readState: () => state, updateState: update => { state = update(state); },
+                    getResponseTargetDispatcher: () => client.getAgentStateResponseTargetDispatcher(),
+                }, logPrefix: '[Guest question]' });
+                client.bindAgentStateRequestStore(store);
+                return { client, store };
+            };
+            const answer = async (store: AgentStateRequestStore) => {
+                await store.publishRequestAndWait({ requestId: 'question', toolName: 'custom-question', kind: 'user_action', createdAt: 1,
+                    toolInput: { questions: [{ id: 'fruit', question: 'Which fruit?', selection: 'text' }] },
+                    questionV1: { mode: 'continue', lasting: false, assumption: 'Apple' }, currentHandler: { kind: 'person' },
+                    responseTarget: { kind: 'session_question_answer', sessionId, sourceTurnId: 'turn', sourceInputId: 'bob-input' } });
+                await store.completeRequest({ requestId: 'question', status: 'approved', decision: 'approved',
+                    extraCompletedFields: { structuredAnswersV1: { fruit: ['Pear'] }, answeredBy: { kind: 'person', accountId: 'bob' } } });
+            };
+            return { startRunner, answer, reads, sent, open: (content: unknown) => openSessionStoredContent({ ...crypto, content: content as never }),
+                state: () => state, restart: () => { state = structuredClone(state); } };
+        }
+
+        it.each([
+            { mode: 'e2ee', runner: 'running' }, { mode: 'plain', runner: 'running' },
+            { mode: 'e2ee', runner: 'restarted' }, { mode: 'plain', runner: 'restarted' },
+        ] as const)('brings their answer to their Agent with their own sign-in ($mode, $runner)', async ({ mode, runner }) => {
+            const guest = openGuestHome(mode);
+            const first = await guest.startRunner({ signIn: true, homeAnswers: runner === 'running' });
+            await guest.answer(first.store);
+            await vi.waitFor(() => expect(guest.sent).toHaveLength(1));
+            if (runner === 'restarted') {
+                await first.client.close();
+                expect(guest.state().completedRequests?.question).toHaveProperty('responseTarget');
+                // Only the stored Session survives the restart.
+                guest.restart();
+                await guest.startRunner({ signIn: true });
+            }
+            await vi.waitFor(() => expect(guest.state().completedRequests?.question).not.toHaveProperty('responseTarget'));
+
+            // A repeat names the same message, so the Home keeps one.
+            expect(new Set(guest.sent.map(request => request.localId)).size).toBe(1);
+            const request = guest.sent.at(-1)!;
+            expect(request).toMatchObject({ sessionId, targetMachineId: computerId, content: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
+            expect(guest.open(request.content)).toMatchObject({ content: { text: expect.stringContaining('Pear') }, meta: { happierInputRequestV1: {
+                returnedAnswer: { requestLocalId: 'question', outcome: 'answer', answeredBy: { kind: 'happierApp', actor: { kind: 'person', accountId: 'bob' } } },
+                actionRequestAttributionV1: { requestRef: 'bob-input', requester: { accountId: 'bob' } } } } });
+            // Only an encrypted Session's stored message is read as the computer, with its proof for this one Session.
+            for (const { path, authorization } of guest.reads) {
+                expect(authorization, path).toBe(`Bearer ${mode === 'e2ee' && path.includes('/messages/') ? computerToken : guestSignIn}`);
+            }
+        });
+
+        it.each(['running', 'restarted'] as const)('leaves an encrypted owner’s answer to their own sign-in and the Home’s computer (%s)', async runner => {
+            const owner = openGuestHome('e2ee');
+            // The runner's own idea of its computer differs from the Home's, so passing it along would refuse the send.
+            const first = await owner.startRunner({ signIn: false, ownComputer: 'earlier-computer', homeAnswers: runner === 'running' });
+            await owner.answer(first.store);
+            await vi.waitFor(() => expect(owner.sent).toHaveLength(1));
+            if (runner === 'restarted') {
+                await first.client.close();
+                owner.restart();
+                await owner.startRunner({ signIn: false, ownComputer: 'earlier-computer' });
+            }
+            await vi.waitFor(() => expect(owner.state().completedRequests?.question).not.toHaveProperty('responseTarget'));
+            const request = owner.sent.at(-1)!;
+            expect(request).toMatchObject({ sessionId, targetMachineId: computerId, content: { t: 'encrypted' } });
+            expect(owner.open(request.content)).toMatchObject({ content: { text: expect.stringContaining('Pear') } });
+        });
+
+        it('keeps the answer when the guest lent no sign-in, and never uses the computer owner’s', async () => {
+            const guest = openGuestHome('e2ee');
+            const { store } = await guest.startRunner({ signIn: false });
+            await guest.answer(store);
+            await new Promise(resolve => setImmediate(resolve));
+            expect(guest.state().completedRequests?.question).toHaveProperty('responseTarget');
+            expect(guest.sent).toEqual([]);
+            expect(guest.reads).toEqual([]);
+        });
     });
 });

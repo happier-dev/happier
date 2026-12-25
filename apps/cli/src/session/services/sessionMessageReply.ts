@@ -214,6 +214,9 @@ export async function deliverSessionMessageReply(input: Readonly<{
   actionRequestAttributionV1?: ActionRequestAttributionV1;
   sourceMessageRef?: SessionMessageRefV1;
   signal?: AbortSignal;
+  /** The receiving Session's own key and Machine, when its host sends this itself. */
+  exactSessionMaterial?: Parameters<typeof sendSessionMessage>[0]['exactSessionMaterial'];
+  targetMachineId?: string;
   machineAdmissionTransport?: Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport'];
   machineResumeTransport?: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'];
 }>) {
@@ -242,6 +245,8 @@ export async function deliverSessionMessageReply(input: Readonly<{
         ...(input.sourceMessageRef ? { sourceMessageRef: input.sourceMessageRef } : {}),
       } }) },
     ...(input.signal ? { signal: input.signal } : {}),
+    ...(input.exactSessionMaterial ? { exactSessionMaterial: input.exactSessionMaterial } : {}),
+    ...(input.targetMachineId ? { targetMachineId: input.targetMachineId } : {}),
     ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}),
     ...(input.machineResumeTransport ? { machineResumeTransport: input.machineResumeTransport } : {}),
   });

@@ -34,14 +34,14 @@ function readableQuestionAnswer(question: unknown, answers: StructuredQuestionAn
 }
 
 /** Adapt the existing durable response target to S3's sole returned-information owner. */
-export function registerSessionQuestionAnswerDelivery(input: Readonly<{
+export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typeof deliverSessionMessageReply>[0],
+    'exactSessionMaterial' | 'targetMachineId' | 'machineAdmissionTransport'> & Readonly<{
     store: Pick<AgentStateRequestStore, 'registerResponseTargetHandler'>;
     sessionId: string;
     serverUrl: string;
     readCredentials: () => Promise<StoredCredentials | null>;
     /** Resolve only this question's admitted turn, including after host recovery; without one, the last other person who wrote. */
     readAdmittedCause: (source: Readonly<{ sourceTurnId?: string; sourceInputId?: string }>) => Promise<ActionRequestAttributionV1 | undefined>;
-    machineAdmissionTransport?: Parameters<typeof deliverSessionMessageReply>[0]['machineAdmissionTransport'];
     signal: AbortSignal;
 }>): () => void {
     return input.store.registerResponseTargetHandler('session_question_answer', async dispatch => {
@@ -85,6 +85,8 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
                     answeredBy: { v: 1 as const, kind: 'happierApp' as const,
                         actor: { kind: 'person' as const, accountId: actor.data.accountId } },
                 } : {}),
+                ...(input.exactSessionMaterial ? { exactSessionMaterial: input.exactSessionMaterial } : {}),
+                ...(input.targetMachineId ? { targetMachineId: input.targetMachineId } : {}),
                 ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}),
                 signal: input.signal,
             });
