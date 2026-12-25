@@ -7,6 +7,7 @@ import { DiscussionIdSchema, DiscussionSessionParticipantRefV1Schema } from './r
 import { DiscussionInitialAccountParticipantsV1Schema } from './participants.js';
 import { DiscussionDocPassageReplyTargetV1Schema } from './replyTargets.js';
 import { DiscussionErrorResponseV1Schema } from './api.js';
+import { actionInputRefinementMessage } from '../actions/executor/actionInputValidation.js';
 
 export const DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1 = '/v1/discussions/second-opinion/preview';
 
@@ -29,7 +30,8 @@ export const DiscussionSecondOpinionReviewerV1Schema = lazyZodSchema(() => z.str
   selection: AuthoredExecutableParticipantSelectionV1Schema,
   participantSlotId: z.optional(DiscussionIdSchema),
 }).check(z.refine(value => value.selection.kind === 'session' || value.participantSlotId !== undefined,
-  'A new reviewer requires its retry-stable participant slot')));
+  actionInputRefinementMessage('A reviewer that starts a new Session needs participantSlotId: an id you make up. Keep it when you repeat the call',
+    ['participantSlotId']))));
 export type DiscussionSecondOpinionReviewerV1 = z.infer<typeof DiscussionSecondOpinionReviewerV1Schema>;
 
 export const DiscussionSecondOpinionPreviewInputV1Schema = lazyZodSchema(() => z.strictObject({

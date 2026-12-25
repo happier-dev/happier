@@ -8,6 +8,7 @@ import type { AuthoredAgentParticipantSelectionV1 } from './executableParticipan
 import { applyDiscussionProfileSelectionV1, projectDiscussionProfileSelectionV1 } from '../profiles/launchProfileRevisionV1.js';
 import { DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from './modelParticipantLaunch.js';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
+import { actionInputRefinementMessage } from '../actions/executor/actionInputValidation.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../teams/credentials/sessionBindingIntentV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -26,7 +27,7 @@ export const DiscussionSecondOpinionRetryV1Schema = lazyZodSchema(() => z.strict
   quoteLocalId: DiscussionLocalIdSchema,
   questionLocalId: DiscussionLocalIdSchema,
 }).check(z.refine(value => new Set(Object.values(value)).size === 3,
-  'Create, quote and question retry identities must be distinct')));
+  actionInputRefinementMessage('The three retry ids must be different'))));
 
 export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.strictObject({
   intent: z.enum(['preview', 'ask']),
@@ -42,9 +43,9 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   /** Ordinary Workflow execution placement for a multi-reviewer ask. */
   project: z.optional(WorkflowProjectTargetV1Schema),
 }).check(z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
-  'A reviewer question must contain text'), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
-  'Ask requires at least one reviewer or person'), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
-  'Ask requires the explicit source-access preview')));
+  actionInputRefinementMessage('A reviewer question must contain text', ['question'])), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
+  actionInputRefinementMessage('Ask requires at least one reviewer or person', ['reviewers'])), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
+  actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview']))));
 export type DiscussionSecondOpinionStartInputV1 = z.infer<typeof DiscussionSecondOpinionStartInputV1Schema>;
 
 /** Exact public child shape only; the receiver separately proves this Discussion's retained creation and slot. */

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DiscussionSecondOpinionPreviewInputV1Schema, DiscussionSecondOpinionSourceV1Schema } from './secondOpinion.js';
 import { prepareAnchoredDiscussionCreateV1 } from '../actions/executor/discussionSecondOpinion.js';
+import { projectActionInputIssues } from '../actions/executor/actionInputValidation.js';
+import { DiscussionSecondOpinionStartInputV1Schema } from './secondOpinionActions.js';
 
 describe('second opinion disclosure boundary', () => {
   it('creates a Doc source through the canonical sealed comment grammar and identity-only anchor', () => {
@@ -25,5 +27,23 @@ describe('second opinion disclosure boundary', () => {
       { source, reviewers: [], question: 'secret' },
       { source, reviewers: [{ selection: { kind: 'session', session: { serverId: 'home', sessionId: 'reviewer', accountId: 'forged-custody' } } }] },
     ]) expect(DiscussionSecondOpinionPreviewInputV1Schema.safeParse(value).success).toBe(false);
+  });
+
+  it('tells an Agent what its ask is missing', () => {
+    const input = { intent: 'preview', title: 'Refund time', question: 'Is this right?',
+      retry: { creationLocalId: 'create', quoteLocalId: 'quote', questionLocalId: 'question' },
+      source: { kind: 'session', message: { kind: 'session', messageId: 'answer', session: { serverId: 'home', sessionId: 'session' } } },
+      reviewers: [{ selection: { kind: 'agent', choice: { kind: 'preset', presetId: 'builtin:code', presetName: 'Code' },
+        placement: { directory: { kind: 'managed' }, executionTarget: { serverId: 'home', machineId: 'machine' } } } }] };
+    const issues = (value: unknown) => {
+      const parsed = DiscussionSecondOpinionStartInputV1Schema.safeParse(value);
+      return parsed.success ? [] : projectActionInputIssues(parsed.error).map(({ path, message }) => ({ path, message }));
+    };
+    expect(issues(input)).toEqual([{ path: ['reviewers', 0, 'participantSlotId'],
+      message: 'A reviewer that starts a new Session needs participantSlotId: an id you make up. Keep it when you repeat the call' }]);
+    const reviewers = [{ ...input.reviewers[0], participantSlotId: 'slot' }];
+    expect(issues({ ...input, reviewers })).toEqual([]);
+    expect(issues({ ...input, reviewers, intent: 'ask' })).toEqual([{ path: ['confirmedPreview'],
+      message: 'Ask requires the returned preview as confirmedPreview' }]);
   });
 });
