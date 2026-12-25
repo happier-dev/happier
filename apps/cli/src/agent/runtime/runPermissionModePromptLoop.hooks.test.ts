@@ -154,6 +154,50 @@ it('sends an interceptable turn before checkpoint completion and holds only writ
   expect(beforeTool).toBeNull();
 });
 
+it('takes the snapshot while the message is still being prepared, after the snapshot that closed the Turn before', async () => {
+  const order: string[] = [];
+  const pause = () => new Promise<void>(resolve => setTimeout(resolve, 20));
+  const runtime = createRuntime();
+  runtime.sendTurnPrompt.mockImplementation(async () => { order.push('sent'); });
+  let next: { text: string; localId: string } | undefined = { text: 'second', localId: 'second' };
+  await runSingleSpecialCommand({
+    text: 'first', localId: 'first', runtime,
+    nextOnReady: () => { const message = next; next = undefined; return message; },
+    resolveFreshSessionSystemPrompt: async () => { await pause(); order.push('prepared'); return 'SYSTEM'; },
+    checkpointLifecycle: {
+      onBeforePromptDispatch: async ({ messageId }) => { order.push(`snapshot ${messageId}`); },
+      onTurnFinal: async ({ messageId }) => { await pause(); order.push(`closed ${messageId}`); },
+    },
+  });
+  expect(order).toEqual([
+    'snapshot first', 'prepared', 'sent', 'closed first',
+    'snapshot second', 'prepared', 'sent', 'closed second',
+  ]);
+});
+
+it('leaves no Turn behind when Stop reaches a message whose snapshot has already started', async () => {
+  const stop = new AbortController();
+  const ended: string[] = [];
+  const onPromptFailure = vi.fn();
+  const result = await runSingleSpecialCommand({
+    text: 'stopped', localId: 'stopped', getAbortSignal: () => stop.signal, onPromptFailure,
+    resolveFreshSessionSystemPrompt: async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+      stop.abort();
+      throw new DOMException('Stopped', 'AbortError');
+    },
+    checkpointLifecycle: {
+      onBeforePromptDispatch: async ({ messageId }) => { ended.push(`snapshot ${messageId}`); },
+      onTurnAbortedBeforeStart: async ({ messageId }) => { ended.push(`dropped ${messageId}`); },
+      onTurnFinal: async ({ messageId }) => { ended.push(`closed ${messageId}`); },
+    },
+    exitWhen: () => ended.some(entry => entry.startsWith('dropped')),
+  });
+  expect(ended).toEqual(['snapshot stopped', 'dropped stopped']);
+  expect(result.runtime.sendTurnPrompt).not.toHaveBeenCalled();
+  expect(onPromptFailure).not.toHaveBeenCalled();
+});
+
 it('collects observable runtime input while initial checkpoint retention is pending and preserves exact turn endpoints', async () => {
   await withTempDir('checkpoint-send-', async directory => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: directory, encoding: 'utf8' }).trim();
@@ -969,7 +1013,6 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     // Follow authorization resolved before that await would hand the provider source
     // plaintext the destination is no longer entitled to by the time it dispatches.
     let followEdgeAuthorized = true;
-    const capturedPrompts: string[] = [];
     const acknowledgeAccepted = vi.fn();
     const prepareHostContext = vi.fn(async () => {
       if (!followEdgeAuthorized) return null;
@@ -1004,8 +1047,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
       localId: 'follow-after-checkpoint',
       runtime: runtime as ReturnType<typeof createRuntime>,
       checkpointLifecycle: {
-        onBeforePromptDispatch: async ({ prompt }) => {
-          capturedPrompts.push(prompt);
+        onBeforePromptDispatch: async () => {
           followEdgeAuthorized = false;
         },
       },
@@ -1016,9 +1058,6 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(sentPrompt).not.toContain('revoked source plaintext');
     expect(sentPrompt).toContain('ordinary input');
     expect(acknowledgeAccepted).not.toHaveBeenCalled();
-    // The checkpoint describes the real user input; optional host context never changes it.
-    expect(capturedPrompts).toEqual([expect.stringContaining('ordinary input')]);
-    expect(capturedPrompts[0]).not.toContain('<session_follow>');
   });
 
   it('dispatches a still-authorized host Follow wake once, without user input custody or echo, and ACKs only its exact event', async () => {

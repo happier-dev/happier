@@ -161,7 +161,6 @@ export type PromptLoopBoundaryReason =
 export type PromptLoopCheckpointLifecycle = Readonly<{
   onBeforePromptDispatch?: (params: Readonly<{
     messageId: string;
-    prompt: string;
   }>) => void | Promise<void>;
   onTurnStarted?: (params: Readonly<{
     messageId: string;
@@ -1655,6 +1654,11 @@ export async function runPermissionModePromptLoop(opts: {
           : null;
         promptFailurePhase = 'structured_input_resolution';
         const resolvedInputContext = await inputContextPromise;
+        // The baseline needs none of the preparation below, so the person doesn't wait for it after that.
+        // Input attachments are already in the folder and stay out of the Agent's changes.
+        const checkpointBaseline = enqueueCheckpointHook(() => opts.checkpointLifecycle?.onBeforePromptDispatch?.({
+          messageId: currentCheckpointMessageId!,
+        }));
         // Replay and final dispatch measure the same required frame, including
         // selected evidence and file listings, in UTF-16 code units.
         promptFailurePhase = 'replay_seed_fitting';
@@ -1823,15 +1827,10 @@ export async function runPermissionModePromptLoop(opts: {
           },
         });
         recordPreparationPhase('input_preparation');
-        const requiredDispatchPrompt = preparedDispatch.requiredPrompt;
         const requiredProviderContextForBudget = preparedDispatch.requiredProviderContextForBudget;
         // Interceptable runtimes dispatch during capture; their first write-like
         // tool joins this baseline. Observable runtimes must capture before send.
         // Follow authorization remains the final admission before native dispatch.
-        const checkpointBaseline = enqueueCheckpointHook(() => opts.checkpointLifecycle?.onBeforePromptDispatch?.({
-          messageId: currentCheckpointMessageId!,
-          prompt: requiredDispatchPrompt,
-        }));
         if (opts.runtime.setBeforeToolExecution) {
           opts.runtime.setBeforeToolExecution(async toolName => {
             if (!isDefaultWriteLikeToolName(toolName)) return;

@@ -1606,7 +1606,7 @@ describe('executionRuns session RPC handlers', () => {
       checkpoints = createRepositoryCheckpointPromptLifecycle({
         session, runtimeDirectory: repoDir, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       });
-      await checkpoints.onBeforePromptDispatch?.({ messageId: 'message_1', prompt: 'edit' });
+      await checkpoints.onBeforePromptDispatch?.({ messageId: 'message_1' });
       await checkpoints.onTurnStarted?.({ messageId: 'message_1', turnId: 'turn_1', sequence: 1 });
       writeFileSync(join(repoDir, 'src/a.ts'), 'new\n');
       await checkpoints.onTurnFinal?.({ messageId: 'message_1', turnId: 'turn_1', status: 'completed', sequence: 2 });

@@ -1706,7 +1706,7 @@ describe('runHostSessionRuntime', () => {
       });
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof import('@/agent/runtime/runPermissionModePromptLoop').runPermissionModePromptLoop>[0]) => {
         expect(params.checkpointLifecycle).toBeDefined();
-        await params.checkpointLifecycle?.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'edit' });
+        await params.checkpointLifecycle?.onBeforePromptDispatch?.({ messageId: 'message-1' });
         await params.checkpointLifecycle?.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
         await writeFile(join(root, 'tracked.txt'), 'agent change\n');
         await params.checkpointLifecycle?.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });

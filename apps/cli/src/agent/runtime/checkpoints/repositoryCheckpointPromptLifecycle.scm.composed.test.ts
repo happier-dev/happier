@@ -25,6 +25,7 @@ import { isHostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import { resolveHostSessionRuntimeFactoryResult } from '@/agent/runtime/session/loop/factoryResult';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createAgentIsolationSessionContext } from '@/daemon/agentIsolation/agentIsolationSessionContext';
 
 async function openNativeSession(cwd: string, session: ReturnType<typeof createMutableApiSessionClientFixture>, pluginExec: ReturnType<typeof createStablePluginExecService>, execution: 'configured' | 'non-isolated' | 'unavailable') {
@@ -141,6 +142,9 @@ async function openNativeSession(cwd: string, session: ReturnType<typeof createM
     }
 }
 
+/** A saved change summary belongs to the Account that asked for it. */
+const asRequester = <T>(effect: () => T) => runWithScmAccountScope('requester-account', effect);
+
 describe('Session checkpoint execution and captured-turn reads', () => {
     it.each(['configured', 'non-isolated', 'unavailable'] as const)('reads the real checkpoint producer output when Session execution is %s', async availability => {
         await withTempDir('happier-turn-scm-', async directory => {
@@ -190,7 +194,7 @@ describe('Session checkpoint execution and captured-turn reads', () => {
             const captures: Awaited<ReturnType<typeof captureScmComparison>>[] = [];
             try {
                 for (const [turnId, before, after] of [['turn-1', null, 'added\n'], ['turn-2', 'added\n', 'modified\n']] as const) {
-                    await phase(`send-${turnId}`, () => lifecycle.onBeforePromptDispatch?.({ messageId: turnId, prompt: 'edit' }));
+                    await phase(`send-${turnId}`, () => lifecycle.onBeforePromptDispatch?.({ messageId: turnId }));
                     await phase(`start-${turnId}`, () => lifecycle.onTurnStarted?.({ messageId: turnId, turnId, sequence: 1 }));
                     await writeFile(join(cwd, 'untracked.txt'), after);
                     await phase(`end-${turnId}`, () => lifecycle.publishTurnChangeSet({ eventKind: 'turn-final', turnChangeSet: {
@@ -202,7 +206,9 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                     if (availability !== 'unavailable' && turnId === 'turn-2') {
                         // [p03.CHECKPOINT-OP-2] One daemon operation per checkpoint phase; the daemon runs the Git commands.
                         expect({ send: roundTrips[`send-${turnId}`], start: roundTrips[`start-${turnId}`], end: roundTrips[`end-${turnId}`] }).toEqual({
-                            send: ['host_scm.checkpoint_v1'], start: ['host_scm.run_v1'], end: ['host_scm.checkpoint_v1'],
+                            // The service was replaced after the first Turn: its first request finds the old one gone and is repeated.
+                            send: ['host_scm.checkpoint_v1', 'host_scm.checkpoint_v1'],
+                            start: ['host_scm.run_v1'], end: ['host_scm.checkpoint_v1'],
                         });
                     }
                     const endpointReads: string[][] = [];
@@ -210,9 +216,9 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                         if (command.args[0] === 'rev-parse' && command.args.includes('--end-of-options')) endpointReads.push(command.args);
                         return reader(command);
                     };
-                    const captured = await runWithScmCommandRunner(readRunner, () => captureScmComparison({ cwd, sessionId, source: { kind: 'turnCheckpoint', turnId },
+                    const captured = await asRequester(() => runWithScmCommandRunner(readRunner, () => captureScmComparison({ cwd, sessionId, source: { kind: 'turnCheckpoint', turnId },
                         readTranscriptPage: async () => ({ messages: messages.map((data, index) => ({ seq: index + 1, createdAt: index + 1,
-                            content: { role: 'agent', content: { type: 'acp', provider: 'codex', data } } })), hasMore: false, nextAfterSeq: null }) }));
+                            content: { role: 'agent', content: { type: 'acp', provider: 'codex', data } } })), hasMore: false, nextAfterSeq: null }) })));
                     captures.push(captured);
                     if (availability === 'unavailable') {
                         expect(captured.comparison.endpoints).toEqual({});
@@ -223,8 +229,8 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                         expect(captured.comparison.inventory).toMatchObject({ state: 'complete', reasons: [], files: [{
                             path: 'untracked.txt', changeKind: before === null ? 'added' : 'modified', evidence: { state: 'available' },
                         }] });
-                        const pinned = await runWithScmCommandRunner(runner, () => prepareCapturedScmComparisonInvestigation({ cwd, sessionId,
-                            comparisonId: captured.comparison.id, directory: join(cwd, '.git', `investigation-${turnId}`) }));
+                        const pinned = await asRequester(() => runWithScmCommandRunner(runner, () => prepareCapturedScmComparisonInvestigation({ cwd, sessionId,
+                            comparisonId: captured.comparison.id, directory: join(cwd, '.git', `investigation-${turnId}`) })));
                         expect(await readFile(join(pinned.afterDirectory, 'untracked.txt'), 'utf8')).toBe(after);
                         expect(await readFile(join(pinned.beforeDirectory, 'tracked.bin'))).toEqual(binary);
                         expect(await readFile(join(pinned.afterDirectory, 'tracked.bin'))).toEqual(binary);
@@ -250,7 +256,7 @@ describe('Session checkpoint execution and captured-turn reads', () => {
                 expect(native.requests.slice(beforeUnsupported)).toEqual(['host_scm.run_v1']);
             } finally {
                 await lifecycle.onSessionEnd?.();
-                await Promise.all(captures.map(captured => deleteCapturedScmComparison({ cwd, sessionId, comparisonId: captured.comparison.id })));
+                await Promise.all(captures.map(captured => asRequester(() => deleteCapturedScmComparison({ cwd, sessionId, comparisonId: captured.comparison.id }))));
                 await native.dispose();
             }
         });

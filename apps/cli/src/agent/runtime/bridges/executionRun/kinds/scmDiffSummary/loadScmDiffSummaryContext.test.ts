@@ -199,7 +199,7 @@ describe('loadScmDiffSummaryContext complete comparison evidence', () => {
     const cwd = await repo(); const sessionId = 'deletion-session-a';
     const session = createMutableApiSessionClientFixture({ sessionId });
     const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: cwd, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
-    await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+    await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
     await writeFile(join(cwd, 'tracked.txt'), 'retained deletion basis\n');
     const first = await captureScmComparison({ cwd, source: { kind: 'workingTree' }, sessionId });
     const second = await captureScmComparison({ cwd, source: { kind: 'workingTree' }, sessionId: 'deletion-session-b' });
@@ -387,7 +387,7 @@ describe('loadScmDiffSummaryContext complete comparison evidence', () => {
     const cwd = await repo();
     const session = createMutableApiSessionClientFixture({ overrides: { sessionId: 'trusted-turn' } });
     const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: cwd, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
-    await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+    await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
     await lifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'turn-1', sequence: 1 });
     await writeFile(join(cwd, 'tracked.txt'), 'trusted\n');
     await lifecycle.onTurnFinal?.({ messageId: 'first', turnId: 'turn-1', status: 'completed', sequence: 2 });
@@ -426,13 +426,13 @@ describe('loadScmDiffSummaryContext complete comparison evidence', () => {
     const makeLifecycle = () => createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: cwd, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
     let lifecycle = makeLifecycle();
     await writeFile(join(cwd, 'tracked.txt'), 'pre-existing dirt\n');
-    await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+    await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
     await lifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'turn-1', sequence: 1 });
     await writeFile(join(cwd, 'tracked.txt'), 'agent changed\n');
     await lifecycle.onTurnFinal?.({ messageId: 'first', turnId: 'turn-1', status: 'completed', sequence: 2 });
     git(cwd, ['add', '.']); git(cwd, ['commit', '-m', 'user commit']);
     await lifecycle.onSessionEnd?.(); lifecycle = makeLifecycle();
-    await lifecycle.onBeforePromptDispatch?.({ messageId: 'second', prompt: 'revert' });
+    await lifecycle.onBeforePromptDispatch?.({ messageId: 'second' });
     await writeFile(join(cwd, 'tracked.txt'), 'pre-existing dirt\n');
     const captured = await loadScmDiffSummaryContext({ workingDirectory: cwd, sessionId: session.sessionId, input: input(cwd, { kind: 'session', sessionId: session.sessionId }) });
     expect(captured.files).toEqual([]);

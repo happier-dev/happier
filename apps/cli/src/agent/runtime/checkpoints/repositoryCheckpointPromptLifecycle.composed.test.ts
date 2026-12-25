@@ -130,7 +130,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: controller,
                     provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
                 try {
-                    await lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'edit' });
+                    await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
                     await lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 });
                     await writeFile(join(controller, 'controller-only.txt'), 'controller edit\n');
                     await writeFile(join(target, 'target-only.txt'), 'target edit\n');
@@ -162,7 +162,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         };
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot,
             provider: 'claude', source: { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
-        const capturing = Promise.resolve(lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'reply' }));
+        const capturing = Promise.resolve(lifecycle.onBeforePromptDispatch?.({ messageId: 'message' }));
         let starting: Promise<void> | undefined;
         let terminal: Promise<void> | undefined;
         try {
@@ -204,7 +204,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             event: AgentSessionRuntimeEventSchema.parse({ sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...event }),
         });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'reply' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
             await lifecycle.onTurnStarted?.({ messageId: 'message', turnId: 'turn', sequence: 1 });
             await projectEvent({ kind: 'turn-start', startedBy: 'host' });
             if (tools === 'shell') {
@@ -260,7 +260,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             event: { sessionId: session.sessionId, turnId: 'turn', emittedAtMs: ++sequence, sequence, ...event },
         });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
             if (checkpoint === 'delayed_alias') {
                 checkpointBoundaryHooks.beforeAlias = async () => { aliasEntered.resolve(); await releaseAlias.promise; };
                 checkpointBoundaryHooks.beforeFinalCapture = () => { capturedBeforeAlias = !aliasReleased; };
@@ -348,7 +348,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 ], hasMore: false, nextAfterSeq: null,
             }) });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
             await lifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'interrupted', sequence: 1 });
             await projectEvent({ kind: 'turn-start', startedBy: 'host' });
             await projectEvent({ kind: 'file-edit', editId: 'edit', path: 'tracked.txt', oldContent: 'initial\n', newContent: 'captured change\n' });
@@ -401,7 +401,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: false });
         try {
             await writeFile(join(repoRoot, 'tracked.txt'), 'already changed before resume\n');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'resumed', prompt: 'continue' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'resumed' });
             await lifecycle.onTurnStarted?.({ messageId: 'resumed', turnId: 'resumed' });
             expect(await readRepositoryCheckpointInitialEvidence({ cwd: repoRoot, scopeId: `${session.sessionId}:${repoRoot}` })).toMatchObject({
                 state: 'unavailable', recoverable: true,
@@ -415,10 +415,10 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot,
             provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
             await lifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'first' });
             sessionId = 'older-swapped-session';
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'swapped', prompt: 'continue old session' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'swapped' });
             await lifecycle.onTurnStarted?.({ messageId: 'swapped', turnId: 'swapped' });
             expect(await readRepositoryCheckpointInitialEvidence({ cwd: repoRoot, scopeId: `${sessionId}:${repoRoot}` })).toMatchObject({ state: 'unavailable', recoverable: true });
         } finally { await lifecycle.onSessionEnd?.(); await rm(repoRoot, { recursive: true, force: true }); }
@@ -431,14 +431,14 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         let lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
         try {
             await writeFile(join(repoRoot, 'tracked.txt'), 'pre-existing dirt\n');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
             await lifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'first' });
             const baseline = await runGit(repoRoot, ['rev-parse', '--verify', ref]);
             expect(await runGit(repoRoot, ['show', `${baseline}:tracked.txt`])).toBe('pre-existing dirt');
             await writeFile(join(repoRoot, 'tracked.txt'), 'agent change\n');
             await lifecycle.onSessionEnd?.();
             lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'resumed', prompt: 'continue' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'resumed' });
             await lifecycle.onTurnStarted?.({ messageId: 'resumed', turnId: 'resumed' });
             expect(await runGit(repoRoot, ['rev-parse', '--verify', ref])).toBe(baseline);
         } finally {
@@ -453,7 +453,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
         try {
             await writeFile(join(repoRoot, 'tracked.txt'), 'legacy initial dirt\n');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: firstMessageId, prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: firstMessageId });
             await lifecycle.onTurnStarted?.({ messageId: firstMessageId, turnId: 'legacy-turn', sequence: 2 });
             await writeFile(join(repoRoot, 'tracked.txt'), 'legacy agent change\n');
             await lifecycle.onTurnFinal?.({ messageId: firstMessageId, turnId: 'legacy-turn', status: 'completed', sequence: 3 });
@@ -484,12 +484,12 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot,
             provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'plugin-input-v1:first-id', prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'plugin-input-v1:first-id' });
             await lifecycle.onTurnStarted?.({ messageId: 'plugin-input-v1:first-id', turnId: 'first' });
             await runGit(repoRoot, ['update-ref', '-d', `refs/happier/checkpoints/${encodeRepositoryCheckpointScope(scopeId)}/session-initial`]);
             await rm(join(repoRoot, '.git', 'happier', 'checkpoint-evidence', encodeRepositoryCheckpointScope(scopeId), 'initial.json'));
             await writeFile(join(repoRoot, 'tracked.txt'), 'already changed after first dispatch\n');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'later-safe-id', prompt: 'continue' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'later-safe-id' });
             await lifecycle.onTurnStarted?.({ messageId: 'later-safe-id', turnId: 'later' });
             expect(await readRepositoryCheckpointInitialEvidence({ cwd: repoRoot, scopeId })).toMatchObject({ state: 'unavailable', recoverable: true });
         } finally { await lifecycle.onSessionEnd?.(); await rm(repoRoot, { recursive: true, force: true }); }
@@ -515,10 +515,10 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
         });
         const lifecycle = createRepositoryCheckpointPromptLifecycle({ session, runtimeDirectory: repoRoot, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: true });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first', prompt: 'edit' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'first' });
             await lifecycle.onTurnStarted?.({ messageId: 'first', turnId: 'first' });
             await writeFile(join(repoRoot, 'tracked.txt'), 'agent ran after failed capture\n');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'later', prompt: 'continue' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'later' });
             await lifecycle.onTurnStarted?.({ messageId: 'later', turnId: 'later' });
             expect(await readRepositoryCheckpointInitialEvidence({ cwd: repoRoot, scopeId: `${session.sessionId}:${repoRoot}` })).toEqual({
                 state: 'unavailable', reason: 'First checkpoint object write failed',
@@ -538,7 +538,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             const checkpointSequence = checkpointFirst ? 10 : 30;
             const toolSequence = checkpointFirst ? 30 : 10;
             if (!checkpointFirst) await writeFile(join(repoRoot, 'tracked.txt'), 'tool\n');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-checkpoint', prompt: 'edit with shell' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-checkpoint' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-checkpoint', turnId: 'checkpoint', sequence: checkpointSequence });
             await writeFile(join(repoRoot, 'tracked.txt'), 'checkpoint\n');
             await lifecycle.onTurnFinal?.({ messageId: 'message-checkpoint', turnId: 'checkpoint', status: 'completed', sequence: checkpointSequence + 2 });
@@ -590,7 +590,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                     session, runtimeDirectory, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, attributionRegistry: registry,
                 });
                 lifecycles.push(lifecycle);
-                await lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'inspect' });
+                await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
             }
             expect(registry.resolveAttributionScope({ repoRoot, intervalId: 'root-0:message' })).toBe('shared_worktree');
             expect(registry.resolveAttributionScope({ repoRoot, intervalId: 'root-1:message' })).toBe('shared_worktree');
@@ -612,7 +612,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             session, runtimeDirectory: repoRoot, provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, attributionRegistry: registry,
         });
         try {
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'inspect' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message' });
             if (completion === 'abort') {
                 await lifecycle.onTurnAbortedBeforeStart?.({ messageId: 'message' });
                 await lifecycle.onTurnAbortedBeforeStart?.({ messageId: 'message' });
@@ -646,7 +646,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 attributionRegistry,
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change tracked.txt' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await writeFile(join(repoRoot, 'tracked.txt'), 'changed\n', 'utf8');
             checkpointBoundaryHooks.beforeFinalCapture = () => {
@@ -676,7 +676,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 attributionRegistry,
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change tracked.txt' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await writeFile(join(repoRoot, 'tracked.txt'), 'changed\n', 'utf8');
             checkpointBoundaryHooks.beforeDiff = () => {
@@ -704,7 +704,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change nothing' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
 
@@ -725,7 +725,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change nothing' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
 
@@ -746,7 +746,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change tracked.txt' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await writeFile(join(repoRoot, 'tracked.txt'), 'changed\n', 'utf8');
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
@@ -793,7 +793,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
             });
 
             await writeFile(join(repoRoot, 'tracked.txt'), 'before prompt\n', 'utf8');
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change tracked.txt' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await writeFile(join(repoRoot, 'tracked.txt'), 'changed\n', 'utf8');
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
 
@@ -833,7 +833,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 turnId: 'turn-1',
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change nothing' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await runGit(repoRoot, ['update-ref', '-d', refs.messageStart!.ref]);
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
@@ -855,7 +855,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change nothing' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await rename(join(repoRoot, '.git'), join(repoRoot, '.git.removed'));
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });
@@ -882,7 +882,7 @@ describe('createRepositoryCheckpointPromptLifecycle', () => {
                 turnId: 'turn-1',
             });
 
-            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1', prompt: 'change nothing' });
+            await lifecycle.onBeforePromptDispatch?.({ messageId: 'message-1' });
             await lifecycle.onTurnStarted?.({ messageId: 'message-1', turnId: 'turn-1' });
             await runGit(repoRoot, ['update-ref', '-d', refs.turnStart!.ref]);
             await lifecycle.onTurnFinal?.({ messageId: 'message-1', turnId: 'turn-1', status: 'completed' });

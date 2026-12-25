@@ -131,7 +131,7 @@ describe('initial checkpoint of an attached Session', () => {
                 provider: 'codex', source: { protocol: 'native', agent: { pluginId: 'happier.agent.codex', localId: 'codex' } }, sessionIsNew: false });
             try {
                 const messageId = earliestLocalId?.startsWith('plugin-input-v1:') ? earliestLocalId : 'first';
-                await lifecycle.onBeforePromptDispatch?.({ messageId, prompt: 'edit' });
+                await lifecycle.onBeforePromptDispatch?.({ messageId });
                 await lifecycle.onTurnStarted?.({ messageId, turnId: messageId });
                 const initial = await readRepositoryCheckpointInitialEvidence({ cwd: repoRoot, scopeId: `${sessionId}:${repoRoot}` });
                 if (earliestLocalId === messageId) {
@@ -142,7 +142,7 @@ describe('initial checkpoint of an attached Session', () => {
                     expect(initial).toMatchObject({ state: 'unavailable', recoverable: true });
                 }
                 await writeFile(join(repoRoot, 'tracked.txt'), 'later agent edit\n');
-                await lifecycle.onBeforePromptDispatch?.({ messageId: 'later', prompt: 'continue' });
+                await lifecycle.onBeforePromptDispatch?.({ messageId: 'later' });
                 await lifecycle.onTurnStarted?.({ messageId: 'later', turnId: 'later' });
                 expect(await readRepositoryCheckpointInitialEvidence({ cwd: repoRoot, scopeId: `${sessionId}:${repoRoot}` })).toEqual(initial);
                 expect(transcriptReads).toBe(1);

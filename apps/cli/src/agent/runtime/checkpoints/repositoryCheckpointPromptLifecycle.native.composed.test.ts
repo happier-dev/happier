@@ -77,7 +77,7 @@ it('holds an opened native mutation until checkpoint preparation completes and p
         let send: Promise<void> | undefined;
         try {
             expect(operations.setBeforeToolExecution).toBeTypeOf('function');
-            capture = Promise.resolve(lifecycle.onBeforePromptDispatch?.({ messageId: 'message', prompt: 'edit' }));
+            capture = Promise.resolve(lifecycle.onBeforePromptDispatch?.({ messageId: 'message' }));
             await entered.promise;
             operations.setBeforeToolExecution?.(async () => { await capture; });
             operations.beginTurnLifecycle();
