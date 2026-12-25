@@ -90,7 +90,7 @@ describe('createUpdatesAction', () => {
             executeItem: executeItemSpy,
         })));
 
-        const executeChild = vi.fn(async (_parentId, childId) => {
+        const executeChild = vi.fn<Parameters<typeof createUpdatesAction>[1]>(async (_parentId, childId) => {
             if (childId === MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1) return { ok: true as const, result: { status: 'accepted' } };
             if (childId === 'machines.agents.install') return { ok: true as const, result: { ok: true, jobId: 'job-1' } };
             if (childId === 'machines.capabilities.install') return { ok: true as const, result: { supported: true, response: { ok: true } } };
@@ -98,12 +98,13 @@ describe('createUpdatesAction', () => {
         });
 
         const controller = new AbortController();
+        const actionCaller = { kind: 'session' as const, sessionId: 'sess-42', starterDepth: 0, turnDepth: 0 };
         const context: ActionExecutorContext = {
             surface: 'agent',
             authority: 'account_automation',
             serverId: scope.serverId,
             runtimeAccountId: scope.accountId,
-            actionCaller: { kind: 'session', sessionId: 'sess-42' },
+            actionCaller,
             signal: controller.signal,
         };
         const action = createUpdatesAction(createAccountStub(), executeChild);
@@ -121,7 +122,7 @@ describe('createUpdatesAction', () => {
             MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1,
             { serverId: scope.serverId, machineId: 'studio' },
             expect.objectContaining({
-                actionCaller: { kind: 'session', sessionId: 'sess-42' },
+                actionCaller,
                 runtimeAccountId: scope.accountId,
                 signal: controller.signal,
             }),
@@ -141,7 +142,7 @@ describe('createUpdatesAction', () => {
         ]);
         for (const [, , , childContext] of executeChild.mock.calls) {
             expect(childContext).toMatchObject({
-                actionCaller: { kind: 'session', sessionId: 'sess-42' },
+                actionCaller,
                 runtimeAccountId: scope.accountId,
                 signal: controller.signal,
             });

@@ -6519,7 +6519,7 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
   const reportDefinition = () => createWorkflowDefinitionFixture({
     blocks: [{
       kind: 'step', id: 'notes', name: 'Draft release notes',
-      document: { text: 'Draft the notes', references: [] }, input: [],
+      document: { text: 'Draft the notes', references: [], attachments: [] }, input: [],
       result: { kind: 'json', schema: { type: 'object', properties: {
         sections: { type: 'array', items: { type: 'string' } }, headline: { type: 'string', title: 'Headline' },
       } } },
@@ -6638,7 +6638,7 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
 
   it('reads a Decision as its chosen value', async () => {
     const definition = createWorkflowDefinitionFixture({
-      blocks: [{ kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [] }, input: [],
+      blocks: [{ kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [], attachments: [] }, input: [],
         result: { kind: 'decision', decisions: ['ship', 'hold'] } }],
       finalOutput: { kind: 'result', producer: { blockId: 'judge', scope: { kind: 'current' } }, path: [] },
     });
@@ -6651,7 +6651,7 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
 
   it('reads a Decision returned with its reason as the choice and why, not as raw fields', async () => {
     const definition = createWorkflowDefinitionFixture({
-      blocks: [{ kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [] }, input: [],
+      blocks: [{ kind: 'step', id: 'judge', name: 'Judge', document: { text: 'Decide', references: [], attachments: [] }, input: [],
         result: { kind: 'decision', decisions: ['ship', 'hold'] } }],
       finalOutput: { kind: 'result', producer: { blockId: 'judge', scope: { kind: 'current' } }, path: [] },
     });

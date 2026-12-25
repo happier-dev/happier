@@ -37,7 +37,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 function run(status: DaemonExecutionRunEntry['status'] = 'running'): DaemonExecutionRunEntry {
     return { pid: 123, happySessionId: null, runId: 'run-one', callId: 'call-one', sidechainId: 'side-one',
-        intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        intent: 'review', backendTarget: { kind: 'backend', backendId: 'claude' },
         runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral',
         status, startedAtMs: 100, updatedAtMs: 100, display: { title: 'Review storefront' } };
 }
@@ -163,7 +163,7 @@ describe('useMachineExecutionRuns', () => {
         const input = { machineId: 'machine-one', enabled: true,
             accountScope: createServerAccountScope(serverId, 'alice') };
         const hook = await renderHook((props: typeof input) => useMachineExecutionRuns(props), { initialProps: input });
-        await vi.waitFor(() => expect(hook.getCurrent().state.runs[0]?.display?.title).toBe('Alice private review'));
+        await vi.waitFor(() => expect(hook.getCurrent().state.runs[0]?.display).toMatchObject({ title: 'Alice private review' }));
         const nextRuns = createDeferred<{ runs: DaemonExecutionRunEntry[] }>();
         rpc.mockReturnValue(nextRuns.promise);
         await act(async () => { await served.switchAccount('main', 'bob'); });
@@ -173,6 +173,6 @@ describe('useMachineExecutionRuns', () => {
         } finally {
             await act(async () => { nextRuns.resolve({ runs: [{ ...run(), display: { title: 'Bob review' } }] }); });
         }
-        await vi.waitFor(() => expect(hook.getCurrent().state.runs[0]?.display?.title).toBe('Bob review'));
+        await vi.waitFor(() => expect(hook.getCurrent().state.runs[0]?.display).toMatchObject({ title: 'Bob review' }));
     });
 });

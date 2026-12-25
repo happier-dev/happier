@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -498,7 +499,7 @@ describe('W34-B UI Pass 9 — Pane, Server-Status & Session Selector Cost Contra
         const originSession = makeSession({
             id: 'sess-origin-wf',
             serverId,
-            access: 'owner',
+            access: createSessionAccessFixture(),
             metadata: {
                 path: '/repo/demo',
                 host: 'macbook',
@@ -519,9 +520,9 @@ describe('W34-B UI Pass 9 — Pane, Server-Status & Session Selector Cost Contra
         };
         const seedId = storeWorkflowReviewedRunSeed({
             name: 'Plan Review Flow',
-            project: { kind: 'machine_path', machineId: 'mach-1', path: '/repo/demo' },
+            project: { machineId: 'mach-1', directory: '/repo/demo' },
             definition: createWorkflowDefinitionFixture(),
-            executionTarget: { kind: 'machine', machineId: 'mach-1' },
+            executionTarget: { kind: 'session' },
             inputs: {},
             sourceRunId: 'run-origin-1',
             planReview: {

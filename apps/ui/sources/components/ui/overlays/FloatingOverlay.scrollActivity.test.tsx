@@ -86,6 +86,9 @@ function CensusGrid() {
         detail="none"
         scroll="page"
         minCardWidth={320}
+        minListWidth={320}
+        minDetailWidth={320}
+        preferredListRatio={0.5}
       />
     </CoreCollectionScope>
   );

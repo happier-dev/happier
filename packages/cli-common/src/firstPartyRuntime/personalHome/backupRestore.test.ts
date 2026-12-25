@@ -709,7 +709,7 @@ describe('Personal Home backup and restore owner', () => {
       });
       const stage = join(root, 'craft');
       await mkdir(stage, { recursive: true });
-      await tar.extract({ file: outputPath, cwd: stage, strict: true, preservePaths: false, follow: false });
+      await tar.extract({ file: outputPath, cwd: stage, strict: true, preservePaths: false });
       await mkdir(join(stage, 'files/other'), { recursive: true });
       const baseNames = ['manifest.json', 'database/home.sqlite', 'secrets/handy-master-secret.txt', 'configuration/home.env.json', 'files/public', 'files/public/nested', 'files/public/nested/readme.txt', 'files/private', 'files/private/secret.txt'];
       const control = join(root, 'control.tar');

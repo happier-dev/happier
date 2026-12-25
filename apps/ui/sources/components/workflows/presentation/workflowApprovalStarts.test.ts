@@ -91,7 +91,7 @@ describe('every way an edited Workflow can start', () => {
         const chosen = { profileId: careful, from: 'trigger' };
         expect(reading([{ ...watch, defaultApprovalProfileId: careful }])).toEqual({ kind: 'byStart', outside: chosen, otherwise: nothing });
         expect(reading([watch], undefined, editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'update',
-            triggerId: AutomationTriggerIdSchema.parse('watch'), trigger: { kind: 'prComment', enabled: true, pullRequest, defaultApprovalProfileId: careful } })))
+            triggerId: AutomationTriggerIdSchema.parse('watch'), trigger: { kind: 'prComment', pullRequest, defaultApprovalProfileId: careful } })))
             .toEqual({ kind: 'byStart', outside: chosen, otherwise: nothing });
     });
 

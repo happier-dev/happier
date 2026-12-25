@@ -760,6 +760,7 @@ describe('useDeclarativeDocumentSource', () => {
             methods: ['watchResource'],
             watchResource: async () => ({
                 dispose: vi.fn(),
+                subscriptionId: 'dashboard-watch',
                 // The exact mounted watch says the daemon has advanced since
                 // the baseline read, so L1 correctly starts one re-sync.
                 admittedDigest: resourceDigest(`sha256:${'2'.repeat(64)}`),
@@ -1450,7 +1451,7 @@ describe('useDeclarativeDocumentSource', () => {
         let deliver: ((event: ResourceSubscriptionEvent) => void) | undefined;
         const watchResource: PluginUiHostApi['watchResource'] = async (_resource, listener) => {
             deliver = listener;
-            return { dispose: vi.fn(), admittedDigest: liveResource.digest };
+            return { dispose: vi.fn(), subscriptionId: 'dashboard-watch', admittedDigest: liveResource.digest };
         };
         const hostApi = createDocumentHost({
             readResource,

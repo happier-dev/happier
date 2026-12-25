@@ -1,4 +1,5 @@
 import { createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1711,7 +1712,7 @@ describe('createDefaultActionExecutor approvals', () => {
             const dispatched: unknown[] = [];
             homes.answer(homeId, 'POST /v1/actions/session.message.send', { select: body => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-                dispatched.push(request.envelope.input);
+                dispatched.push('input' in request.envelope ? request.envelope.input : undefined);
                 expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                     purpose: { kind: 'external_action' }, machineId: 'machine-exact', installationId: 'installation-1',
                     serverIdentityId: 'srv_approval_home', installationPrivateKey: installation.secretKey,
@@ -2439,7 +2440,7 @@ describe('createDefaultActionExecutor approvals', () => {
             runtimeAccountId: 'account-a', defaultSessionId: 's1', defaultSessionMachineId: machineId,
             actionCaller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 },
             actionRequestId: 'agent-url-invocation', signal: abort.signal,
-            actionsSettings: { v: 1, actions: { 'links.openExternal': { approvalRequiredSurfaces: ['agent'] } } },
+            actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'links.openExternal': { approvalRequiredSurfaces: ['agent'] } } }),
         });
         const settled = originalCall.catch(() => null);
         const statusesAtMachine: ApprovalRequest['status'][] = [];
@@ -3169,7 +3170,8 @@ describe('createDefaultActionExecutor approvals', () => {
 
         const storedRow = homes.artifacts(e2eeHomeId).read(artifactId);
         expect(storedRow?.provenanceDataEncryptionKey ?? null).toBeNull();
-        const openedBody = await codec.decryptBody(storedRow!.body);
+        if (!storedRow?.body) throw new Error('Expected the stored Approval content');
+        const openedBody = await codec.decryptBody(storedRow.body);
         expect(ApprovalRequestSchema.parse(JSON.parse(openedBody!.body as string))).toMatchObject({
             status: 'executed',
             execution: { ok: true },

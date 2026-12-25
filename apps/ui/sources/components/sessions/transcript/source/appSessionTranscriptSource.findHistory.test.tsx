@@ -124,7 +124,7 @@ describe('source-owned initial Session input', () => {
                     content: { type: 'text', text: 'Initial question' },
                 }, {
                     id: 'opening-output', seq: 1, localId: null, createdAt: 1, role: 'agent', isSidechain: false,
-                    content: [{ type: 'text', text: 'Ready to help' }],
+                    content: [{ type: 'text', text: 'Ready to help', uuid: 'opening-output', parentUUID: null }],
                 }]);
                 storage.getState().markSessionMessagesHistoryStartLoaded(id);
             });

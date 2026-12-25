@@ -15,7 +15,6 @@ const MACHINE_ID = 'watching-machine';
 const draft: WorkflowEditorDraft = {
   draftId: 'starter',
   name: 'Investigate',
-  version: 1,
   defaults: {},
   inputs: [],
   blocks: [],

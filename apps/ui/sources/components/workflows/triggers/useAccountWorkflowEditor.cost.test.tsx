@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 
@@ -36,6 +37,8 @@ vi.mock('./useOpenTriggerAsWorkflow', () => ({
 
 const { useAccountWorkflowEditor } = await import('./useAccountWorkflowEditor');
 
+const TRIGGER_ID = AutomationTriggerIdSchema.parse('trig-1');
+
 function createTriggerSet(revision = 1, enabled = true): WorkflowTriggerSetV1 {
     return {
         automationId: 'auto-1',
@@ -43,7 +46,7 @@ function createTriggerSet(revision = 1, enabled = true): WorkflowTriggerSetV1 {
         enabled,
         health: 'available',
         triggers: [{
-            id: 'trig-1',
+            id: TRIGGER_ID,
             revision,
             enabled,
             kind: 'schedule',
@@ -85,7 +88,7 @@ describe('useAccountWorkflowEditor write-receipt cost contract', () => {
         await act(async () => {
             await hook.getCurrent().add({} as never, undefined);
             for (let i = 0; i < 9; i += 1) {
-                await hook.getCurrent().toggle({ automationId: 'auto-1', triggerId: 'trig-1' }, i % 2 === 0);
+                await hook.getCurrent().toggle({ automationId: 'auto-1', triggerId: TRIGGER_ID }, i % 2 === 0);
             }
         });
 
@@ -94,7 +97,7 @@ describe('useAccountWorkflowEditor write-receipt cost contract', () => {
         expect(retry).toHaveBeenCalledTimes(0);
 
         await act(async () => {
-            await hook.getCurrent().remove({ automationId: 'auto-1', triggerId: 'trig-1' });
+            await hook.getCurrent().remove({ automationId: 'auto-1', triggerId: TRIGGER_ID });
         });
         expect(retry).toHaveBeenCalledTimes(1);
     });
@@ -119,7 +122,7 @@ describe('useAccountWorkflowEditor write-receipt cost contract', () => {
         }));
 
         await act(async () => {
-            await hook.getCurrent().toggle({ automationId: 'auto-1', triggerId: 'trig-1' }, false);
+            await hook.getCurrent().toggle({ automationId: 'auto-1', triggerId: TRIGGER_ID }, false);
         });
 
         expect(acknowledge).toHaveBeenCalledTimes(1);
@@ -146,7 +149,7 @@ describe('useAccountWorkflowEditor write-receipt cost contract', () => {
         }));
 
         await act(async () => {
-            await hook.getCurrent().toggle({ automationId: 'auto-1', triggerId: 'trig-1' }, false);
+            await hook.getCurrent().toggle({ automationId: 'auto-1', triggerId: TRIGGER_ID }, false);
         });
 
         expect(retry).toHaveBeenCalledTimes(1);

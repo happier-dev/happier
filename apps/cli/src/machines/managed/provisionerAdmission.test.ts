@@ -124,8 +124,10 @@ it('admits an accepted-input Start without feeding the opened E2EE Machine to th
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true as const };
     },
-    approvalsWaitForDecision: (args: Parameters<typeof coordinator.waitForDecision>[0]) =>
-      coordinator.waitForDecision({ ...args, readRequest: async () => stored ?? null }),
+    approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => {
+      const result = await coordinator.waitForDecision({ ...args, readRequest: async () => stored ?? null });
+      return { ...result, request: ApprovalRequestV2Schema.parse(result.request) };
+    },
     approvalsResolveBlockingDecision: (args: Parameters<typeof coordinator.resolveBlockingDecision>[0]) =>
       coordinator.resolveBlockingDecision(args),
   };

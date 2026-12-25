@@ -70,7 +70,7 @@ async function openOnPreset(machines: readonly ReturnType<typeof computer>[], aw
     const foot = async () => {
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'p-sentence-add-trigger-menu')!;
         await act(async () => { menu.props.onOpenChange(true); });
-        return () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'p-sentence-add-trigger-menu')!.props.footer as React.ReactElement;
+        return () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'p-sentence-add-trigger-menu')!.props.footer as React.ReactElement<{ children?: React.ReactNode }>;
     };
     return { screen, serverId, foot };
 }

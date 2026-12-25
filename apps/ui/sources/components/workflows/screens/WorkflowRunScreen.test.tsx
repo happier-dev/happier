@@ -1,3 +1,5 @@
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
@@ -738,7 +740,7 @@ it('keeps the Home managed-machine read across a switch between two Runs on that
     const runB = createWorkflowRunSummaryFixture({ id: '22222222-2222-4222-8222-222222222222', state: 'succeeded', origin: { kind: 'direct' } });
     const screen = await renderRunScreen({ run: runA, invocations: [] });
     const store = getStorage();
-    const machine = store.getState().machines[runA.machineId]!;
+    const machine = store.getState().machines[runA.machineId!]!;
     await act(async () => store.getState().applyMachines(
         [{ ...machine, managedMachineRef: { homeId: servedHomeId, managedId: 'managed-1' } }],
         false,
@@ -781,7 +783,7 @@ it('renders an executing Run once for a native Start and stays quiet on unchange
     await vi.waitFor(() => expect(readContentProps()).toBeTruthy());
     const store = getStorage();
     const source = { sourceServerId: servedHomeId, sourceAccountId: 'account-a' };
-    const machine = { ...store.getState().machines[run.machineId]!, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 as const };
+    const machine = { ...store.getState().machines[run.machineId!]!, active: true, activeAt: Date.now(), presenceProtocolVersion: 1 as const };
     await act(async () => store.getState().applyMachines([machine], false, source));
     commits = 0;
     for (let beat = 1; beat <= 3; beat += 1) {
@@ -898,6 +900,7 @@ async function acceptedStorage(value: unknown) {
     const run = detail.run;
     storedRunDetails.set(run.id, fixtureRecord(detail));
     const context = detail.acceptedContext;
+    if (context.machineId === null) throw new Error('Run fixture requires a Machine');
     const frozen = context.materializedLeaves.length > 0 ? WorkflowAcceptedSnapshotV1Schema.parse({
         ...context, definition: detail.definition, authoredDefinition: detail.authoredDefinition,
         metadata: context.metadata ?? null,
@@ -1760,7 +1763,7 @@ describe('WorkflowRunScreen', () => {
             invocations: [root, first],
             attentionInvocations: [],
             historyNextCursor: 'usage-tail',
-            historyContinuation: async () => invocationPage([second]),
+            historyContinuation: async () => ({ ...invocationPage([second]), invocationDetails: [] }),
         });
         expect(detailActions.getRun).toHaveBeenCalledTimes(1);
         expect(readContentProps()?.usageLabel).toContain('300');
@@ -1972,7 +1975,7 @@ describe('WorkflowRunScreen', () => {
             finishedAt: '2026-10-19T04:58:00.000Z' });
         const failed = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', createdAt: '2026-10-19T03:42:00.000Z',
             updatedAt: run.finishedAt! });
-        const machine = storeState.state.machines[run.machineId]!;
+        const machine = storeState.state.machines[run.machineId!]!;
         getStorage().setState({ machines: { [machine.id]: { ...machine, active: false,
             activeAt: Date.parse('2026-10-19T10:28:00.000Z') } } });
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'root',
@@ -2311,8 +2314,8 @@ describe('WorkflowRunScreen', () => {
     // Owner 12-14: a waiting Run says why it asks, beside the request, for a built-in and a plugin Action alike.
     it.each(['invitation', 'external'] as const)('says on the Run why a request from a trigger that asks first asks, and opens its trigger (%s)', async requestKind => {
         const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', workflowCustodyState: 'pending',
-            origin: { kind: 'automation', automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
-                occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } });
+            origin: { kind: 'automation', automationId: 'automation-1', cause: { kind: 'conversation', triggerId: AutomationTriggerIdSchema.parse('trigger-1'),
+                occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1_800_000_000_000 } } });
         const scope = getStorage().getState().profileScope;
         if (!scope) throw new Error('Expected scope');
         const own = createWorkflowPublicationApprovalArtifact({ id: 'own-outside', runId: run.id, scope, requestKind,
@@ -5728,7 +5731,7 @@ describe('WorkflowRunScreen', () => {
         await act(async () => {
             getStorage().setState((state) => {
                 const next = new Map(state.workflowRunReviewBuffers);
-                next.set('unrelated-run', { drafts: new Map([['inv-x', 'draft']]), readings: new Map() });
+                next.set('unrelated-run', { drafts: new Map([['inv-x', { text: 'draft', contentRevision: '1' }]]), readings: new Map() });
                 return { workflowRunReviewBuffers: next };
             });
         });
@@ -6086,7 +6089,6 @@ describe('WorkflowRunScreen', () => {
             historyNextCursor: 'hist-2',
             attentionNextCursor: 'attn-2',
             historyContinuation: async () => ({ invocations: [], invocationDetails: [], parentRevision: 1 }),
-            attentionContinuation: async () => ({ invocations: [], invocationDetails: [], parentRevision: 1 }),
             wrap: content => {
                 storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(pagingRun)]);
                 return content;

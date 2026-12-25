@@ -8,7 +8,7 @@ import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 
 afterEach(standardCleanup);
 
-const when = {
+const when: React.ComponentProps<typeof WorkflowTriggerBlock>['when'] = {
   kind: 'action',
   phase: 'before',
   actionIds: ['deployments.environment.deploy'],
@@ -18,7 +18,7 @@ const when = {
     serverId: 'server-identity',
     environmentId: 'env-production',
   },
-} as const;
+};
 
 function block(viewOnlySubject: boolean) {
   return (

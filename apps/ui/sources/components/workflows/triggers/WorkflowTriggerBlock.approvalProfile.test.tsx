@@ -37,7 +37,7 @@ function storeCarefulProfile(home: Account) {
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, home.scope.accountId));
 }
 
-function block(home: Account, when: BlockProps['when'], onChangeWhen?: BlockProps['onChangeWhen']) {
+function block(home: Account, when: BlockProps['when'], onChangeWhen: BlockProps['onChangeWhen']) {
   return (
     <WorkflowTriggerBlock
       testID="t"
@@ -87,6 +87,6 @@ it('still shows the stored profile after a saved pull request trigger is switche
 it('keeps the profile off a schedule, which its owner starts', async () => {
   account = await createSecretSettingsTestHarness({ mode: 'plain' });
   const screen = await renderScreen(block(account, { kind: 'schedule',
-    schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null } }, vi.fn()));
+    schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 }, expression: '0 9 * * *', timezone: null }, vi.fn()));
   expect(screen.findByTestId(PROFILE)).toBeNull();
 });

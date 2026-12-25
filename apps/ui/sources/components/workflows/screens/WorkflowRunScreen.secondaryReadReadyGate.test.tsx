@@ -166,6 +166,7 @@ async function acceptedStorage(value: unknown) {
     const run = detail.run;
     storedRunDetails.set(run.id, fixtureRecord(detail));
     const context = detail.acceptedContext;
+    if (context.machineId === null) throw new Error('Run fixture requires a Machine');
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition: detail.authoredDefinition ?? detail.definition,
         admission: { kind: 'user' },

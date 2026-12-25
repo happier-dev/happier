@@ -12,7 +12,7 @@ describe('private registration scope', () => {
                 { family: 'agents', localId: 'agent', target: { realm: 'daemon' } },
             ],
         });
-        if (!('providers' in scope.api)) throw new Error('Expected daemon registrations');
+        if (!('agents' in scope.api)) throw new Error('Expected daemon registrations');
         const runtime = {
             value: 'first',
             helper: () => 'helper',

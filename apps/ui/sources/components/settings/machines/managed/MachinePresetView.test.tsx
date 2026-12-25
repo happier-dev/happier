@@ -4471,7 +4471,7 @@ describe('reachable preset detail', () => {
       launch: { ...preset.launch, credentials: [{ purpose: { consumer: preset.launch.provider, purpose: 'cloud-api' },
         account: { service: preset.launch.provider, accountId: 'managers-account' } }] },
       teamAcquireDelegated: false,
-    } as const;
+    } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
     let storedPreset = createPlainManagedMachinePresetFixture(teamPreset);
     harness.answer(serverId, '/v1/machines/presets/get', {
       select: () => ({ body: { kind: 'found', preset: storedPreset } }),

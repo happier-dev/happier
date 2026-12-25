@@ -56,9 +56,13 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
 
   for (const mismatch of [false, true]) {
     const phases: string[] = [];
+    // The computer that creates the guest signs for it; the Account signed that computer.
+    const signed = { homeId: managedEnrollment.homeId, accountId: 'owner', ...installation };
     const registration = { managedId: managedEnrollment.managedId, installationId: installation.installationId, token: 'private-test-token',
-      installationBinding: { v: 1 as const, homeId: managedEnrollment.homeId, accountId: 'owner', machineId: 'joined', ...installation,
-        accountSignature: Buffer.alloc(3309, 8).toString('base64url') } };
+      installationBinding: { v: 3 as const, ...signed, machineId: 'joined',
+        approver: { v: 1 as const, ...signed, machineId: 'controller', installationId: 'installation',
+          accountSignature: Buffer.alloc(3309, 8).toString('base64url') },
+        approverSignature: Buffer.alloc(64, 8).toString('base64url') } };
     const prepareRegistration = async (observed: typeof installation) => {
       expect(observed.installationId).toBe(installation.installationId);
       expect(observed.installationEd25519Pk).toBe(installation.installationEd25519Pk);
@@ -1183,7 +1187,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
           const label: RemoteLabel = mapArgsToRemoteLabel(args);
           return await runRemoteCommandBase({
             label,
-            parsed,
+            parsed: { ...parsed, channel: 'stable' },
             auth,
             knownHostsMode,
             data: {

@@ -161,8 +161,8 @@ async function harness(outcome: 'admitted' | 'not-sent' | 'unknown' | 'delayed' 
             { name: 'participants', valueType: 'json' as const, required: true },
             { name: 'previousRoundContext', valueType: 'json' as const, required: false },
         ] };
-        await owner.execute({ actionId: 'workflow.run.start', input: { runId: priorId,
-            source: { kind: 'inline', definition: priorDefinition }, inputs: { participants: ['retained-participant'] } }, context });
+        await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId: priorId,
+            source: { kind: 'inline', definition: priorDefinition }, inputs: { participants: ['retained-participant'] } }), context });
         const prior = entries.get(priorId)!;
         entries.set(priorId, { ...prior, run: { ...prior.run, state: 'succeeded' } });
         const opened = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId: priorId }, context }));
@@ -349,7 +349,7 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
     });
     it.each([
         { outcome: 'admission-unavailable', reason: 'session.startFailure.cause.admission_unavailable' },
-        { outcome: 'not-admitted', reason: 'workflows.problem.generic' },
+        { outcome: 'not-admitted', reason: 'ui.pluginUi.actionFailed errors.tryAgain' },
     ] as const)('does not reconcile or dispatch after a generic known no-admission result ($outcome)', async ({ outcome, reason }) => {
         const h = await harness(outcome);
         await h.screen.pressByTestIdAsync('workflow-run-inputs-run');

@@ -571,8 +571,9 @@ describe('Plugin Event Automation setup orchestration', () => {
         const { Modal } = await import('@/modal');
         const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
         if (!admitted.ok) throw new Error('Invalid machine services plugin manifest');
-        const declared = admitted.manifest.contributes.events.find(candidate => candidate.id === eventRef.localId)!;
-        const setupRef = declared.automation!.source!.setupActionRef;
+        const declared = admitted.manifest.contributes.events.find(candidate => candidate.id === eventRef.localId);
+        if (!declared || !('automation' in declared) || !declared.automation?.source) throw new Error('Expected the folder Event to declare its source');
+        const setupRef = declared.automation.source.setupActionRef;
         const declaration = admitted.manifest.contributes.actions.find(action => action.id === setupRef.localId)!;
         const base = eligibleEvent();
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({ ...base,
@@ -591,8 +592,9 @@ describe('Plugin Event Automation setup orchestration', () => {
         storage.setState({ machineListStatusByServerId: { [SERVER_ID]: 'idle' }, machineListByServerId: { [SERVER_ID]: [createMachineFixture({
             id: MACHINE_ID, metadata: createMachineMetadataFixture({ homeDir: '/home/me' }) })] } });
         onTestFinished(() => storage.setState({ machineListByServerId, machineListStatusByServerId }));
-        const dispatch = vi.fn<PluginContributedActionDispatch>(async ({ input }) => ({ ok: true as const, result: {
-            v: 1, sourceInstanceId: 'folder:inbox', sourceContractVersion: 1, sourceConfig: input, displayLabel: '/srv/inbox' } }));
+        const dispatch = vi.fn<PluginContributedActionDispatch>(async () => ({ ok: true as const, result: {
+            v: 1, sourceInstanceId: 'folder:inbox', sourceContractVersion: 1,
+            sourceConfig: { v: 1, machineId: MACHINE_ID, directoryPath: chosen }, displayLabel: '/srv/inbox' } }));
         const params = durablePushSetupParams(event);
         const result = await configurePluginEventAutomationSetup({ ...params, present: undefined, dispatch, observationTransport: 'checkpointedPull',
             resolveExecutionOrigin: () => executionOrigin(MATERIALIZATION_ID, eventRef.pluginId) });
@@ -624,9 +626,9 @@ describe('Plugin Event Automation setup orchestration', () => {
         });
         setupSchemas.set(event.setupAction.id, inputSchema);
         const params = durablePushSetupParams(event);
-        params.dispatch.mockResolvedValue({ ok: true, result: { v: 1, sourceInstanceId: 'backup-source',
-            sourceContractVersion: 3, sourceConfig: { serverId: SERVER_ID }, displayLabel: 'Machine resources' } });
         const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: 'checkpointedPull',
+            dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'backup-source',
+                sourceContractVersion: 3, sourceConfig: { serverId: SERVER_ID }, displayLabel: 'Machine resources' } }),
             present: ({ form, onSubmitOptions }) => {
                 onSubmitOptions?.(path => path === 'serverId' ? { value: SERVER_ID, label: 'Dev Home' } : undefined);
                 void form.submit();
@@ -958,7 +960,9 @@ describe('Plugin Event Automation setup orchestration', () => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { GITHUB_CONNECTED_ACCOUNT_SERVICE } = await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
         const deploymentAccount = { ...ACCOUNT, service: GITHUB_CONNECTED_ACCOUNT_SERVICE };
-        const declaration = PLUGIN_MANIFEST.contributes.actions?.find((action) => action.id === 'automation/setup-deployment-review-event-v1');
+        const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!admitted.ok) throw new Error('Invalid GitHub plugin manifest');
+        const declaration = admitted.manifest.contributes.actions.find((action) => action.id === 'automation/setup-deployment-review-event-v1');
         expect(declaration).toBeDefined();
         const fixture = eligibleEvent();
         // The daemon boundary transports the real provider declaration. The

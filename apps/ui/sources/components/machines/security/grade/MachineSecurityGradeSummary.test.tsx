@@ -205,7 +205,7 @@ describe('Machine Security grade summary', () => {
   it('names each Not checked row by its check, says its own evidence gap and offers its recovery Action', async () => {
     const result: MachineSecurityInspectResultV1 = {
       ...failing(),
-      updates: { status: 'unavailable', reason: 'updates_observation_unavailable' },
+      updates: { status: 'unavailable', reason: 'required_fact_unavailable' },
       rows: [
         { check: 'osUpdates', state: 'unread', reason: 'updates_observation_unavailable',
           recovery: { actionId: 'machines.security.inspect', target: { machineId: 'shop-prod' } } },
@@ -452,7 +452,7 @@ describe('Machine Security grade summary', () => {
   it('unifies unread-to-gap and gap-to-unread transitions across gradeView, gradeSays, and repair entitlement', async () => {
     const fix = { onFix: vi.fn(), onRecover: vi.fn(), onRecheck: vi.fn(), busy: false, checking: false, canFix: true, canRecheck: true };
     const drifted = { status: 'drifted' as const, pendingSecurity: 3, pendingAll: 5, rebootNeeded: false };
-    const unavailable = { status: 'unavailable' as const, reason: 'updates_observation_unavailable' as const };
+    const unavailable = { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const };
 
     // 1. Old unread row + fresh drifted counts -> To fix + section suppressed (repair only when canManage).
     const staleUnread = {

@@ -103,7 +103,7 @@ describe('app rail model', () => {
     it('offers the Channels manifest destination in overflow by default and honors a saved placement', () => {
         const view = channelsManifest.contributes?.ui?.views?.find(candidate => candidate.container === 'appPage');
         if (!view) throw new Error('The Channels manifest must declare an app page');
-        const id = `plugin:${channelsManifest.id}:${view.id}`;
+        const id = `plugin:${channelsManifest.id}:${view.id}` as const;
         const channels = {
             ...page(view.id, view.placement),
             id,

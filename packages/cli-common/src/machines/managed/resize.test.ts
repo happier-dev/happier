@@ -54,7 +54,7 @@ describe('admitted managed resize', () => {
         await expect(settleManagedMachineResize({
             machine: { ...machine, enrolledMachineId: 'guest' }, requestId: 'resize',
             size: { cpuCores: 4 }, provisioner: restartingProvisioner,
-            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' }, channel: 'dev' },
+            guestStartup: { transport: { kind: 'native', exec: 'exec', putFile: 'put-file' } },
             invoke: async (role, body): ReturnType<ManagedNativeInvocation> => {
                 if (role === 'inspect') return { observedAt: 1, availability: 'present', power };
                 if (role === 'resize') return { kind: 'confirmed' };

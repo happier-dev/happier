@@ -139,7 +139,7 @@ async function renderScreen(element: React.ReactElement, options: Parameters<typ
         createNodeMock: element => {
             const host = options.createNodeMock?.(element);
             // The native scroll port exists on real modal bodies, even when the renderer has no viewport.
-            return element.type === 'ScrollView' ? { scrollTo() {}, ...host } : host ?? null;
+            return element.type === 'ScrollView' ? { scrollTo() {}, ...(host && typeof host === 'object' ? host : {}) } : host ?? null;
         },
         wrapper: ({ children }) => {
             const content = <ModalProvider>{Wrapper ? <Wrapper>{children}</Wrapper> : children}</ModalProvider>;
@@ -257,7 +257,8 @@ async function seedSavedDefinition(definitionId: string, definition = savedAgent
 }
 
 async function acceptedStorage(detail: WorkflowRunGetResultV1) {
-    if (!detail.definition || !detail.acceptedContext) throw new Error('Fixture requires accepted content');
+    const context = detail.acceptedContext;
+    if (!detail.definition || !context || context.machineId === null) throw new Error('Fixture requires accepted content on a Machine');
     const run = detail.run;
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: detail.authoredDefinition ?? detail.definition,
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
@@ -271,7 +272,7 @@ async function acceptedStorage(detail: WorkflowRunGetResultV1) {
             } },
         ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
         roleSelection: { defaultEngine: { agentTargetKey: 'agent:happier.agent.claude/claude' } },
-        context: { ...detail.acceptedContext, authorization: { principal: { kind: 'host' } } } });
+        context: { ...context, authorization: { principal: { kind: 'host' } } } });
     if (!accepted.ok) throw new Error(`Fixture materialization failed: ${JSON.stringify(accepted.error)}`);
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: run.ownerAccountId, runId: run.id }, acceptedSnapshot: accepted.snapshot }));
@@ -982,10 +983,11 @@ describe('editor workflow composer', () => {
         const trustGet = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
             mode: 'plain', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
         } });
-        const trustPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body: { content?: unknown }, options) => {
+        const trustPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
             const bearer = String(options?.headers?.Authorization);
             if (String(url).endsWith('/read')) return { status: 200, data: rows.has(bearer)
                 ? { status: 'present', revision: 1, content: rows.get(bearer) } : { status: 'absent' } };
+            if (!body || typeof body !== 'object' || !('content' in body)) throw new Error('Expected the trust content to store');
             rows.set(bearer, body.content);
             return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
         });
@@ -1051,7 +1053,7 @@ describe('editor workflow composer', () => {
             expect(writes).toHaveLength(0);
             expect(rows.size).toBe(0);
             expect(await readFile(join(rootPath, path), 'utf8')).toBe(broken);
-            const emit = (type: string, payload: Record<string, unknown>) => screen.root.findByType(WebView).props.onMessage({
+            const emit = (type: string, payload: Record<string, unknown>) => invokeTestInstanceHandler(screen.root.findByType(WebView), 'onMessage', {
                 nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) },
             });
             await act(async () => { yamlWebView.draft = broken; emit('ready', {}); });
@@ -1171,7 +1173,7 @@ describe('editor workflow composer', () => {
             expect(editor().props.value).toContain('description: Review the worktree.');
             const editedYaml = '# Uncommitted note\n' + editor().props.value.replace('id: visual-edit', 'id: yaml-edit');
             const emit = (type: 'ready' | 'docChanged', payload: Record<string, unknown>) => {
-                screen.root.findByType(WebView).props.onMessage({ nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) } });
+                invokeTestInstanceHandler(screen.root.findByType(WebView), 'onMessage', { nativeEvent: { data: JSON.stringify({ v: 1, type, payload }) } });
             };
             const invalidYaml = 'version: [broken\n';
             await act(async () => {
@@ -2175,7 +2177,7 @@ describe('editor workflow composer', () => {
             expect({
                 dispatched: startRequests().length > 0,
                 unresolved: review.retainedRequest?.unresolved,
-                refusal: review.startProblem?.code,
+                refusal: review.startProblem?.message,
             }).toEqual(expect.objectContaining({ dispatched: true, unresolved: true }));
         });
         const original = startRequests()[0]!;
@@ -2487,7 +2489,7 @@ describe('editor workflow composer', () => {
         try {
             const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
             const composer = screen.root.findByType(WorkflowRunComposer);
-            const chip = composer.findByType(AgentInput).props.extraActionChips.find(
+            const chip = composer.findByType(AgentInput).props.extraActionChips?.find(
                 (entry: { key: string }) => entry.key === 'workflow-start-inputs');
             const content = chip?.collapsedContentPopover?.renderContent;
             if (!React.isValidElement(content)) throw new Error('Expected the Workflow inputs panel');

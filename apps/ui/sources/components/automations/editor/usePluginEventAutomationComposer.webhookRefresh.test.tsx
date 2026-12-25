@@ -692,7 +692,8 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             project: { machineId: workflowMachineId, directory: '/repo' } }, lifetime);
         if (!entry) throw new Error('Expected the ordinary Workflow editor route');
         const screen = await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime} source={{ kind: 'new',
-            definitionDraftSeedId: entry.params.definitionDraftSeedId }} />, { wrapper: AppPaneProvider });
+            definitionDraftSeedId: entry.params.definitionDraftSeedId }} />,
+            { wrapper: ({ children }) => <AppPaneProvider>{children}</AppPaneProvider> });
         const sourceDetails = screen.findAll(node => typeof node.props.testID === 'string'
             && node.props.testID.startsWith('workflow-editor-sentence-trigger:new:') && node.props.testID.endsWith('-detail'))[0]?.props.testID;
         expect(sourceDetails).toBeTypeOf('string');

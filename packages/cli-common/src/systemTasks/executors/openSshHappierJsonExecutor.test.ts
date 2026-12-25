@@ -63,7 +63,7 @@ describe('createOpenSshHappierJsonExecutor', () => {
       await writeFile(binary, '#!/bin/sh\nprintf "%s\\n" "$@"\n');
       await chmod(binary, 0o755);
       const executor = createEnrollMachineFlowExecutorFromRemoteCommandRunner({
-        parsed: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://home.example.test' } },
+        parsed: { ssh: { target: 'dev@example.test', auth: 'agent' }, relay: { relayUrl: 'https://home.example.test' }, channel: 'stable' },
         auth: { mode: 'agent' }, knownHostsMode: 'system', serviceMode: 'user',
         runRemoteCommand: async ({ label, data }) => {
           const remoteCommand = buildRemoteBootstrapCommand({ label, data, serverUrl: 'https://home.example.test' });

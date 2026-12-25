@@ -318,9 +318,10 @@ describe('Account managed creation through the app Action executor', () => {
             choices: provider === 'railway' ? { environmentId: 'environment-one' }
                 : { image: 'vercel/sandbox/universal:latest', region: 'iad1', vcpus: 2, timeoutMs: 300000, snapshotExpirationMs: 0 } };
         const retention = { kind: 'until-delete' as const };
+        const enrollmentIdentity = { kind: 'guestProcess', role: 'sandbox' };
         const input = ManagedAcquireInputV1Schema.parse({
             selection: { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false },
-            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' },
+            enrollmentIdentity,
             reviewedFacts: { launch, provisioner, optionStatus: 'current', prerequisites: [], billing: provisioner.billing,
                 retentionCapabilities: provisioner.retention, retention, wakeOnAcceptedMessage: false },
         });
@@ -340,7 +341,7 @@ describe('Account managed creation through the app Action executor', () => {
         if (provider === 'railway') {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'request_conflict' });
             expect(admissions).toEqual([expect.objectContaining({ requestId: 'browser-managed-create',
-                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity: input.enrollmentIdentity }) })]);
+                input: expect.objectContaining({ selection: input.selection, enrollmentIdentity }) })]);
         } else {
             expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'provider_unavailable' });
             expect(admissions).toEqual([]);

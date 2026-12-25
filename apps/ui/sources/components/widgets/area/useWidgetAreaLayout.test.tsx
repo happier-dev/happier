@@ -49,7 +49,7 @@ it.each(['currentness', 'superseded', 'cancelled', 'offline'] as const)('retains
         if (outcome === 'superseded') return PluginUiWidgetAreaResultV1Schema.parse(await executor.execute(operation.actionId,
             buildWidgetAreaActionInputV1(operation, surface), { surface: 'ui', bypassApprovals: true, signal }));
         const result = await area.read(surface, {});
-        return 'ok' in result ? result : PluginUiWidgetAreaResultV1Schema.parse({ ok: true, result });
+        return PluginUiWidgetAreaResultV1Schema.parse('ok' in result ? result : { ok: true, result });
     } };
     const context = {};
     let returnedIsCurrent: (() => boolean) | undefined;
@@ -124,11 +124,11 @@ it('keeps a connecting plugin area loading, retains authorized data, and clears 
     let retireOnRead = false;
     const port: WidgetAreaPort = { execute: async () => {
         if (retireOnRead) retireActiveServerAccountScopeLifetime();
-        return readiness === 'ready'
-            ? PluginUiWidgetAreaResultV1Schema.parse({ ok: true, result: await area.read(surface, {}) })
+        return PluginUiWidgetAreaResultV1Schema.parse(readiness === 'ready'
+            ? { ok: true, result: await area.read(surface, {}) }
             : readiness === 'failed' ? { ...createWidgetAreaReadFailureV1('widget_area_unavailable'), error: readiness }
             : { ok: false, errorCode: readiness === 'pending' ? 'plugin_surface_connection_pending'
-                : 'plugin_action_caller_forbidden', error: readiness };
+                : 'plugin_action_caller_forbidden', error: readiness });
     } };
     const context = {};
     const hook = await renderHook(() => useWidgetAreaLayout(port, context));

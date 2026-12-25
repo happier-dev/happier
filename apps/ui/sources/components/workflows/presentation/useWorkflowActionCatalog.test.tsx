@@ -691,7 +691,7 @@ describe('useWorkflowActionCatalog', () => {
         if (!accountLifetime) throw new Error('Expected the admitted physical Account');
         const screen = await renderScreen(<PluginAutomationSubjectPicker value={null}
             kind={{ kind: 'plugin', pluginId: 'acme.deploy', subjectKindId: 'undeclared' }}
-            target={{ kind: 'machine', machineId: 'machine-1' }} accountLifetime={accountLifetime}
+            target={{ kind: 'machine', serverId, machineId: 'machine-1' }} accountLifetime={accountLifetime}
             isCurrent={accountLifetime.isCurrent} onChange={vi.fn()} />);
         try {
             expect(manifestReads).toBe(0);
