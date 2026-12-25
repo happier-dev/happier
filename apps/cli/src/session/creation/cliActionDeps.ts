@@ -1839,7 +1839,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           const { projectSessionSpawnFailure } = await import("@/session/creation/projectSessionSpawnFailure");
           if (isAuthenticationError(error) || code === 'permission_denied' || code === 'run_access_denied'
             || code === 'visible_team_not_granted') {
-            return { type: 'error', code: 'permission_denied', retryable: false };
+            return { type: 'error', code: 'permission_denied', retryable: false,
+              failureCause: projectActionFailureCauseV1(error, 'session.spawn_new', { allowUnknownErrorCode: true }) };
           }
           if (code === 'invalid_input') {
             return { type: 'error', code: 'invalid_input', retryable: false };
@@ -1899,7 +1900,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { type: 'error', code: 'target_unavailable', retryable: false };
         }
         if (isAuthenticationError(error)) {
-          return { type: 'error', code: 'permission_denied', retryable: false };
+          return { type: 'error', code: 'permission_denied', retryable: false,
+            failureCause: projectActionFailureCauseV1(error, 'session.spawn_new', { allowUnknownErrorCode: true }) };
         }
         const placementRefusal = readSessionCreationOrganizationInvalidDetail(error);
         if (placementRefusal) {

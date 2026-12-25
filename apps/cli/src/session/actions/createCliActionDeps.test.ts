@@ -39,7 +39,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { projectRequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import { configuration } from '@/configuration';
 import { createMutagenChangeWaitBoundary } from '@/workspaces/sync/transport/workspaceSyncBrokerClient.testkit';
-import { createAuthenticationHttpStatusError } from '@/api/client/httpStatusError';
+import { createAuthenticationHttpStatusError, createHttpStatusError } from '@/api/client/httpStatusError';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionRollbackRpcParamsSchema } from '@happier-dev/protocol/sessions/rollback';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -3398,6 +3398,23 @@ describe('createCliActionDeps hook dispatch', () => {
     expect(callExactMachineRpc).not.toHaveBeenCalledWith(expect.objectContaining({
       method: RPC_METHODS.SCM_WORKTREE_REMOVE,
     }));
+  });
+
+  it('says what the Home refused when it turns a start away', async () => {
+    mockPreparedMachineRpc({ ok: true, directory: '/repo/exact', directoryKind: 'path' as const, directoryCreationRequired: false, checkout: null });
+    createSpawnedSession.mockRejectedValue(createHttpStatusError(403, 'Request failed with status 403', 'credential_scope_denied'));
+    const creationKey = SessionCreationKeyV1Schema.parse('create-refused-by-home');
+    const deps = createCliActionDeps({ token: 'token', credentials: { token: 'token', encryption: null }, sessionId: 'sess-parent', mode: 'plain', ctx: null });
+
+    await expect(deps.sessionSpawnNew({
+      connectedServices: { v: 2, bindingsByServiceId: {} }, creationKey,
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-exact' },
+      directory: { kind: 'path' as const, path: '/repo/exact' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      actionCaller: { kind: 'host' },
+    })).resolves.toEqual({ type: 'error', code: 'permission_denied', retryable: false,
+      failureCause: { phase: 'session.spawn_new', errorClass: 'HttpStatusError', errorCode: 'credential_scope_denied', httpStatus: 403 } });
   });
 
   it.each([
