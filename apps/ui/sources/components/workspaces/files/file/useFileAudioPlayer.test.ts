@@ -14,6 +14,7 @@ const nativeAudio = vi.hoisted(() => {
         timeControlStatus: 'paused', reasonForWaitingToPlay: '', mute: false, playing: false,
         loop: false, didJustFinish: false, isBuffering: false, isLoaded: true,
         playbackRate: 1, shouldCorrectPitch: false,
+        isLive: false, currentOffsetFromLive: null, error: null,
     };
     const publish = (delta: Partial<AudioStatus>) => {
         status = { ...status, ...delta };

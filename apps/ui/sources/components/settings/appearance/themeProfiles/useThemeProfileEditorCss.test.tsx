@@ -54,7 +54,9 @@ it('projects only demanded CSS facts and inserts after the confirmed engine buff
         expect(model.css.surfaces?.some(surface => surface.id === 'sidebar')).toBe(true);
         expect(setDecorations.mock.lastCall?.[1]).toContainEqual(expect.objectContaining({ layer: 'diagnostic', startLine: 2 }));
         expect(setDecorations.mock.lastCall?.[1]).toContainEqual(expect.objectContaining({ severity: 'warning', startLine: 3 }));
-        await act(async () => { await model.css.onInsertSelector('composer'); });
+        const { onInsertSelector } = model.css;
+        if (!onInsertSelector) throw new Error('Expected the editable CSS surface to offer selector insertion');
+        await act(async () => { await onInsertSelector('composer'); });
         expect(onChange).toHaveBeenCalledWith(buffer + '\n[data-surface="composer"] {\n  \n}\n');
         await act(async () => root.render(<Harness view="css" presented={false} />));
         expect(model.css.coverage).toBeUndefined();

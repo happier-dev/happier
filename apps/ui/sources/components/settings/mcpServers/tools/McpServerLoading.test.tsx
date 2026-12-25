@@ -90,8 +90,9 @@ const loadingRow = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
 describe('MCP server Tool loading row (Code Mode)', () => {
   it('is absent when Code Mode is off on this Home, keeps the cost line, and preserves agent warnings even if saved on_demand', async () => {
     codeMode.enabled = false;
+    const loading = 'on_demand';
     const savedOnDemand = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.tools.list'].parse({
-      ...heavyList('on_demand'),
+      ...heavyList(loading),
       perAgent: {
         status: 'ready',
         agents: [{ agentId: 'codex', approval: null, off: null, loading: 'every_turn', tokens: 8000 }],
@@ -105,7 +106,7 @@ describe('MCP server Tool loading row (Code Mode)', () => {
         agentNames={(ids) => ids.map((id) => (id === 'codex' ? 'Codex' : id))}
         installedAgentIds={['codex']}
         onChange={async () => null}
-        loading={savedOnDemand.loading}
+        loading={loading}
         settledTokensPerTurn={savedOnDemand.tokens}
         onLoadingChange={async () => null}
       />,

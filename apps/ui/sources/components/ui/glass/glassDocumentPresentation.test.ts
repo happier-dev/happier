@@ -35,7 +35,7 @@ describe('live document material boundary', () => {
         // (deploy-flow-final: 41 on a 22 page), its fixed point on the web, the paint itself natively.
         const settings = { glassSurfaceMaterials: glassPresetMaterials('auto') };
         const input = { solid: fixedThemePaint(darkTheme.colors.edge.floatingFill), page: tokenThemePaint(darkTheme, 'surface.base'),
-            ink: tokenThemePaint(darkTheme, 'text.primary'), dark: true };
+            ink: tokenThemePaint(darkTheme, 'text.primary'), controlFill: tokenThemePaint(darkTheme, 'surface.selected'), dark: true };
         for (const web of [true, false]) {
             for (const panel of [false, true] as const) {
                 const material = resolveGlassSurfaceMaterial(settings, 'floating').material;

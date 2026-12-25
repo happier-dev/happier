@@ -158,6 +158,7 @@ describe('native Skia mobile pass 13 cost and lifecycle contracts', () => {
         expect(skiaCounters.createdFonts.every((font) => font.disposed === 0)).toBe(true);
 
         drawMarkGeometry(canvas, {
+            bounds: { x: 0, y: 0, width: 60, height: 60 },
             paths: [
                 { d: 'M0 0 L10 10', fill: '#ff0000', stroke: '#00ff00', strokeWidth: 2, opacity: 0.8 },
                 { d: 'M1 1 L5 5', stroke: '#0000ff', blendMode: 'multiply', opacity: 0.35 },
