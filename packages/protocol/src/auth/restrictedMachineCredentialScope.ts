@@ -1,21 +1,8 @@
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/sessionSpawnNewActionIdV1.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { isRequesterOperationActionIdV1 } from '../actions/operations/actionIdsV1.js';
 import { isManagedEnrollmentRecoveryChildV1, isManagedStartV1 } from '../machines/managed/actionIdsV1.js';
-import { z } from '../zodRuntimePolicy.js';
-
-const scopeIdentifier = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
-
-export const RestrictedMachineCredentialScopeV1Schema = lazyZodSchema(() => z.strictObject({
-  v: z.literal(1),
-  homeId: scopeIdentifier,
-  machineId: scopeIdentifier,
-  installationId: scopeIdentifier,
-  managedEnrollment: z.optional(z.strictObject({ managedId: scopeIdentifier, requestId: scopeIdentifier })),
-}));
-export type RestrictedMachineCredentialScopeV1 = z.infer<typeof RestrictedMachineCredentialScopeV1Schema>;
 
 /** Why a request about a Session was refused on a Machine that runs this person's Sessions without their sign-in. */
 export const SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 = 'session_runs_without_requester_sign_in';

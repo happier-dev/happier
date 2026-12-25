@@ -4,7 +4,7 @@ import { AccountEncryptionMaterialUnavailableError } from './accountEncryptionMa
 import type { PublicShareReviewEncryptedEmailV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { borrowRecoveryHistoryReader, type ScopedRecoveryHistoryReader, type SessionRecoveryHistoryRead } from './readScopedRecoveryHistory';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveDataKeySelfWrappingKeyV1, type ResourceDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDerivation';
-import { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
+import type { isWorkflowQuestionConfirmedV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { deriveKey } from "@/encryption/deriveKey";
 import {
     AES256Encryption,
@@ -503,8 +503,10 @@ export class Encryption {
     /** Everybody can seal a question to this Account; only its current root derives the key of a real one. */
     async confirmsWorkflowQuestion(question: Omit<Parameters<typeof isWorkflowQuestionConfirmedV1>[0], 'contentRoot'>): Promise<boolean> {
         if (question.header.workflowQuestion === undefined) return true;
+        // Loaded with the first question: it reads the whole approval request, which App start doesn't need.
+        const { isWorkflowQuestionConfirmedV1: isConfirmed } = await import('@happier-dev/protocol/workflows/workflowQuestionKeyV1');
         const contentRoot = await this.copyCurrentAccountContentRoot() ?? null;
-        try { return isWorkflowQuestionConfirmedV1({ ...question, contentRoot }); } finally { contentRoot?.fill(0); }
+        try { return isConfirmed({ ...question, contentRoot }); } finally { contentRoot?.fill(0); }
     }
 
     /** Borrow authenticated predecessor custody only if current material cannot open the stored record. */
