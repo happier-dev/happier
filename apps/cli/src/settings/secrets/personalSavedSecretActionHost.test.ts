@@ -1,14 +1,11 @@
 import axios from 'axios';
-import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { ManagedMachinePresetV1Schema, ManagedMachinePresetListResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -45,6 +42,7 @@ import { prepareSavedSecretsCliInput } from '@/cli/actions/adapters/savedSecrets
 import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { createSessionAccountActionExecutor } from '@/mcp/runtime/createSessionAccountActionExecutor';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
@@ -56,16 +54,26 @@ vi.mock('axios', async importOriginal => {
 });
 afterEach(() => { vi.mocked(axios.get).mockReset(); vi.mocked(axios.post).mockReset(); vi.mocked(axios.request).mockReset(); vi.unstubAllGlobals(); });
 
+/** The Home's answers a person's computer needs before it can seal a secret to its own encrypted Account. */
+function serveEnrolledAccount(account: Awaited<ReturnType<typeof createEnrolledAccountFixture>>) {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+        capabilities: { serverIdentity: { serverIdentityId: account.homeId } } }))));
+    vi.mocked(axios.post).mockImplementation(async (rawUrl, body) => {
+        const path = new URL(String(rawUrl)).pathname;
+        if (path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH) return account.census(body);
+        throw new Error(`Unexpected boundary request ${path}`);
+    });
+}
+
 describe('personal Saved Secret key rotation', () => {
     async function finiteFixture(mode: 'plain' | 'e2ee' = 'plain', homeManaged = mode === 'plain') {
         const accountId = 'secret-owner';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const keys = tweetnacl.box.keyPair();
-        const credentials = { token, encryption: mode === 'plain' ? null
-            : { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } };
-        const fingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode, material: credentials.encryption!,
-                dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint);
+        const account = mode === 'plain' ? null : await createEnrolledAccountFixture({ homeId: 'srv_finite_home', accountId });
+        const credentials = { token, encryption: account?.encryption ?? null };
+        const fingerprint = !account ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: account.encryption,
+                dataKeyPublicKey: account.encryption.publicKey }).contentPublicKeyFingerprint);
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
             serverHttpBaseUrl: 'https://finite.example.test', isCurrent: async () => true,
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
@@ -78,6 +86,7 @@ describe('personal Saved Secret key rotation', () => {
                 revision: 7, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
         }));
+        if (account) serveEnrolledAccount(account);
         if (!homeManaged) {
             for (const resource of resources) {
                 if (!('resourceId' in resource)) continue;
@@ -97,7 +106,7 @@ describe('personal Saved Secret key rotation', () => {
         let presentationInvalid = false;
         let settingsVersion = 0;
         let profileRows: { id: string; revision: number; content: null }[] = [];
-        vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
+        if (!account) vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
         vi.mocked(axios.get).mockImplementation(async (url, config) => {
             const path = new URL(String(url)).pathname;
             started.add(path);
@@ -277,12 +286,11 @@ describe('personal Saved Secret key rotation', () => {
         'deletes using the actual opaque Preset census: $mode $target', async ({ mode, target }) => {
         const accountId = 'secret-owner';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const keys = tweetnacl.box.keyPair();
-        const credentials = { token, encryption: mode === 'plain' ? null
-            : { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } };
-        const fingerprint = mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: mode, material: credentials.encryption!,
-                dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint);
+        const account = mode === 'plain' ? null : await createEnrolledAccountFixture({ homeId: 'srv_delete_home', accountId });
+        const credentials = { token, encryption: account?.encryption ?? null };
+        const fingerprint = !account ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+            createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: account.encryption,
+                dataKeyPublicKey: account.encryption.publicKey }).contentPublicKeyFingerprint);
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
             serverHttpBaseUrl: 'https://preset-delete.example.test', isCurrent: async () => true,
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
@@ -290,15 +298,14 @@ describe('personal Saved Secret key rotation', () => {
         const ref = formatSharedSavedSecretRefV1('one');
         const content = (referenced: boolean) => ({ v: 1, name: 'Saved computer', setup: { secretRefs: { v: 1,
             bindings: { TOKEN: { ref: referenced ? ref : formatSharedSavedSecretRefV1('another'), revision: 1 } } } } });
-        const seal = (referenced: boolean) => mode === 'plain'
-            ? sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: ManagedMachinePresetContentV1Schema.parse(content(referenced)) })
-            : sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: ManagedMachinePresetContentV1Schema.parse(content(referenced)),
-                recipientCensus: [{ account: { kind: 'account', accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
-                    readiness: { status: 'available', contentPublicKey: Buffer.from(keys.publicKey).toString('base64'),
-                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(keys.publicKey) }, envelopeStatus: 'missing' }],
+        const seal = async (referenced: boolean) => !account
+            ? sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'plain', content: ManagedMachinePresetContentV1Schema.parse(content(referenced)) })
+            : sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee', content: ManagedMachinePresetContentV1Schema.parse(content(referenced)),
+                recipientCensus: [account.recipient], homeId: account.homeId,
+                actor: { accountId, readXWingPublicKey: async () => account.xWingPublicKey },
                 randomBytes: length => new Uint8Array(length).fill(61) });
-        const source = seal(target === 'source');
-        const snapshot = seal(target === 'snapshot' || target === 'unavailable-with-snapshot');
+        const source = await seal(target === 'source');
+        const snapshot = await seal(target === 'snapshot' || target === 'unavailable-with-snapshot');
         const preset = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId: 'srv_delete_home', revision: 1,
             owner: { kind: 'account', accountId }, contentEncryptionMode: mode,
             content: source.content, recipients: target === 'unavailable' || target === 'unavailable-with-snapshot' ? [] : source.recipients });
@@ -378,7 +385,7 @@ describe('personal Saved Secret key rotation', () => {
         }
         const requests = vi.mocked(axios.post).mock.calls.map(([url]) => new URL(String(url)).pathname);
         expect(requests.filter(path => path === machinePresetActionEndpointPathV1('machines.presets.list'))).toHaveLength(unreadable ? 2 : 1);
-        expect(requests.filter(path => path === managedMachineActionEndpointPathV1('machines.managed.list'))).toHaveLength(target === 'unavailable' && mode === 'plain' ? 0 : unreadable ? 4 : 2);
+        expect(requests.filter(path => path === managedMachineActionEndpointPathV1('machines.managed.list'))).toHaveLength(unreadable ? 4 : 2);
         expect(requests).not.toContain('/v1/machines/presets/recipient-census');
     });
     it.each(['agent', 'mcp'] as const)('stores a person-entered value through %s MCP → private approval RPC → Saved Secret owner without disclosing it', async surface => {
@@ -637,20 +644,21 @@ describe('personal Saved Secret key rotation', () => {
     ] as const)('imports $sourceKind through the real $mode sealing owner and renames its Team-shared reference', async ({ mode, sourceKind }) => {
         const accountId = 'secret-owner';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const keys = tweetnacl.box.keyPair();
-        const credentials = { token, encryption: mode === 'plain' ? null : { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } };
+        const account = mode === 'plain' ? null : await createEnrolledAccountFixture({ homeId: 'srv_link_home', accountId });
+        const credentials = { token, encryption: account?.encryption ?? null };
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://link.example.test',
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 0,
                 loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
         let retainedResource: SavedSecretResourceMaterialV1 | null = null;
-        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
+        if (account) serveEnrolledAccount(account);
+        else vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
         vi.mocked(axios.get).mockImplementation(async rawUrl => {
             const path = new URL(String(rawUrl)).pathname;
             if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: retainedResource ? [retainedResource] : [] } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode, version: 1, settingsVersion: 0,
-                signingKeyFingerprint: null, contentKeyFingerprint: mode === 'plain' ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: keys.secretKey }, dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint),
+                signingKeyFingerprint: null, contentKeyFingerprint: !account ? null : convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
+                    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: account.encryption, dataKeyPublicKey: account.encryption.publicKey }).contentPublicKeyFingerprint),
                 updatedAt: 1, recipientEnvelopeReadiness: { status: mode === 'plain' ? 'unavailable' : 'available', ...(mode === 'plain' ? { reason: 'plain_account' } : {}) } } };
             throw new Error(`Unexpected boundary request ${path}`);
         });
@@ -669,8 +677,7 @@ describe('personal Saved Secret key rotation', () => {
         expect(result).toMatchObject({ secretId: expect.any(String), secretRef: expect.any(String) });
         expect(submitted).toHaveLength(1);
         const request = submitted[0]!;
-        const resourceDataKey = mode === 'plain' ? null : openEncryptedDataKeyEnvelopeV1({
-            envelope: decodeBase64(request.keyEnvelopes![0]!.encryptedDataKey, 'base64'), recipientSecretKeyOrSeed: keys.secretKey });
+        const resourceDataKey = !account ? null : await account.openDataKey(request.keyEnvelopes![0]!.encryptedDataKey, 'saved-secret');
         const opened = mode === 'plain' ? openSavedSecretResourceStoredContentV1({ resourceId: request.resourceId, mode, storedContent: request.storedContent })
             : openSavedSecretResourceStoredContentV1({ resourceId: request.resourceId, mode, storedContent: request.storedContent, resourceDataKey: resourceDataKey! });
         expect(opened).toEqual({ v: 2, name: 'Vault token', kind, source });
@@ -718,8 +725,8 @@ describe('personal Saved Secret key rotation', () => {
     ] as const)('rotates one retained Plain resource on an E2EE Account through $entry, mismatchedEnvelope=$mismatchedEnvelope', async ({ entry, mismatchedEnvelope }) => {
         const accountId = 'secret-owner';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-        const keys = tweetnacl.box.keyPair();
-        const credentials = { token, encryption: { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } };
+        const account = await createEnrolledAccountFixture({ homeId: 'srv_rotate_home', accountId });
+        const credentials = { token, encryption: account.encryption };
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         const resourceId = 'held-cloud-key';
         const ref = formatSharedSavedSecretRefV1(resourceId);
@@ -734,13 +741,13 @@ describe('personal Saved Secret key rotation', () => {
             snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), rawSettings: {}, settingsVersion: 4,
                 loadedAtMs: 1, scopeKey, settingsSecretsReadKeys: [] }, isCurrent: async () => true });
         const submitted: ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>[] = [];
-        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {} }))));
+        serveEnrolledAccount(account);
         vi.mocked(axios.get).mockImplementation(async rawUrl => {
             const path = new URL(String(rawUrl)).pathname;
             if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: [resource] } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1, settingsVersion: 4,
                 signingKeyFingerprint: null, contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
-                    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'dataKey', machineKey: keys.secretKey }, dataKeyPublicKey: keys.publicKey }).contentPublicKeyFingerprint),
+                    createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: account.encryption, dataKeyPublicKey: account.encryption.publicKey }).contentPublicKeyFingerprint),
                 updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } } };
             if (path === '/v1/account/saved-secrets/resources/envelope-census') return { status: 200, data: { resourceId, revision: 8, recipients: [], nextCursor: null } };
             throw new Error(`Unexpected boundary request ${path}`);
@@ -788,7 +795,7 @@ describe('personal Saved Secret key rotation', () => {
         expect(update).not.toHaveProperty('accountGrants');
         expect(update).not.toHaveProperty('teamGrants');
         expect(update).not.toHaveProperty('groupGrants');
-        const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(update.keyEnvelopes![0]!.encryptedDataKey, 'base64'), recipientSecretKeyOrSeed: keys.secretKey });
+        const dataKey = await account.openDataKey(update.keyEnvelopes![0]!.encryptedDataKey, 'saved-secret');
         expect(dataKey).not.toBeNull();
         expect(openSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', storedContent: update.storedContent, resourceDataKey: dataKey! }))
             .toEqual({ v: 1, name: 'Cloud key', kind: 'apiKey', value: 'rotated-key', createdByPlugin });

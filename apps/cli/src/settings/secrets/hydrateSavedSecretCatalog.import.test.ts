@@ -2,13 +2,9 @@ import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScoped
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { openSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { SharedSavedSecretPromoteInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -21,7 +17,6 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, sealConnectedAccountCatalogCon
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import tweetnacl from 'tweetnacl';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
@@ -36,41 +31,7 @@ import * as savedSecretOperations from './hydrateSavedSecretCatalog';
 import * as savedSecretCatalogAdmissions from './savedSecretCatalogRead';
 import { createCliPersonalSavedSecretActionExecute } from './personalSavedSecretActionHost';
 import * as resourceDataKeys from '@/api/encryption/resourceDataKey';
-
-async function createOwnerRecipientFixture(homeId: string, accountId: string, recoverySecret: Uint8Array) {
-  const accountKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
-  const publicKey = tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey;
-  accountKey.fill(0);
-  const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
-  let signedXWingRecipient: AccountPqEnrollmentV1 | undefined;
-  {
-    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
-    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret,
-      randomBytes: length => new Uint8Array(length).fill(61),
-      credentialIsCurrent: async () => true,
-      mutate: async request => {
-        if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
-        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
-        signedXWingRecipient = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
-        return { status: 'enrolled', enrollment: signedXWingRecipient };
-      },
-    });
-    if (!signedXWingRecipient) throw new Error('fixture_missing_enrolled_recipient');
-  }
-  const recipient = SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-    account: { kind: 'account', accountId, firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
-    readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey),
-      contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) },
-    envelopeStatus: 'missing', recipientEd25519Pk: ed25519Pk, signedXWingRecipient,
-  });
-  return {
-    recipient,
-    census(body: unknown) {
-      expect(body).toEqual({ owner: { kind: 'account', accountId } });
-      return { status: 200, data: { contentEncryptionMode: 'e2ee', recipients: [recipient] } };
-    },
-  };
-}
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 
 // HTTP and credential persistence are process-external boundaries; all import decisions remain real.
 vi.mock('axios', async importOriginal => {
@@ -101,7 +62,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
     const recoverySecret = new Uint8Array(32).fill(4);
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: recoverySecret } };
     const material = resolveCliAccountScopedPredecessorMaterial(credentials);
-    const recipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_older_home', 'import-account', material.secret) : null;
+    const recipient = material?.type === 'legacy' ? await createEnrolledAccountFixture({ homeId: 'srv_older_home', accountId: 'import-account', recoverySecret: material.secret }) : null;
     const otherDevice = deriveSettingsSecretsKeySetV1({ type: 'legacy', secret: new Uint8Array(32).fill(90) }).writeKey;
     const older = (id: string, name: string, value: string, key = material && deriveSettingsSecretsKeySetV1(material).writeKey) => ({
       id, name, kind: 'apiKey' as const, createdAt: 1, updatedAt: 2, encryptedValue: { _isSecretValue: true as const,
@@ -220,7 +181,7 @@ describe('Saved Secret reads and current writes beside released Settings', () =>
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'batch-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
     const material = resolveCliAccountScopedPredecessorMaterial(credentials);
-    const ownerRecipient = material?.type === 'legacy' ? await createOwnerRecipientFixture('srv_batch_home', 'batch-account', material.secret) : null;
+    const ownerRecipient = material?.type === 'legacy' ? await createEnrolledAccountFixture({ homeId: 'srv_batch_home', accountId: 'batch-account', recoverySecret: material.secret }) : null;
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     const raw = { preferredLanguage: 'fr', futureSibling: { preserved: true } };
     const context = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://batch-home.example',
