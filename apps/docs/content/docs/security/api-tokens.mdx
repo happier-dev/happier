@@ -70,7 +70,13 @@ by Actions keeps Account-wide scope, so its allowed Actions can read that data.
 
 In 0.3 development builds, a token whose Actions include setting up computers can set up the
 computers it is limited to without asking. A setup that also installs apps still asks. If you
-revoke the token during a setup, the steps that haven't begun don't start.
+revoke the token during a setup, the steps that haven't begun don't start, and the app shows the
+setup as interrupted.
+
+A token plans one computer at a time. To set up several, call `machines.setup.plan` once on each
+computer, then pass all the plans to one `machines.setup.apply`. A single plan call that also lists
+another computer returns `credential_scope_denied` with reason `one_computer_per_plan`. On the
+command line, `happier machines setup plan` with a token has the same limit.
 
 In 0.3 development builds, a token limited to a computer can use the computer
 form of a write Action that supports both Account and computer placement.

@@ -1,5 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { isApiTokenGrantRestrictedV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 
 import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -34,6 +35,18 @@ function withoutToken(context: ActionExecutorContext): ActionExecutorContext {
   // The Run itself still names the token as its starter; `principal` keeps that here.
   const { externalActionExecutionAuthorization: _runRoot, reviewedChild: _reviewed, ...authorization } = actionCaller.authorization;
   return { ...own, actionCaller: { ...actionCaller, authorization } };
+}
+
+/**
+ * Who watches a Run this computer accepted for an API token of its own Account. The accepted Run finishes its own way
+ * when the token is withdrawn, so this computer waits for its state with its own sign-in. Nothing is started, and the
+ * token gets no answer from it. Work for somebody else and a reviewed child keep the request they came with.
+ */
+export function watchAcceptedRunContext(context: ActionExecutorContext, ownToken: string): ActionExecutorContext {
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  return binding && !('authentication' in binding) && binding.accountId === binding.custodianAccountId
+    && binding.accountId === readAccountIdFromToken(ownToken) && !readHostAdmittedReviewedChildV1(context)
+    ? withoutToken(context) : context;
 }
 
 /** Asks Home whether the token behind this signed request is still valid. Throws when Home can't answer. */

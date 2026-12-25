@@ -325,6 +325,7 @@ describe('managed catalog original Account transport', () => {
     // Setting up a computer with a token.
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup' },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', namedYes: true },
+    { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', namedYes: true, revokedWhileRunning: true },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', denied: 'account-key' },
     { mode: 'e2ee', installFails: false, surface: 'pat', kind: 'pat-setup', keylessPat: true },
     { mode: 'plain', installFails: false, surface: 'pat', kind: 'pat-setup', unrestrictedPat: true },
@@ -1510,6 +1511,7 @@ describe('managed catalog original Account transport', () => {
             const settled = await software.waitForWorkflowCoordinator();
             throw new Error(`Setup settled before the installer: ${JSON.stringify({ settled, workflow: software.workflowDiagnostic() })}`);
           })] : [])]);
+          if ('revokedWhileRunning' in scenario) await auth.revokeApiToken({ accountId: recipient.id, tokenId: patTokenId });
           releaseInstaller();
           await software.waitForWorkflowCoordinator();
           expect(admittedRunIds).toHaveLength(1);
@@ -1517,6 +1519,16 @@ describe('managed catalog original Account transport', () => {
           expect(await software.readInstalled()).toMatchObject({ installed: true, effects: ['apt-get'] });
           expect(nativeInvocationFacts.filter(value => value.actionId === SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action))
             .toEqual([expect.objectContaining({ principalAccountId: recipient.id, credentialId: patTokenId })]);
+          // The setup ends as its Run ends, also when the token was withdrawn meanwhile.
+          await vi.waitFor(async () => {
+            const { items } = await software.operations.handlers.listV2({}, software.context('machines.setup.apply'));
+            expect(items.filter(value => value.actionId === 'machines.setup.apply' && !value.domainRef))
+              .toEqual([expect.objectContaining({ state: 'succeeded' })]);
+          }, { timeout: 15_000 });
+          // The computer watched the Run with its own sign-in. The withdrawn token itself learns nothing about it.
+          if ('revokedWhileRunning' in scenario) {
+            expect(await post('workflow.run.get', { runId: admittedRunIds[0] }, 401)).toMatchObject({ error: 'invalid_token' });
+          }
           return;
         }
         const proposalActionId = reviewedSetupChild ? 'session.spawn_new' : SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply.action;

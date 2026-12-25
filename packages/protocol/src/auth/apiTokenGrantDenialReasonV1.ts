@@ -15,5 +15,7 @@ export const ApiTokenGrantDenialReasonV1Schema = z.enum([
   'encrypted_account_not_supported',
   /** The token was revoked, or expired, before the work started. */
   'credential_not_current',
+  /** A token plans the setup of one computer per call. */
+  'one_computer_per_plan',
 ]);
 export type ApiTokenGrantDenialReasonV1 = z.infer<typeof ApiTokenGrantDenialReasonV1Schema>;

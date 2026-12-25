@@ -43,6 +43,7 @@ import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/acc
 import { createWorkflowDefinitionActions } from './workflowDefinitions';
 import { createCliWorkflowTriggerActions } from './workflowTriggers';
 import type { RoleSourceReader } from '@/session/roles/roleSources';
+import { watchAcceptedRunContext } from './tokenStartContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import type { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowActionExecutor';
@@ -999,9 +1000,10 @@ export function createCliWorkflowFamily(
   };
   const waitForCombinedWorkflow: CliWorkflowFamily['waitForCombinedWorkflow'] = async (request, runId) => {
     if (!createOwnedWorkflowExecutor) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const watched = { ...request, context: watchAcceptedRunContext(request.context, params.token) };
     const args: WorkflowActionExecuteArgs<'workflow.run.wait'> = { actionId: 'workflow.run.wait',
-      input: { runId, conditions: ['terminal'] }, context: accountCallerContext(request.context) };
-    return (await createOwnedWorkflowExecutor(args, request)).waitCombined(args);
+      input: { runId, conditions: ['terminal'] }, context: accountCallerContext(watched.context) };
+    return (await createOwnedWorkflowExecutor(args, watched)).waitCombined(args);
   };
   const readCombinedWorkflowInvocations: CliWorkflowFamily['readCombinedWorkflowInvocations'] = async (request, read) => {
     if (!ownedWorkflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };

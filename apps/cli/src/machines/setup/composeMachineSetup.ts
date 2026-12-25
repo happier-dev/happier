@@ -10,6 +10,7 @@ import type { MachineSetupPlanResultV1, MachineSetupPlanReviewV1 } from '@happie
 import { MachineSetupApplyResultV1Schema, type MachineSetupRetryV1 } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { ActionOperationCompletionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { WorkflowCombinedRunStartV1 } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import type { WorkflowActionLeafV1, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
@@ -23,6 +24,12 @@ type Preparation = NonNullable<ActionExecutorDeps['prepareMachineSetupApply']>;
 type HostFacts = Pick<Parameters<typeof resolveCombinedActionWorkflowHostV1>[0], 'machines' | 'createdMachineIds' | 'agentMachineId'>;
 type AppReview = NonNullable<MachineSetupPlanResultV1['appReviews']>[number];
 type AppObservation = NonNullable<MachineSetupPlanReviewV1['apps']>[number];
+/** The signed facts of a call made with an API token; undefined for a person's own sign-in. */
+function readTokenBinding(context: ActionExecutorContext) {
+  const binding = context.externalActionExecutionAuthorization?.binding;
+  return binding && !('authentication' in binding) ? binding : undefined;
+}
+
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
 
 export type CombinedMachineSetupInvocationRead =
@@ -282,6 +289,11 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       }
       const input = MachineSetupCombinedPlanInputV1Schema.parse(request.input);
       if (input.targets.some(target => target.homeId !== input.homeId)) return failure('server_scope_mismatch');
+      const token = readTokenBinding(request.context);
+      if (token && input.targets.some(target => target.machineId !== token.machineId)) return { ok: false,
+        errorCode: 'credential_scope_denied', effectAttempted: false,
+        error: 'A token plans one computer at a time. Plan each computer, then apply them together.',
+        details: { reason: 'one_computer_per_plan' satisfies ApiTokenGrantDenialReasonV1 } };
       const facts = await host.readHostFacts(request.context, input.selectedMachineId, input.targets.map(target => target.machineId));
       if (request.signal?.aborted || request.context.signal?.aborted) return failure('cancelled');
       const offline = new Set(facts.offlineMachineIds ?? []);
@@ -398,6 +410,11 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
         } }); }
         catch (error) { return withRecovery({ ok: false, ...normalizeActionExecutorThrownError(error, 'workflow.run.invocations.list') }); }
         const refused = ActionExecuteFailureSchema.safeParse(observed);
+        // The Run says why it ended. A token that was withdrawn meanwhile can't read the steps, which doesn't replace that.
+        if (refused.success && run.state === 'interrupted' && run.errorCode === 'credential_scope_denied' && readTokenBinding(context)) {
+          return withRecovery({ ok: false, errorCode: run.errorCode, details: { runId },
+            error: "Interrupted: the API token that started this setup was withdrawn or no longer allows it. Finished steps stay in place." });
+        }
         if (refused.success) return withRecovery(refused.data);
         const page = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].safeParse(observed);
         if (!page.success) return withRecovery({ ok: false,

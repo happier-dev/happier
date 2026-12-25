@@ -29,6 +29,7 @@ import { DurableWorkflowCoordinatorStore } from '@/daemon/workflows/production';
 import { workflowInvocationKey } from '@/daemon/workflows/coordinator';
 import { observeWorkflowInvocationRecoveryEvidence } from '@/daemon/workflows/invocationRecoveryObserver';
 import type { WorkflowJsonValue } from '@/daemon/workflows/input';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
 import { BACKUP_RECEIVER_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
@@ -141,6 +142,15 @@ async function retainedSetup(state: 'failed' | 'cancelled' | 'succeeded' | 'runn
     input: { runId, invocationId: 'setup-child' }, context });
   return { apply: () => deps.machineSetupApply!({ input, context }), input, context, deps, runId, storage, store, key, readRecovery,
     disconnectNativeOperationRead: () => { nativeReadUnavailable = true; } };
+}
+
+/** The same call made with an API token of the same Account on this computer. */
+function tokenContext(context: ActionExecutorContext, machineId: string): ActionExecutorContext {
+  const authorization: Pick<ExternalActionExecutionAuthorizationV1, 'token'> & Readonly<{ binding: object }> = { token: 'signed-root', binding: {
+    credentialId: 'token', principalId: 'actor', accountId: 'actor', custodianAccountId: 'actor', serverIdentityId: 'home', machineId,
+    requestId: context.actionRequestId, target: { kind: 'machine', machineId } } };
+  // Home signs the full proof; the composer reads only these facts.
+  return { ...context, externalActionExecutionAuthorization: authorization as ExternalActionExecutionAuthorizationV1 };
 }
 
 describe('Combined Machine setup child settlement', () => {
@@ -530,6 +540,33 @@ describe('Combined Machine setup child settlement', () => {
       execute: async () => ActionExecuteFailureSchema.parse(await fixture.apply()) }))
       .toEqual({ ok: false, errorCode, error: errorCode, details });
     expect(store.get(scope, 'setup-operation')).toMatchObject({ state: 'failed', error: { errorCode, error: errorCode } });
+  });
+
+  it('says that the token was withdrawn when the token can no longer read the steps of its interrupted Run', async () => {
+    const fixture = await retainedSetup('interrupted', { run: 'credential_scope_denied' }, undefined, 'invalid_token');
+    const context = tokenContext(fixture.context, fixture.input.machineId);
+    expect(await fixture.deps.machineSetupApply!({ input: fixture.input, context })).toEqual({ ok: false,
+      errorCode: 'credential_scope_denied', error: expect.stringMatching(/^Interrupted: the API token/), details: { runId: fixture.runId } });
+  });
+
+  it('plans one computer at a time for an API token and asks no computer for a longer plan', async () => {
+    const asked: string[] = [];
+    const deps = createCombinedMachineSetupActionDeps({ readDeps: createUnavailableActionTransportDeps,
+      targetPlan: async ({ input }) => {
+        if (!('targets' in input)) asked.push(input.machineId);
+        return { desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }], exclusions: [], support: [] };
+      },
+      readHostFacts: async () => ({ machines: ['own', 'second'].map(machineId => ({ machineId, online: true })) }),
+      orchestrationDirectory: '/setup', startCombined: async () => null, waitForRun: async () => null, readInvocations: async () => null });
+    const person: ActionExecutorContext = { surface: 'api', serverId: 'home', runtimeAccountId: 'actor', actionRequestId: 'plan-request' };
+    const plan = async (context: ActionExecutorContext, ...machineIds: string[]) => await deps.machineSetupPlan!({ context, input: {
+      homeId: 'home', machineId: 'own', targets: machineIds.map(machineId => ({ homeId: 'home', machineId })) } });
+    expect(await plan(tokenContext(person, 'own'), 'own', 'second')).toEqual({ ok: false, errorCode: 'credential_scope_denied',
+      effectAttempted: false, error: 'A token plans one computer at a time. Plan each computer, then apply them together.',
+      details: { reason: 'one_computer_per_plan' } });
+    expect(asked).toEqual([]);
+    expect(await plan(tokenContext(person, 'own'), 'own')).toMatchObject({ targets: [{ machineId: 'own', plan: {} }] });
+    expect(await plan(person, 'own', 'second')).toMatchObject({ targets: [{ machineId: 'own' }, { machineId: 'second' }] });
   });
 
   it.each(['cancelled', 'succeeded'] as const)('preserves %s without reading failed-child content', async state => {

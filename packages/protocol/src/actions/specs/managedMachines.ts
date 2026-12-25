@@ -192,7 +192,7 @@ function createManagedMachineActionSpecs() {
           : actionId === MACHINE_SETUP_REMOVE_ACTION_ID_V1
             ? 'Remove only reviewed, declared, native-owned setup or software effects on this Machine; apps, scripts, toolchains and user data are not removal operands.'
           : actionId === MACHINE_SETUP_PLAN_ACTION_ID_V1
-            ? 'Review setup or OS updates on the exact Machine. To prepare a package hold or release, use mode effects and supply updates.scope all and updates.hold with the package name and operation hold or release. Pass the returned OS update plan to machines.setup.updates.apply.'
+            ? 'Review setup or OS updates on the exact Machine. To prepare a package hold or release, use mode effects and supply updates.scope all and updates.hold with the package name and operation hold or release. Pass the returned OS update plan to machines.setup.updates.apply. An API token plans one computer at a time: call this once per computer, on that computer, then pass all plans to machines.setup.apply together.'
           : actionId === MACHINE_SETUP_UPDATES_APPLY_ACTION_ID_V1
             ? 'Apply the exact reviewed OS update, package hold or release plan from machines.setup.plan. Package updates may restart services. This operation never reboots the Machine.'
           : actionId === MANAGED_POWER_SET_ACTION_ID_V1
