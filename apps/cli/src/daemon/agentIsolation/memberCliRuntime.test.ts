@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, open, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -464,13 +464,18 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
       return { base, cliVersion, agentPath, agentSha256, storeRoot, payloadStep };
     };
 
-    // 1. Happy path: real apply + check execution publishes mode 0555 agent with verified digest.
+    // 1. Happy path: real apply + check execution publishes mode 0555 agent with verified digest,
+    // and the half copy of an attempt that was killed is gone afterwards.
     const happy = await setupScenario('happy');
+    const killedCopy = join(happy.storeRoot, '.payload.killed00', 'payload', 'node_modules');
+    await mkdir(killedCopy, { recursive: true });
+    await chmod(killedCopy, 0o555);
     const applyRes = spawnSync('/bin/sh', ['-c', adaptOwnershipChecksForNonRootTest(happy.payloadStep.body)], {
       encoding: 'utf8',
       timeout: 5_000,
     });
     expect(applyRes.status, applyRes.stderr).toBe(0);
+    expect((await readdir(happy.storeRoot)).filter(name => name.startsWith('.payload.'))).toEqual([]);
     if (!happy.payloadStep.check) throw new Error('Expected the payload step to check its result');
     const checkRes = spawnSync('/bin/sh', ['-c', adaptOwnershipChecksForNonRootTest(happy.payloadStep.check.body)], {
       encoding: 'utf8',

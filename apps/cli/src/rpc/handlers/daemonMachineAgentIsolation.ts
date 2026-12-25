@@ -42,7 +42,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
   }>) => Promise<Exclude<MachineAgentIsolationOwnStatusV1, { protection: 'trusted_administrator' }>>;
 }>): void {
   for (const actionId of MACHINE_AGENT_ISOLATION_ACTION_IDS) {
-    const run = async (raw: unknown, context?: RpcHandlerContext) => {
+    const run = async (raw: unknown, context?: RpcHandlerContext, onEffectAdmitted?: () => void) => {
       const request = MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS[actionId].parse(raw);
       const target = options.target();
       const homeServerIdentityId = options.readCanonicalHomeServerIdentityId?.() ?? null;
@@ -249,7 +249,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
               effect = await runElevatedMachineSetupIntent({ machineId: mutation.machineId, operationId,
                 signal: taskContext.signal ? AbortSignal.any([context!.signal, taskContext.signal]) : context!.signal,
                 basis: prepared.setupPlan.basis, steps: prepared.setupPlan.steps,
-                acceptPlan: async plan => { checkedPlan = plan; return true; },
+                acceptPlan: async plan => { checkedPlan = plan; onEffectAdmitted?.(); return true; },
               }, { ...effects.elevation, ...attendance,
                 verifyCurrent: async () => await verify() && await matchesReviewedEffect(prepared, previous.policy),
                 emit: event => { taskContext.emit(event); emitProgress(event); } });
@@ -370,6 +370,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
             status: await qualifyMemberStatus(currentStatus, desiredPolicy), ...retirement });
         }
         const applying = { kind: 'applying', phase: mutation.enabled ? 'account' : 'runtime_replacement' } as const;
+        onEffectAdmitted?.();
         await publish(applying);
         if (prepared.preview.plan.requiresAdmin && !attended) {
           const effect = await runElevatedEffect({ machineId: mutation.machineId, operationId, signal: context?.signal,
@@ -443,11 +444,21 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       const context = buildActionExecutorContextForRpc({ ...ingress, actionId, serverId: request.serverId,
         localActionContext: { ...ingress.localActionContext,
           actionRequestId: ingress.localActionContext?.actionRequestId ?? ingress.transportRequestId } });
+      // Closing or reloading the App ends a change that still waits for the person. Once its
+      // administrator work starts, only the operation's own Stop does: half a setup helps nobody.
+      const caller = new AbortController();
+      const leave = () => caller.abort(ingress.signal.reason);
+      ingress.signal.addEventListener('abort', leave, { once: true });
+      if (ingress.signal.aborted) leave();
+      let admitted = false;
+      const outliveCaller = () => { admitted = true; ingress.signal.removeEventListener('abort', leave); };
+      const verifyCaller = ingress.verifyMachineAdmissionCurrent;
       const result = await options.runActionOperation({ actionId, input: request, context,
         execute: async operation => ({ ok: true, result: await run(raw, { ...ingress,
-          signal: operation.signal ? AbortSignal.any([ingress.signal, operation.signal]) : ingress.signal,
-          localActionContext: { ...ingress.localActionContext, ...operation } }) }),
-      });
+          signal: operation.signal ? AbortSignal.any([caller.signal, operation.signal]) : caller.signal,
+          ...(verifyCaller ? { verifyMachineAdmissionCurrent: async () => admitted || await verifyCaller() } : {}),
+          localActionContext: { ...ingress.localActionContext, ...operation } }, outliveCaller) }),
+      }).finally(outliveCaller);
       if (!result.ok) throw new RpcError(result.error, result.errorCode);
       return MachineAgentIsolationSetResultV1Schema.parse(result.result);
     });

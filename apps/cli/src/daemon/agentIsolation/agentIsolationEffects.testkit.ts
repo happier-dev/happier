@@ -59,6 +59,7 @@ export async function runAgentIsolationMemberReadinessBoundary(input: Readonly<{
 export function createAgentIsolationEffectsBoundary(input: Pick<AgentIsolationEffectDependencies,
   'installedCli' | 'readRoots' | 'readSessionsToReplace' | 'publishStatus'> & Readonly<{
     installationId: string; backend?: machineSetup.MachineSetupBackend; adminAccess?: MachineAdminAccessV1;
+    onMutation?: () => void;
   }>) {
   const installed = new Set<string>();
   const mutations: string[] = [], boundaryFailures: unknown[] = [];
@@ -70,7 +71,7 @@ export function createAgentIsolationEffectsBoundary(input: Pick<AgentIsolationEf
         status: installed.has(step.id) ? 'drifted' : 'satisfied', facts: { present: installed.has(step.id) } };
       return { stepId: step.id, status: installed.has(step.id) ? 'satisfied' : 'drifted',
       facts: { present: installed.has(step.id) } }; },
-    async apply(step, ...rest) { mutations.push(step.id);
+    async apply(step, ...rest) { mutations.push(step.id); input.onMutation?.();
       if (input.backend) await input.backend.apply(step, ...rest);
       else if (step.kind === 'file' && step.state === 'absent') installed.delete(step.id);
       else installed.add(step.id); },

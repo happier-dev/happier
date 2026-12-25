@@ -403,6 +403,12 @@ if [ "$mode" = apply ]; then
   # Concurrent member setup uses the same root and must serialize rotation.
   exec 9<"$root"
   flock -x 9
+  # Under that lock, any staged copy is what a killed attempt left behind.
+  for left in "$root"/.payload.*; do
+    [ -d "$left" ] && [ ! -L "$left" ] || continue
+    chmod -R u+w -- "$left"
+    rm -rf -- "$left"
+  done
 fi
 incumbent=$(readlink -- "$root/current" || :)
 if [ "$incumbent" = "$generation" ] && [ -x "$target/$executable" ] && check_published_mutagen "$target"; then exit 0; fi

@@ -21,6 +21,10 @@ type Turn = Readonly<{
   setSessions(count: number): void;
   answer(password: string, actorAccountId?: string): Promise<unknown>;
   cancel(): Promise<unknown>;
+  /** The App reloads or closes as soon as the administrator work changes the computer. */
+  leaveDuringSetup(): void;
+  /** What the App reads when it is opened again. */
+  outcome(): Promise<unknown>;
   /** The launch owner's decision for the owner's Agent, from the policy and status the Machine now publishes. */
   agentStarts(): boolean;
 }>;
@@ -33,17 +37,18 @@ async function confirmUnderAsk(memberProvisioning: 'linuxUsersV1' | undefined, r
   let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' };
   let metadataVersion = 5;
   let sessionsToReplace = sessions;
+  let onMutation: (() => void) | undefined;
   const runtime = createHostActionOperationRuntime({ serverId: target.serverId, machineId: target.machineId,
     custodyBinding: { serverId: target.serverId, installationId: target.installationId },
     resolveAccountId: async () => target.custodianAccountId });
-  const native: ReturnType<typeof createAgentIsolationEffectsBoundary> = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
+  const native: ReturnType<typeof createAgentIsolationEffectsBoundary> = createAgentIsolationEffectsBoundary({ onMutation: () => onMutation?.(), installationId: target.installationId,
     installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => native.mutations.length > 0 ? Math.max(sessionsToReplace, sessionsDuringSetup) : sessionsToReplace,
     publishStatus: async next => { status = next; }, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'operator' } });
   const lifetime = new AbortController();
   const context: RpcHandlerContext = { signal: lifetime.signal, callerAuthority: 'present_user',
     transportRequestId: 'turn-on-under-ask', machineAdmission: { actorAccountId: target.custodianAccountId,
       custodianAccountId: target.custodianAccountId, machineId: target.machineId, installationId: target.installationId,
-      role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
+      role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => !lifetime.signal.aborted };
   const rpc = new RpcHandlerManager({ scopePrefix: target.machineId, localMachineId: target.machineId,
     encryptionMode: 'plain', logger() {}, authorizeRequest: async () => ({ ok: true }) });
   registerDaemonMachineAgentIsolationRpcHandlers(rpc, { target: () => target,
@@ -68,7 +73,7 @@ async function confirmUnderAsk(memberProvisioning: 'linuxUsersV1' | undefined, r
 
   const request = rpc.invokeLocal('machines.agentIsolation.set', { ...desired, expectedPolicy: review.policy,
     expectedMetadataVersion: review.metadataVersion, expectedPlanDigest: review.plan.planDigest,
-  }, { rpcContext: context, localActionContext: { actionRequestId: context.transportRequestId } });
+  }, { signal: lifetime.signal, rpcContext: context, localActionContext: { actionRequestId: context.transportRequestId } });
   const tasks = getLiveSystemTasksRunnerAdapter();
   try {
     const question = await vi.waitFor(async () => {
@@ -80,6 +85,8 @@ async function confirmUnderAsk(memberProvisioning: 'linuxUsersV1' | undefined, r
     const capability = createCapabilitiesService({ capabilities: [createSystemTasksCapability(tasks)],
       checklists: { 'new-session': [], 'machine-details': [] }, buildContext: async () => ({ cliSnapshot: null }) });
     await run({ policy: () => policy, status: () => status, native, request, setSessions: count => { sessionsToReplace = count; },
+      outcome: async () => (await runtime.handlers.listV2({}, { ...context, signal: new AbortController().signal, verifyMachineAdmissionCurrent: async () => true })).items[0],
+      leaveDuringSetup: () => { onMutation = () => lifetime.abort(); },
       answer: (password, actorAccountId = target.custodianAccountId) => capability.invoke({ id: 'tool.systemTasks', method: 'respond',
         params: { taskId: question.id, expectedPromptKind: 'sudo.password', answer: { password } } },
       { machineSystemTaskResponse: { admission: { ...context.machineAdmission!, actorAccountId },
@@ -118,6 +125,19 @@ itOnLinux.each([undefined, 'linuxUsersV1'] as const)(
       expect(turn.native.launches).toHaveLength(1);
     });
   });
+
+itOnLinux('finishes the admitted setup when the App is closed or reloaded meanwhile', async () => {
+  await confirmUnderAsk(undefined, async turn => {
+    turn.leaveDuringSetup();
+    expect(await turn.answer('one-use-password')).toMatchObject({ ok: true });
+    await turn.request.catch(() => undefined);
+    await vi.waitFor(() => expect(turn.policy()).toEqual({ enabled: true }));
+    expect(turn.native.mutations.length).toBeGreaterThan(1);
+    // A later visit reads the finished setup from the kept operation.
+    await vi.waitFor(async () => expect(await turn.outcome()).toMatchObject({ state: 'succeeded' }));
+    expect(turn.status().kind).not.toBe('applying');
+  });
+});
 
 itOnLinux.each(['wrong password', 'cancel'] as const)(
   'keeps Agents starting as before while the administrator is asked and after %s', async ending => {
