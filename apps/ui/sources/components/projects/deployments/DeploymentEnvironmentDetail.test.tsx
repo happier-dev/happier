@@ -5673,6 +5673,35 @@ describe('Environment Overview attention and status (L-A, DEPLOY-COMPOSE P1)', (
     } finally { controller.retire(); }
   });
 
+  it('keeps the open deploy receipt below the offline notice while Home still shows it running', async () => {
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const base = environmentDetailForHome();
+    const machineId = base.targetLinks.find(row =>
+      row.targetLink.id === base.environment.runtimeTargetLinkId)!.targetLink.machines[0]!;
+    const running = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: 'open-deploy', state: 'running', settledAtMs: undefined,
+    }) });
+    const { controller, detail } = controllerFor({ detail: base, receipt: running });
+    const opened: string[] = [];
+    await publishMachineInventoryForTest(scope, [
+      createMachineFixture({ id: machineId, active: false, activeAt: 1,
+        metadata: createMachineMetadataFixture({ displayName: 'Build box' }) }),
+    ]);
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+      environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+      phone={false} deploy={vi.fn()} review={noReview} onOpenReceipt={id => { opened.push(id); }} />);
+    const card = 'project-deployments.environment.run';
+    try {
+      await waitForContent(screen, 'project-deployments.environment.offline');
+      expect(screen.findByTestId(card)).not.toBeNull();
+      const words = screen.getTextContent();
+      expect(words).toMatch(/Build box isn.t answering[\s\S]*Deploying [0-9a-f]{7}/);
+      await screen.pressByTestIdAsync(`${card}.receipt`);
+      expect(opened).toEqual(['open-deploy']);
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
   it('says jobs and alerts are paused while the controller is offline, and nothing when its presence is unknown', async () => {
     const base = environmentDetailForHome();
     for (const [state, shownNotice] of [['paused', true], ['unknown', false]] as const) {

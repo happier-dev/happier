@@ -1387,15 +1387,16 @@ export const DeploymentEnvironmentDetail = React.memo(
     // The deploy the card carries (lab siaR3 Q8, owner 11-28): what the attention owner calls running or the latest
     // failure. Its title, cause and ways forward are the ones History and the failure banner said (R15-D6, R16-D2).
     const cardRun = ((): DeploymentCardRun | null => {
-      if (attention?.kind !== 'deploying' && attention?.kind !== 'latestFailed') return null;
+      if (attention?.kind !== 'deploying' && attention?.kind !== 'latestFailed' && attention?.kind !== 'machineOffline') return null;
       const runId = attention.deploymentId;
+      if (runId === undefined) return null;
+      const running = attention.kind !== 'latestFailed';
       const failure = latest?.failure ?? null;
       // Running, the commit subject it deploys (the title already names its revision); failed, the cause in words.
-      const words = deploymentCardRunWords(latest, attention.kind === 'deploying' ? 'running' : 'failed', failure);
+      const words = deploymentCardRunWords(latest, running ? 'running' : 'failed', failure);
       const lead = words.lead;
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
-      const running = attention.kind === 'deploying';
       const historyFacts = latest?.id === runId ? readOpenedDeploymentHistoryReceiptFactsV1(latest) : null;
       const band = (placement: StyleProp<ViewStyle>) => (
         <DeploymentReceiptLogBand testID="project-deployments.environment.run.log" serverId={props.serverId}

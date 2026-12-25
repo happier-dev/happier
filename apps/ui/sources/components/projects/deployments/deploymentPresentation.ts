@@ -703,7 +703,8 @@ export const DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER = [
 export type DeploymentEnvironmentAttentionKind = (typeof DEPLOYMENT_ENVIRONMENT_ATTENTION_ORDER)[number];
 export type DeploymentEnvironmentAttention =
   | Readonly<{ kind: 'latestFailed' | 'latestUnknown' | 'deploying'; deploymentId: string }>
-  | Readonly<{ kind: Exclude<DeploymentEnvironmentAttentionKind, 'latestFailed' | 'latestUnknown' | 'deploying' | 'secretWithdrawn'> }>;
+  | Readonly<{ kind: 'machineOffline'; deploymentId?: string }>
+  | Readonly<{ kind: Exclude<DeploymentEnvironmentAttentionKind, 'latestFailed' | 'latestUnknown' | 'deploying' | 'machineOffline' | 'secretWithdrawn'> }>;
 
 /** The facts the Overview already holds; each comes from its own owner (presence, receipts, health, the press). */
 export type DeploymentEnvironmentAttentionFacts = Readonly<{
@@ -730,7 +731,8 @@ export type DeploymentEnvironmentAttentionFacts = Readonly<{
 }>;
 
 export function deploymentEnvironmentAttention(facts: DeploymentEnvironmentAttentionFacts): DeploymentEnvironmentAttention | null {
-  if (facts.machineOffline) return { kind: 'machineOffline' };
+  const openRun = facts.latest?.state === 'queued' || facts.latest?.state === 'running' ? facts.latest : null;
+  if (facts.machineOffline) return openRun ? { kind: 'machineOffline', deploymentId: openRun.id } : { kind: 'machineOffline' };
   // Every deploy there refuses until it is reinstalled, so the reinstall is the one thing said (the refusal is not).
   if (facts.machineReinstalled) return { kind: 'machineReinstalled' };
   if (facts.noTarget) return { kind: 'noTarget' };
@@ -742,7 +744,7 @@ export function deploymentEnvironmentAttention(facts: DeploymentEnvironmentAtten
   // A deploy Happier could not confirm is said here once, as the rail says "Unconfirmed" (R18-D2).
   if (facts.latest?.state === 'outcome_unknown') return { kind: 'latestUnknown', deploymentId: facts.latest.id };
   if (facts.reviewPending) return { kind: 'approvalWaiting' };
-  if (facts.latest?.state === 'queued' || facts.latest?.state === 'running') return { kind: 'deploying', deploymentId: facts.latest.id };
+  if (openRun) return { kind: 'deploying', deploymentId: openRun.id };
   if (facts.maintenance) return { kind: 'maintenance' };
   const health = deploymentEnvironmentHealthKind(facts.health);
   if (health === 'down' || health === 'degraded') return { kind: 'unhealthy' };
