@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeHex } from 'privacy-kit';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    signAccountContentKeyBindingV1, sealAccountScopedBlobCiphertext, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+    signAccountContentKeyBindingV1, sealAccountScopedBlobCiphertext, encodePlainArtifactStoredContent, deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -145,12 +145,15 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
     ] as const)('converts $fromMode with absent=$absent Settings through the real route', async ({ fromMode, absent }) => {
         const { account, app, build, send } = await fixture(fromMode, absent ? null : {});
         try {
+            const policy = deriveAccountRemoteAlertPolicyV1({ sessionRemoteAlertsEnabled: true });
+            await db.account.update({ where: { id: account.id }, data: { remoteAlertPolicy: { settingsVersion: account.settingsVersion, policy } } });
             const request = await build(absent ? null : {});
             const converted = await send(request);
             expect(converted.statusCode, converted.body).toBe(200);
-            const stored = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { settings: true, settingsVersion: true, encryptionMode: true } });
+            const stored = await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { settings: true, settingsVersion: true, encryptionMode: true, remoteAlertPolicy: true } });
             expect(stored.settings === null).toBe(absent);
             expect(stored.settingsVersion).toBe(account.settingsVersion + 1);
+            expect(stored.remoteAlertPolicy).toEqual({ settingsVersion: stored.settingsVersion, policy });
             expect(stored.encryptionMode).toBe(fromMode === 'e2ee' ? 'plain' : 'e2ee');
         } finally { await app.close(); }
     });

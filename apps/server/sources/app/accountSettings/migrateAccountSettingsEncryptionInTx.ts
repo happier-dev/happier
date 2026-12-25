@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
+import type { Prisma } from '@prisma/client';
+import { resolveAccountRemoteAlertPolicyCurrentness } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import {
     ACCOUNT_ENCRYPTION_MIGRATE_REQUEST_MAX_UTF8_BYTES,
@@ -176,6 +178,7 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
             encryptionMode: true,
             settings: true,
             settingsVersion: true,
+            remoteAlertPolicy: true,
         },
     });
     if (!current) return { status: "account_not_found" };
@@ -248,6 +251,8 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
                 ? params.replacementContent.c
                 : null;
     const nextVersion = params.expectedSettingsVersion + 1;
+    // The converted Settings say the same, so an alert policy that matched them still does.
+    const remoteAlertPolicy = resolveAccountRemoteAlertPolicyCurrentness(current.remoteAlertPolicy, params.expectedSettingsVersion);
     const updated = await params.tx.account.updateMany({
         where: {
             id: params.accountId,
@@ -257,6 +262,9 @@ export async function migrateAccountSettingsEncryptionInTx(params: Readonly<{
         data: {
             settings: nextSettings,
             settingsVersion: nextVersion,
+            ...(remoteAlertPolicy.status === 'current' ? {
+                remoteAlertPolicy: { settingsVersion: nextVersion, policy: remoteAlertPolicy.policy } as Prisma.InputJsonValue,
+            } : {}),
             updatedAt: new Date(),
         },
     });
