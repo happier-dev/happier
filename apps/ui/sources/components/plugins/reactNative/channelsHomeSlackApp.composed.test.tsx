@@ -20,10 +20,9 @@ const openExternalUrl = vi.hoisted(() => vi.fn(async (_url: string) => true));
 vi.mock('@/utils/url/openExternalUrl', () => ({ openExternalUrl }));
 // The network path to the computer that keeps the account.
 const machineRpc = vi.hoisted(() => vi.fn<(input: { payload: unknown }) => Promise<unknown>>());
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async original => ({
-    ...await original<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
-    machineRpcWithServerScope: machineRpc,
-}));
+// It isn't loaded for real here: loading it brings in the account's commands, which would keep the real path.
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
+    (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(machineRpc));
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
