@@ -171,6 +171,49 @@ it.each([true, false])("keeps the admitted image offer when the catalog changes 
     }
 });
 
+it("keeps a call whose Home was away for 40 seconds and ends one after the grace", async () => {
+    const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-home-restart-", env: {
+        VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
+    } });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const app = createAuthenticatedTestApp();
+    registerVoiceBridgeLeaseRoutes(app);
+    try {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const startedAt = Date.now();
+        const { id } = await db.voiceSessionLease.create({ data: {
+            accountId: account.id, providerId: hostedRealtimeBridgeProviderId, periodKey: "2026-12",
+            providerBindingNonce: "home-restart", providerConversationId: "running",
+            claimedAt: new Date(startedAt), lastHeartbeatAt: new Date(startedAt), attestedDurationSeconds: 0,
+            grantedBy: "free", reservedSeconds: 600, expiresAt: new Date(startedAt + 600_000),
+        } });
+        const heartbeat = async (durationSeconds: number) => (await app.inject({ method: "POST",
+            url: `/internal/voice/leases/${id}/heartbeat`,
+            headers: { authorization: "Bearer fixture-internal-secret" },
+            payload: { sessionId: "running", durationSeconds },
+        })).statusCode;
+        const row = () => db.voiceSessionLease.findUniqueOrThrow({ where: { id } });
+
+        // A starting Home sweeps before the bridge can report again.
+        vi.setSystemTime(startedAt + 40_000);
+        await sweepHostedVoiceLeases();
+        expect(await heartbeat(40)).toBe(200);
+        expect(await row()).toMatchObject({ endedAt: null, attestedDurationSeconds: 40 });
+
+        // The silent time after the last report is not charged.
+        vi.setSystemTime(startedAt + 40_000 + voiceHeartbeatGraceMs);
+        await sweepHostedVoiceLeases();
+        expect(await heartbeat(100)).toBe(404);
+        expect(await row()).toMatchObject({
+            endedAt: new Date(startedAt + 40_000 + voiceHeartbeatGraceMs), attestedDurationSeconds: 40,
+        });
+    } finally {
+        vi.useRealTimers();
+        await app.close();
+        await harness.close();
+    }
+});
+
 it("sweeps a lost close, admits one fenced reconnect, then settles unattended usage", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-sweeper-", env: {
         VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
@@ -184,9 +227,9 @@ it("sweeps a lost close, admits one fenced reconnect, then settles unattended us
             accountId: account.id, providerId: hostedRealtimeBridgeProviderId, periodKey: "2026-12",
             providerBindingNonce: "sweeper-binding", providerConversationId: "abandoned",
             claimedAt: new Date(initialTime), attestedDurationSeconds: 15,
-            grantedBy: "free", reservedSeconds: 120, expiresAt: new Date(initialTime + 120_000),
+            grantedBy: "free", reservedSeconds: 120, expiresAt: new Date(initialTime + 240_000),
         } });
-        vi.setSystemTime(initialTime + 30_000);
+        vi.setSystemTime(initialTime + voiceHeartbeatGraceMs);
         const callbacksBeforeSweep = createAuthenticatedTestApp();
         registerVoiceBridgeLeaseRoutes(callbacksBeforeSweep);
         try {
@@ -200,7 +243,7 @@ it("sweeps a lost close, admits one fenced reconnect, then settles unattended us
         app = await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_PORT: "0", VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret" });
         if (!app) throw new Error("Internal listener did not start");
         await vi.waitFor(async () => expect(await db.voiceSessionLease.findUniqueOrThrow({ where: { id: lease.id } }))
-            .toMatchObject({ endedAt: new Date(initialTime + 30_000) }));
+            .toMatchObject({ endedAt: new Date(initialTime + voiceHeartbeatGraceMs) }));
         const internal = app;
         const post = (action: string, payload: object) => internal.inject({ method: "POST",
             url: `/internal/voice/leases/${lease.id}/${action}`,
@@ -217,7 +260,7 @@ it("sweeps a lost close, admits one fenced reconnect, then settles unattended us
         await vi.waitFor(async () => expect(await db.voiceConversation.findUnique({ where: { leaseId: lease.id } }))
             .toMatchObject({ durationSeconds: 15, providerConversationId: "recovered" }));
         expect((await post("claim", { sessionId: "settled" })).statusCode).toBe(404);
-        vi.setSystemTime(initialTime + 120_000);
+        vi.setSystemTime(initialTime + 240_000);
         await sweepHostedVoiceLeases();
         expect(await db.voiceConversation.count({ where: { leaseId: lease.id } })).toBe(1);
     } finally {

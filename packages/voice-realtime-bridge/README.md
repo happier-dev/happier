@@ -26,7 +26,7 @@ for the required secrets, provider settings and defaults.
   `VOICE_BRIDGE_INTERNAL_SECRET` on both processes. The bridge claims before
   opening the socket, reports connected seconds every 15 seconds, and reports
   final duration on disconnect or expiry. Home persists reports and handles
-  settlement after a normal close or the original deadline. After 30 seconds
+  settlement after a normal close or the original deadline. After 60 seconds
   without a heartbeat, Home fences the abandoned claim and opens its 30-second
   reconnect window. Home sweeps every heartbeat interval and settles the last
   durable usage after the reconnect window or original expiry. The bridge emits

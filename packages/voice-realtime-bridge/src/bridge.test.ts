@@ -42,6 +42,45 @@ it.each(['fenced', 'network loss'] as const)('closes a live socket after heartbe
   expect(await closed).toEqual([4001, Buffer.from('voice_lease_expired')]);
 });
 
+it('keeps a live socket through a 40-second Home restart and closes it at the grace of a longer one', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+  cleanup.push(() => vi.useRealTimers());
+  let homeAnswers = true;
+  const confirmed: number[] = [];
+  const bridge = bridgeModule.createVoiceRealtimeBridge({
+    verifyLease: () => ({ leaseId: 'restart-lease', exp: (Date.now() + 600_000) / 1000 }),
+    claimLease: async () => ({ ok: true, reservedSeconds: 600 }),
+    heartbeatLease: async ({ durationSeconds }) => {
+      if (!homeAnswers) throw new Error('connect ECONNREFUSED');
+      confirmed.push(durationSeconds);
+    },
+    closeLease: async () => {},
+    stt() { throw new Error('No audio requested'); },
+    async *llm() { throw new Error('No reply requested'); },
+    async *tts() { throw new Error('No synthesis requested'); },
+  });
+  cleanup.push(() => bridge.close());
+  const url = await listen(bridge.server);
+  const socket = new WebSocket(url.replace('http', 'ws') + '/v1/realtime', { headers: { authorization: 'Bearer test-lease' } });
+  cleanup.push(() => socket.terminate());
+  await once(socket, 'message');
+  const closed = once(socket, 'close');
+
+  await vi.advanceTimersByTimeAsync(15_000);
+  homeAnswers = false;
+  await vi.advanceTimersByTimeAsync(40_000);
+  homeAnswers = true;
+  await vi.advanceTimersByTimeAsync(5_000);
+  // The first report after the restart carries the seconds the Home missed.
+  expect(confirmed).toEqual([15, 60]);
+
+  homeAnswers = false;
+  await vi.advanceTimersByTimeAsync(voiceHeartbeatGraceMs - 1);
+  expect(socket.readyState).toBe(WebSocket.OPEN);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(await closed).toEqual([4001, Buffer.from('voice_lease_expired')]);
+});
+
 async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Partial<bridgeModule.VoiceBridgeLimits> = {}, silence = false,
   budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
   options: { measurePrompt?: boolean; allowReconnect?: boolean; ttsFailure?: {
