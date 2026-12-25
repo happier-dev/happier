@@ -2317,8 +2317,10 @@ jobs:
       - name: Run tests of the built Server
         if: ${{ !cancelled() && matrix.part == 1 }}
         run: |
-          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts $BUILT_SERVER_TESTS
-          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts $BUILT_SERVER_TESTS
+          failed=0
+          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts $BUILT_SERVER_TESTS || failed=1
+          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.integration.config.ts $BUILT_SERVER_TESTS || failed=1
+          exit $failed
 
   home-iroh-real:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}
@@ -3512,6 +3514,7 @@ jobs:
       - name: Run daemon integration suite (with light server)
         env:
           HAPPIER_CLI_DAEMON_SPAWN_STOP_STRESS_INTEGRATION: "1"
+          HAPPIER_DAEMON_TEST_SERVER_URL: http://localhost:3005
         run: |
           set -euo pipefail
 
@@ -3550,10 +3553,7 @@ jobs:
             exit 1
           fi
 
-          # Create a real account + token via the normal `/v1/auth` flow (ed25519 signature),
-          # then write the credentials file expected by `.env.integration-test`.
-          node scripts/pipeline/run.mjs testing-create-auth-credentials
-
+          # Each suite makes its own Account on this server.
           pnpm --dir apps/cli exec vitest run --config vitest.integration.config.ts src/daemon/daemon.integration.test.ts
           pnpm --dir apps/cli exec vitest run --config vitest.slow.config.ts src/daemon/daemon.spawnStop.stress.slow.test.ts
 
