@@ -514,6 +514,14 @@ it("lists an encrypted guest's own Sessions to their Agent although the owner's 
   expect(JSON.stringify(listed)).not.toContain(unsharedId);
 }, 180_000);
 
+it.each(['plain', 'e2ee'] as const)("tells a %s guest's Agent which Agents it can start in its Session", async encryptionMode => {
+  const { fixture, run } = await openGuestJourney(encryptionMode, undefined, 'admin');
+  const listed = await run('agents.backends.list', { includeDisabled: false });
+  expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+    expect.objectContaining({ enabled: true, identity: expect.any(Object) })]) } });
+  expect(fixture.signatures).toEqual([]);
+}, 180_000);
+
 it.each(['plain', 'e2ee'] as const)("never changes by itself who may open the %s guest's Sessions or computers", async encryptionMode => {
   const grants = ['session.access.grant.set', 'machines.access.grant.set'] as const;
   const { fixture, guest, ownId, run } = await openGuestJourney(encryptionMode, Object.fromEntries(grants.map(id => [id, {}])));
