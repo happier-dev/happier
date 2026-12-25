@@ -966,9 +966,10 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'own connected account', 'own connected account, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
-        const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply';
+        const teamModel = caller === 'Team model' ? 'direct' as const : caller === 'brokered Team model' ? 'brokered' as const : null;
+        const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
         const otherMoved = caller === 'another Session than the moved one';
         const moves = caller === 'moved Session' || otherMoved;
@@ -1106,6 +1107,11 @@ describe('captured Account Action response decoding', () => {
                 id: 'team-resource', teamId: 'team', displayName: { content: { t: 'plain', v: 'Team' }, recipientEnvelope: null, legacyPlaintext: true },
                 sourceOwnerDisplayName: null, resourceRevision: 5, readiness: { kind: 'available' }, accessLevel: 'use_direct',
                 connectedServiceSelections: [selection] } as never] });
+        const modelRef = { teamId: 'team', resourceId: 'team-resource', expectedResourceRevision: 5, deliveryMode: teamModel ?? 'direct',
+            agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+        const recordedPicks = teamModel === null ? teamCredentialBindings : [{ v: 1, slot: { kind: 'provider_model' }, teamId: 'team',
+            resourceId: 'team-resource', expectedResourceRevision: 5, deliveryMode: teamModel,
+            providerModelSelection: { agentTargetKey: modelRef.agentTargetKey, modelId: modelRef.modelId } }];
         const payload = { v: 1 as const, domain: 'happier.team-credential-direct-material' as const, homeServerIdentityId: homeId, teamId: 'team',
             resourceId: 'team-resource', resourceRevision: 5, recipientAccountId: binding.accountId,
             sourceMember: { kind: 'connected_account' as const, service, connectedAccountId: 'team-account' }, sourceVersion: 'source-version',
@@ -1117,7 +1123,7 @@ describe('captured Account Action response decoding', () => {
         homes.answer(serverId, `POST ${materialPath}`, { select: body => {
             published.push('open');
             expect(body).toEqual({ consumer: { kind: 'session', sessionId }, resourceId: 'team-resource',
-                slot: teamCredentialBindings[0]?.slot, disclosedMember });
+                ...(teamModel ? { slot: { kind: 'provider_model' } } : { slot: teamCredentialBindings[0]?.slot, disclosedMember }) });
             return { body: { status: 'ready', recipientMode: 'e2ee',
                 stored: createTeamCredentialDirectMaterialOtherV1({ payload, recipientPublicKey: requester.publicKey, kem: installedKem, randomBytes: getRandomBytes }),
                 expected: { homeServerIdentityId: homeId, teamId: 'team', resourceId: 'team-resource', resourceRevision: 5,
@@ -1129,7 +1135,7 @@ describe('captured Account Action response decoding', () => {
             const grantRequest = SessionSecretGrantRequestV1Schema.parse(body);
             published.push(grantRequest.operation);
             if (grantRequest.operation === 'pick') {
-                expect(grantRequest).toEqual({ operation: 'pick', machineId, installationId, sessionId, teamCredentialBindings });
+                expect(grantRequest).toEqual({ operation: 'pick', machineId, installationId, sessionId, teamCredentialBindings: recordedPicks });
                 if (caller === 'refused Team pick') return { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'access_removed' } };
                 if (caller === 'lost Team pick reply') return { status: 502, body: { error: 'bad_gateway' } };
                 return { body: { ok: true, grants: [] } };
@@ -1145,7 +1151,7 @@ describe('captured Account Action response decoding', () => {
                 if (ownRefused) return { status: 400, body: { ok: false, error: 'grant_invalid', reason: 'connected_service_credential_reconnect_required' } };
                 return { body: { ok: true, grants: [] } };
             }
-            if (!teamPick) {
+            if (!teamPick || teamModel === 'brokered') {
                 expect(body).toEqual({ operation: 'set', machineId, installationId, sessionId, grants: [] });
                 return { body: { ok: true, grants: [] } };
             }
@@ -1199,7 +1205,8 @@ describe('captured Account Action response decoding', () => {
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                    ...(teamPick ? { connectedServices, teamCredentialBindings } : {}),
+                    ...(teamModel ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...modelRef } } }
+                        : teamPick ? { connectedServices, teamCredentialBindings } : {}),
                     ...(ownAccount ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
                         source: 'connected', selection: 'profile', profileId: 'own-account' } } } } : {}),
                 })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
@@ -1238,7 +1245,9 @@ describe('captured Account Action response decoding', () => {
             // The Roles come with that sign-in and with nothing less. What couldn't be read is named, and doesn't stop the start.
             expect(rolesInBox).toEqual(teamPick || caller === 'own connected account' ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
-            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' ? ['pick', 'open', 'set']
+            // A brokered model is reached with the person's sign-in: no Team key is opened or sent for it.
+            expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' || caller === 'Team model' ? ['pick', 'open', 'set']
+                : caller === 'brokered Team model' ? ['pick', 'set']
                 : teamPick ? ['pick'] : ['set']);
         } finally { installHomeGovernanceBoundaries(homes); }
     }, 25_000);

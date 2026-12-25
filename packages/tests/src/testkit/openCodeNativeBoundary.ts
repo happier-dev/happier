@@ -14,6 +14,8 @@ export async function writeOpenCodeResponsesBoundary(directory: string, options?
   echo?: boolean;
   /** With `echo`: a message containing `words` is answered after `ms`. */
   slowAnswer?: { words: string; ms: number };
+  /** Keeps the conversations in a file across restarts, as `echo` does. */
+  keepConversations?: boolean;
 }): Promise<void> {
   const script = join(directory, 'fake-opencode-native.mjs');
   await writeFile(script, String.raw`
@@ -30,10 +32,11 @@ if (!process.argv.includes('serve') || portAt < 0) process.exit(1);
 const port = Number(process.argv[portAt + 1]);
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT ?? '{}');
 const echo = ${options?.echo === true};
+const keeps = echo || ${options?.keepConversations === true};
 const store = new URL('./native-opencode-store.json', import.meta.url);
-const sessions = new Map(echo && existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : []);
+const sessions = new Map(keeps && existsSync(store) ? JSON.parse(readFileSync(store, 'utf8')) : []);
 const save = () => {
-  if (!echo) return;
+  if (!keeps) return;
   const next = new URL('./native-opencode-store.' + process.pid + '.json', import.meta.url);
   writeFileSync(next, JSON.stringify([...sessions]));
   renameSync(next, store);
@@ -158,6 +161,7 @@ createServer(async (request, response) => {
       ...(rateLimited ? { error } : { finish: 'stop' }) },
       parts: rateLimited ? [] : [{ id: 'prt_' + randomUUID(), sessionID: sessionId, messageID: messageId, type: 'text', text: answer.text }] };
     active.messages.push(assistant);
+    save();
     if (echo) {
       appendFileSync(new URL('./native-opencode-prompts.log', import.meta.url), JSON.stringify({ sessionId, text }) + '\n');
       save();

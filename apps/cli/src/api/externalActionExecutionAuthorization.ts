@@ -103,7 +103,7 @@ import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/pr
 import { buildSessionActionChildCreationProofPayloadV1, deriveDeploymentPrepareSessionCreationIdentityV1,
   projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
   readRestrictedSpawnConnectedServiceSelectionV1,
-  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
+  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
   type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -2287,7 +2287,7 @@ async function prepareOriginalAccountAction(
     let installationXWing: Parameters<typeof sealManagedControllerActionCodecV1>[0]['installationXWing'];
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
-    const teamDirectPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>> = [];
+    const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
     const encryptedForeignRun = foreign && mode.mode === 'e2ee' && startsEncryptedForeignRunV1(root);
     let runSignIns: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['runSignIns'];
     if ((encryptedRestrictedSpawn || encryptedForeignReview || encryptedForeignRun) && sessionSpawnInstallation) {
@@ -2374,10 +2374,10 @@ async function prepareOriginalAccountAction(
         const { content } = lent;
         lentConnectedServices.push({ credential, open: async () => content });
       }
-      const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({
-        connectedServices: startConnectedServices, teamCredentialBindings: sessionInput.data.teamCredentialBindings });
-      if (!teamPicks) return fail('invalid_parameters');
-      teamDirectPicks.push(...teamPicks);
+      const pickedTeam = readRestrictedSpawnTeamSelectionV1({ connectedServices: startConnectedServices,
+        teamCredentialBindings: sessionInput.data.teamCredentialBindings, modelSelection: sessionInput.data.modelSelection });
+      if (!pickedTeam) return fail('invalid_parameters');
+      teamPicks.push(...pickedTeam);
       if (!await isCurrent()) return fail('admission_unavailable', 'dispatch.lent_connected_accounts');
     }
     const prepareDelivery = async (invocation = input.invocation, signal = input.signal): Promise<Exclude<OriginalAccountActionPreparation, null>> => {
@@ -2568,7 +2568,7 @@ async function prepareOriginalAccountAction(
             await publishRestrictedSpawnSessionV1({
               authorization, installation: sessionSpawnInstallation, sessionId,
               dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes, checkCurrent,
-              teamCredentialBindings: teamDirectPicks.map(({ pick }) => pick),
+              teamCredentialBindings: teamPicks.map(({ pick }) => pick),
               selected: [...selection.map(({ credential }) => ({ credential, open: async () => {
                 await checkCurrent();
                 // Start after the publication owner has accepted the recipient and any Team picks.
@@ -2579,13 +2579,13 @@ async function prepareOriginalAccountAction(
                 open: async () => ({ kind: 'startEnvironment' as const, values: startSecrets }) }] : []),
               ...(startSkills ? [{ credential: { kind: 'startSkills' as const },
                 open: async () => ({ kind: 'startSkills' as const, skills: [...startSkills] }) }] : []),
-              ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
+              ...lentConnectedServices, ...teamPicks.flatMap(({ direct }) => direct ? [direct] : []).map(({ credential, use }) => ({ credential, open: async () => {
                 await checkCurrent();
                 const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');
                 const teamMaterial = createRequesterTeamCredentialDirectMaterialClient({ credentials: input.credentials,
                   serverHttpBaseUrl: homeUrl, readAccountEncryptionMode: async () => root.accountEncryptionMode ?? 'unknown' });
                 const opened = await teamMaterial.open({ teamId: credential.teamId, resourceId: credential.resourceId,
-                  consumer: { kind: 'session' as const, sessionId }, slot: pick.slot, disclosedMember, ...(signal ? { signal } : {}) });
+                  consumer: { kind: 'session' as const, sessionId }, ...use, ...(signal ? { signal } : {}) });
                 await checkCurrent();
                 if (opened.ok) return { kind: 'teamCredential' as const, payload: opened.payload };
                 throw new PluginError({ code: 'operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason),

@@ -1338,6 +1338,8 @@ export async function startDaemonSessionControlRuntime(
         modelId: string;
         consumer?: import('@happier-dev/protocol').ProviderBrokerRuntimeConsumerV1;
         providerSettingsOperationContext?: SavedSecretOperationContextV1;
+        /** The key another person's device opened for this Session, or null when this computer holds it no longer. Nothing else is read for it. */
+        lentDirectMaterial?: import('@happier-dev/protocol/teams').TeamCredentialDirectMaterialPayloadV1 | null;
         exposeEndpoint?: import('@/providers/broker/managedProviderConsumerApplication').ExposeManagedProviderConsumerEndpoint;
         beginBrokerRequest?: () => import('@/providers/broker/providerBrokerApplicationFailure').SessionBrokerApplicationOutcomeRecorder | undefined;
         observeBrokerCarrierFailure?: (read: () => Promise<import('@/daemon/peer/iroh/machineCarrier').MachineCarrierFailureDiagnostic | undefined>) => void;
@@ -15395,6 +15397,8 @@ export async function startDaemonSessionControlRuntime(
                   agentId: consumerAgentId,
                   agentTargetKey: operation.agentTargetKey,
                   modelId: operation.modelId,
+                  ...(tracked.scopedSessionRequester && !carriesRunSelection && binding.deliveryMode === 'direct'
+                    ? { lentDirectMaterial: tracked.lentTeamModelMaterial ?? null } : {}),
                   ...(providerTarget ? { exposeEndpoint: input => exposeManagedTargetProviderConsumer({ ...input, target: providerTarget }) } : {}),
                   ...(operation.consumer?.kind === 'execution_run' ? {} : (() => {
                     const sessionEvidence = () => tracked.teamCredentialBrokerEvidence ??= createSessionBrokerApplicationEvidence({
@@ -15448,6 +15452,9 @@ export async function startDaemonSessionControlRuntime(
               }, undefined, signal);
             } catch (error) {
               finishRequesterCustody?.('failed');
+              if (error instanceof LentConnectedAccountsRefusedError) {
+                return { ok: false as const, error: { code: error.code, message: error.message } };
+              }
               const providerError = ProviderErrorV1Schema.safeParse(error);
               if (providerError.success) {
                 return {

@@ -973,9 +973,9 @@ export function registerTeamCredentialResourceRoutes(
                 resolveCredentialContext: true,
                 expectedDirectMaterialUse: {
                     resourceId: body.data.resourceId,
-                    ...("sourceMemberKey" in body.data
-                        ? { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }
-                        : { slot: body.data.slot, disclosedMember: body.data.disclosedMember }),
+                    ...("disclosedMember" in body.data
+                        ? { slot: body.data.slot, disclosedMember: body.data.disclosedMember }
+                        : { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }),
                 },
             })
             : null;
@@ -999,9 +999,9 @@ export function registerTeamCredentialResourceRoutes(
             ...params.data,
             recipientAccountId: request.userId,
             ...(actionAdmission ? { actionAdmission: { ...actionAdmission, preparedDeclaration } } : {}),
-            ...("sourceMemberKey" in body.data
-                ? { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }
-                : { slot: body.data.slot, disclosedMember: body.data.disclosedMember }),
+            ...("disclosedMember" in body.data
+                ? { slot: body.data.slot, disclosedMember: body.data.disclosedMember }
+                : { slot: body.data.slot, sourceMemberKey: body.data.sourceMemberKey }),
             consumer: body.data.consumer.kind !== "execution_run"
                 ? body.data.consumer
                 : {

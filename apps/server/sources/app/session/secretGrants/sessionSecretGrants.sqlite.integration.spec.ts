@@ -33,7 +33,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { encodeSessionTeamCredentialSlotKeyV1 } from "@happier-dev/protocol/teams";
+import { encodeSessionTeamCredentialSlotKeyV1, type SessionTeamCredentialSlotV1 } from "@happier-dev/protocol/teams";
 import { createTeamDirectActionMaterialFixture } from "@/app/teams/credentials/directActionMaterial.testkit";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
 
@@ -467,8 +467,8 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
 
     /** A member's Session that picked the Team's direct resource: on their own Restricted installation, or
      *  on the Full Machine of the Team's owner or of a friend outside the Team. */
-    async function teamFixture(machineOwner: "member" | "teamOwner" | "outsider" = "member") {
-        const team = await createTeamDirectActionMaterialFixture();
+    async function teamFixture(machineOwner: "member" | "teamOwner" | "outsider" = "member", deliveryMode: "direct" | "brokered" = "direct") {
+        const team = await createTeamDirectActionMaterialFixture({ deliveryMode });
         const member = team.recipient;
         const reader = machineOwner === "member" ? member : machineOwner === "teamOwner" ? team.custodian
             : await db.account.create({ data: { encryptionMode: "plain" } });
@@ -520,10 +520,10 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         const set = () => inTx(tx => accessSessionSecretGrantsInTx(tx, { accountId: member.id, presentUserIssuer: true },
             { operation: "set", ...target, grants: [grant] }));
         /** The member's own signed request records the pick through the Session binding owner. */
-        const pick = (deliveryMode: "direct" | "brokered" = "direct") => inTx(tx => accessSessionSecretGrantsInTx(tx, {
+        const pick = (deliveryMode: "direct" | "brokered" = "direct", pickedSlot: SessionTeamCredentialSlotV1 = slot) => inTx(tx => accessSessionSecretGrantsInTx(tx, {
             accountId: member.id, presentUserIssuer: true,
             authentication: { env: process.env, authority: "present_user", authenticationEvidence: [] } },
-            { operation: "pick", ...target, teamCredentialBindings: [{ v: 1, slot, resourceId: team.resource.id,
+            { operation: "pick", ...target, teamCredentialBindings: [{ v: 1, slot: pickedSlot, resourceId: team.resource.id,
                 expectedResourceRevision: team.resource.revision, deliveryMode, teamId: team.team.id }] }));
         const seed = () => db.machineSecretGrant.create({ data: { subjectKey: machineSecretGrantStorageKey(grant), kind: "session",
             ...target, teamId: team.team.id, teamCredentialResourceId: team.resource.id,
@@ -584,6 +584,15 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         expect(await unpicked.pick("brokered")).toEqual({ ok: false, error: "grant_invalid" });
         expect(await db.sessionTeamCredentialBinding.count({ where: { sessionId: unpicked.session.id } })).toBe(0);
         expect(await db.machineSecretGrant.count({ where: unpicked.target })).toBe(0);
+
+        // A Team model is recorded either way: a direct one takes its grant, a brokered one is reached with the member's sign-in.
+        const model = await teamFixture();
+        expect(await model.pick("direct", { kind: "provider_model" })).toEqual({ ok: true, grants: [] });
+        expect(await model.set()).toEqual({ ok: true, grants: [model.grant] });
+        const brokeredModel = await teamFixture("member", "brokered");
+        expect(await brokeredModel.pick("brokered", { kind: "provider_model" })).toEqual({ ok: true, grants: [] });
+        expect(await db.sessionTeamCredentialBinding.findMany({ where: { sessionId: brokeredModel.session.id }, select: { slotKind: true } }))
+            .toEqual([{ slotKind: "provider_model:brokered" }]);
 
         const removed = await teamFixture();
         expect(await removed.pick()).toEqual({ ok: true, grants: [] });

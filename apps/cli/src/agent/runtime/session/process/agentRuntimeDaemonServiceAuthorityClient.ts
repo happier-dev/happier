@@ -26,7 +26,7 @@ import type {
 } from './agentRuntimeRunnerProtocol';
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import type { SessionInputEnqueueResultV1 } from '@happier-dev/protocol';
-import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause, readRequesterSessionRuntimeRefusalCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { TeamCredentialErrorCodeV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -399,6 +399,8 @@ export async function openCurrentRunnerTeamCredentialProviderBinding(
     if (response.error.code === 'team_credential_provider_selection_not_current') {
       throw new SessionTeamCredentialLaunchUnavailableError(undefined, 'binding', response.error);
     }
+    const requesterRefusal = readRequesterSessionRuntimeRefusalCode(response.error.code);
+    if (requesterRefusal) throw Object.assign(new Error(response.error.message), { code: requesterRefusal });
     const brokerCode = ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(response.error.code);
     const providerCode = ProviderErrorCodeV1Schema.safeParse(response.error.code);
     if (providerCode.success) {

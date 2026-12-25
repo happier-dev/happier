@@ -9,7 +9,8 @@ export const TeamCredentialSourceVersionV1Schema = lazyZodSchema(() => z.string(
 export const TeamCredentialProviderModelDirectMaterialUseV1Schema = lazyZodSchema(() => z.strictObject({
     resourceId: TeamCredentialDirectMaterialIdentityV1Schema,
     slot: z.strictObject({ kind: z.literal('provider_model') }),
-    sourceMemberKey: TeamCredentialSourceVersionV1Schema,
+    /** Without it the Home answers with the one account behind this Team credential, and refuses when there are several. */
+    sourceMemberKey: z.optional(TeamCredentialSourceVersionV1Schema),
   }));
 export const TeamCredentialConnectedServiceDirectMaterialUseV1Schema = lazyZodSchema(() => z.strictObject({
     resourceId: TeamCredentialDirectMaterialIdentityV1Schema,

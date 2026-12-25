@@ -44,9 +44,9 @@ export function createHttpTeamCredentialDirectMaterialClient(params: Readonly<{
           request: {
             consumer: input.consumer,
             resourceId: input.resourceId,
-            ...('sourceMemberKey' in input
-              ? { slot: input.slot, sourceMemberKey: input.sourceMemberKey }
-              : { slot: input.slot, disclosedMember: input.disclosedMember }),
+            ...('disclosedMember' in input
+              ? { slot: input.slot, disclosedMember: input.disclosedMember }
+              : { slot: input.slot, sourceMemberKey: input.sourceMemberKey }),
           },
           ...(params.serverUrl ? { serverUrl: params.serverUrl } : {}),
           ...(input.signal ? { signal: input.signal } : {}),

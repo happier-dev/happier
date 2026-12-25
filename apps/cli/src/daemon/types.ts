@@ -108,6 +108,8 @@ export interface TrackedSession {
   lentConnectedAccounts?: import('./connectedServices/sessionGrants/lentConnectedAccounts').LentConnectedAccounts;
   /** The Provider lent to this Session, with its key. In memory only, and gone when this daemon restarts. */
   lentProvider?: import('@happier-dev/protocol/providers/connections/selectedConnectionV1').SelectedProviderConnectionV1;
+  /** The key of the direct Team model this Session was started with, opened by its member's device. In memory only. */
+  lentTeamModelMaterial?: import('./spawn/readRestrictedDaemonSessionEnvironment').RestrictedDaemonSessionTeamModel['material'];
   /** The Skills chosen for this Session on another person's Machine. In memory only, and gone when this daemon restarts. */
   startSkills?: import('@/prompts/skills/runtime/startSkills').StartSkills;
   /** The custom Agent a scoped Session's start brought. In memory only, like its requester. */

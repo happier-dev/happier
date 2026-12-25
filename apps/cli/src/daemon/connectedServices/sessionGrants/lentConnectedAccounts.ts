@@ -27,6 +27,9 @@ export class LentConnectedAccountsRefusedError extends Error {
   }
 }
 
+/** What was lent to this Session went with a restart of this daemon; continuing the Session brings it again. */
+export const SESSION_RESTART_REFUSAL = refuse('lent_accounts_session_restart_required', 'Happier restarted on this computer. Stop this Session and send a message to continue it; then its Runs work again.');
+
 function refuse(code: RequesterSessionRuntimeRefusalCode, message: string) {
   return { ok: false as const, code, message };
 }
@@ -60,7 +63,7 @@ export function createSessionLentConnectedAccountsReader(tracked: TrackedSession
     const lent = tracked.lentConnectedAccounts
       ?? (parseConnectedServiceBindingSelections(connectedServices).length === 0 ? new Map() : undefined);
     return lent ? selectLentConnectedAccounts(lent, connectedServices)
-      : refuse('lent_accounts_session_restart_required', 'Happier restarted on this computer. Stop this Session and send a message to continue it; then its Runs work again.');
+      : SESSION_RESTART_REFUSAL;
   };
 }
 

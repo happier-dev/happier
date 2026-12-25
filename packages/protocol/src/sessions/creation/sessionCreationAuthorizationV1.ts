@@ -22,7 +22,8 @@ import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machi
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import { readTeamCredentialProviderModelSelection, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
+import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { ConnectedServiceCredentialRevisionV1 } from '../../connect/connectedServiceSchemas.js';
 import type { QualifiedConnectedAccountCredentialPayloadV1 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
 import { projectConnectedAccountLendableMaterialV1, type ConnectedAccountExportDeclarationV1, type ConnectedAccountLendableMaterialV1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
@@ -219,21 +220,25 @@ export function readRestrictedSpawnConnectedServiceSelectionV1(input: Readonly<{
   return selected;
 }
 
-type TeamDirectPick = Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }> & Readonly<{
-  slot: Extract<SessionTeamCredentialBindingIntentV1['slot'], { kind: 'connected_service_purpose' }>;
-}>;
+type TeamPick<TKind extends SessionTeamCredentialBindingIntentV1['slot']['kind']> = Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }>
+  & Readonly<{ slot: Extract<SessionTeamCredentialBindingIntentV1['slot'], { kind: TKind }> }>;
+type TeamDirectGrant<TUse> = Readonly<{ credential: Extract<SessionGrantCredentialV1, { kind: 'teamCredential' }>; use: TUse }>;
 
 /**
- * The member's direct Team picks for a start on another person's Machine, each with the shared
- * account its service selection discloses and the grant credential the writer seals. Brokered and
- * Provider-model picks stay with their own routes and hand nothing over here.
+ * The member's Team picks for a start on another person's Machine. A direct pick comes with the grant credential the
+ * writer seals and what it opens, for a purpose the shared account its service selection discloses. A brokered model
+ * hands nothing over; the Machine reaches it with the member's sign-in. Brokered purposes and vendor-native models have no route there.
  */
-export function readRestrictedSpawnTeamDirectSelectionV1(input: Readonly<{
+export function readRestrictedSpawnTeamSelectionV1(input: Readonly<{
   connectedServices: ConnectedServiceBindingsV2 | null | undefined;
   teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | null | undefined;
+  modelSelection: SessionModelSelection | null | undefined;
 }>) {
-  const selected: { pick: TeamDirectPick; disclosedMember: QualifiedConnectedAccountRef;
-    credential: Extract<SessionGrantCredentialV1, { kind: 'teamCredential' }> }[] = [];
+  const selected: (
+    | Readonly<{ pick: TeamPick<'connected_service_purpose'>;
+        direct: TeamDirectGrant<Pick<TeamPick<'connected_service_purpose'>, 'slot'> & Readonly<{ disclosedMember: QualifiedConnectedAccountRef }>> }>
+    | Readonly<{ pick: TeamPick<'provider_model'>; direct?: TeamDirectGrant<Pick<TeamPick<'provider_model'>, 'slot'>> }>
+  )[] = [];
   const services = Object.values(input.connectedServices?.bindingsByServiceId ?? {});
   for (const pick of input.teamCredentialBindings ?? []) {
     if (pick.resourceId === null || pick.deliveryMode !== 'direct' || pick.slot.kind !== 'connected_service_purpose') continue;
@@ -242,8 +247,17 @@ export function readRestrictedSpawnTeamDirectSelectionV1(input: Readonly<{
     const disclosedMember = members[0];
     if (pick.teamId === undefined || !disclosedMember
       || members.some(member => !sameQualifiedConnectedAccountRef(member, disclosedMember))) return null;
-    selected.push({ pick: { ...pick, slot: pick.slot }, disclosedMember, credential: { kind: 'teamCredential', teamId: pick.teamId,
-      resourceId: pick.resourceId, resourceRevision: pick.expectedResourceRevision } });
+    selected.push({ pick: { ...pick, slot: pick.slot }, direct: { use: { slot: pick.slot, disclosedMember }, credential: { kind: 'teamCredential',
+      teamId: pick.teamId, resourceId: pick.resourceId, resourceRevision: pick.expectedResourceRevision } } });
+  }
+  const model = readTeamCredentialProviderModelSelection({ modelSelection: input.modelSelection,
+    ...(input.teamCredentialBindings ? { teamCredentialBindings: input.teamCredentialBindings } : {}) });
+  if (model && model.deliveryMode !== 'vendor-native') {
+    const { teamId, resourceId, expectedResourceRevision, deliveryMode, agentTargetKey, modelId } = model;
+    const slot = { kind: 'provider_model' as const };
+    selected.push({ pick: { v: 1, slot, teamId, resourceId, expectedResourceRevision, deliveryMode,
+      providerModelSelection: { agentTargetKey, modelId } },
+      ...(deliveryMode === 'direct' ? { direct: { use: { slot }, credential: { kind: 'teamCredential', teamId, resourceId, resourceRevision: expectedResourceRevision } } } : {}) });
   }
   return selected;
 }

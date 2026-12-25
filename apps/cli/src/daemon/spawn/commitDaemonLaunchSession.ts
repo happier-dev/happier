@@ -46,7 +46,7 @@ import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessio
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { openRestrictedDaemonSession, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
-  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+  readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { parseActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -73,6 +73,8 @@ export type CommittedDaemonLaunchSession = Readonly<{
   restrictedConnectedServices?: RestrictedDaemonSessionGrants['connectedServices'];
   /** Each direct Team pick's material, opened by the member's device and sealed to this Session; never read from an Account. */
   restrictedTeamCredentials?: RestrictedDaemonSessionGrants['teamCredentials'];
+  /** The key of a direct Team model, for this Session's own Agent. */
+  restrictedTeamModelMaterial?: NonNullable<RestrictedDaemonSessionGrants['teamModel']>['material'];
   /** The Skills chosen for this Session, as its start brought them. */
   restrictedStartSkills?: RestrictedDaemonSessionGrants['startSkills'];
 }>;
@@ -105,6 +107,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
   localBirthMachineId?: string;
   readProjectPlacement?: () => Promise<SessionBirthProjectPlacement | undefined>;
   onRestrictedBirthReadiness?: Parameters<typeof readRestrictedDaemonSessionEnvironment>[0]['onReadiness'];
+  readRecordedTeamModel?: Parameters<typeof readRestrictedDaemonSessionEnvironment>[0]['readRecordedTeamModel'];
   prepareNativeTeamCredentialBinding?: (input: Readonly<{
     sessionId: string;
     created: boolean;
@@ -153,8 +156,8 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connectedServices.data })
       : null;
     const teamSelection = connectedServices.success
-      ? readRestrictedSpawnTeamDirectSelectionV1({ connectedServices: connectedServices.data,
-        teamCredentialBindings: options.teamCredentialBindings })
+      ? readRestrictedSpawnTeamSelectionV1({ connectedServices: connectedServices.data,
+        teamCredentialBindings: options.teamCredentialBindings, modelSelection: options.modelSelection })
       : null;
     if (!authority || !selection || !connectedSelection || !teamSelection) return refuse();
     if (options.initialTriggers?.length || input.initialTriggerDrafts?.length) {
@@ -203,6 +206,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
       openSession: () => openRestrictedDaemonSession(sessionRead),
+      readRecordedTeamModel: input.readRecordedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (grants === null) return refuse();
@@ -235,6 +239,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       restrictedEnvironment: grants.environment,
       ...(grants.connectedServices.size > 0 ? { restrictedConnectedServices: grants.connectedServices } : {}),
       ...(grants.teamCredentials.length > 0 ? { restrictedTeamCredentials: grants.teamCredentials } : {}),
+      ...(grants.teamModel?.material ? { restrictedTeamModelMaterial: grants.teamModel.material } : {}),
       ...(grants.startSkills ? { restrictedStartSkills: { ...grants.startSkills,
         ...(requester?.startValues?.skillsIncomplete ? { incomplete: true as const } : {}) } } : {}),
       attachPayload: { ...attach.attachPayload,
@@ -242,6 +247,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
           projection: authority.projection, machineBearer: token, proof: proof.data, detailProof: detailProof.data }),
         // The person's sealed settings don't open here, so the runner gets what limits the start with it.
         snapshot: { ...attach.attachPayload.snapshot, sessionCreationOutcome: creationOutcome,
+          ...(grants.teamModel ? { acceptedTeamCredentialBinding: grants.teamModel.binding } : {}),
           metadata: { ...keepSessionStartLimits(launchMetadata, attach.attachPayload.snapshot.metadata),
             ...('replaySeedV1' in attach ? { replaySeedV1: attach.replaySeedV1 } : {}) } },
       },

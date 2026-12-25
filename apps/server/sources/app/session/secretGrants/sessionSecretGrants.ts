@@ -164,11 +164,13 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         const takesAccounts = signedPublication || admission.custodianAccountId === actorAccountId;
         if (!takesAccounts && !renews && issued.some(({ credential }) => credential.kind !== 'savedSecret')) return failure('grant_invalid');
         if (request.operation === 'pick') {
-            // Another person's Machine sends the birth, so the member's own request records their direct Team picks.
-            // It publishes nothing: the member's device opens each one for this Session, then `set` carries the grants.
-            if (!takesAccounts || request.teamCredentialBindings.some(pick => pick.resourceId === null
-                || pick.deliveryMode !== 'direct' || pick.teamId === undefined
-            || pick.slot.kind !== 'connected_service_purpose')) return failure('grant_invalid');
+            // Another person's Machine sends the birth, so the member's own request records their Team picks.
+            // It publishes nothing: the member's device opens each direct one for this Session, then `set` carries the grants.
+            // A brokered model has no grant; the Machine reaches it with the member's sign-in.
+            if (!takesAccounts || request.teamCredentialBindings.some(pick => pick.resourceId === null || pick.teamId === undefined
+                || pick.deliveryMode !== 'direct' && !(pick.slot.kind === 'provider_model' && pick.deliveryMode === 'brokered'))) {
+                return failure('grant_invalid');
+            }
             const picked = await writeSessionTeamCredentialBindingsInTx(tx, { sessionId: target.sessionId,
                 accountId: actorAccountId, intents: request.teamCredentialBindings, authentication: actor.authentication });
             return picked.ok ? { ok: true, grants: [] } : failure('grant_invalid', picked.reason);

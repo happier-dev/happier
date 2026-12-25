@@ -6,7 +6,7 @@ import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWor
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { readAgentCredentialEnvironmentNames } from './resolveSpawnChildEnvironment';
-import { readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readRestrictedSessionBirthCarrier, readRestrictedSessionKeyDigest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -103,6 +103,12 @@ export function refuseScopedSessionCredential(): ScopedLaunchRefusal {
     'This credential can’t be used on someone else’s computer yet. Choose a saved secret for this Agent, or use your own computer.');
 }
 
+/** A Team model works only with the person's own sign-in, which a computer with Restricted access never gets. */
+function refuseTeamModelOnRestrictedComputer(): ScopedLaunchRefusal {
+  return projectSpawnValidationFailure('connected_account_session_binding_unavailable',
+    'This computer has restricted access. Use a Team model on a computer with Full access.');
+}
+
 /**
  * Refuse before any workspace or Session exists when the start names nothing the Agent can sign in with.
  * Agents whose CLI credential check only observes local inventory own their launch-time sign-in.
@@ -122,19 +128,28 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   suppliedSecretNames?: readonly string[] | undefined;
   /** A new Session gets each account the person picked, their own or a direct Team pick, as its own grant; a reopening has none to read. */
   startsSession: boolean;
-  /** The member's Team picks; a direct pick for a purpose arrives as its own grant, sealed by the member's device. */
+  /** The member's Team picks; each direct pick arrives as its own grant, sealed by the member's device. */
   teamCredentialBindings: SpawnSessionOptions['teamCredentialBindings'];
+  modelSelection?: SpawnSessionOptions['modelSelection'];
+  /** A start with Full access carries the person's own sign-in, one with Restricted access doesn't. `none` is a start no person makes. */
+  requesterSignIn?: 'carried' | 'restricted_computer' | 'none';
 }>): Promise<ScopedLaunchRefusal | null> {
   const bindings = ConnectedServicesBindingsIngressSchema.safeParse(input.connectedServices);
   if (!bindings.success) return projectSpawnValidationFailure('connected_service_bindings_invalid');
   const pickedByService = Object.entries(bindings.data?.bindingsByServiceId ?? {}).filter(([, binding]) => binding.source !== 'native');
   const picked = pickedByService.map(([, binding]) => binding);
-  const teamPicks = input.teamCredentialBindings?.filter(binding => binding.resourceId !== null) ?? [];
-  const granted = input.startsSession ? readRestrictedSpawnTeamDirectSelectionV1({
-    connectedServices: bindings.data, teamCredentialBindings: input.teamCredentialBindings }) : [];
+  const teamModelPicked = input.modelSelection?.v === 2 && input.modelSelection.ref.source === 'team_resource'
+    || input.teamCredentialBindings?.some(binding => binding.resourceId !== null && binding.slot.kind === 'provider_model');
+  if (teamModelPicked && input.requesterSignIn === 'restricted_computer') return refuseTeamModelOnRestrictedComputer();
+  const teamPurposes = input.teamCredentialBindings?.filter(binding => binding.resourceId !== null && binding.slot.kind !== 'provider_model') ?? [];
+  const teamSelection = input.startsSession ? readRestrictedSpawnTeamSelectionV1({ connectedServices: bindings.data,
+    teamCredentialBindings: input.teamCredentialBindings, modelSelection: input.modelSelection }) : [];
+  const granted = teamSelection?.filter(({ pick }) => pick.slot.kind === 'connected_service_purpose');
+  const teamModel = teamSelection?.find(({ pick }) => pick.slot.kind === 'provider_model');
   const grantedResources = new Set(granted?.map(({ pick }) => pick.resourceId));
-  // Brokered and Provider-model Team picks need the Home to act for the member here, which this Machine cannot.
-  if (!granted || granted.length !== teamPicks.length || picked.some(binding => !(
+  // A brokered purpose needs the Home to act for the member in the Agent itself, which this Machine cannot. A Team model
+  // is asked for with their own sign-in, so it needs one.
+  if (!granted || granted.length !== teamPurposes.length || (teamModelPicked && (!teamModel || input.requesterSignIn !== 'carried')) || picked.some(binding => !(
     (input.startsSession && binding.source === 'connected' && binding.selection === 'profile')
     || (binding.source === 'team_resource' && binding.deliveryMode === 'direct' && grantedResources.has(binding.resourceId))))) {
     return refuseScopedSessionCredential();
@@ -147,7 +162,7 @@ export async function resolveScopedSessionCredentialRefusal(input: Readonly<{
   // A key also reaches the Agent under a name it declares only for its connected accounts.
   const signInNames = [...readAgentCredentialEnvironmentNames(agent),
     ...entry?.connectedAccountEnvironmentUses?.filter(use => use.signsIn).map(use => use.environmentKey) ?? []];
-  const selected = input.suppliedProvider || picked.length > 0 || signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
+  const selected = input.suppliedProvider || teamModel !== undefined || picked.length > 0 || signInNames.some(name => Boolean(input.environmentVariables[name]?.trim())
     || Object.hasOwn(input.grantedSecrets?.bindings ?? {}, name) || input.suppliedSecretNames?.includes(name));
   const observesLocalCredentials = !selected && (await entry?.getCliAuthSpec?.())?.observesLocalCredentials;
   if (!selected && !(agent?.identity && isCustomAcpAgentContributionIdentityV1(agent.identity)) && !observesLocalCredentials) {

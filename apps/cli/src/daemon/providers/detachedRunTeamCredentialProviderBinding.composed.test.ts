@@ -32,9 +32,12 @@ it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false, teamHidden: true },
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, noModels: true },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true },
+  // On another person's Machine only the key their own device opened counts; without it nothing else is asked.
+  { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true, lentKey: 'held' },
+  { surface: 'Session', requester: 'guest', audience: 'guest', admitted: false, lentKey: 'gone' },
   { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
-])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels)', async ({
-  surface, requester, audience, admitted, teamHidden, noModels,
+])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$lentKey)', async ({
+  surface, requester, audience, admitted, teamHidden, noModels, lentKey,
 }) => {
   const controller = createPluginReloadController();
   const fixture = await createManagedRunLaunchFixture({ controller });
@@ -127,8 +130,16 @@ it.each([
         controller, resolveTrustRoots: () => [],
       });
     if (surface === 'Session') {
-      const binding = await openBinding({ ...selection, agentId, sessionId: identities.agentSession.sessionId,
+      const opened = openBinding({ ...selection, agentId, sessionId: identities.agentSession.sessionId,
+        ...(lentKey ? { lentDirectMaterial: lentKey === 'held' ? payload : null } : {}),
         providerSettingsOperationContext: operation, signal: new AbortController().signal });
+      if (lentKey) {
+        if (admitted) await (await opened).cleanup();
+        else await expect(opened).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
+        expect(material).not.toHaveBeenCalled();
+        return;
+      }
+      const binding = await opened;
       await binding.cleanup();
       expect(material).toHaveBeenCalledTimes(1);
       expect(encryption).toHaveBeenCalledTimes(1);

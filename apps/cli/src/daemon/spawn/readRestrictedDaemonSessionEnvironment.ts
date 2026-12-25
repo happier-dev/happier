@@ -1,7 +1,8 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
@@ -19,13 +20,22 @@ export type RestrictedDaemonSessionConnectedServiceGrant = Readonly<{
   content: Extract<MachineSessionSecretGrantContentV1, { kind: 'connectedService' }>;
 }>;
 
-type TeamDirectSelection = NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>>[number];
+type TeamSelection = NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>>[number];
+type TeamPurposeSelection = Extract<TeamSelection, { pick: { slot: { kind: 'connected_service_purpose' } } }>;
+type TeamModelSelection = Exclude<TeamSelection, TeamPurposeSelection>;
+type TeamGrantContent = Extract<MachineSessionSecretGrantContentV1, { kind: 'teamCredential' }>;
 
 /** A member's direct Team pick on this Session with the material their own device opened and sealed to this Machine. */
 export type RestrictedDaemonSessionTeamGrant = Readonly<{
-  pick: TeamDirectSelection['pick'];
-  disclosedMember: TeamDirectSelection['disclosedMember'];
-  content: Extract<MachineSessionSecretGrantContentV1, { kind: 'teamCredential' }>;
+  pick: TeamPurposeSelection['pick'];
+  disclosedMember: TeamPurposeSelection['direct']['use']['disclosedMember'];
+  content: TeamGrantContent;
+}>;
+
+/** The member's Team model on this Session, as their Home recorded it. A direct one comes with its material, a brokered one is reached with their sign-in. */
+export type RestrictedDaemonSessionTeamModel = Readonly<{
+  binding: TeamModelSelection['pick'];
+  material?: TeamGrantContent['payload'];
 }>;
 
 /** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, and the Skills chosen for the Session. */
@@ -33,6 +43,7 @@ export type RestrictedDaemonSessionGrants = Readonly<{
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   teamCredentials: readonly RestrictedDaemonSessionTeamGrant[];
+  teamModel?: RestrictedDaemonSessionTeamModel;
   startSkills?: StartSkills;
 }>;
 
@@ -45,8 +56,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
   /** The picked connected account per service, delivered as this Session's own grant. */
   connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
-  /** The member's direct Team picks, delivered as this Session's own grants. */
-  teamSelection: readonly TeamDirectSelection[];
+  /** The member's Team picks; each direct one is delivered as this Session's own grant. */
+  teamSelection: readonly TeamSelection[];
+  /** The Team model their Home recorded for this Session, read with the member's own sign-in. */
+  readRecordedTeamModel?: (sessionId: string, signal?: AbortSignal) => Promise<SessionTeamCredentialBindingIntentV1 | null | undefined>;
   /** The variables whose values the start itself brought, delivered as this Session's own grant. */
   suppliedSecretNames: readonly string[];
   /** The Skills the start names; those with a version bring their files in one grant. */
@@ -62,7 +75,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   const startEnvironment = { kind: 'startEnvironment' as const };
   const startSkills = { kind: 'startSkills' as const };
   const bringsSkills = chosenSkills.some(skill => skill.digest !== undefined);
-  const credentials = [...[...selection, ...connectedSelection, ...teamSelection].map(({ credential }) => credential),
+  const purposePicks = teamSelection.filter((entry): entry is TeamPurposeSelection => entry.pick.slot.kind === 'connected_service_purpose');
+  const teamModel = teamSelection.find((entry): entry is TeamModelSelection => entry.pick.slot.kind === 'provider_model');
+  const credentials = [...[...selection, ...connectedSelection].map(({ credential }) => credential),
+    ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
     ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : [])];
   const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
@@ -90,16 +106,29 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         account: Object.freeze({ service: credential.service, accountId: credential.accountId }), content }));
     }
     const teamCredentials: RestrictedDaemonSessionTeamGrant[] = [];
-    for (const { pick, disclosedMember, credential } of teamSelection) {
-      const content = open(credential);
+    for (const { pick, direct } of purposePicks) {
+      const content = open(direct.credential);
       if (content?.kind !== 'teamCredential') return null;
-      teamCredentials.push(Object.freeze({ pick, disclosedMember, content }));
+      teamCredentials.push(Object.freeze({ pick, disclosedMember: direct.use.disclosedMember, content }));
     }
+    const modelMaterial = teamModel?.direct ? open(teamModel.direct.credential) : undefined;
+    if (teamModel?.direct && modelMaterial?.kind !== 'teamCredential') return null;
     const skills = bringsSkills ? open(startSkills) : undefined;
     if (bringsSkills && skills?.kind !== 'startSkills') return null;
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
+      ...(teamModel ? { teamModel: { binding: teamModel.pick,
+        ...(modelMaterial?.kind === 'teamCredential' ? { material: modelMaterial.payload } : {}) } } : {}),
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
         contents: new Map(skills?.kind === 'startSkills' ? skills.skills.map(skill => [skill.skillId, skill]) : []) } } : {}) });
+  };
+  // The Agent may ask for a Team model only once the Home has the member's pick. What was picked is the start's, never the Home's later answer.
+  const readRecordedModel = async (grants: RestrictedDaemonSessionGrants, readSignal?: AbortSignal): Promise<RestrictedDaemonSessionGrants | null> => {
+    if (!grants.teamModel) return grants;
+    const { binding: picked } = grants.teamModel;
+    const recorded = await input.readRecordedTeamModel?.(sessionId, readSignal);
+    return recorded?.slot.kind === 'provider_model' && recorded.resourceId === picked.resourceId && recorded.deliveryMode === picked.deliveryMode
+      && recorded.teamId === picked.teamId
+      ? { ...grants, teamModel: { ...grants.teamModel, binding: { ...picked, expectedResourceRevision: recorded.expectedResourceRevision } } } : null;
   };
   const signIn = { scope: { v: 1 as const, homeId, machineId, installationId }, token, serverId: authority.projection.serverId };
   const confirmed = await readConfirmedRestrictedMachineInstallation(signIn)
@@ -142,7 +171,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
       if (grants && 'withheld' in grants) return grants;
-      const selected = grants && readSelectedGrants(grants);
+      const opened = grants && readSelectedGrants(grants);
+      const selected = opened && await readRecordedModel(opened, readSignal);
       if (selected || publicationBeforeRead || !canAwaitPublication) return selected;
       if (observed !== reading) continue;
       await new Promise<void>(resolve => {

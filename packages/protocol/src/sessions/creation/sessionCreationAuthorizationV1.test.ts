@@ -10,7 +10,7 @@ import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBa
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1, verifyRestrictedSpawnSessionRecipientV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -139,17 +139,33 @@ describe('credentials a person picks for a start on another person\'s Machine', 
       deliveryMode: 'direct' as const, disclosedMember });
     const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': direct() } };
     const read = (picks: unknown[], services: unknown = connectedServices) =>
-      readRestrictedSpawnTeamDirectSelectionV1({ connectedServices: services as never, teamCredentialBindings: picks as never });
-    expect(read([pick])).toEqual([{ pick, disclosedMember: member,
-      credential: { kind: 'teamCredential', teamId: 'team-a', resourceId: 'resource-a', resourceRevision: 3 } }]);
-    // Brokered and Provider-model picks stay with their own routes.
-    expect(read([{ ...pick, deliveryMode: 'brokered' },
-      { ...pick, slot: { kind: 'provider_model' } }, { v: 1, slot: pick.slot, resourceId: null }])).toEqual([]);
+      readRestrictedSpawnTeamSelectionV1({ connectedServices: services as never, teamCredentialBindings: picks as never, modelSelection: undefined });
+    expect(read([pick])).toEqual([{ pick, direct: { use: { slot: pick.slot, disclosedMember: member },
+      credential: { kind: 'teamCredential', teamId: 'team-a', resourceId: 'resource-a', resourceRevision: 3 } } }]);
+    // A brokered purpose has no route on another person's Machine.
+    expect(read([{ ...pick, deliveryMode: 'brokered' }, { v: 1, slot: pick.slot, resourceId: null }])).toEqual([]);
     // A direct pick must name its Team and exactly one disclosed account.
     expect(read([{ ...pick, teamId: undefined }])).toBeNull();
     expect(read([pick], { v: 2, bindingsByServiceId: {} })).toBeNull();
     expect(read([pick], { v: 2, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': direct(), 'happier.agent.codex/other': direct({ ...member, accountId: 'shared-b' }) } })).toBeNull();
+  });
+
+  it.each([
+    { deliveryMode: 'direct' as const, handedOver: { direct: { use: { slot: { kind: 'provider_model' } },
+      credential: { kind: 'teamCredential', teamId: 'team-a', resourceId: 'resource-a', resourceRevision: 3 } } } },
+    // The Machine reaches a brokered model with the member's sign-in; no key goes there.
+    { deliveryMode: 'brokered' as const, handedOver: {} },
+  ])("names the member's $deliveryMode Team model once, however the start carries it", ({ deliveryMode, handedOver }) => {
+    const model = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' };
+    const pick = { v: 1 as const, slot: { kind: 'provider_model' as const }, teamId: 'team-a', resourceId: 'resource-a',
+      expectedResourceRevision: 3, deliveryMode, providerModelSelection: model };
+    const { slot: _slot, v: _v, providerModelSelection: _model, ...route } = pick;
+    const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const, ...route, ...model } };
+    for (const start of [{ modelSelection, teamCredentialBindings: undefined }, { modelSelection, teamCredentialBindings: [pick] },
+      { modelSelection: undefined, teamCredentialBindings: [pick] }]) {
+      expect(readRestrictedSpawnTeamSelectionV1({ connectedServices: undefined, ...start })).toEqual([{ pick, ...handedOver }]);
+    }
   });
 
   it('seals each picked credential to the installation for this one Session, or nothing when one is unavailable', async () => {

@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import type { StoredCredentials } from '@/persistence';
+import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { PluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -14,6 +15,7 @@ import type { SessionTeamCredentialNativeOpen } from '@/providers/broker/session
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { startDaemonSessionControlRuntime } from '../startup/startDaemonSessionControlRuntime';
 import { observeConnectedServiceMaterializationPhase, observeCurrentConnectedServiceMaterializationPhase as observePhase } from '../connectedServices/materialize/materializationPhase';
+import { LentConnectedAccountsRefusedError, SESSION_RESTART_REFUSAL } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonSessionTeamCredentialNativeBinding, readDaemonSessionTeamCredentialNativeBinding } from './sessionTeamCredentialNativeLifetime';
 export { readDaemonSessionTeamCredentialNativeBinding } from './sessionTeamCredentialNativeLifetime';
@@ -179,7 +181,15 @@ export async function openDaemonSessionTeamCredentialProviderBinding(input: Bind
         })),
         ...(openTunnel ? { openBroker: (request, signal) => observePhase('launch_credentials', () => openTeamCredentialProviderBroker({
           token: credentials.token, serverBaseUrl: serverHttpBaseUrl, request, signal })), openTunnel } : {}),
-        openTeamDirect: request => {
+        openTeamDirect: async request => {
+          const { lentDirectMaterial: lent } = input;
+          if (lent !== undefined) {
+            if (!lent) throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
+            return lent.teamId === request.teamId && lent.resourceId === request.resourceId
+              && lent.resourceRevision === request.expectedResourceRevision && lent.sourceVersion === request.expectedSourceVersion
+              && computeTeamCredentialSourceMemberKeyV1(lent.sourceMember) === request.sourceMemberKey
+              ? { ok: true as const, payload: lent } : { ok: false as const, reason: 'source_changed' as const };
+          }
           const accountClient = new ConnectedServiceCredentialHttpClient(credentials);
           const directClient = createRequesterTeamCredentialDirectMaterialClient({
             credentials,

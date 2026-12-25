@@ -16,7 +16,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creati
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { isWithdrawnTeamTurnPublication } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
-import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readSessionPreparationFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode, readRequesterSessionRuntimeRefusalCode, readSessionPreparationFailureCode, REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS, SESSION_PREPARATION_FAILURE_PREVIEWS, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { hasConnectedServiceRuntimeAuthRecoveryContext } from './connectedServiceRuntimeAuthRecoveryContext';
 import { presentNativeSessionSignInPreview, presentSessionTeamCredentialRefusalPreview, presentSessionRuntimeIssueSourcePreview, SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from './sessionRuntimeIssuePreview';
@@ -679,6 +679,8 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? (brokerCode?.success ? null : readSessionPreparationFailureCode(errorCode.value)) : null;
   const sessionPreparationFailureCode = preparationFailureCode === 'mcp_catalog_unavailable'
     && (!failureCause.success || failureCause.data.phase !== 'client_start') ? null : preparationFailureCode;
+  const requesterRefusalCode = !teamCredentialDenial && input.cause === 'session_error' && errorCode.kind === 'string'
+    ? readRequesterSessionRuntimeRefusalCode(errorCode.value) : null;
   const missingCli = !teamCredentialDenial
     && errorCode.kind === 'string'
     && errorCode.value === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
@@ -751,7 +753,7 @@ export function classifyPrimarySessionRuntimeIssue(
     : catalogUnavailable ? DAEMON_PLUGIN_TOOL_CATALOG_UNAVAILABLE_CODE
     : metadataPrivacyUpgradeRequired ? 'metadata_privacy_upgrade_required'
     : reLinkRequired ? PAIRING_CONTENT_RELINK_REQUIRED
-    : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? providerFailure?.code ?? (temporaryThrottle ? 'provider_temporary_throttle'
+    : promptPreparationCode ?? startupFailureCode ?? sessionPreparationFailureCode ?? requesterRefusalCode ?? providerFailure?.code ?? (temporaryThrottle ? 'provider_temporary_throttle'
       : source === 'agent_session_error' || source === 'agent_status_error'
         || (source === 'auth_error' && diagnosticAuthenticationFailure)
         ? typedDiagnostic?.code ?? source : source);
@@ -783,6 +785,7 @@ export function classifyPrimarySessionRuntimeIssue(
         ?? readSessionStartupFailurePreview(startupFailureCode, null, nativeConstructionFailure ?? (failureCause.success ? failureCause.data : undefined)) : null)
       ?? (teamCredentialReason ? presentSessionTeamCredentialRefusalPreview(teamCredentialReason) : null)
       ?? (sessionPreparationFailureCode ? readSessionStartupFailurePreview(sessionPreparationFailureCode) : null)
+      ?? (requesterRefusalCode ? REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[requesterRefusalCode] : null)
       ?? nativeAuthPreview
       ?? (providerFailure ? presentProviderCliRefusal(providerFailure).slice(0, 2).join(' ') : null)
       ?? buildSafeModelNotFoundPreview(input.error)

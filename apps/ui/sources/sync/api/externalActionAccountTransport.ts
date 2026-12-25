@@ -20,7 +20,7 @@ import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/au
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, type SessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
-    readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1,
+    readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -893,7 +893,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let spawnAuthorization: ExternalActionExecutionAuthorizationV1 | undefined;
     let restrictedSessionDataKey: Uint8Array | undefined;
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
-    const teamDirectPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamDirectSelectionV1>> = [];
+    const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
     const custody = params.machineCustody;
     const receivingMachineId = binding.target.kind === 'machine' ? binding.target.machineId : custody?.sessionReceiverMachineId;
@@ -1351,10 +1351,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { content } = lent;
                 lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
             }
-            const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ connectedServices: spawnInput.connectedServices,
-                teamCredentialBindings: spawnInput.teamCredentialBindings });
-            if (!teamPicks) return failure('invalid_parameters');
-            teamDirectPicks.push(...teamPicks);
+            const pickedTeam = readRestrictedSpawnTeamSelectionV1({ connectedServices: spawnInput.connectedServices,
+                teamCredentialBindings: spawnInput.teamCredentialBindings, modelSelection: spawnInput.modelSelection });
+            if (!pickedTeam) return failure('invalid_parameters');
+            teamPicks.push(...pickedTeam);
         }
         let executionAuthorization = signedAuthorization;
         if (root.deploymentCandidatePublication && !root.deploymentCandidatePublication.reviewed) {
@@ -1623,7 +1623,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     authorization, installation, sessionId,
                     dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes: getRandomBytes,
                     checkCurrent: () => { current.assertCurrent(); publishSignal?.throwIfAborted(); },
-                    teamCredentialBindings: teamDirectPicks.map(({ pick }) => pick),
+                    teamCredentialBindings: teamPicks.map(({ pick }) => pick),
                     selected: [...selection.map(({ ref, credential }) => ({ credential, open: async () => {
                         const revision = credential.resourceRevision;
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
@@ -1633,11 +1633,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         open: async () => ({ kind: 'startEnvironment' as const, values }) }] : []),
                     ...(skills ? [{ credential: { kind: 'startSkills' as const },
                         open: async () => ({ kind: 'startSkills' as const, skills: [...skills] }) }] : []),
-                    ...lentConnectedServices, ...teamDirectPicks.map(({ pick, disclosedMember, credential }) => ({ credential, open: async () => {
+                    ...lentConnectedServices, ...teamPicks.flatMap(({ direct }) => direct ? [direct] : []).map(({ credential, use }) => ({ credential, open: async () => {
                         const teamMaterial = createUiTeamDirectMaterialClient({ request: current.request, readOwnerMaterial: async () =>
                             (await resolveActionAccountOwnerCrypto(current, publishSignal, 'fresh-authority')).material });
                         const opened = await teamMaterial.open({ teamId: credential.teamId, resourceId: credential.resourceId,
-                            consumer: { kind: 'session' as const, sessionId }, slot: pick.slot, disclosedMember,
+                            consumer: { kind: 'session' as const, sessionId }, ...use,
                             ...(publishSignal ? { signal: publishSignal } : {}) });
                         if (opened.ok) return { kind: 'teamCredential' as const, payload: opened.payload };
                         throw new PluginError({ code: 'operationError' in opened ? opened.operationError.error : teamCredentialRefusalCodeV1(opened.reason),

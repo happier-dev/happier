@@ -198,7 +198,7 @@ import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
-import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, refuseScopedSessionCredential, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
+import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, resolveScopedSessionCredentialRefusal, type ScopedSessionRequester } from '../spawn/scopedSessionLaunch';
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readProfileSettingsFromAccountSnapshot,
     readAccountLaunchProfiles, ProfileCatalogUnavailableError } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -212,7 +212,9 @@ import { resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWo
 import { readStoredCredentialLaunchIdentity } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
 import { projectSessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import { createRequesterSessionCredentialCustody, requesterSessionCredentialPath, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
-import { decodeStoredCredentials } from '@/persistence';
+import { decodeStoredCredentials, type StoredCredentials } from '@/persistence';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { releaseUnretainedRequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
@@ -337,6 +339,15 @@ async function refreshAccountSettingsForSpawn(
     }
 }
 
+/** The sign-in another person's Full start brought sealed beside the Session's key; a reopening brings none. */
+function readScopedSessionStartSignIn(authorization: ExternalActionExecutionAuthorizationV1): StoredCredentials | null {
+    const sent = readRestrictedSessionBirthCarrier(authorization)?.birth.credentials;
+    if (!sent) return null;
+    const credentials = decodeStoredCredentials(sent);
+    if (!credentials) throw new Error('The sign-in sent with this Session start is not readable');
+    return credentials;
+}
+
 /**
  * Keeps the sign-in another person's Full start brought for its Session and opens their runtime with it. A reopening
  * finds the one kept at the start. Null when there is none, or when it no longer counts at their Home.
@@ -353,10 +364,8 @@ async function openScopedSessionSignIn(input: Readonly<{
     const { sessionId, requester, authorization, signal } = input;
     // The Home names itself in the signed start; this Machine keeps custody under its own name for that Home.
     const attribution = { ...requester.attribution, serverId: configuration.activeServerId };
-    const sent = readRestrictedSessionBirthCarrier(authorization)?.birth.credentials;
-    if (sent) {
-        const credentials = decodeStoredCredentials(sent);
-        if (!credentials) throw new Error('The sign-in sent with this Session start is not readable');
+    const credentials = readScopedSessionStartSignIn(authorization);
+    if (credentials) {
         const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: configuration.happyHomeDir, sessionId, attribution,
             credentials, homeServerIdentityId: requester.homeServerIdentityId,
             machineAdmission: { custodianAccountId: authorization.binding.custodianAccountId },
@@ -419,6 +428,19 @@ export async function executeSpawnSessionRequest(
     const suppliedAccountModel = scopedStartAuthorization && suppliedStart?.connectedAccountModel;
     // The Machine's one request service; the grants of this Session decide whose account it uses.
     const { connectedAccountRequestAuth: machineRequestAuth, managedProviderOperationAuthority } = params;
+    /** The sign-in of the person a scoped start with a Team model runs for. */
+    let scopedTeamCredentials: StoredCredentials | null = null;
+    const readScopedTeamCredentials = async (): Promise<StoredCredentials | null> => {
+        if (!scopedStartAuthorization || !scopedSessionRequester) return null;
+        const reopened = options.scopedSessionReopen;
+        if (!reopened) return readScopedSessionStartSignIn(scopedStartAuthorization);
+        const runtime = await params.resolveRequesterSessionRuntimeContext?.(reopened.sessionId,
+            { ...scopedSessionRequester.attribution, serverId: configuration.activeServerId }, params.signal) ?? null;
+        if (!runtime) return null;
+        await releaseUnretainedRequesterSessionRuntimeContext(runtime,
+            [...params.trackedSessionsByKey.values()].map(tracked => tracked.requesterSessionRuntimeContext));
+        return runtime.bootstrap.credentials;
+    };
     /** Read from the Session's own grants once it exists. */
     let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
@@ -934,7 +956,11 @@ export async function executeSpawnSessionRequest(
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
                     suppliedSecretNames: normalizedExistingSessionId ? undefined : suppliedStart?.secretEnvironmentNames,
                     startsSession: !normalizedExistingSessionId,
-                    teamCredentialBindings: options.teamCredentialBindings });
+                    teamCredentialBindings: options.teamCredentialBindings, modelSelection,
+                    // A Workflow's step or an API key has nobody present to record a Team pick for it at the Home.
+                    requesterSignIn: scopedStartAuthorization && ('credentialId' in scopedStartAuthorization.binding
+                        || readRestrictedSessionBirthCarrier(scopedStartAuthorization)?.workflowStep) ? 'none'
+                        : scopedStartAuthorization?.binding.sealsRequesterSignIn === true ? 'carried' : 'restricted_computer' });
                 if (refusal) return await refuseSpawn(refusal);
             } else if (admittedPresetSecrets) {
                 const scopeKey = activeAccountSettingsSnapshot?.scopeKey;
@@ -978,19 +1004,20 @@ export async function executeSpawnSessionRequest(
                     && (binding.slot.kind === 'provider_model' || binding.deliveryMode === 'brokered')
                 )) || hasTeamResourceConnectedServiceBinding(prepared.connectedServices)
                 || (!poolIsModelSource && retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null);
-            // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
-            // grants; a Team model selection still needs the Home to act for the member here, which this Machine cannot.
-            if (scopedSession && ((modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
-                || (retainedTeamBinding?.slot.kind === 'provider_model' && retainedTeamBinding.resourceId !== null))) {
-                return await refuseSpawn(refuseScopedSessionCredential());
-            }
             if (scopedSession && options.managedTargetPlacement) {
                 return await refuseSpawn(projectSpawnValidationFailure('credential_scope_denied'));
             }
-            if (hasTeamSelection && !scopedSession) {
-                const homeDomainAction = createAccountServerActionDeps({
-                    token: params.credentials.token, credentials: params.credentials,
-                }).homeDomainAction;
+            // A scoped start's Team picks were decided by its credential refusal above, and its direct picks arrive as
+            // grants. The list of a Team's models is read as the person who picked one, never as this Machine's owner.
+            const picksTeamModel = (modelSelection?.v === 2 && modelSelection.ref.source === 'team_resource')
+                || options.teamCredentialBindings?.some(binding => binding.resourceId !== null && binding.slot.kind === 'provider_model');
+            if (scopedSession && picksTeamModel) {
+                scopedTeamCredentials = await readScopedTeamCredentials();
+                if (!scopedTeamCredentials) return await refuseSpawn(projectSpawnValidationFailure('team_credential_provider_binding_unavailable'));
+            }
+            if (hasTeamSelection && (!scopedSession || scopedTeamCredentials)) {
+                const credentials = scopedTeamCredentials ?? params.credentials;
+                const homeDomainAction = createAccountServerActionDeps({ token: credentials.token, credentials }).homeDomainAction;
                 try {
                     const normalized = await prepareSessionTeamCredentialLaunch({
                         options: { ...options, ...(modelSelection ? { modelSelection } : {}),
@@ -1508,6 +1535,9 @@ export async function executeSpawnSessionRequest(
                     startingMachineId: requesterRuntime && !requesterRuntime.bootstrap.allowNativeAccountCredentials
                         ? null : params.machineId ?? optionsWithProviderIsolation.machineId,
                     onRestrictedBirthReadiness: params.onRestrictedBirthReadiness,
+                    ...(scopedTeamCredentials ? { readRecordedTeamModel: async (id, signal) => (await fetchSessionByIdCompat({
+                        reason: 'session-control', token: scopedTeamCredentials!.token, sessionId: id, signal,
+                    }))?.acceptedTeamCredentialBinding } : {}),
                     options: optionsWithProviderIsolation,
                     agentId: catalogAgentId,
                     agentIsolation: params.agentIsolation,
@@ -2370,6 +2400,7 @@ export async function executeSpawnSessionRequest(
                         trackedSession.lentConnectedAccounts = lentConnectedAccounts;
                         if (suppliedProvider) trackedSession.lentProvider = { ...suppliedProvider,
                             credentials: [...suppliedProviderSecrets].map(([ref, value]) => ({ ref, value })) };
+                        trackedSession.lentTeamModelMaterial = committedLaunchSession?.restrictedTeamModelMaterial;
                         trackedSession.startSkills = committedLaunchSession?.restrictedStartSkills;
                     }
                     if (sessionGrantConnectedAccounts) trackedSession.lentConnectedAccountsOwner = sessionGrantConnectedAccounts.owner;

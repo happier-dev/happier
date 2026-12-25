@@ -656,6 +656,10 @@ describe("Team credential direct material consumed boundary (SQLite integration)
                 slot: { kind: "provider_model" as const },
                 sourceMemberKey,
             };
+            // A device that starts a Session on another person's Machine names no account: one stands behind this credential.
+            const { sourceMemberKey: _named, ...unnamedRequest } = attachedRequest;
+            await expect(directClient.open({ teamId: team.id, ...unnamedRequest, consumer: { kind: "session", sessionId: session.id } }))
+                .resolves.toEqual(openedDirect);
             const attached = await directClient.open({
                 teamId: team.id,
                 ...attachedRequest,

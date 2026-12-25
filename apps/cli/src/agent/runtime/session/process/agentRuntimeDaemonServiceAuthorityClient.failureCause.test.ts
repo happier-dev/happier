@@ -42,7 +42,7 @@ afterEach(async () => {
 });
 
 describe('daemon service refusal cause', () => {
-  it.each(['unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal'] as const)(
+  it.each(['unparsed 500', 'typed daemon result', 'connect refused', 'Team effort refusal', 'lent key gone'] as const)(
     'keeps the typed cause across the daemon boundary (%s)',
     async (scenario) => {
       const happyHomeDir = await mkdtemp(
@@ -87,6 +87,10 @@ describe('daemon service refusal cause', () => {
         } else if (scenario === 'Team effort refusal') {
           response.end(JSON.stringify({ ok: false, error: {
             code: 'reasoning_effort_not_allowed', message: 'Team effort refused', failureCause: effortCause,
+          } }));
+        } else if (scenario === 'lent key gone') {
+          response.end(JSON.stringify({ ok: false, error: {
+            code: 'lent_accounts_session_restart_required', message: 'Happier restarted on this computer.',
           } }));
         } else
           response.end(
@@ -158,6 +162,12 @@ describe('daemon service refusal cause', () => {
         expect(publishedIssue.code).toBe('reasoning_effort_not_allowed');
         expect(publishedIssue.failureCause?.actionCause?.errorCode).toBe('reasoning_effort_not_allowed');
         expect(JSON.stringify(publishedIssue)).not.toContain('minimal');
+        return;
+      }
+      if (scenario === 'lent key gone') {
+        const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'client_start' });
+        expect(issue).toMatchObject({ code: 'lent_accounts_session_restart_required',
+          sanitizedPreview: 'Stop this Session and send a message to continue it.' });
         return;
       }
       expect(error).toMatchObject({

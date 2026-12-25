@@ -630,20 +630,23 @@ export async function readCurrentTeamCredentialRecipientMaterialInTx(
     if (admitted.binding.resourceRevision !== resource.revision) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
     }
-    const sourceMemberKey = "sourceMemberKey" in input
-        ? input.sourceMemberKey
-        : computeTeamCredentialSourceMemberKeyV1({
+    const publishedSourceVersions = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
+    if (!publishedSourceVersions) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
+    const namedMemberKey = "disclosedMember" in input
+        ? computeTeamCredentialSourceMemberKeyV1({
             kind: "connected_account",
             service: input.disclosedMember.service,
             connectedAccountId: input.disclosedMember.accountId,
-        });
-    const sourceCurrentness = projectTeamCredentialDirectSourceCurrentnesses(admitted.sourceBinding, admitted.source)
-        .find(member => computeTeamCredentialSourceMemberKeyV1(member.sourceMember) === sourceMemberKey);
-    if (!sourceCurrentness) {
+        })
+        : input.sourceMemberKey;
+    const sources = projectTeamCredentialDirectSourceCurrentnesses(admitted.sourceBinding, admitted.source)
+        .map(member => ({ ...member, key: computeTeamCredentialSourceMemberKeyV1(member.sourceMember) }))
+        .filter(({ key }) => namedMemberKey === undefined ? publishedSourceVersions[key] !== undefined : key === namedMemberKey);
+    const sourceCurrentness = sources[0];
+    if (!sourceCurrentness || sources.length !== 1) {
         return { ok: false as const, outcome: "unavailable" as const, reason: "source_changed" as const };
     }
-    const publishedSourceVersions = parsePublishedTeamCredentialSourceVersions(resource.directSourceVersionsJson);
-    if (!publishedSourceVersions) return { ok: false as const, outcome: "unavailable" as const, reason: "resource_corrupt" as const };
+    const sourceMemberKey = sourceCurrentness.key;
     const publishedSourceVersion = publishedSourceVersions[sourceMemberKey] ?? null;
     if (sourceCurrentness.sourceVersion !== null
         && (publishedSourceVersion === null || !matchesTeamCredentialSourceVersionBasisV1(publishedSourceVersion, sourceCurrentness.sourceVersion))) {
