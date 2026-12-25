@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
@@ -18,6 +19,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -28,8 +30,10 @@ import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwt
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 const FEATURES = { HAPPIER_FEATURE_WORKFLOWS__ENABLED: '1', HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
@@ -327,9 +331,10 @@ it.each(modes)("runs a guest's Workflow on a computer shared with them, across a
   if (failed.length > 0) throw new AggregateError(failed, failed.map(error => error.message).join('\n'));
 });
 
-it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
+/** An encrypted guest with two AI accounts, one of them their default, and a computer of somebody else who has an account at the same service. */
+async function encryptedGuestSchedules(label: string) {
   const { owner, guest } = people.encrypted;
-  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, 'agent-schedule'),
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, `agent-${label}`),
     captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text', keepLaunchConfigDir: true });
   // The sign-ins of whoever runs this test must not reach the fake Agent.
   const runnerSignIns = Object.fromEntries(Object.keys(process.env).filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
@@ -350,8 +355,6 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
   for (const [person, { ref }] of [[guest, defaultAccount], [owner, ownerAccount]] as const) {
     await accept(person, 'connectedServices.accounts.default.set', { account: ref, agentId: 'claude', makeDefault: true, machineId });
   }
-  const words = `guest-scheduled-${randomUUID()}`;
-  const tasks = { named: `guest-named-${randomUUID()}`, byDefault: `guest-default-${randomUUID()}` };
   const step = (id: string, text: string, connectedServices?: unknown) => ({ kind: 'step', id, document: document(text), input: [],
     execution: { conversation: { kind: 'fresh' }, ...(connectedServices ? { connectedServices } : {}) }, result: { kind: 'text' } });
   /** What the Agent was asked for this step at each start, in order, and the key it was signed in with. */
@@ -372,22 +375,32 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
     if (!saved.triggerId) throw new Error('The saved schedule has no identity');
     return { triggerId: saved.triggerId, automationId: saved.set.automationId, revision: saved.set.revision };
   };
-  const pause = { kind: 'wait', id: 'pause', document: document(words) };
+  const ownStep = { kind: 'wait', id: 'own', document: document("The owner's own step") };
   const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+  database.exec('PRAGMA busy_timeout = 30000');
+  /** Makes the schedules due and wakes the Home, which reads its schedules again whenever somebody saves one. */
+  const makeDue = async (...triggerIds: readonly string[]) => {
+    const due = Date.now() - 60_000;
+    triggerIds.forEach((id, index) => {
+      expect(database.prepare('UPDATE "AutomationTrigger" SET "nextRunAt" = ? WHERE "id" = ?').run(due + index, id).changes).toBe(1);
+    });
+    return await owner.withPersonActionClient(async execute => await schedule(execute, [ownStep]));
+  };
+  const stillDue = (triggerId: string) => {
+    const next = database.prepare('SELECT "nextRunAt" AS next FROM "AutomationTrigger" WHERE "id" = ?').get(triggerId)?.next;
+    return typeof next === 'number' && next < Date.now();
+  };
+  const keys = [namedAccount, defaultAccount, ownerAccount].map(({ key }) => key);
+  return { guest, agent, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue };
+}
+
+it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
+  const { guest, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue } =
+    await encryptedGuestSchedules('schedule');
+  const words = `guest-scheduled-${randomUUID()}`;
+  const tasks = { named: `guest-named-${randomUUID()}`, byDefault: `guest-default-${randomUUID()}` };
+  const pause = { kind: 'wait', id: 'pause', document: document(words) };
   try {
-    database.exec('PRAGMA busy_timeout = 30000');
-    /** Makes the schedules due and wakes the Home, which reads its schedules again whenever somebody saves one. */
-    const makeDue = async (...triggerIds: readonly string[]) => {
-      const due = Date.now() - 60_000;
-      triggerIds.forEach((id, index) => {
-        expect(database.prepare('UPDATE "AutomationTrigger" SET "nextRunAt" = ? WHERE "id" = ?').run(due + index, id).changes).toBe(1);
-      });
-      return await owner.withPersonActionClient(async execute => await schedule(execute, [pause]));
-    };
-    const stillDue = (triggerId: string) => {
-      const next = database.prepare('SELECT "nextRunAt" AS next FROM "AutomationTrigger" WHERE "id" = ?').get(triggerId)?.next;
-      return typeof next === 'number' && next < Date.now();
-    };
     const runIds = async (execute: Execute, automationId: string) => WorkflowRunListResultV1Schema.parse(
       await act(execute, 'workflow.run.list', { automationId })).runs.map(run => run.id);
 
@@ -473,7 +486,141 @@ it("runs an encrypted guest's schedule on a computer shared with them, also afte
       expect((await runIds(execute, saved.automationId)).sort()).toEqual([first.runId, second.runId, third.runId].sort());
     });
     // No log on the computer holds a key of either person.
-    expect((await filesContaining(machine.homeDir, [namedAccount, defaultAccount, ownerAccount, renewedAccount].map(({ key }) => key)))
+    expect((await filesContaining(machine.homeDir, [...keys, renewedAccount.key]))
       .filter(path => path.endsWith('.log'))).toEqual([]);
+  } finally { database.close(); }
+});
+
+it.each(['delete', 'move'] as const)("runs the schedule of a bundled Bot template in an encrypted guest's own Session on a computer shared with them, until they %s it", async end => {
+  const { guest, agent, machine, namedAccount, keys, askedFor, signedInWith, database, makeDue, stillDue } = await encryptedGuestSchedules(`template-${end}`);
+  // As the pages send it: only the input says which computer is meant.
+  const act = async (execute: Execute, actionId: ActionId, input: unknown) => {
+    const settled = await execute(actionId, input);
+    if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+  const guestMachine = await fixture.enrollDaemon(guest, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  // As shipped. Its first task and its schedule say the same words.
+  const { content } = JSON.parse(await readFile(join(repoRootDir(), 'packages/plugins/bot-templates/resources/bots/machine-caretaker.json'), 'utf8')) as {
+    content: { firstTask: string; pausedWorkflows: { kind: string; definition: unknown; trigger: object }[] } };
+  const workflow = content.pausedWorkflows.find(({ kind }) => kind === 'inline');
+  if (!workflow) throw new Error('The template has no schedule');
+  const task = content.firstTask;
+  try {
+    const answers = (transcript: unknown) => JSON.stringify(transcript).match(/FAKE_CLAUDE_ECHO_[0-9a-f]+/gu)?.length ?? 0;
+    // The guest's Session does the template's first task, and gets the template's schedule as its Automations page adds one.
+    const { sessionId, automationId, perAnswer } = await guest.withPersonActionClient(async execute => {
+      const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, await execute('session.spawn_new', {
+        executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'read-only',
+        approvalProfileId: null, connectedServices: namedAccount.choice, terminal: { mode: 'plain' } }));
+      const session = started.ok ? SessionSpawnNewActionResultV1Schema.safeParse(started.result).data : undefined;
+      if (session?.type !== 'success') throw new Error(`Session start: ${JSON.stringify(started)}`);
+      const { sessionId } = session;
+      await act(execute, 'session.message.send', { sessionId, message: task, reply: 'none' });
+      const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(task)));
+      let transcript: unknown;
+      await waitFor(async () => JSON.stringify(transcript = await act(execute, 'session.transcript.get', { sessionId })).includes(answer),
+        { timeoutMs: 60_000, intervalMs: 1_000, context: 'the answer to the first task' });
+      const { set } = WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.add', { lifetimeSession: { sessionId },
+        target: { kind: 'inline', definition: workflow.definition }, trigger: { ...workflow.trigger, enabled: true } }));
+      expect(set.enabled).toBe(true);
+      return { sessionId, automationId: set.automationId, perAnswer: answers(transcript) };
+    });
+    const triggerId = String(database.prepare('SELECT "id" FROM "AutomationTrigger" WHERE "automationId" = ?').get(automationId)?.id);
+
+    /** The guest switches the schedule on or off on the command line of their own computer. */
+    const byApp = <T>(run: (execute: Execute) => Promise<T>) => guest.withPersonActionClient(run);
+    const byCommandLine = <T>(run: (execute: Execute) => Promise<T>) => run((actionId, input) => guest.execute(actionId, input));
+    const turn = (enabled: boolean) => byCommandLine(async execute => {
+      const { sets } = WorkflowTriggerListResultV1Schema.parse(await act(execute, 'workflow.trigger.list', { lifetimeSession: { sessionId } }));
+      const set = sets.find(row => row.automationId === automationId);
+      if (!set) throw new Error(`The Session has no schedule: ${JSON.stringify(sets)}`);
+      const { set: saved } = WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.update', { automationId, expectedRevision: set.revision, patch: { enabled } }));
+      expect(saved.enabled).toBe(enabled);
+    });
+    const isActive = async () => (await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active;
+    const runs = async () => AutomationV3RunListResponseSchema.parse((await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations/${automationId}/runs`,
+      { headers: { Authorization: `Bearer ${guest.credentials.token}` } })).data).runs;
+    /** The first task is the first; each start adds one message and one answer to the same Session. */
+    let starts = 0;
+    const answersOnce = async () => {
+      starts += 1;
+      await makeDue(triggerId);
+      let state: unknown;
+      await waitFor(async () => {
+        const rows = await runs();
+        state = rows.map(run => [run.state, run.errorCode]);
+        return rows.filter(run => run.state === 'succeeded').length === starts;
+      }, { timeoutMs: 120_000, intervalMs: 1_000, failFast: true, context: `start ${starts} ends` })
+        .catch(async cause => { throw new Error(`Start ${starts}: ${JSON.stringify({ state, asked: (await askedFor(task)).length })}`, { cause }); });
+      const asked = await askedFor(task);
+      expect(asked).toHaveLength(starts + 1);
+      expect(asked.map(({ environment }) => environment)).toEqual(signedInWith(...asked.map(() => namedAccount)));
+      await byApp(async execute => {
+        const transcript = await act(execute, 'session.transcript.get', { sessionId });
+        expect(answers(transcript), JSON.stringify(transcript)).toBe(perAnswer * (starts + 1));
+        expect(JSON.stringify(transcript)).toContain(fakeClaudeEchoResponseText(asked.at(-1)!.prompt));
+      });
+    };
+    /** The Home looks at its schedules, starts the owner's, and this one brings no message. */
+    const writesNothing = async (until: () => Promise<boolean>) => {
+      const before = (await askedFor(task)).length;
+      const ownerSchedule = await makeDue(triggerId);
+      await makeDue(ownerSchedule.triggerId);
+      await waitFor(async () => !stillDue(ownerSchedule.triggerId) && await until(), { timeoutMs: 60_000, intervalMs: 1_000, context: 'the Home looked at its schedules' });
+      expect((await askedFor(task)).length).toBe(before);
+    };
+
+    await answersOnce();
+    // The Session has stopped: the schedule wakes it.
+    await byApp(async execute => { await act(execute, 'session.stop', { sessionId }); });
+    await waitFor(async () => !(await isActive()), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
+    await answersOnce();
+    await machine.restart();
+    await answersOnce();
+
+    if (end === 'move') {
+      // The guest moves the Session to their own computer.
+      await byApp(async execute => { await act(execute, 'session.handoff', { sessionId, targetMachineId: guestMachine.target.machineId, targetPath: guestMachine.workspaceDir }); });
+      // On their own computer it goes on with their account, also after a stop.
+      await byApp(async execute => {
+        const goesOn = async (text: string) => {
+          await act(execute, 'session.message.send', { sessionId, message: text, reply: 'none' });
+          const answer = fakeClaudeEchoResponseText(await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(text)));
+          await waitFor(async () => JSON.stringify(await act(execute, 'session.transcript.get', { sessionId })).includes(answer),
+            { timeoutMs: 90_000, intervalMs: 1_000, context: `the answer to ${text}` });
+          expect((await askedFor(text)).map(({ environment }) => environment)).toEqual(signedInWith(namedAccount));
+        };
+        await goesOn(`guest-moved-${randomUUID()}`);
+        await act(execute, 'session.stop', { sessionId });
+        await waitFor(async () => !(await isActive()), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the moved Session stopped' });
+        await goesOn(`guest-moved-later-${randomUUID()}`);
+      });
+      // The start on the shared computer says why it can't go on.
+      let refused: unknown;
+      await writesNothing(async () => {
+        refused = (await runs()).filter(run => run.state !== 'succeeded').map(({ state, errorCode }) => ({ state, errorCode }));
+        return JSON.stringify(refused).includes('failed');
+      }).catch(cause => { throw new Error(`The start after the move: ${JSON.stringify(refused)}`, { cause }); });
+      expect(refused).toEqual([{ state: 'failed', errorCode: 'workflow_conversation_unavailable' }]);
+    } else {
+      // The same from the command line.
+      await turn(false);
+      const switchedOff = (await runs()).length;
+      await writesNothing(async () => true);
+      expect(await runs()).toHaveLength(switchedOff);
+      await turn(true);
+      await answersOnce();
+
+      // Deleting the Session takes its schedule along.
+      await byApp(async execute => {
+        await act(execute, 'session.stop', { sessionId });
+        await waitFor(async () => !(await isActive()), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
+        await act(execute, 'session.delete', { sessionId });
+        const { sets } = WorkflowTriggerListResultV1Schema.parse(await act(execute, 'workflow.trigger.list', { scope: 'account_all' }));
+        expect(sets.map(set => set.automationId)).not.toContain(automationId);
+      });
+    }
+    expect((await filesContaining(machine.homeDir, keys)).filter(path => path.endsWith('.log'))).toEqual([]);
   } finally { database.close(); }
 });
