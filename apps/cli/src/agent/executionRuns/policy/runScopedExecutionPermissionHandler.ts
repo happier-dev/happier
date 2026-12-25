@@ -59,7 +59,8 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
   const abortingRequestIds = new Set<string>();
   let refusedTool: RefusedRunTool | null = null;
   const noteDecision = (toolCallId: string, toolName: string, decision: PermissionResult['decision']) => {
-    refusedTool = decision === 'denied' ? { toolCallId, toolName } : null;
+    // `abort` refuses the tool too; for some Agents it is the only "no", and they still end the turn themselves.
+    refusedTool = decision === 'denied' || decision === 'abort' ? { toolCallId, toolName } : null;
   };
   const scopedRequestId = (requestId: string) => buildRunScopedExecutionPermissionRequestId({
     runId,

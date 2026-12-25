@@ -36,6 +36,8 @@ type AcpWire = Readonly<{
   effortOption?: string;
   models?: 'metadata' | 'suffix';
   journal?: 'gemini' | 'kimi';
+  /** The vendor's own modes. A conversation opens in the first. */
+  modes?: readonly [string, ...string[]];
   steering?: 'injected' | 'kiro' | 'fx' | 'prompt';
   emptyReplyFails?: true;
   /** Takes the first message without any sign of it. */
@@ -122,8 +124,9 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const models = ['default-model', 'chosen-model'];
       const efforts = ['low', 'medium', 'high'];
       const nativeModel = () => `${choices.model}-${choices.effort}`;
+      let mode = wire.modes?.[0];
       const describe = () => ({
-        ...(wire.journal === 'kimi' ? { modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } } : {}),
+        ...(wire.modes ? { modes: { currentModeId: mode, availableModes: wire.modes.map(id => ({ id, name: id })) } } : {}),
         ...(wire.models === 'suffix' ? { configOptions: [
           { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: nativeModel(),
             options: models.flatMap(model => efforts.map(effort => ({ value: `${model}-${effort}`, name: `${model} ${effort}` }))) },
@@ -179,6 +182,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               choices.effort = params.value.slice(last + 1);
             } else choices[params.configId === 'model' ? 'model' : 'effort'] = params.value;
             write(socket, { id, result: describe() });
+          }
+          else if (method === 'session/set_mode' && wire.modes?.includes(params.modeId)) {
+            mode = params.modeId;
+            write(socket, { id, result: {} });
           }
           else if (method === 'session/set_model') {
             choices.model = params.modelId;
@@ -326,9 +333,9 @@ export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime);
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
-export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime);
-export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi' });
-export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', quietStart: true });
+export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
+export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
+export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], quietStart: true });
 export const withQwenEngine = acpEngine('qwen', createQwenAgentRuntime);
 export const withKiroEngine = acpEngine('kiro', createKiroAgentRuntime, { steering: 'kiro' });
 export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);

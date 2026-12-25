@@ -46,9 +46,14 @@ it('saves the end of a Run again when the disk refused it the first time', async
     await engine.vendor.say('Hello');
     await engine.vendor.finishTurn();
     expect((await conversation.outcome()).status).toBe('completed');
+    // The answer is saved a moment after the turn ends.
+    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.latestToolResult).toBeDefined());
+    const savedStatuses = async () => (await readRetainedExecutionRunRecords()).map(record => record.state.status);
+    expect(await savedStatuses()).toEqual(['running']);
     disk.refuseNext = true;
     await conversation.dispose();
-    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords()).map(record => record.state.status)).toEqual(['cancelled']));
+    // The Run had answered, so its end keeps that result.
+    await vi.waitFor(async () => expect(await savedStatuses()).toEqual(['succeeded']));
     expect(disk.refuseNext).toBe(false);
   });
 });

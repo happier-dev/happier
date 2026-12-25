@@ -136,8 +136,22 @@ export const describeEngine = (agent: string, withEngine: WithSimulatedEngine, r
       await conversation.answer('denied');
       expect(await denied).toBe('refused');
       // Refusing one tool leaves the turn to the vendor.
+      await vendor.say('Then I leave it.');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
+    });
+
+    scenario('says which refused tool ended the work when the vendor adds no word', async ({ vendor }, conversation) => {
+      const denied = vendor.askForTool(TOOL);
+      await conversation.answer('denied');
+      expect(await denied).toBe('refused');
+      await vendor.finishTurn();
+      // In a Session the person sees the refused tool; a Run hands on its result, so it must not pass for a finished one.
+      // Some simulated vendors always write a line of their own; that line is the Run's answer.
+      const outcome = await conversation.outcome();
+      const answered = ['Working on it.', '"Done"'].some(line => conversation.shown().includes(line));
+      expect(outcome).toEqual(surface === 'Session' || answered ? COMPLETED
+        : { status: 'failed', reason: expect.stringMatching(/^\w+ was refused\. The Agent stopped there without an answer\.$/u) });
     });
 
     scenario('asks only once for a tool the person allows for the whole conversation', async ({ vendor, grantableTool }, conversation) => {
