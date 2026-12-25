@@ -7,6 +7,7 @@ import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { ApprovalRequestV2Schema, DeploymentChildRpcV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -57,7 +58,8 @@ it.each(['missing candidate', 'admitted receipt'] as const)('replays private nat
       serverHttpBaseUrl: 'https://home.example.test' });
     await store.approvalsCreate!({ request: ApprovalRequestV2Schema.parse({ v: 2, status: 'open',
       createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'system' }, actionId: 'deployments.deploy',
-      actionArgs: input, summary: 'Deploy', executionOriginV1: origin }) });
+      actionArgs: input, summary: 'Deploy', executionOriginV1: origin,
+      environmentApprovalScope: { kind: 'environment', environmentId: input.environmentId } }) });
     const privateRequest = await h.approval();
     expect(privateRequest.executionOriginV1.externalActionExecutionAuthorization?.token === authorization.token).toBe(true);
     expect(privateRequest.executionOriginV1.originalActionEnvelope).toEqual(envelope);
@@ -148,7 +150,9 @@ it.each(['missing candidate', 'admitted receipt'] as const)('replays private nat
           const packet = z.object({ method: z.string(), params: z.unknown() }).parse(args[0]);
           if (packet.method === `runtime:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`) {
             expect(DeploymentChildRpcV1Schema.parse(packet.params).kind).toBe('review');
-            return { ok: true, result: { inputBasis: memberBasis, reviewedEffect: { machineId: 'runtime' }, runtimePlatform: 'linux/amd64' } };
+            return { ok: true, result: { inputBasis: memberBasis, runtimePlatform: 'linux/amd64',
+              reviewedEffect: DeploymentReviewV1Schema.parse({ inspection: 'complete', services: [], risks: [],
+                target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }) } };
           }
         }
         return acknowledge(event, ...args);

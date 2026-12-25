@@ -15,6 +15,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeDeploymentChildExecutionV1, decodeReviewedActionChildHttpProofV1, verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_REVIEWED_CHILD_HEADER, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DeploymentTemplateInstantiateInputV1Schema, DeploymentReceiptResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { DeploymentTemplateV1Schema, createRegistryHostV1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
@@ -109,17 +110,18 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
       return readStoredCredentials(serverId);
     });
     const nativeChildren: string[] = [];
-    if (admittedLifetime) h.onDeploymentChildDelivery(async (child, result) => {
-      nativeChildren.push(child.kind);
-      if (child.kind !== 'build' || !result || typeof result !== 'object' || !('ok' in result) || !result.ok) return;
+    // A build and an activation on the deploying computer itself run in its own process; Home admits each before it starts.
+    const observeNativeChildAdmission = async (kind: string) => {
+      nativeChildren.push(kind);
+      if (!admittedLifetime || kind !== 'member' || rotated) return;
       rotated = true;
       const nextToken = 'fixture.' + Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 2,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url') + '.signature';
-      // Re-login changes only the real profile after the native builder's signed result.
+      // Re-login changes only the real profile, after the build and before the activation.
       await writeStoredCredentialsForServerId('srv_n2', { token: nextToken, encryption: null,
         credentialProvenance: 'stored_session' });
-      if (scenario === 'local_abort') expect(await h.cancelOperation(child.actionOperationId!)).toEqual({ kind: 'requested' });
-    });
+      if (scenario === 'local_abort') expect(await h.cancelOperation(receipt!.actionOperationId)).toEqual({ kind: 'requested' });
+    };
     const environment = createDeploymentEnvironmentDetailV1();
     Object.assign(environment.environment, { id: 'approved-environment', serverId: 'srv_n2', projectSourceId: 'project',
       owner: { kind: 'account', accountId: 'account' }, controllerMachineId, buildMachineId: 'machine' });
@@ -153,6 +155,11 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         admittedRuntimeReads.push({ path, effect: childHeader === undefined ? 'template-root' : 'deployment-child' });
         return await get(url, config);
       }
+      const nativeChildHeader = config?.headers?.[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER];
+      if (path === '/v1/machines/machine' && nativeChildHeader !== undefined) {
+        const kind = decodeDeploymentChildExecutionV1(String(nativeChildHeader), 'template-home-root')?.externalActionExecution.deploymentChildRouting?.kind;
+        if (kind) await observeNativeChildAdmission(kind);
+      }
       if (scenario === 'builder_dispatch' && receipt?.state === 'running' && path === '/v1/machines/machine') {
         builderRequests.push(`GET ${path}`);
         // The real transport must reach the exact builder lookup. Stop at its
@@ -177,6 +184,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
     });
     vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
       if (String(url).endsWith('/v1/account/saved-secrets/resources')) { generated = SharedSavedSecretCreateInputV1Schema.parse(body); return { status: 200, data: { resourceId: generated.resourceId, revision: 1 } }; }
+      if (String(url).endsWith('/v3/automations/query')) return { status: 200, data: AutomationDefinitionDetailsResponseSchema.parse({ automations: [], nextCursor: null }) };
       if (String(url).endsWith('/v1/plugins/availability/intents/list')) {
         const pluginIds = readRequestedIntentPluginIds(body);
         return { status: 200, data: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 1,
@@ -268,6 +276,11 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
       if (input.method === 'POST' && (path === '/v1/deployments/environments' || path.endsWith('/bindings'))) {
         const body = readCarrierMutation(input.data);
         if (path.endsWith('/bindings') && refuseBindings) return { status: 409, data: { ok: false, error: 'deployment_content_unavailable' } };
+        if (path === '/v1/deployments/environments') {
+          // Home creates the Environment under the id its content was prepared for.
+          environment.environment.id = String(body.preparedEnvironmentId);
+          target.environmentId = environment.environment.id;
+        }
         Object.assign(environment.environment, { contentArtifactId: body.contentArtifactId,
           contentHeaderVersion: body.contentHeaderVersion, contentBodyVersion: body.contentBodyVersion,
           revision: environment.environment.revision + 1 });
@@ -284,6 +297,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         }
         return { status: 200, data: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision } };
       }
+      if (input.method === 'GET' && path === `/v1/deployments/environments/${environment.environment.id}/domains`) return { status: 200, data: { ok: true, domains: [], nextCursor: null } };
       if (input.method === 'GET' && path === `/v1/deployments/environments/${environment.environment.id}/deployments`) return { status: 200, data: { ok: true, items: [], nextCursor: null } };
       if (input.method === 'GET' && path === '/v1/deployments/environments/' + environment.environment.id) {
         // Author preparation uses environments.get. A reviewed native child
@@ -296,7 +310,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
         if (effect !== 'deployments.environments.get' && !(effect === 'deployments.deploy' && (reviewed?.role === 'template.deploy'
           || native?.actionId === 'deployments.deploy' && native.input.environmentId === environment.environment.id)))
           return { status: 403, data: { error: 'action_forbidden' } };
-        return { status: 200, data: { ok: true, environment: environment.environment, targetLinks: [target] } };
+        return { status: 200, data: { ok: true, environment: environment.environment, secretScope: environment.secretScope, targetLinks: [target] } };
       }
       if (input.method === 'GET' && path === '/v1/projects/sources/project') return { status: 200, data: { ok: true, canManage: true,
         source: { id: 'project', revision: 2, name: 'Project', owner: { kind: 'account', accountId: 'account' },
@@ -423,7 +437,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
           expect(JSON.stringify(content?.failure)).not.toContain('never-record-secret-output');
         } else {
           expect(content?.ownServer).toMatchObject({ buildSecretRevisions: [], imageArchives: expect.any(Array) });
-          expect(h.rpcOutcomes).toEqual(expect.arrayContaining([expect.objectContaining({ ok: true, state: 'running', deploymentRevision: 6 })]));
+          expect(nativeChildren).toContain('build');
         }
       }
       if (admittedLifetime) {
@@ -454,7 +468,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
           expect((await docker.readInvocations()).some(call => call.args.includes('up'))).toBe(false);
         }
       } else expect(after.execution).toMatchObject({ effectAttempted: true, ok: false,
-        errorCode: scenario === 'builder_dispatch' ? 'machine_target_not_current'
+        errorCode: scenario === 'builder_dispatch' ? 'machine_unavailable'
           : scenario === 'terraria_invalid_build_output' ? 'invalid_action_output'
           : retainReceipt ? 'deployment_failed' : 'deployment_unavailable',
         details: { kind: 'partial', phase: 'deploy', environmentId: environment.environment.id, targetLinkId: target.id,
@@ -488,7 +502,7 @@ it.each([false, true, 'profile_drift', 'builder_dispatch', 'terraria_build', 'te
       ]);
     } else if (!admittedLifetime) {
       // The restored original-root admission reads once; deployment consumers reuse it.
-      expect(settingsReads - readsBeforeDecision).toBe(scenario === 'terraria_build' ? 3 : scenario === 'terraria_invalid_build_output' ? 2 : 1);
+      expect(settingsReads - readsBeforeDecision).toBe(1);
     }
   } finally { await native.dispose(); await h.close(); await rm(nativeDirectory, { recursive: true, force: true }); }
 }, 120_000);

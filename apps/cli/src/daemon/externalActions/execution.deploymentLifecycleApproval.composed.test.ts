@@ -2,7 +2,7 @@ import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { resolveApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -35,20 +35,22 @@ it.each(['deployments.environments.delete', 'deployments.targets.unlink', 'deplo
       serverIdentityId: homeId, accountId: 'account', custodianAccountId: 'account',
       authentication: { kind: 'terminal', tokenEpoch: 1 }, admittedMachineRole: 'manage',
       accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
-      machineId: 'machine', installationId: h.installation.installationId, target,
+      machineId: 'machine', installationId: h.installation.installationId, target, environmentId: input.environmentId,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
-    const origin = buildApprovalExecutionOriginV1({ actionId, input, admittedInput: input, targetSessionId: null,
+    const resolvedOrigin = resolveApprovalExecutionOriginV1({ actionId, input, admittedInput: input, targetSessionId: null,
       context: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
         serverId: 'srv_n2', serverIdentityId: homeId, runtimeAccountId: 'account', actionRequestId: envelope.requestId,
         externalActionTarget: target, externalActionExecutionAuthorization: authorization, originalActionEnvelope: envelope,
         signExternalActionApprovalInput: ({ actionId, input, target, authorization: root }) =>
           signExternalActionApprovalInputV1({ authorizationToken: root.token, actionId, input, target,
             privateKey: Buffer.from(h.installation.privateKey, 'base64url') }) } });
+    if (!resolvedOrigin.ok) throw new Error(JSON.stringify(resolvedOrigin));
     const store = createCliApprovalsArtifactStore({ credentials: { token, encryption: null }, serverId: 'srv_n2',
       serverHttpBaseUrl: 'https://home.example.test' });
     const created = await store.approvalsCreate!({ request: ApprovalRequestV2Schema.parse({ v: 2, status: 'open',
       createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId,
-      actionArgs: input, summary: 'Delete', executionOriginV1: origin }) });
+      actionArgs: input, summary: 'Delete', executionOriginV1: resolvedOrigin.origin,
+      environmentApprovalScope: { kind: 'environment', environmentId: input.environmentId } }) });
     const basePost = vi.mocked(axios.post).getMockImplementation()!;
     const baseGet = vi.mocked(axios.get).getMockImplementation()!;
     const environment = createDeploymentEnvironmentDetailV1();

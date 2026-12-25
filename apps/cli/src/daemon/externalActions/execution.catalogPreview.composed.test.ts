@@ -63,7 +63,8 @@ it.each(['deployments.templates.instantiate', 'deployments.environments.create']
       vi.mocked(axios.request).mockImplementation(async config => {
         const path = config.url ? new URL(config.url).pathname : '';
         if (path === '/v1/projects/sources/project') return { status: 200, data: { ok: true, canManage: true,
-          source: { id: 'project', revision: 1, name: 'Project', createdByAccountId: 'account', audience: [] } } };
+          source: { id: 'project', revision: 1, name: 'Project', owner: { kind: 'account', accountId: 'account' },
+            createdByAccountId: 'account', audience: [] } } };
         if (path === '/v1/projects/project/deployment-defaults') return { status: 200,
           data: ProjectDeploymentDefaultsOutputV1Schema.parse({ ok: true, projectSourceId: 'project', sourceRevision: 1,
             revision: 0, content: null }) };
@@ -99,7 +100,7 @@ it.each(['deployments.templates.instantiate', 'deployments.environments.create']
       // select its declared generator, rather than invent a Saved Secret name.
       const invalid = await h.runPublicCli({ ...input, bindings: [{ ...shared.bindings[0],
         source: { kind: 'generated', key: 'app-journey-b-1101-terraria-password' } }] }, actionId);
-      expect(invalid).toMatchObject({ ok: false, error: { code: 'template_generator_undeclared' } });
+      expect(invalid, JSON.stringify({ invalid, outcomes: h.rpcOutcomes })).toMatchObject({ ok: false, error: { code: 'template_generator_undeclared' } });
       const result = await h.runPublicCli(input, actionId);
       expect(result, JSON.stringify({ result, boundaryFailures, paths: h.networkPaths, outcomes: h.rpcOutcomes }))
         .toMatchObject({ ok: true, data: { kind: 'preview' } });
