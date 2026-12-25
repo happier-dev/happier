@@ -59,7 +59,7 @@ describe('mounted operation Stop approval', () => {
 });
 
 describe('mounted webhook setup approval', () => {
-  it.each(['plugin.webhook.endpoint.ensure', 'plugin.webhook.endpoint.routingPolicy.update'] as const)(
+  it.each(['plugin.webhook.endpoint.ensure', 'plugin.webhook.endpoint.read', 'plugin.webhook.endpoint.routingPolicy.update'] as const)(
     'takes the press in the open page for %s, and still asks for any other plugin call', actionId => {
       const request = { actionId, spec: getActionSpec(actionId), settings: EMPTY_SETTINGS, input: {} };
       const context = { surface: 'plugin', authority: 'account_automation',

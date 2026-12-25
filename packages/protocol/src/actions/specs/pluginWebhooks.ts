@@ -98,8 +98,10 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
       ? { result: 'required' } : { result: 'none' },
     ...(automationDeliveryControl
       ? { requiredAuthority: 'account_automation' as const, approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
-    // Creating the address and choosing who may write to it are the person's own steps in the page that sets it up.
-    ...(actionId === 'plugin.webhook.endpoint.ensure' || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
+    // Creating the address, reading it again and choosing who may write to it are the person's own steps in the page
+    // that sets it up or deletes it.
+    ...(actionId === 'plugin.webhook.endpoint.ensure' || actionId === 'plugin.webhook.endpoint.read'
+      || actionId === 'plugin.webhook.endpoint.routingPolicy.update'
       ? { approvalPolicy: { mountedHostedUiDirect: true as const } } : {}),
     ...(actionId === 'plugin.webhook.endpoint.revoke' ? {
       irreversible: true as const,
