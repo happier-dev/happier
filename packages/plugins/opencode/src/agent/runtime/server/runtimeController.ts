@@ -2042,7 +2042,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     earlierLaunchesBeforeMs = null;
     // The message that resumed the Session can already be here: its turn is this process's own.
     const messages = history.filter(message => classifyOpenCodeMessageForProjection(message).createdAtMs < resumedAtMs);
-    const lastTurnStart = messages.findLastIndex(message => classifyOpenCodeMessageForProjection(message).kind === 'user_transcript');
+    const lastTurnStart = messages.map(message => classifyOpenCodeMessageForProjection(message).kind).lastIndexOf('user_transcript');
     for (const [index, message] of messages.entries()) {
       const parts = asRecord(message)?.parts;
       for (const rawPart of Array.isArray(parts) ? parts : []) {
