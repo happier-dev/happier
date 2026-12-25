@@ -8479,6 +8479,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               codex_cloud_github_origin_required: "Codex Cloud 要求所選工作副本的 origin 指向 GitHub.com。請選擇 GitHub 工作副本，或輸入已儲存的環境 ID。",
               cloud_target_not_found: "找不到已儲存的雲端環境或電腦。請檢查其 ID，然後開始新的工作階段。",
               cursor_workspace_trust_required: "Cursor 需要你先信任此資料夾。請在機器上的該資料夾中執行 cursor-agent，選擇「Trust this workspace」，然後重新啟動工作階段。",
+              gemini_workspace_trust_required: "在你尚未信任的資料夾中，Gemini 無法自行核准編輯。請在機器上的該資料夾中執行 gemini，選擇「Trust folder」，然後重新啟動工作階段。或者選擇會先詢問的權限模式。",
               codex_refresh_free_auth_unsupported: "Codex 無法使用你已連結的帳號登入。請在 Codex 設定中檢查，然後重新啟動工作階段。",
               codex_refresh_bridge_unavailable: "此機器上的代理程式登入無法使用。請重新連線或更新機器上的 Happier。",
               codex_experimental_api_unavailable: "此版本的代理程式不支援所需的登入 API。請更新機器上的代理程式。",

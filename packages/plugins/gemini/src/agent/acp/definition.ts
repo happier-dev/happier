@@ -1,4 +1,4 @@
-import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { isRecord, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   buildAgentProviderLimitDiagnostic,
   buildAgentResumeStateMissingDiagnostic,
@@ -39,8 +39,15 @@ function projectGeminiMissingSession(evidence: Extract<AgentAcpTerminalEvidence,
   return buildAgentResumeStateMissingDiagnostic({ providerErrorCode: evidence.code });
 }
 
+// Gemini CLI 0.64.0 and 0.74.1 refuse `session/set_mode` for Auto Edit and YOLO with this text in an untrusted folder.
+function isGeminiFolderTrustRefusal(evidence: Extract<AgentAcpTerminalEvidence, { kind: 'request_error' }>): boolean {
+  return isRecord(evidence.data) && typeof evidence.data.details === 'string'
+    && evidence.data.details.includes('Cannot enable privileged approval modes in an untrusted folder');
+}
+
 function projectGeminiTerminalEvidence(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
   if (evidence.kind !== 'request_error') return null;
+  if (isGeminiFolderTrustRefusal(evidence)) return { code: 'gemini_workspace_trust_required', severity: 'error' };
   const missingSession = projectGeminiMissingSession(evidence);
   if (missingSession) return missingSession;
   const limit = GEMINI_TERMINAL_LIMITS.find(({ fragment }) => evidence.message.includes(fragment));
@@ -61,7 +68,7 @@ export const GEMINI_ACP_RUNTIME_DEFINITION = Object.freeze({
   permissionModeMapping: {
     default: 'default',
     'read-only': 'default',
-    'safe-yolo': ['auto_edit'],
+    'safe-yolo': ['autoEdit'],
     yolo: ['yolo'],
     plan: ['plan'],
   },

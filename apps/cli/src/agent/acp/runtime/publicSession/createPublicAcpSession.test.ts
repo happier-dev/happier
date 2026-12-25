@@ -344,9 +344,9 @@ function writePublicComposerAgent(dir: string): string {
       // Advertisement and setter admission share the producer's catalog.
       const inputPolicyModes = ['bypass', 'plan', 'ask'];
       let loadedQwenForkSource;
-      const geminiApprovalModes = ['default', 'auto_edit', 'yolo', 'plan'];
+      const geminiApprovalModes = ['default', 'autoEdit', 'yolo', 'plan'];
       const modeState = () => ({ currentModeId: 'default', availableModes: [
-        { id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' },
+        { id: 'default', name: 'Default' }, { id: 'autoEdit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' },
       ] });
       // Droid always offers its modes; Happier doesn't start it without its asking one.
       const offersAskingMode = ['bundled-retained-droid', 'retained-native-fork', 'sidechain-droid-task-result'].includes(scenario);
@@ -3769,14 +3769,14 @@ describe('createPublicAcpSession', () => {
       const session = await createPublicAcpSession({
         ...identity, sessionId: 'host-modes', cwd: dir,
         configuration: {
-          mode: { value: 'auto_edit', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+          mode: { value: 'autoEdit', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
           permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
         },
       }, { ...fixture.options, definition: { mcp: { policy: 'drop' } } }, fixture.dependencies);
       try {
         expect(fixture.readModes()).toMatchObject({
-          currentModeId: 'auto_edit', observedAt: expect.any(Number),
-          modes: [{ id: 'default', name: 'Default' }, { id: 'auto_edit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' }],
+          currentModeId: 'autoEdit', observedAt: expect.any(Number),
+          modes: [{ id: 'default', name: 'Default' }, { id: 'autoEdit', name: 'Auto edit' }, { id: 'yolo', name: 'YOLO' }],
         });
         expect(fixture.readModes().observedAt).toBeGreaterThan(0);
         await session.send({ inputIds: ['mode-input'], input: { text: 'continue' }, delivery: { kind: 'newTurn', turnId: 'mode-turn' } });
@@ -4962,7 +4962,7 @@ describe('createPublicAcpSession', () => {
       const subscription = session.watch(event => events.push(event));
       try {
         const changes = [
-          { permissionIntent: 'safe-yolo', modeId: null, nativeMode: 'auto_edit' },
+          { permissionIntent: 'safe-yolo', modeId: null, nativeMode: 'autoEdit' },
           { permissionIntent: 'safe-yolo', modeId: 'plan', nativeMode: 'plan' },
           { permissionIntent: 'default', modeId: null, nativeMode: 'default' },
         ] as const;

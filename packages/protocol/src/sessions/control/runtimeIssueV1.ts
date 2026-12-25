@@ -61,6 +61,7 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
   agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
   cursor_workspace_trust_required: 'Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and trust it, then start the session again.',
+  gemini_workspace_trust_required: 'Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and trust it, then start the session again. Or choose a permission mode that asks first.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This cloud Agent cannot follow the permission chosen for this message. Choose another permission and edit the message to send it again, or start a new Session on your own computer.',
   agent_tool_list_unsupported: 'This Agent can’t keep to a tool list with these settings. Choose another permission mode or another Agent, or start without the list.',

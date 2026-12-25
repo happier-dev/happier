@@ -53,7 +53,11 @@ happier gemini
 
 ## Session modes
 
-In 0.3 development, change the [permission mode](/sessions/permissions) while a Gemini Session is open. Gemini CLI's auto-edit approval mode handles edits without prompting, and its YOLO mode approves all tool calls. When Gemini CLI advertises Plan in ACP, you can select Plan and return to the Session's approval mode without restarting. [Gemini CLI configuration](https://geminicli.com/docs/reference/configuration/)
+In 0.3 development, change the [permission mode](/sessions/permissions) while a Gemini Session is open. Gemini CLI's auto-edit approval mode handles edits without prompting, and its YOLO mode approves all tool calls.
+
+Gemini CLI allows both modes only in a [folder it trusts](https://geminicli.com/docs/cli/trusted-folders/). When you choose YOLO, Happier trusts the folder for that Gemini process alone; your own list of trusted folders stays as it is, and leaving YOLO starts Gemini again without that trust. In a trusted folder Gemini also loads the folder's own `.gemini` settings, custom commands and MCP servers. For auto-edit, run `gemini` in the folder on the Machine and choose **Trust folder** first.
+
+When Gemini CLI advertises Plan in ACP, you can select Plan and return to the Session's approval mode without restarting. [Gemini CLI configuration](https://geminicli.com/docs/reference/configuration/)
 
 ## Model selection
 

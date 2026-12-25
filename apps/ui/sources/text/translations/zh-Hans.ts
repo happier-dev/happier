@@ -9782,6 +9782,7 @@ export const zhHans: TranslationStructure = {
         codex_cloud_github_origin_required: "Codex Cloud 要求所选工作副本的 origin 指向 GitHub.com。请选择 GitHub 工作副本，或输入已保存的环境 ID。",
         cloud_target_not_found: "找不到已保存的云环境或计算机。请检查其 ID，然后开始新会话。",
         cursor_workspace_trust_required: "Cursor 需要你先信任此文件夹。请在机器上的该文件夹中运行 cursor-agent，选择“Trust this workspace”，然后重新启动会话。",
+        gemini_workspace_trust_required: "在你尚未信任的文件夹中，Gemini 无法自行批准编辑。请在机器上的该文件夹中运行 gemini，选择“Trust folder”，然后重新启动会话。或者选择会先询问的权限模式。",
         codex_refresh_free_auth_unsupported: "Codex 无法使用你已连接的账户登录。请在 Codex 设置中检查，然后重新启动会话。",
         codex_refresh_bridge_unavailable: "此机器上的智能体登录不可用。请重新连接或更新机器上的 Happier。",
         codex_experimental_api_unavailable: "此版本的智能体不支持所需的登录 API。请更新机器上的智能体。",

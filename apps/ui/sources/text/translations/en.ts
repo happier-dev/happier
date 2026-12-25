@@ -10765,6 +10765,7 @@ const enSession = {
       codex_cloud_github_origin_required: "Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.",
       cloud_target_not_found: "The saved Cloud environment or computer wasn’t found. Check its ID, then start a new session.",
       cursor_workspace_trust_required: "Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and choose “Trust this workspace”, then start the session again.",
+      gemini_workspace_trust_required: "Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and choose “Trust folder”, then start the session again. Or choose a permission mode that asks first.",
       codex_refresh_free_auth_unsupported: "Codex couldn’t sign in with your connected account. Check it in Codex settings, then start the session again.",
       codex_refresh_bridge_unavailable: "Agent sign-in is unavailable on this machine. Reconnect or update Happier on the machine.",
       codex_experimental_api_unavailable: "This Agent version does not support the required sign-in API. Update the Agent on the machine.",

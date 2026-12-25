@@ -89,9 +89,19 @@ async function openGeminiConversation(
   } };
 }
 
+/** Gemini reads its trust once, at its start, so a Session that leaves YOLO continues in a new process without it. */
+function keepGeminiFolderTrustInYolo(
+  updateConfiguration: NonNullable<AgentSessionRuntime['updateConfiguration']>,
+): NonNullable<AgentSessionRuntime['updateConfiguration']> {
+  return async (update, options) => update.permissionIntent.value === 'yolo'
+    ? await updateConfiguration(update, options)
+    : { status: 'unsupported', diagnostic: { code: 'gemini_folder_trust_restart_required', severity: 'error',
+      message: 'Gemini leaves YOLO by starting again.', details: { status: 'requires_restart' } } };
+}
+
 async function openGeminiAcpRuntime<
   Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
-  Runtime extends Readonly<{ dispose(): void | Promise<void> }>,
+  Runtime extends Readonly<{ dispose(): void | Promise<void> }> & Partial<Pick<AgentSessionRuntime, 'updateConfiguration'>>,
 >(
   request: Request,
   context: Pick<AgentRuntimeContext, 'services' | 'signal'>,
@@ -137,9 +147,13 @@ async function openGeminiAcpRuntime<
     shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, undefined, providerAuth, journal);
     skillsDelivered = false;
   }
+  // Gemini refuses YOLO in a folder it doesn't trust. Choosing YOLO answers that for this process;
+  // Gemini writes nothing to the person's trusted folders for it.
+  const trustsFolder = request.configuration?.permissionIntent.value === 'yolo';
   try {
     const launchEnvironmentOverrides = {
       ...shaping.env,
+      ...(trustsFolder ? { GEMINI_CLI_TRUST_WORKSPACE: 'true' } : {}),
       ...authControlEnv,
       ...(auth.launchEnv ?? {}),
     };
@@ -185,6 +199,8 @@ async function openGeminiAcpRuntime<
     let disposed = false;
     return {
       ...session,
+      ...(trustsFolder && session.updateConfiguration
+        ? { updateConfiguration: keepGeminiFolderTrustInYolo(session.updateConfiguration.bind(session)) } : {}),
       ...(skillsDelivered !== undefined ? { skillsDelivered } : {}),
       async dispose() {
         if (disposed) return;

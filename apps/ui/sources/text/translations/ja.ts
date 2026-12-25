@@ -10401,6 +10401,7 @@ localTailscale: {
         codex_cloud_github_origin_required: "Codex Cloud を使うには、選択したチェックアウトの origin が GitHub.com を指している必要があります。GitHub のチェックアウトを選ぶか、保存済みの環境 ID を入力してください。",
         cloud_target_not_found: "保存済みのクラウド環境またはコンピューターが見つかりませんでした。ID を確認してから、新しいセッションを開始してください。",
         cursor_workspace_trust_required: "Cursor を使うには、先にこのフォルダーを信頼する必要があります。マシン上のこのフォルダーで cursor-agent を実行し、「Trust this workspace」を選んでから、セッションをもう一度開始してください。",
+        gemini_workspace_trust_required: "信頼していないフォルダーでは、Gemini は編集を自動で承認できません。マシン上のこのフォルダーで gemini を実行し、「Trust folder」を選んでから、セッションをもう一度開始してください。または、先に確認する権限モードを選んでください。",
         codex_refresh_free_auth_unsupported: "Codex が接続済みアカウントでサインインできませんでした。Codex の設定で確認してから、セッションをもう一度開始してください。",
         codex_refresh_bridge_unavailable: "このマシンではエージェントにサインインできません。マシン上の Happier を再接続または更新してください。",
         codex_experimental_api_unavailable: "このバージョンのエージェントは必要なサインイン API に対応していません。マシン上のエージェントを更新してください。",
