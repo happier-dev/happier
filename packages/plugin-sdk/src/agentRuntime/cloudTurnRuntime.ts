@@ -1,4 +1,5 @@
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { canCloudAgentFollowPermissionV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import type { PluginDiagnosticData } from '../diagnostics.js';
@@ -133,12 +134,10 @@ export function createCloudTurnRuntime(
       return invalidInput;
     }
 
-    // The vendor owns its execution policy. Default is its original policy choice
-    // only for a verified owner continuing the Default they selected at Start.
     const authority = input.causalPermissionAuthority;
-    const usesOriginalDefault = authority?.admittedPermissionCeiling === 'default'
-      && request.originalStartRequestedDefault === true && input.verifiedPresentOwner === true;
-    if (authority?.sourceAuthority || (authority && authority.admittedPermissionCeiling !== 'yolo' && !usesOriginalDefault)
+    const presentOwnerChoseDefault = request.originalStartRequestedDefault === true && input.verifiedPresentOwner === true;
+    if (authority?.sourceAuthority
+      || (authority && !canCloudAgentFollowPermissionV1(authority.admittedPermissionCeiling, presentOwnerChoseDefault))
       || (request.machineAllowedPermissionIntents && !request.machineAllowedPermissionIntents.includes('yolo'))) {
       return unsupportedCloudPermissionPolicy;
     }

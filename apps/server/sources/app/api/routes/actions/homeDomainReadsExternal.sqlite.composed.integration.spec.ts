@@ -67,6 +67,7 @@ import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherP
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { storePlainAccountSettingsDbValue } from '@/app/encryption/accountSettingsStorage';
 import { eventRouter } from '@/app/events/eventRouter';
 import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/githubManagedAppRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
@@ -302,7 +303,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             configuration: {
                 mode: { value: null, updatedAtMs: 0 },
                 model: { value: null, updatedAtMs: 0 },
-                permissionIntent: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: 'yolo', updatedAtMs: 1 },
                 options: {},
                 providerEnvironment: { selection: { savedEnvironmentId } },
             },
@@ -773,7 +774,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             configuration: {
                 mode: { value: null, updatedAtMs: 0 },
                 model: { value: null, updatedAtMs: 0 },
-                permissionIntent: { value: null, updatedAtMs: 0 },
+                permissionIntent: { value: 'yolo', updatedAtMs: 1 },
                 options: {},
                 providerEnvironment: { selection: { savedEnvironmentId } },
             },
@@ -856,6 +857,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'recovers failed Home publisher retirement through presence', branch: 'retire' },
         { name: 'lets a scoped Plain Embed wake an idle chat and keeps a person’s Stop', branch: 'embed' },
         { name: 'starts Cursor with owner Default', branch: 'default' },
+        { name: 'starts Cursor on the saved Default when the start names none', branch: 'saved_default' },
+        { name: 'starts Cursor on the saved YOLO when the start names none', branch: 'saved_yolo' },
         { name: 'files a Cursor Home Start into the chosen Section', branch: 'filed' },
     ] as const)('$name', async ({ branch }) => {
         const losesFirst = branch === 'lost_first' || branch === 'lost_first_encrypted' || branch === 'interrupted_first';
@@ -1052,7 +1055,38 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(borrowed.json()).toMatchObject({ execution: { ok: false, errorCode: 'cloud_credential_missing' } });
                 expect(vendorRequests).toEqual([]);
             }
-            const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, startInput, startHeaders, targetApp);
+            const unnamedInput = { ...startInput, configuration: {
+                ...startInput.configuration, permissionIntent: { value: null, updatedAtMs: 0 },
+            } };
+            if (branch === 'default' || branch === 'saved_default' || branch === 'saved_yolo' || branch === 'encrypted') {
+                // A first message that nobody present can let through must not leave a Session behind.
+                const refusesStart = async (input: object, headers = startHeaders, errorCode = 'cloud_permission_policy_unsupported') => {
+                    const refused = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1, input, headers, targetApp);
+                    expect(refused.json()).toMatchObject({ execution: { ok: false, effectAttempted: false,
+                        errorCode, error: expect.stringContaining('No Session was created') } });
+                    expect(vendorRequests).toEqual([]);
+                    expect(await db.session.count({ where: { accountId: owner.id } })).toBe(0);
+                };
+                const savePermission = (permission: string) => db.account.update({ where: { id: owner.id }, data: {
+                    settings: storePlainAccountSettingsDbValue({ accountId: owner.id, content: { t: 'plain', v: {
+                        sessionDefaultPermissionModeByTargetKey: { 'agent:happier.agent.cursor/cursor': permission },
+                    } } }),
+                } });
+                await refusesStart(unnamedInput);
+                await refusesStart({ ...startInput, permissionMode: 'read-only' });
+                if (!encrypted) {
+                    const program = async (permissionModes: ('default')[] | null) => ({ authorization: `Bearer ${(await auth.createApiToken({
+                        accountId: owner.id, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(owner.id, 'Starts Sessions'),
+                        grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes } })).token}` });
+                    await refusesStart({ ...startInput, permissionMode: 'default' }, await program(null));
+                    await refusesStart({ ...startInput, permissionMode: 'yolo' }, await program(['default']), 'permission_mode_not_granted');
+                    await savePermission('read-only');
+                    await refusesStart(unnamedInput);
+                    await savePermission(branch === 'saved_yolo' ? 'yolo' : 'default');
+                }
+            }
+            const started = await invoke(SESSION_SPAWN_NEW_ACTION_ID_V1,
+                branch === 'saved_default' || branch === 'saved_yolo' ? unnamedInput : startInput, startHeaders, targetApp);
             expect(started.statusCode, started.body).toBe(200);
             expect(started.json()).toMatchObject({ execution: {
                 ok: true, result: { type: 'success', executionTarget: { kind: 'home' } },
@@ -1419,7 +1453,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 }
                 return;
             }
-            if (branch === 'startup' || branch === 'default') {
+            if (branch === 'startup' || branch === 'default' || branch === 'saved_default' || branch === 'saved_yolo') {
                 expect(vendorSubmissions).toHaveLength(1);
                 expect(usedOwnerCredential.length).toBeGreaterThan(0);
                 expect(usedOwnerCredential.every(Boolean)).toBe(true);

@@ -1899,7 +1899,7 @@ export function registerExternalActionRoutes(
                 try {
                     const started = await startAdmittedHomeCloudSession({
                         homeId, requester, input: start.data, encryptionPolicy: policy,
-                        accountEncryptionMode: admission.encryptionMode, signal: lifetime.signal,
+                        accountEncryptionMode: admission.encryptionMode, accountSettings: admission.accountSettings, signal: lifetime.signal,
                         context: { ...admission.context, serverId: homeId, actionRequestId: envelope.requestId },
                         openPublisher(input) {
                             dispatchedRequests.add(request);

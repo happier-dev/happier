@@ -36,6 +36,11 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     // A step this app doesn't know keeps the start's own sentence.
     expect(refused({ ...failureCause, nativeErrorReason: 'a_newer_reason' })).toBe(t('newSession.failedToStart'));
   });
+  it('says that a cloud Agent cannot follow the chosen permission when the Home refuses the start', async () => {
+    await preloadTranslations('en');
+    expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'cloud_permission_policy_unsupported',
+      error: 'No Session was created.' }, 'details')).toBe(t('session.startFailure.cause.cloud_permission_policy_unsupported'));
+  });
   it('says what helps when the person has no account that can read the repository', async () => {
     await preloadTranslations('en');
     const code = 'github_account_access_required';

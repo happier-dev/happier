@@ -109,7 +109,10 @@ creation record names Default and the native Pending receipt
 proves that the Session owner is sending the input directly. An exact rejoin
 keeps the original row's proof. A combined prompt drops it. A Start on a
 Machine that names no permission records Default after the owner's saved and managed
-defaults were read and none applies; when they can't be read it records nothing. The guard returns
+defaults were read and none applies; when they can't be read it records nothing. A Start that
+Home runs itself uses the named permission, else the one saved for the Agent in Settings that
+Home can read. It is refused before the Session exists when the guard would refuse its first
+message; nothing named and nothing readable counts as that, never as Default. The guard returns
 the existing typed refusal before vendor dispatch for a stricter ceiling,
 mediated approval requirements, or a Machine policy that excludes YOLO.
 

@@ -34,7 +34,9 @@ In 0.3 development builds:
 In 0.3 development builds, start a Cloud Session with **Default** to use the
 Agent's normal Cloud policy for messages you send directly as the Session owner.
 A start on your computer that names no permission uses your saved default for
-the Agent, or **Default** when you saved none.
+the Agent, or **Default** when you saved none. A start that your Home runs
+without a computer needs a permission: name `yolo` or `default`, or save one
+for the Agent. An API token can only use `yolo` there. Otherwise nothing starts.
 Happier refuses a message before sending it when the Cloud adapter cannot
 enforce its admitted permissions, such as a stricter mode or an automation
 that requires approval restrictions.

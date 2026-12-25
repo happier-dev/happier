@@ -1,9 +1,12 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { readAccountSettingValueForBackendTarget } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveSessionSpawnCreationIdentity, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import {
     admitSessionSpawnNewActionInputV2,
     type SessionSpawnNewHomeActionInputV2,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { canCloudAgentFollowPermissionV1, parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
@@ -23,17 +26,35 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
     input: SessionSpawnNewHomeActionInputV2;
     encryptionPolicy: Pick<Parameters<typeof createHomeCloudSessionBirth>[0]['birth'], 'storagePolicy' | 'defaultAccountMode'>;
     accountEncryptionMode: Parameters<typeof createHomeCloudSessionBirth>[0]['birth']['accountEncryptionMode'];
+    /** The requester's saved Settings; null when Home can't read them. */
+    accountSettings: unknown;
     signal: AbortSignal;
     reportCleanupFailure(error: unknown): void;
 }>) {
     const { homeId, requester, context, encryptionPolicy, signal, reportCleanupFailure } = params;
-    const input = admitSessionSpawnNewActionInputV2(params.input);
+    const authored = admitSessionSpawnNewActionInputV2(params.input);
+    const permissionMode = authored.permissionMode ?? authored.configuration?.permissionIntent.value
+        ?? parseAgentPermissionIntentV1Alias(String(readAccountSettingValueForBackendTarget(
+            params.accountSettings, 'sessionDefaultPermissionModeByTargetKey', authored.agentTarget) ?? ''))
+        ?? undefined;
+    const input = { ...authored, permissionMode };
     const identity = resolveSessionSpawnCreationIdentity(input, projectHomeCloudActionContext(requester, context));
     const firstInput = input.initialInput;
     if (!identity || !firstInput?.text) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });
     const origin = requester.sessionActionOrigin;
     if (origin && !origin.agentStartAdmission) {
         throw new PluginError({ code: 'session-origin-forbidden', effectAttempted: false });
+    }
+    // The Cloud guard would refuse the first message, so refuse the start while there is no Session and no setup yet.
+    const present = requester.authentication.verifiedPresentAccountCredential === true && !origin;
+    if (!canCloudAgentFollowPermissionV1(permissionMode, present)) {
+        throw new PluginError({ code: 'cloud_permission_policy_unsupported', effectAttempted: false,
+            message: `No Session was created. Set permissionMode to "yolo"${present ? ', or to "default" for the cloud Agent’s own rules' : ''}. This cloud Agent can’t follow any other permission.` });
+    }
+    const limits = requester.authentication.callerInputConstraints;
+    if (limits && permissionMode && !isPermissionModeGrantedV1(limits, permissionMode)) {
+        throw new PluginError({ code: 'permission_mode_not_granted', effectAttempted: false,
+            message: `No Session was created. This API token doesn’t allow the permission "${permissionMode}" that this start needs. Use a token that allows it.` });
     }
     const selection = readHomeCloudStartSelection(input);
     if (!selection) throw new PluginError({ code: 'invalid_parameters', effectAttempted: false });

@@ -302,6 +302,7 @@ function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV
         case 'access_only_expired':
         case 'access_only_expiry_unavailable':
         case 'github_account_access_required':
+        case 'cloud_permission_policy_unsupported':
             return presentSessionStartupFailureCause(code);
         case 'session_access_authentication_required':
         case 'session_access_authentication_unavailable':
