@@ -405,7 +405,8 @@ describe('one in-flow confirmation for the requested operation', () => {
       .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'install-approval' } });
     expect(await executor.execute('approval.request.decide', { artifactId: 'install-approval', decision: 'approve' }, context))
       .toMatchObject({ ok: true, result: { status: 'executed' } });
-    expect(reviewedParent).toEqual({ actionId, input });
+    // The person's own Approve goes along, so a step of this work doesn't ask them again.
+    expect(reviewedParent).toEqual({ actionId, input, personDecision: true });
   });
 
   it.each(['ui', 'voice'] as const)('answers default Ask for the exact Setup operation and its reviewed child without an approval Artifact (%s)', async surface => {
