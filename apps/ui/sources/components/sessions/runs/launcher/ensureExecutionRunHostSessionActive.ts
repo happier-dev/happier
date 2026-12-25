@@ -29,6 +29,7 @@ export type EnsureExecutionRunHostSessionActiveResult =
 export async function ensureExecutionRunHostSessionActive(input: Readonly<{
     sessionId: string;
     session: Session;
+    /** It answers, or it sleeps and the resume wakes it. */
     machineReachable: boolean;
     resumeCapabilityOptions: ResumeCapabilityOptions;
     sessionActionDefaultBackend: ResolvedSessionActionDefaultBackend | null;

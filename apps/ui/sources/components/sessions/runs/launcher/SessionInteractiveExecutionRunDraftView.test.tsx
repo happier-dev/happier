@@ -2572,6 +2572,41 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             .toBeLessThan(methods.findIndex(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_START
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1));
     });
+    it.each([
+        { wake: 'the start may wake it', wakeState: 'asleep' as const },
+        { wake: 'messages may not wake it', wakeState: null },
+    ])('starts on a computer that fell asleep behind the open launcher only when $wake', async ({ wakeState }) => {
+        const scope = { serverId, accountId: 'account_1' };
+        const activeAt = Date.now();
+        const report = (active: boolean, at: number) => getStorage().getState().applyMachineActivityUpdates(
+            [{ id: 'machine_1', active, activeAt: at }], { sourceServerId: serverId, sourceAccountId: scope.accountId });
+        getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,
+            metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } } }));
+        const opened = vi.fn();
+        await mount({ onRunStarted: opened });
+        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).toBeNull());
+        await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt, presenceProtocolVersion: 1, storageMode: 'plain',
+            managedInputRuntime: { nativeReady: false, wakeState, state: 'asleep', newSessionWake: { kind: 'available' } } })]);
+        await act(async () => report(false, activeAt + 1));
+        const baseTransport = transport.call.getMockImplementation()!;
+        const resumes: unknown[] = [];
+        transport.call.mockImplementation(async (request) => {
+            if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+                resumes.push(request.payload);
+                report(true, activeAt + 2);
+            }
+            return baseTransport(request);
+        });
+        if (wakeState === null) {
+            await waitFor(() => expect(screen.getTextContent()).toContain(t('managedPower.asleep')));
+            expect(composer().isSendDisabled).toBe(true);
+            return;
+        }
+        await send();
+        await waitFor(() => expect(opened, screen.getTextContent()).toHaveBeenCalledWith('run_1', undefined, { title: 'Inspect this' }));
+        expect(resumes).toHaveLength(1);
+        expect(emittedStarts).toHaveLength(1);
+    });
     // What the Home answers when the Session has no host, or its host lacks the method.
     it.each([
         { error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false as const },

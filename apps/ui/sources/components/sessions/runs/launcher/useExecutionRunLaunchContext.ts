@@ -8,7 +8,7 @@ import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionStartMachineTarget } from '@/components/sessions/model/useSessionStartMachineTarget';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
@@ -140,7 +140,7 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
             sources: providerConnections.map(connection => readProviderConnectionRouteSource(connection)),
             ...(provider ? { appliedProviderSource: { connectionId: provider.connectionId, ...provider.displaySnapshot } } : {}) });
     }, [session, inheritedRouteSelection, inheritedTeamCredentialModel, inheritedConnectedServicesSelection, inheritedSourceLabel, providerConnections]);
-    const sessionMachineTarget = useSessionMachineTarget(sessionId, serverId);
+    const { target: sessionMachineTarget, startsAsleepMachine } = useSessionStartMachineTarget(sessionId ?? '', serverId);
     const workspaceMachine = useMachinePresenceSummary(serverId, sessionId ? null : workspace?.machineId);
     const workspaceMachineKnown = workspaceMachine.reachability !== 'unknown';
     const machineTarget = React.useMemo(() => sessionId ? sessionMachineTarget
@@ -166,9 +166,9 @@ export function useExecutionRunLaunchContext(sessionId: string | null, serverId:
         await admitExecutionRunLaunchTarget({ sessionId, serverId, session, exactSettings: currentSettings, settings: currentSettings ?? settingsDefaults, accountLifetime,
             signal: executor.getSignal(),
             ...(workspace ? { cwd: workspace.cwd } : {}),
-            machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable, resumeCapabilityOptions,
+            machineId, ...(machineTarget ? { machineTarget } : {}), machineReachable: machineReachable || startsAsleepMachine, resumeCapabilityOptions,
             defaultBackend, runBackendTargets, requirements: requires, readinessOperationId, detachedProtocolObservation: detachedProtocol });
-    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
+    }, [session, readExactSettings, accountLifetime, sessionId, serverId, machineId, machineTarget, machineReachable, startsAsleepMachine, resumeCapabilityOptions, defaultBackend, workspace?.cwd, executor.getSignal, detachedProtocol]);
     // The start and unsaved authoring copy share the exact selected placement.
     const prepareStartInput = React.useCallback((actionId: ActionId, input: Record<string, unknown>) => ({
         ...input,

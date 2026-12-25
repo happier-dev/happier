@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { canResumeSessionWithOptions } from '@/agents/runtime/resumeCapabilities';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionStartMachineTarget } from '@/components/sessions/model/useSessionStartMachineTarget';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useExecutionRunsBackendsForSession } from '@/hooks/server/useExecutionRunsBackendsForSession';
 import { useSessionExecutionRunsSupported } from '@/hooks/server/useSessionExecutionRunsSupported';
@@ -79,7 +79,7 @@ export function useSessionExecutionRunLaunchability(
     const executionRunsSupported = useSessionExecutionRunsSupported(sessionId, sessionTargetServerId, options);
     const executionRunsBackends = useExecutionRunsBackendsForSession(sessionId, sessionTargetServerId);
     const { machineReachable, machineReachability } = useSessionMachineReachability(sessionId, sessionTargetServerId);
-    const machineTarget = useSessionMachineTarget(sessionId, sessionTargetServerId);
+    const { target: machineTarget, startsAsleepMachine } = useSessionStartMachineTarget(sessionId, sessionTargetServerId);
     const ownerMetadata = scopedSession ? readSessionOwnerMetadataView(scopedSession) : null;
     const externalSessionRuntime = useSessionExternalSessionRuntime({
         sessionId,
@@ -104,9 +104,9 @@ export function useSessionExecutionRunLaunchability(
     const sharedWithViewer = isSessionAccessRecipient(scopedSession?.access, scopedSession?.accessLevel);
     const allowWhileInactive = React.useMemo(() => {
         if (scopedSession?.active !== false) return false;
-        if (!machineReachable) return false;
+        if (!machineReachable && !startsAsleepMachine) return false;
         return canResumeSessionWithOptions(ownerMetadata, resumeCapabilityOptions);
-    }, [machineReachable, ownerMetadata, resumeCapabilityOptions, scopedSession?.active]);
+    }, [machineReachable, ownerMetadata, resumeCapabilityOptions, scopedSession?.active, startsAsleepMachine]);
 
     const launchUnavailableReason = React.useMemo((): SessionExecutionRunLaunchUnavailableReason | null => {
         if (executionRunsEnabled !== true) {

@@ -53,7 +53,7 @@ vi.mock('@/components/sessions/model/useSessionMachineReachability', () => ({
 }));
 
 vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
-    useSessionMachineTarget: () => sessionMachineTargetState.value,
+    useSessionMachineControlTarget: () => sessionMachineTargetState.value && { ...sessionMachineTargetState.value, confidence: 'reachable' },
 }));
 
 vi.mock('@/hooks/server/useExecutionRunsBackendsForSession', () => ({
