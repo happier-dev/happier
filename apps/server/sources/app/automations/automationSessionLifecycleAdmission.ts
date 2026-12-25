@@ -7,12 +7,12 @@ import {
     type AutomationSessionLifecycleSourceFacts, type SessionLifecycleCandidateRow, type SessionLifecyclePoolDemand,
 } from './automationSessionLifecycleSubjects';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { matchesAutomationSessionLifecycleFilter } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { matchesAutomationSessionLifecycleFilter, type AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { parseStoredAutomationLifecycleFacts, parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
-import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { log } from '@/utils/logging/log';
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
@@ -176,6 +176,26 @@ async function publishNoRunBudgetConsumptionTx(params: Readonly<{
 }
 
 /**
+ * "When this turn ends" can be saved while the end of the same turn waits for its Session. The candidates were read
+ * before that wait and a turn ends only once, so such a trigger would never start its Run.
+ */
+async function assertTurnEndTriggersCapturedTx(tx: Tx, sourceSession: AutomationSessionLifecycleSourceFacts,
+    occurrence: Readonly<{ event: AutomationSessionLifecycleEvent; sourceTurnId: string }>, captured: readonly SessionLifecycleCandidateRow[]): Promise<void> {
+    // SQLite reads the candidates as the only writer.
+    if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") return;
+    const ids = new Set(captured.map(row => row.id));
+    const saved = await tx.automationTrigger.findMany({
+        where: { sourceSessionId: sourceSession.id, sourceTurnId: occurrence.sourceTurnId, kind: "sessionLifecycle", enabled: true, deletedAt: null },
+        select: { id: true },
+    });
+    if (saved.every(row => ids.has(row.id))) return;
+    const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [sourceSession], [occurrence.event]);
+    if (rows.some(row => row.sourceTurnId === occurrence.sourceTurnId && !ids.has(row.id))) {
+        throw new TransactionReplayRequiredError("automation-turn-end-trigger-saved");
+    }
+}
+
+/**
  * Canonical Session lifecycle membership, bounded-consumption, and cause owner.
  * The caller composes this inside the Session fact's incumbent transaction.
  */
@@ -209,6 +229,9 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         // Attention already has the candidate Turn and the locked Session writer's latest Turn.
         if (occurrence.event === "userActionRequired" && params.sourceLatestTurnId !== occurrence.sourceTurnId) return [];
         const [{ source, rows: candidates }] = await readAutomationSessionLifecycleCandidatesInTx(params.tx, [params.sourceSession]);
+        if (occurrence.event === "parentTurnCompleted" || occurrence.event === "parentTurnFailed" || occurrence.event === "parentTurnCancelled") {
+            await assertTurnEndTriggersCapturedTx(params.tx, params.sourceSession, occurrence, candidates);
+        }
         const rows = occurrence.event === "sessionIdle" || occurrence.event === "userActionRequired"
             ? candidates.filter(row => [occurrence.event, ...turnSignals.map(signal => signal.event)]
                 .some(event => selectsLifecycleEvent(row, event))) : candidates;

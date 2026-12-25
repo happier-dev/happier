@@ -118,9 +118,9 @@ function installCanonicalRaceBarrier(params: { accountId: string; sessionId: str
                             const sourceSessionLock = typeof sql === "string" && sql.includes("FOR ")
                                 && (sql.includes('FROM "Session"') || sql.includes("FROM `Session`"))
                                 && queryArgs.slice(1).flat().includes(params.sessionId);
-                            const accountLock = typeof sql === "string"
-                                && sql.includes("FROM `Account`") && sql.includes("FOR UPDATE")
-                                && queryArgs.slice(1).includes(params.accountId);
+                            const accountLock = typeof sql === "string" && invocation > 1
+                                && /["`]Account["`]/.test(sql) && sql.includes("FOR ")
+                                && queryArgs.slice(1).flat().includes(params.accountId);
                             const executing = Promise.resolve(Reflect.apply(Reflect.get(target, property), target, queryArgs));
                             if (registrationReads > 0 && (accountLock || (sourceSessionLock && registrationHoldsSourceSession))) {
                                 settlementSerializationLockRequested.resolve();
@@ -284,8 +284,8 @@ export async function proveSessionLifecycleRegistrationSettlementRace(
             }
             barrier.releaseRegistration();
         } else {
-            // Account admission on MySQL and the lifecycle source Session on
-            // PostgreSQL serialize before the turn update or membership read.
+            // Account admission, or the lifecycle source Session on PostgreSQL,
+            // serializes before the turn update or membership read.
             // Release the holder once its peer requests the same native lock.
             await barrier.settlementSerializationLockRequested;
             barrier.releaseRegistration();
