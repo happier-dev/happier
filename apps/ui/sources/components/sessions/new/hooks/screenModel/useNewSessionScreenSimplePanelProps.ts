@@ -28,6 +28,16 @@ type AcpConfigOptionsProbeState = Readonly<{
     refreshErrorMessage?: string;
 }>;
 
+/** The Pool a choice came from: it names a computer that exists, or the preset it makes the next one from. */
+export function readDestinationPoolOrigin(
+    executionTarget: SessionAuthoringExecutionTargetV2 | null | undefined,
+    managedMachineSelection: ManagedMachineSelectionDraft | null,
+): MachinePoolSelectionOriginV1 | undefined {
+    if (executionTarget?.kind === 'machine') return executionTarget.selectionOrigin;
+    const selection = managedMachineSelection?.selection;
+    return selection?.kind === 'preset' && selection.poolId ? { kind: 'machine_pool', poolId: selection.poolId } : undefined;
+}
+
 export function useNewSessionScreenSimplePanelProps(params: Readonly<{
     layout: Pick<
         NewSessionSimplePanelProps,

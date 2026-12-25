@@ -15,9 +15,10 @@ installNewSessionComponentsCommonModuleMocks({
 });
 
 let useNewSessionScreenSimplePanelProps: typeof UseNewSessionScreenSimplePanelProps;
+let readDestinationPoolOrigin: typeof import('./useNewSessionScreenSimplePanelProps').readDestinationPoolOrigin;
 
 beforeAll(async () => {
-    ({ useNewSessionScreenSimplePanelProps } = await import('./useNewSessionScreenSimplePanelProps'));
+    ({ readDestinationPoolOrigin, useNewSessionScreenSimplePanelProps } = await import('./useNewSessionScreenSimplePanelProps'));
 }, 240_000);
 
 type Params = Parameters<typeof UseNewSessionScreenSimplePanelProps>[0];
@@ -55,20 +56,28 @@ describe('useNewSessionScreenSimplePanelProps destination naming', () => {
         await rendered.unmount();
     });
 
-    it('names a chosen saved Machine preset, not the kind of computer it makes', async () => {
+    it.each([
+        { name: 'names a chosen saved Machine preset, not the kind of computer it makes', poolId: undefined, expected: 'Workshop' },
+        { name: 'names the Machine pool that chose the preset too', poolId: 'pool-a', expected: 'machinePools.chosenFrom: Live check · Workshop' },
+    ])('$name', async ({ poolId, expected }) => {
         const provider = { pluginId: 'happier.machine.lima', localId: 'lima' };
+        const managedMachineSelection = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId: 'home-a', id: 'workshop', revision: 1, ...(poolId ? { poolId } : {}) },
+            receipt: { launch: { provider, schemaVersion: 1, name: 'Docker container', choices: {} },
+                controller: { machineId: 'devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
         const rendered = await renderHook(() => useNewSessionScreenSimplePanelProps(buildParams({
             hasMachine: false,
-            managedMachineSelection: createManagedMachineSelectionDraft({
-                selection: { kind: 'preset', homeId: 'home-a', id: 'workshop', revision: 1 },
-                receipt: { launch: { provider, schemaVersion: 1, name: 'Docker container', choices: {} },
-                    controller: { machineId: 'devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
-                    billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
-                    retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
-            }),
+            destination: { machineGroups: [{ serverId: 'home-a', serverName: 'Home A' }],
+                selectionOrigin: readDestinationPoolOrigin(null, managedMachineSelection),
+                poolGroups: [{ serverId: 'home-a', pools: [{ pool: { id: 'pool-a', name: 'Live check' } }] }],
+            } as unknown as Params['machineAndResume']['destination'],
+            managedMachineSelection,
             managedPlacementPresetName: 'Workshop',
         })));
-        expect(rendered.getCurrent().machineName).toBe('Workshop');
+        expect(rendered.getCurrent().machineName).toBe(expected);
         await rendered.unmount();
     });
 

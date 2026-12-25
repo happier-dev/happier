@@ -247,7 +247,7 @@ import { useNewSessionScreenAgentInputPresentation } from '@/components/sessions
 import { useNewSessionScreenAuthoringState } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenAuthoringState';
 import { useNewSessionComposerDocument } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
 import { useNewSessionSourceContext } from '@/components/sessions/new/sourceContext/useNewSessionSourceContext';
-import { useNewSessionScreenSimplePanelProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenSimplePanelProps';
+import { readDestinationPoolOrigin, useNewSessionScreenSimplePanelProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenSimplePanelProps';
 import { useNewSessionScreenWizardProps } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenWizardProps';
 import { resolveNewSessionConnectedServicesAgent, useNewSessionConnectedServicesAgentOptions } from '@/components/sessions/new/hooks/screenModel/useNewSessionConnectedServicesAgentOptions';
 import { useNewSessionScreenPreflightState } from '@/components/sessions/new/hooks/screenModel/useNewSessionScreenPreflightState';
@@ -1505,7 +1505,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     React.useEffect(() => {
         if (managedMachineSelection === null) setManagedMachineAcquisition(null);
     }, [managedMachineSelection]);
-    const selectionOrigin = executionTarget?.kind === 'machine' ? executionTarget.selectionOrigin : undefined;
+    const selectionOrigin = React.useMemo(() => readDestinationPoolOrigin(executionTarget, managedMachineSelection),
+        [executionTarget, managedMachineSelection]);
     const destinationHomeGroups = React.useMemo(() => destinationServerIds.map(serverId => ({
         serverId, serverName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
         machines: EMPTY_PLACEMENT_MACHINES, loading: false, signedOut: false,
