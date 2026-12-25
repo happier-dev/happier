@@ -186,9 +186,9 @@ Promise<ManagedAcquireAdmissionResult> {
         // The Workflow continuation retains its original transport for private
         // retry comparison; an E2EE transport remains ciphertext at Home.
         const admittedInputIdentity = (presetRevision: number | null = null) => ({
-            computeInput: projectManagedAcquisitionComputeInput(withSelectedPresetRevision(request.input, presetRevision)),
+            computeInput: projectNativeJsonValueForTransport(projectManagedAcquisitionComputeInput(withSelectedPresetRevision(request.input, presetRevision))),
             continuation: request.continuationPresent ? { requestEnvelopeDigest: params.requestEnvelopeDigest,
-                ...(params.workflowRoot ? { workflowRoot: params.workflowRoot } : {}) } : null,
+                ...(params.workflowRoot ? { workflowRoot: projectNativeJsonValueForTransport(params.workflowRoot) } : {}) } : null,
             ...(request.acquisitionMode ? { acquisitionMode: request.acquisitionMode } : {}),
             ...(request.reuseIdle ? { reuseIdle: true as const } : {}) });
         const hostedEscrowArmingGrantId = params.hostedPreset ? params.hostedEscrowArmingGrantId : undefined;
