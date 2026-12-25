@@ -3459,7 +3459,7 @@ export function createClaudeAgentSdkTurnOperations(
             const completion = activeCompletion;
             if (!turnQuery) {
                 return {
-                    kind: 'rejected_before_effect',
+                    kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission',
                     reason: 'Claude Agent SDK has no active turn to steer.',
                 };
             }
@@ -3471,7 +3471,8 @@ export function createClaudeAgentSdkTurnOperations(
             }
             const uuid = await reserveHostPromptEcho();
             if (readSteerQuery() !== turnQuery || activeCompletion !== completion) {
-                return { kind: 'rejected_before_effect', reason: 'Claude Agent SDK turn settled before steer submission.' };
+                return { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission',
+                    reason: 'Claude Agent SDK turn settled before steer submission.' };
             }
             return projectPromptTransportOutcome(await turnQuery.sendUserMessage(content, uuid));
         },

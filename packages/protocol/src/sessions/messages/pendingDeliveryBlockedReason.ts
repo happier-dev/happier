@@ -7,6 +7,8 @@ import type { PendingRequestedActionV1 } from '../pending/pendingRequestedAction
 export const PROVIDER_REJECTED_BEFORE_ACCEPTANCE = 'provider_rejected_before_acceptance';
 /** An Agent's cause for that rejection when the person stopped the turn before it read the message. */
 export const INPUT_STOPPED_BEFORE_READ = 'input_stopped_before_read';
+/** The turn a message was meant to join takes it no more. Nothing reached the Agent, so the message waits for its own turn. */
+export const STEER_REQUIRES_OWN_TURN = 'native_steer_requires_turn_admission';
 
 export const PENDING_DELIVERY_BLOCKED_REASONS = [
   'terminal_composer_draft',

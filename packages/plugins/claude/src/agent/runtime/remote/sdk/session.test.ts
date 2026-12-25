@@ -298,6 +298,39 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     } finally { subscription.dispose(); await operations.disposeProviderSession(); }
   });
 
+  it('hands a message back for its own turn when the answer ends while it is handed over', async () => {
+    const exec = createSdkExecFixture();
+    let releaseReservation!: () => void;
+    let reserved = Promise.resolve();
+    const markSourceFactConsumed = vi.fn(async () => { await reserved; return { status: 'custodied' as const }; });
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+      { exec: exec.service, markSourceFactConsumed });
+    const operations = createClaudeAgentSdkProviderOperations({ ctx, directory: '/tmp/claude-project', launchEnv: {},
+      happierSessionId: 'sdk-late-message', permissionMode: 'default' });
+    const runtime = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'sdk-late-message', cwd: '/tmp/claude-project' }, { session: { services: {
+        activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+      } } } as unknown as AgentSessionRuntimeContext);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(event));
+    const send = (id: string, delivery: 'newTurn' | 'steer') => runtime.send({
+      inputIds: [id], input: { text: id }, delivery: { kind: delivery, turnId: 'work' } });
+    try {
+      await expect(send('work', 'newTurn')).resolves.toMatchObject({ status: 'admitted' });
+      markSourceFactConsumed.mockClear();
+      reserved = new Promise<void>(resolve => { releaseReservation = resolve; });
+      const late = send('late', 'steer');
+      await vi.waitFor(() => expect(markSourceFactConsumed).toHaveBeenCalledOnce());
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, session_id: 'native' });
+      await operations.waitForProviderTurnCompletion();
+      releaseReservation();
+      const handedBack = { status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' } };
+      await expect(late).resolves.toMatchObject(handedBack);
+      await expect(send('later', 'steer')).resolves.toMatchObject(handedBack);
+      expect(events.filter(event => event.kind === 'input-rejected')).toEqual([]);
+    } finally { subscription.dispose(); await operations.disposeProviderSession(); }
+  });
+
   it('reserves SDK host prompts before native transcript replay can publish them as user facts', async () => {
     const exec = createSdkExecFixture();
     let releaseReservation!: () => void;

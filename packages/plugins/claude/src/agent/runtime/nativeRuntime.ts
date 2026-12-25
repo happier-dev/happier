@@ -483,6 +483,11 @@ function finishClaudeProviderInput(
       outcome.code === 'claude_image_input_unsupported' ? 'unsupported' : 'rejected',
       outcome.reason, outcome.retryable ?? true, outcome.code, outcome,
     );
+    // The host lets this message wait for its own turn, so nothing about it is refused.
+    if (outcome.code === 'native_steer_requires_turn_admission') {
+      replay();
+      return failure;
+    }
     publishAgentSessionInputCustody(request, { kind: 'rejected', ...failure }, emit, replay);
     return failure;
   }

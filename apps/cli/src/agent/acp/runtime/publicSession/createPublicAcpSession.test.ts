@@ -6736,9 +6736,11 @@ describe('createPublicAcpSession', () => {
         await waitForCondition(() => fixture.requestInteraction.mock.calls.length === 1,
           { timeoutMs: 5_000, intervalMs: 10, label: 'provider permission request' });
         await expect(session.send({ inputIds: ['steer'], input: { text: 'steer' }, delivery: { kind: 'steer', turnId: 'turn-primary' } }))
-          .resolves.toMatchObject({ status: 'rejected', retryable: true, diagnostic: { code: 'acp_steer_unavailable' } });
+          .resolves.toMatchObject({ status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' } });
         answerApproval();
         await collectUntil(events, 'turn-complete');
+        await expect(session.send({ inputIds: ['late'], input: { text: 'late' }, delivery: { kind: 'steer', turnId: 'turn-primary' } }))
+          .resolves.toMatchObject({ status: 'rejected', retryable: true, diagnostic: { code: 'native_steer_requires_turn_admission' } });
         expect(events.some((event) => event.kind === 'input-accepted' && event.inputIds[0] === 'steer')).toBe(false);
       } finally {
         subscription.dispose();

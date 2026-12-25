@@ -162,3 +162,54 @@ it.each(['reads', 'never reads because of Stop'] as const)('settles a message wr
         await runtime.resetOrDisposeRuntime('runtime_recovery');
     }
 });
+
+it.each(['the Agent', 'Happier'] as const)('sends a message as the next turn when %s finds its turn already over', async (who) => {
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    let sequence = 0;
+    const emit = (event: Readonly<Record<string, unknown>>) => observe?.({
+        ...event, sessionId: 'session', sequence: ++sequence, emittedAtMs: Date.now(),
+    } as AgentSessionRuntimeEvent);
+    const diagnostic = { code: 'native_steer_requires_turn_admission', severity: 'warning' } as const;
+    const { operations: runtime } = createNativeAgentSessionOperations({
+        host: {
+            logger: { debug() {}, warn() {}, infoFile() {} },
+            classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); },
+        },
+        session: {
+            watch(listener) {
+                observe = listener;
+                return { dispose() { observe = undefined; } };
+            },
+            dispose() {},
+            async send(input) {
+                if (input.delivery.kind === 'steer') return { status: 'rejected', diagnostic, retryable: true };
+                publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
+                emit({ kind: 'turn-start', startedBy: 'host', turnId: input.delivery.turnId });
+                return { status: 'admitted' };
+            },
+        } satisfies AgentSessionRuntime,
+        expectedSessionId: 'session',
+        directFacets: {
+            context: { session: { services: {} }, signal: new AbortController().signal } as AgentSessionRuntimeContext,
+            cwd: '/', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: false },
+            cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        },
+    });
+    const outcomes: string[] = [];
+    runtime.setOnPromptDeliveryOutcome?.(outcome => {
+        if ('localId' in outcome && outcome.localId === 'late') outcomes.push(outcome.type);
+    });
+    try {
+        await runtime.sendTurnPrompt('work', { localId: 'work', turnId: 'work' });
+        if (who === 'Happier') emit({ kind: 'turn-complete', turnId: 'work' });
+        await expect(runtime.steerInFlightTurn('one more thing', { localId: 'late' })).rejects.toMatchObject({
+            rejection: { inputIds: ['late'], diagnostic, retryable: true } });
+        expect(outcomes).toEqual([]);
+        if (who === 'the Agent') emit({ kind: 'turn-complete', turnId: 'work' });
+        await runtime.waitForTurnCompletion();
+        await runtime.sendTurnPrompt('one more thing', { localId: 'late', turnId: 'late' });
+        expect(outcomes).toEqual(['input-accepted']);
+    } finally {
+        await runtime.resetOrDisposeRuntime('runtime_recovery');
+    }
+});

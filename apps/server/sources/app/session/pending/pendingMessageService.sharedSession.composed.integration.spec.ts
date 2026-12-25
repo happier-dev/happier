@@ -5651,6 +5651,17 @@ describe("pendingMessageService (shared sessions)", () => {
             pendingCount: 1,
             pendingBlockedCount: 0,
         });
+
+        // The turn that handed it back is never offered it again. It goes out by itself once that turn is over.
+        const claimNext = (foregroundState: "active_steerable" | "ready") => materializeNextPendingMessage({
+            actorUserId: owner.id, sessionId: session.id, deliveryState: "provider", foregroundState,
+        });
+        await expect(claimNext("active_steerable")).resolves.toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: "waiting_for_foreground_turn",
+        });
+        await expect(claimNext("ready")).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId, providerAction: "send" },
+        });
     });
 
     it("keeps an explicit steer strict when steering is unavailable before provider effect", async () => {

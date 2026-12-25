@@ -111,6 +111,7 @@ import {
     createRuntimeTurnFailureAlreadySurfacedError,
     readRuntimeTurnFailureAlreadySurfacedEvent,
 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { logger } from '@/ui/logger';
@@ -2716,7 +2717,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             }
             // Handing input to the Agent always reports an outcome first. Without one it never got there.
             if (!outcome) return { status: 'rejected' as const, retryable: true,
-                diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' as const } };
+                diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning' as const } };
             throw error;
         } finally {
             inputOutcomeListeners.delete(observe);

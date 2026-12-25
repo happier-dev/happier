@@ -62,6 +62,7 @@ import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/c
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
 import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { AcpBackend, AcpBackendOptions } from '@/agent/acp/AcpBackend';
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from '@/agent/acp/turn/outcome';
 import type {
@@ -2898,7 +2899,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (!turn || turn.turnId !== sendRequest.delivery.turnId || !providerSessionId) {
           return {
             status: 'rejected' as const,
-            diagnostic: diagnostic('acp_steer_requires_active_turn'),
+            diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),
             retryable: true,
           };
         }
@@ -2920,7 +2921,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           || (providerSteer && backend.getLastTurnOutcome() !== null)) {
           return {
             status: 'rejected' as const,
-            diagnostic: diagnostic('acp_steer_requires_active_turn'),
+            diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),
             retryable: true,
           };
         }
@@ -2929,7 +2930,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         if (!providerSteer && !backend.isInFlightSteerWindowOpen()) {
           return {
             status: 'rejected' as const,
-            diagnostic: diagnostic('acp_steer_unavailable'),
+            diagnostic: diagnostic(STEER_REQUIRES_OWN_TURN),
             retryable: true,
           };
         }

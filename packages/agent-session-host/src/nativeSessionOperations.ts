@@ -60,6 +60,7 @@ import { projectNativeVendorPluginCatalog } from './nativeVendorPluginCatalog.js
 import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePromptDeliveryOutcome, SelfStartedTurnLimit, TurnTypedInTerminal, TurnWithoutCause } from './nativeSessionOperationTypes.js';
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
@@ -735,6 +736,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             // Queue settlement owns retry/recovery. A consumer callback cannot corrupt runtime observation.
         }
     };
+    /** Not an outcome of the message: whoever handed it over lets it wait for its own turn. */
+    const steerRequiresOwnTurn = (inputId: string | null) => new RuntimeInputRejectionError({
+        kind: 'input-rejected', sessionId: expectedSessionId, emittedAtMs: Date.now(), inputIds: inputId ? [inputId] : [],
+        diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning' }, retryable: true,
+    });
     const retireUndispatchedInput = (correlation: NativeInputCorrelation, reason: Error): void => {
         rejectedInputIds.add(correlation.inputId);
         emitDeliveryOutcome({ type: 'input-rejected-before-provider', localInputId: correlation.inputId,
@@ -2271,19 +2277,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         async steerInFlightTurn(message: string, meta?: RuntimeTurnPromptMeta): Promise<void> {
             const activeTurnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-            if (!activeTurnId) {
-                const localInputId = resolveSingleNativeInputId(meta);
-                if (localInputId) {
-                    emitDeliveryOutcome({
-                        type: 'input-rejected', localInputId,
-                        userMessageSeq: meta?.userMessageSeq ?? null,
-                        ...(meta?.userMessageSeqs ? { userMessageSeqs: meta.userMessageSeqs } : {}),
-                        diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' },
-                        retryable: false,
-                    });
-                }
-                throw new Error('Native Agent runtime steer requires an active turn id');
-            }
+            if (!activeTurnId) throw steerRequiresOwnTurn(resolveSingleNativeInputId(meta));
             const correlation = resolveNativeInputCorrelation(
                 meta ? { ...meta, turnId: activeTurnId } : { turnId: activeTurnId },
                 'steer',
@@ -2301,17 +2295,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             ensureSubscription();
             prepareInputCorrelation(correlation.inputId);
             const resolved = resolveActiveSteerAuthority({ ...correlation, localId: correlation.inputId });
-            if (resolved === null) {
-                emitDeliveryOutcome({
-                    type: 'input-rejected',
-                    localInputId: correlation.inputId,
-                    userMessageSeq: correlation.userMessageSeq,
-                    ...(correlation.userMessageSeqs ? { userMessageSeqs: correlation.userMessageSeqs } : {}),
-                    diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' },
-                    retryable: false,
-                });
-                throw new Error('Native Agent steer requires fresh turn admission');
-            }
+            if (resolved === null) throw steerRequiresOwnTurn(correlation.inputId);
             const authority = resolved.permissionAuthority;
             inputCorrelations.set(correlation.inputId, Object.freeze({
                 ...correlation,
@@ -2350,6 +2334,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 throw error;
             }
             if (result.status !== 'admitted') {
+                if (result.status === 'rejected' && result.diagnostic.code === STEER_REQUIRES_OWN_TURN) {
+                    inputCorrelations.delete(correlation.inputId);
+                    throw steerRequiresOwnTurn(correlation.inputId);
+                }
                 if (
                     !acceptedInputIds.has(correlation.inputId)
                     && !rejectedInputIds.has(correlation.inputId)

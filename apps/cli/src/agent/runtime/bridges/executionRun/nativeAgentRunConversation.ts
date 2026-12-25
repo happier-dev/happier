@@ -1,6 +1,6 @@
 import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { normalizeHostProviderInputOutcome, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
-import type { RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { RuntimeInputRejectionError, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type {
     AgentExecutionRunConversationEventV1,
     AgentExecutionRunConversationRuntimeV1,
@@ -150,6 +150,9 @@ export function createNativeAgentRunConversation(params: Readonly<{
                     };
                 }
                 if (attempt.result && attempt.result.status !== 'admitted') return attempt.result;
+                if (delivery === 'steer' && !attempt.outcome && error instanceof RuntimeInputRejectionError) return {
+                    status: 'rejected', diagnostic: error.rejection.diagnostic, retryable: error.rejection.retryable,
+                };
                 throw error;
             } finally {
                 dispatch = null;

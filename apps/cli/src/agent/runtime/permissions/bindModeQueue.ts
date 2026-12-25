@@ -6,7 +6,7 @@ import { FILE_REVIEW_NOTE_KIND, formatFileReviewNoteV1, readFileReviewNoteV1 } f
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readAdmittedSessionReactionWakeV1, renderSessionReactionWakeV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { SESSION_INPUT_PERMISSION_CEILING_REJECTED_CODE, type PreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import { INPUT_STOPPED_BEFORE_READ, isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN, isConditionalPendingSteerClaim } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { normalizePendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { assertSessionInputAdmissionReceiptForAuthorityV1, readSessionInputCausalPermissionAuthorityV1, readSessionMessageProvenance, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -887,9 +887,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               return;
             }
             // The person stopped it and sees it as not sent. Sending it after the Stop is their decision.
-            if (error instanceof RuntimeInputRejectionError
-              && error.rejection.diagnostic.code === INPUT_STOPPED_BEFORE_READ) return;
-            if (isExactClaimedSteer) {
+            const refusal = error instanceof RuntimeInputRejectionError ? error.rejection.diagnostic.code : null;
+            if (refusal === INPUT_STOPPED_BEFORE_READ) return;
+            if (isExactClaimedSteer && refusal !== STEER_REQUIRES_OWN_TURN) {
               reportExactSteerEffectMayHaveOccurred();
             } else {
               queueUnavailableSteer();

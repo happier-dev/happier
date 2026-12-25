@@ -578,8 +578,8 @@ async function openMuseConversation<SessionId extends string | undefined>(
           diagnostic: { code: 'unsupported', severity: 'error', message: 'This native Muse input shape is unavailable.' } };
         const method = input.delivery.kind === 'steer' ? 'turn/steer' : 'turn/start';
         const expectedTurnId = input.delivery.kind === 'steer' ? readSteerTurn(input.delivery.turnId) : undefined;
-        if (input.delivery.kind === 'steer' && !expectedTurnId) return { status: 'rejected', retryable: false,
-          diagnostic: { code: 'unsupported', severity: 'error', message: 'The native Muse turn is no longer running.' } };
+        if (input.delivery.kind === 'steer' && !expectedTurnId) return { status: 'rejected', retryable: true,
+          diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning', message: 'The native Muse turn is no longer running.' } };
         let commandId: string | undefined;
         try {
           const result = await msp.command(method, { sessionId: nativeSessionId,

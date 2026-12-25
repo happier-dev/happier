@@ -1408,6 +1408,26 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(queue.queue.map(entry => entry.message.localId)).toEqual(queuedAgain);
   });
 
+  it('lets a message wait for its own turn when the turn it was meant for had just ended', async () => {
+    const harness = createSessionHarness();
+    const queue = new MessageQueue2<{ permissionMode: PermissionMode }, PermissionModeQueuedPrompt>(() => 'mode');
+    const settled: unknown[] = [];
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+      inFlightSteer: { supportsInFlightSteer: () => true, isTurnInFlight: () => true, registerProviderAcceptedEffect: () => undefined,
+        steerText: async () => {
+          throw new RuntimeInputRejectionError({ kind: 'input-rejected', sessionId: 'session', emittedAtMs: 1, inputIds: ['late'],
+            diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' }, retryable: true });
+        },
+        rejectPromptBeforeProvider: info => { settled.push(info.reason); },
+        reportPromptEffectMayHaveOccurred: () => { settled.push('unknown whether it arrived'); } },
+    });
+    harness.emit({ role: 'user', content: { type: 'text', text: 'one more thing' }, localId: 'late', meta: {},
+      pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_if_active' } } as UserMessage);
+    await vi.waitFor(() => expect(settled).toEqual(['conditional_steer_unavailable']));
+    expect(queue.size()).toBe(0);
+  });
+
   it('fits an in-flight replay against the actual typed Forge evidence frame', async () => {
     const seedText = buildHappierReplayPromptFromDialog({ previousSessionId: 'parent', strategy: 'recent_messages',
       recentMessagesCount: null, maxPromptChars: configuration.replaySeedMaxChars,
