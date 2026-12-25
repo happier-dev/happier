@@ -187,10 +187,25 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
         && homeServerIds.every((id) => areServerProfileIdentifiersEquivalent(id, reportedServerId));
 }
 
-/** Why an open Session's Home can't be used: no answer, a refused certificate or another Home at its address. */
+/**
+ * Why an open Session's Home can't be used: no answer, a refused certificate or another Home at its address.
+ * A message can find that out before the connection does (`reportUnanswered`): the same line says it then, until
+ * the Home is back or the next message goes out.
+ */
 export function useSessionHomeUnusableNotice(serverId: string | null | undefined) {
-    const unusable = useScopedHomeEndpointStatus(serverId) === 'offline';
-    return useHomeNotice(useReportedHomeServerId(), unusable);
+    const status = useScopedHomeEndpointStatus(serverId);
+    const [unanswered, setUnanswered] = React.useState(false);
+    React.useEffect(() => {
+        if (status === 'online' || status === null) setUnanswered(false);
+    }, [serverId, status]);
+    const notice = useHomeNotice(useReportedHomeServerId(), status === 'offline' || unanswered);
+    /** False when this device's connection is to another Home: that line and its Retry speak only for the Home in use. */
+    const reportUnanswered = React.useCallback((next: boolean): boolean => {
+        if (status === null) return false;
+        setUnanswered(next);
+        return true;
+    }, [status]);
+    return { notice, reportUnanswered };
 }
 
 /**

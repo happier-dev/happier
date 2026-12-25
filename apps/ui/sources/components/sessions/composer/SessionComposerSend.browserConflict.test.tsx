@@ -52,6 +52,7 @@ vi.mock('@/components/sessions/agentInput', () => ({
 const { installSessionPaneRuntimeTestHarness } = await import('../panes/sessionPaneRuntimeTestHarness');
 const admitted = createDeferred<void>();
 let rejectArchived = false;
+let homeAway = false;
 const submitted: Array<Readonly<{ actionId: string; input: Record<string, unknown> }>> = [];
 // Loaded after the harness, which puts the browser record storage in place first.
 const { createScmRunActionHttpBoundary } = await import('@/dev/testkit/harness/scmActionTransport');
@@ -62,6 +63,7 @@ const actions = await createScmRunActionHttpBoundary({
         const message = input as Record<string, unknown>;
         submitted.push({ actionId, input: message });
         await admitted.promise;
+        if (homeAway) return { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' };
         if (rejectArchived) return { ok: false, errorCode: 'session_input_archived', error: 'session_input_archived' };
         return { status: 'accepted', localId: message.localId };
     },
@@ -167,6 +169,22 @@ describe('mounted composer Send with a browser draft conflict', () => {
             expect(submitted[2]).toMatchObject({ actionId: 'session.update.post', input: { summary: 'post this update' } });
             await vi.waitFor(() => expect(text()).toBe(''), { timeout: 10_000 });
 
+            // The Home does not answer: the message stays, and the status line above it says so, not a dialog.
+            homeAway = true;
+            const statusLine = () => input().props.connectionStatus as Readonly<{ text: string; action?: { label: string } }> | null;
+            vi.mocked((await import('@/modal')).Modal.alert).mockClear();
+            await act(async () => { input().props.onChangeText('keep this unsent message'); });
+            await act(async () => { await input().props.onSend(); });
+            await vi.waitFor(() => expect(text()).toBe('keep this unsent message'), { timeout: 10_000 });
+            expect(vi.mocked((await import('@/modal')).Modal.alert).mock.calls).toEqual([]);
+            await vi.waitFor(() => expect(statusLine()).toMatchObject({
+                text: expect.stringContaining('sidebarFooter.homeUnreachableLine'), action: { label: 'common.retry' } }));
+            homeAway = false;
+            await act(async () => { await input().props.onSend(); });
+            await vi.waitFor(() => expect(text()).toBe(''), { timeout: 10_000 });
+            expect(statusLine()?.text ?? '').not.toContain('homeUnreachableLine');
+            const sentSoFar = submitted.length;
+
             // The Home may archive the Session after it was painted. A refused
             // Send keeps the new draft and uses the existing admission label.
             rejectArchived = true;
@@ -175,7 +193,7 @@ describe('mounted composer Send with a browser draft conflict', () => {
             vi.mocked(Modal.alert).mockClear();
             await act(async () => { input().props.onChangeText('keep this refused message'); });
             await act(async () => { await input().props.onSend(); });
-            expect(submitted).toHaveLength(4);
+            expect(submitted).toHaveLength(sentSoFar + 1);
             await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.map(call => call[1]))
                 .toContain(t('session.pendingMessages.admissionRejected.archived')));
             expect(text()).toBe('keep this refused message');

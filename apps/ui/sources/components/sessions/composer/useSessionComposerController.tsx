@@ -92,6 +92,7 @@ import { readSessionAutoResumeRefusalV1 } from "@happier-dev/protocol/sessions/m
 import {
     alertComposerActionResultFailure,
     alertComposerError,
+    isComposerHomeUnreachable,
     alertComposerRunnerRestartFailure,
     alertComposerRuntimeStatusUnavailable,
     alertComposerTurnStopFailure,
@@ -671,6 +672,8 @@ export function useSessionComposerController({
         accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
     const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
     const acceptedSessionAccountLifetime = sessionAccountLifetime ? readServerAccountScopeOwnerLifetime(sessionAccountLifetime) : null;
+    // Set by the status line's Home fact below.
+    const reportHomeUnansweredRef = React.useRef<(unanswered: boolean) => boolean>(() => false);
     const presentSessionActionOutcome = React.useCallback((error: unknown, lifetime: typeof sessionAccountLifetime, stopRetry?: SessionStopRetryPresentation,
         machine?: Readonly<{ sessionMachineMissing: boolean }>) => {
         if (!lifetime?.isCurrent() || !composerPresentationMountedRef.current) return;
@@ -678,6 +681,7 @@ export function useSessionComposerController({
             && error.code === 'approval_request_created'
             && ActionApprovalRequestCreatedResultSchema.safeParse(error.details).success;
         if (pendingApproval) Modal.alert(t('approvals.title'), getErrorMessage(error) || t('errors.failedToSendMessage'));
+        else if (isComposerHomeUnreachable(error) && reportHomeUnansweredRef.current(true)) return;
         else alertComposerError(error, stopRetry, machine);
     }, []);
     const sessionAccountScopeKey = sessionAccountScope
@@ -6310,7 +6314,8 @@ export function useSessionComposerController({
         }, [activeStatusBadgeKey, composerNotice]);
         const lastTurnFailureText = sessionStatus.awareness.operational.reasons.includes('failed')
             ? describeSessionLastTurnFailure(sessionRuntimeStatusSource.lastRuntimeIssue) : null;
-        const homeNotice = useSessionHomeUnusableNotice(sessionRouteServerId);
+        const { notice: homeNotice, reportUnanswered: reportHomeUnanswered } = useSessionHomeUnusableNotice(sessionRouteServerId);
+        reportHomeUnansweredRef.current = reportHomeUnanswered;
         const homeNoticeText = homeNotice?.line ?? null;
         const homeNoticeDetail = homeNotice?.certificate?.body;
         const homeNoticeActionLabel = homeNotice?.action.label ?? null;
@@ -7554,6 +7559,7 @@ export function useSessionComposerController({
                     const acceptedOutboundAccountLifetime = readServerAccountScopeOwnerLifetime(outboundAccountLifetime);
                     if (externalSessionOperationShell.blocksNewOperation) return submissionResult;
                     if (composerInputEffects.readComposerInputLock() !== null) return submissionResult;
+                    reportHomeUnanswered(false);
                     const redirectTargets = sendOptions?.permissionRedirect;
                     if (redirectTargets && (!canRedirectPermission || redirectTargets.length === 0)) return submissionResult;
                     const redirectActionContext = redirectTargets && { expectedAccountId: outboundAccountLifetime.scope.accountId, signal: callerSignal };
@@ -7567,6 +7573,7 @@ export function useSessionComposerController({
                     const presentDeliveryRefusal = (result: SubmitSessionUserMessageResult) => {
                         if (!redirectTargets) {
                             if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
+                            if (isComposerHomeUnreachable(result) && reportHomeUnanswered(true)) return;
                             alertComposerActionResultFailure(result, {
                                 sessionMachineMissing: isSessionMachineMissing({ session, serverId: sessionRouteServerId }) });
                             return;

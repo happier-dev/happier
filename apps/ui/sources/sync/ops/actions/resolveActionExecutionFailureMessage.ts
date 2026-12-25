@@ -163,6 +163,12 @@ export type FailurePresentationOptions = Readonly<{ safeToRetry?: boolean; notAp
     machine?: MachineUnsupportedOperationContext;
     serviceCommand?: Readonly<{ service: string; machine: string }> }>;
 
+/** The Home did not answer, so nothing was sent to it. */
+export function isHomeUnreachableFailureCode(code: unknown): boolean {
+    return code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline'
+        || code === 'transport_unavailable';
+}
+
 /** The Machine itself did not answer: its daemon is offline or its socket is gone. */
 export function isMachineUnreachableFailureCode(code: unknown): boolean {
     return code === 'machine_unavailable' || code === 'machine_offline' || code === 'machine_socket_unavailable'
@@ -525,8 +531,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1) return t('artifacts.storageUnavailable');
     if (code === 'public_share_not_found') return t('shareSheet.publicLink.gone');
     if (typeof code === 'string' && code.startsWith('project_account_')) return t('widgetAdd.refusals.areaUnavailable');
-    if (code === 'server_unreachable' || code === 'home_unreachable' || code === 'endpoint_offline'
-        || code === 'transport_unavailable') {
+    if (isHomeUnreachableFailureCode(code)) {
         return options?.retryIntent === 'send-question-answer'
             ? t('tools.askUserQuestion.offlineRetry')
             : t('settingsPlugins.targetSelection.unreachableThisHome');

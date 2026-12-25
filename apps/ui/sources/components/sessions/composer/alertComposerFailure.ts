@@ -6,7 +6,7 @@ import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/session
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
-import { describeActionExecutionPrerequisite, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { t } from '@/text';
@@ -47,6 +47,12 @@ function showComposerSendFailure(error: Readonly<{
             ...(cause.success ? { causePhase: cause.data.phase, causeCode: cause.data.errorCode } : {}) },
         requestId: typeof error.requestId === 'string' ? error.requestId : undefined,
     });
+}
+
+/** Whether this Send never reached the Home. The composer's status line says that, with its Retry; the message stays. */
+export function isComposerHomeUnreachable(failure: unknown): boolean {
+    const record = typeof failure === 'object' && failure !== null ? failure as Readonly<Record<string, unknown>> : {};
+    return isHomeUnreachableFailureCode(record.errorCode ?? record.code);
 }
 
 /** A thrown Send or Action failure; the HappyError keeps the Action's `errorCode` and `details`. */
