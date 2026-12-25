@@ -19,6 +19,8 @@ export type AgentCollectionRow = Readonly<{
     definition?: AcpBackendDefinitionV1;
     status: AgentCollectionRowStatus;
     signIn: MachineAgent['signIn'] | null;
+    /** The own connection the Agent starts through here, while its sign-in is missing. */
+    ownConnection?: MachineAgent['ownConnection'];
     /** Last verified sign-in trouble; pending refreshes do not resolve it. */
     trouble: boolean;
 }>;
@@ -70,7 +72,7 @@ export function buildAgentCollection(params: Readonly<{
         const status: AgentCollectionRowStatus = entry.enabled === false
             ? 'disabled'
             : agent?.state ?? 'unknown';
-        onMachine.push({ key: entry.agentId, entry, status, signIn: agent?.signIn ?? null, trouble: status !== 'disabled' && agent?.signInTrouble === true });
+        onMachine.push({ key: entry.agentId, entry, status, signIn: agent?.signIn ?? null, ownConnection: agent?.ownConnection, trouble: status !== 'disabled' && agent?.signInTrouble === true });
     }
     const definitions = (params.definitions ?? []).filter(({ definition }) => !isCommandAgentDefinition(definition));
     const agentsByDefinition = new Map(params.agents.flatMap((agent) => (agent.definitionId ? [[agent.definitionId, agent] as const] : [])));
@@ -88,7 +90,7 @@ export function buildAgentCollection(params: Readonly<{
             continue;
         }
         const status: AgentCollectionRowStatus = entry.enabled === false ? 'disabled' : agent.state;
-        onMachine.push({ key, entry, definition, status, signIn: agent.signIn, trouble: status !== 'disabled' && agent.signInTrouble === true });
+        onMachine.push({ key, entry, definition, status, signIn: agent.signIn, ownConnection: agent.ownConnection, trouble: status !== 'disabled' && agent.signInTrouble === true });
     }
     return filterAgentCollectionByQuery({ onMachine, available, waiting, total: entries.length + definitions.length }, params.query);
 }

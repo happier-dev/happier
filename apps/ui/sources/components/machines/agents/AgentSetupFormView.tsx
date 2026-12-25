@@ -346,6 +346,7 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
 
 /** How the agent is signed in, in the sign-in owner's words; null when nothing names it. */
 function describeSignedIn(agent: MachineAgent): string | null {
+    if (agent.ownConnection?.startsAgent) return t('connectedServices.authChip.runsThrough', { source: agent.ownConnection.label });
     const via = agent.signIn.via;
     if (via?.kind === 'connected') return t('machineAgents.signedInWith', { label: via.profileLabel ?? via.title });
     if (via?.kind === 'native' && via.accountLabel) return t('machineAgents.signedInAs', { label: via.accountLabel });
@@ -359,7 +360,8 @@ function describeSignedIn(agent: MachineAgent): string | null {
 function ReadySetupRows(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetupPhase; compact: boolean }>) {
     const { agent, handlers, testID } = props;
     const [changing, setChanging] = React.useState(false);
-    const worksWithoutSignIn = agent.signIn.status !== 'signedIn' && agent.signIn.native?.required === false;
+    const worksWithoutSignIn = agent.signIn.status !== 'signedIn'
+        && (agent.signIn.native?.required === false || agent.ownConnection?.startsAgent === true);
     const canChange = agent.signIn.connectedServices.length > 0 || offersMachineAgentNativeSignIn(agent, props.canManage !== false);
     if (changing) {
         return (

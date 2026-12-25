@@ -6,7 +6,7 @@ import { ProviderContributionV1Schema } from '../contributions/v1.js';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1, PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, parseProviderActionRequestV1 } from '../providerActionsV1.js';
 import { ProviderConnectionV1Schema } from './v1.js';
 import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
-import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, listAccountCustomProviderBearerConnectionsV1,
+import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, findAccountProviderConnectionForAgentV1, listAccountCustomProviderBearerConnectionsV1,
   resolveAccountCustomProviderBearerV1, type AccountProviderDeclarationV1 } from './accountProviderActionV1.js';
 import { createProviderErrorV1 } from '../errors.js';
 import { normalizeCustomProviderTemplateV1 } from './normalizeCustomTemplateV1.js';
@@ -84,6 +84,38 @@ describe('shared Provider Account Action producer', () => {
     }), {})).toMatchObject({ ok: true });
     expect(await row.execute(request, {})).toMatchObject({ ok: true, result: { status: 'account_compatibility',
       compatibility: { selectedProtocol: 'openai-chat' } } });
+  });
+
+  it('names the saved connection an Agent can start through on one Machine, and none that is off, keyless or of another kind', async () => {
+    const connectionId = 'pc_deepseek';
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const agentFor = (protocol: 'openai-chat' | 'ollama-native') => ({
+      acceptsProtocols: [protocol], required: { streaming: true },
+      credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{ protocol,
+        destination: { kind: 'httpHeader' as const, names: 'anyValidated' as const, formats: ['bearer' as const] } }] },
+      authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] }, materialization: 'spawnEnv' as const,
+      applyPolicy: 'restart_session' as const, supportsFreeformModelIds: false,
+    });
+    const definitions: AccountProviderDeclarationV1[] = [{ contributionKey: 'happier.provider.deepseek/deepseek',
+      definition: ProviderContributionV1Schema.parse(DEEPSEEK_PROVIDER_CONTRIBUTION), provenance: 'first_party' }];
+    const row = accountRow();
+    const create = (enable: boolean) => row.execute(parseProviderActionRequestV1('providers.connections.create_contribution', {
+      action: 'createContribution', connectionId, contributionKey: definitions[0]!.contributionKey,
+      displayName: 'Work DeepSeek', savedSecretId: formatSharedSavedSecretRefV1('deepseek-key'), enable,
+    }), {});
+    const find = (overrides: Partial<Parameters<typeof findAccountProviderConnectionForAgentV1>[0]> = {}) =>
+      findAccountProviderConnectionForAgentV1({ catalog: row.catalog, definitions, machineId: 'machine-a',
+        machineIsShared: false, agentTargetKey, agent: agentFor('openai-chat'), ...overrides });
+    expect(await create(false)).toMatchObject({ ok: true });
+    expect(find()).toBeNull();
+    expect(await row.execute(parseProviderActionRequestV1('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'account', connectionId, enabled: true,
+    }), {})).toMatchObject({ ok: true });
+    expect(find()).toEqual({ connectionId, displayName: 'Work DeepSeek' });
+    expect(find({ agent: agentFor('ollama-native') })).toBeNull();
+    expect(find({ machineIsShared: true })).toBeNull();
+    expect(find({ catalog: { ...row.catalog, secretBindingsByConnectionId: {} } })).toBeNull();
+    expect(find({ definitions: [] })).toBeNull();
   });
 
   it.each([

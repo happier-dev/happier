@@ -17,6 +17,7 @@ import { formatBackendTargetKeyV2, resolveBackendTargetKeyV2 } from './backendTa
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { findMachineAgentInventoryItemForTargetV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
+import { projectMachineAgentForOwnModels } from '@/agents/machineAgents/machineAgentModel';
 import { isMachineAgentReady } from '@/agents/machineAgents/resolveMachineAgentState';
 
 /** Catalog inputs used when the caller does not already hold the available targets. */
@@ -88,7 +89,7 @@ function resolveAmongAvailableTargets(params: BackendTargetPreferenceInput): Per
     }
 
     if (params.machineAgents !== undefined) {
-        const readyAgents = params.machineAgents.filter(isMachineAgentReady);
+        const readyAgents = params.machineAgents.map(projectMachineAgentForOwnModels).filter(isMachineAgentReady);
         const readyTargets = (params.availableBackendTargets ?? []).filter(target => target.kind === 'agent'
             && findMachineAgentInventoryItemForTargetV1(readyAgents, target) !== undefined);
         if (readyTargets.length > 0) {

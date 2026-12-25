@@ -89,6 +89,7 @@ it('selects and persists an Account default without a Machine while the executio
     expect(execution.findByTestId(optionId)?.props.accessibilityState?.disabled).toBe(true);
     await execution.pressByTestIdAsync(optionId);
     expect(onSelect).not.toHaveBeenCalled();
-    expect(execution.getTextContent()).toContain('Selected machine is unavailable');
+    expect(execution.getTextContent()).toContain('Needs a machine to confirm');
+    expect(execution.getTextContent()).not.toContain('Selected machine is unavailable');
     expect(daemon.state.requests).toHaveLength(0);
 });

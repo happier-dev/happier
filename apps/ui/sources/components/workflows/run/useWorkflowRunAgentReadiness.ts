@@ -4,7 +4,7 @@ import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowStepSelectionV1, type WorkflowResolvedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { findMachineAgentForBackendTarget } from '@/agents/machineAgents/machineAgentCatalog';
-import { projectMachineAgentForAuthoredSelection } from '@/agents/machineAgents/machineAgentModel';
+import { projectMachineAgentForAuthoredSelection, projectMachineAgentForOwnModels } from '@/agents/machineAgents/machineAgentModel';
 import { useMachineAgentsByMachine, type MachineAgentsSnapshot } from '@/agents/machineAgents/useMachineAgents';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -37,7 +37,9 @@ export function useWorkflowRunAgentReadiness(params: Readonly<{
         for (const selection of selections) {
             if (!selection.agentTarget) continue;
             const held = findMachineAgentForBackendTarget(snapshot.agents, selection.agentTarget);
-            const agent = projectMachineAgentForAuthoredSelection(held, selection);
+            const projected = projectMachineAgentForAuthoredSelection(held, selection);
+            // A step without a model starts on the Agent's own default model.
+            const agent = projected && projectMachineAgentForOwnModels(projected);
             if (agent && (agent.state === 'needsSignIn' || agent.state === 'notInstalled' || agent.state === 'unsupported')) {
                 return describeAgentReadinessCause({ title: agent.title, state: agent.state });
             }

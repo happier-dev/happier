@@ -1,3 +1,9 @@
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { findAccountProviderConnectionForAgentV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import type { ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { readAccountAgentProviderRequirements, readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
+import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
+import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -21,9 +27,15 @@ import { projectMachineAgentConnectedServices } from './machineAgentConnectedSer
 
 type AuthenticationObservation = Pick<MachineAgentInventoryObservation, 'connectedServicesByAgentId' | 'credentialSelectionsByAgentId'>;
 
+/** The Machine whose Agents are projected. Another person's Machine uses an own connection only after a yes for it. */
+export type MachineAgentAuthenticationMachine = Readonly<{ machineId: string; isShared: boolean }>;
+
 /** One authentication projection for mounted inventory and imperative consumers. */
 export function projectMachineAgentAuthentication(input: Readonly<{
     projection: DaemonMergedProjectionInputsState;
+    machine: MachineAgentAuthenticationMachine;
+    /** The person's saved Provider connections; `null` until they are read. */
+    providerCatalog: ProviderConnectionsCatalogV1 | null;
     scope: ServerAccountScope | null;
     profile: Pick<Profile, 'connectedServicesV2' | 'connectedAccountsV4' | 'connectedAccountGroupsV4'>;
     purposeBindings: ConnectedAccountCatalogValue<'purposes'> | null;
@@ -52,6 +64,18 @@ export function projectMachineAgentAuthentication(input: Readonly<{
         titleForService: input.titleForService, presentIdentity: input.presentIdentity,
         groupOptionsByServiceId: input.accountGroupsEnabled ? groupOptionsByServiceId : {},
     });
+    const declarationContext = { kind: 'account' as const, projection: input.projection.inputs.pluginProjectionV2 };
+    let providerDefinitions: ReturnType<typeof readAccountProviderDeclarations> | undefined;
+    const readOwnConnection = (identity: (typeof agents)[number][1]['identity']): Readonly<{ label: string }> | null => {
+        if (!identity || !input.providerCatalog?.connections.length) return null;
+        const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity });
+        const agent = readAccountAgentProviderRequirements(agentTargetKey, declarationContext);
+        if (!agent) return null;
+        const connection = findAccountProviderConnectionForAgentV1({ catalog: input.providerCatalog, agentTargetKey, agent,
+            definitions: providerDefinitions ??= readAccountProviderDeclarations(declarationContext),
+            machineId: input.machine.machineId, machineIsShared: input.machine.isShared });
+        return connection ? { label: connection.displayName } : null;
+    };
     const credentialSelectionsByAgentId = Object.fromEntries(agents.map(([agentId, agent]) => {
         const declarations = selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts ?? [], 'local');
         const credentialBindings = agent.identity && input.purposeBindings
@@ -65,6 +89,7 @@ export function projectMachineAgentAuthentication(input: Readonly<{
             credentialBindingsReady: (declarations.length === 0 || Boolean(agent.identity && input.purposeBindings))
                 && (!usesTeamResource || input.teamCredentialResources !== undefined),
             groupOptionsByServiceId, teamCredentialResources: input.teamCredentialResources,
+            readOwnConnection: () => readOwnConnection(agent.identity),
         }];
     }));
     return { connectedServicesByAgentId, credentialSelectionsByAgentId };
@@ -83,13 +108,14 @@ export async function loadMachineAgentAuthentication(input: Readonly<{
         getServerFeaturesSnapshot({ serverId: input.scope.serverId, signal: input.signal }),
         purposes.status !== 'ready' || purposes.stale
             ? refreshConnectedAccountCatalog(input.scope, 'purposes') : Promise.resolve(),
+        getProviderCatalogSnapshot(input.scope)?.data ? Promise.resolve() : refreshProviderCatalog(input.scope, input.signal),
     ]);
 }
 
 /** Exact-scope held inputs; Team discovery remains owned by its existing catalog consumers. */
 export function readMachineAgentAuthentication(input: Readonly<{
     scope: ServerAccountScope;
-    machineId: string;
+    machine: MachineAgentAuthenticationMachine;
     projection: DaemonMergedProjectionInputsState;
 }>): AuthenticationObservation {
     if (!input.projection.inputs) return {};
@@ -98,13 +124,13 @@ export function readMachineAgentAuthentication(input: Readonly<{
     const purposeBindings = getConnectedAccountCatalogValue(input.scope, 'purposes').value;
     const features = getCachedServerFeaturesSnapshot({ serverId: input.scope.serverId }) ?? { status: 'loading' as const };
     const teamCatalogs = (purposeBindings?.teamResourceSelections ?? []).map(selection => getTeamCredentialResourceCatalogSnapshot(
-        input.scope, { serverId: input.scope.serverId, teamId: selection.teamId }, undefined, input.machineId,
+        input.scope, { serverId: input.scope.serverId, teamId: selection.teamId }, undefined, input.machine.machineId,
     ));
     const teamCredentialResources = teamCatalogs.length > 0 && teamCatalogs.every(catalog => catalog?.selectionCurrent === true && catalog.status === 'ready' && !catalog.stale)
         ? teamCatalogs.flatMap(catalog => catalog?.data ?? []) : undefined;
     const accountGroupsEnabled = resolveRuntimeFeatureDecisionFromSnapshot({ featureId: 'connectedServices.accountGroups',
         settings: state.settings, snapshot: features, scope: { scopeKind: 'spawn', serverId: input.scope.serverId } })?.state === 'enabled';
-    return projectMachineAgentAuthentication({ ...input, profile, purposeBindings, features, accountGroupsEnabled, teamCredentialResources,
+    return projectMachineAgentAuthentication({ ...input, providerCatalog: getProviderCatalogSnapshot(input.scope)?.data ?? null, profile, purposeBindings, features, accountGroupsEnabled, teamCredentialResources,
         presentIdentity: identity => presentConnectedAccountIdentity({ hidden: state.localSettings.hideConnectedAccountIdentities === true,
             label: identity.label ?? null, labelKind: identity.labelKind, email: identity.email ?? null, accountId: identity.accountId ?? null }),
     });

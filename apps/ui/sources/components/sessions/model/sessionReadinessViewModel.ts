@@ -36,7 +36,9 @@ export function buildSessionReadinessViewModel(input: Readonly<{
     mayRepairAgent: boolean;
     handoff?: Parameters<typeof resolveSessionHandoffStartReadiness>[0];
 }>) {
-    const selectedAgent = input.selection ? projectMachineAgentForCredential(input.agent, input.selection) : null;
+    const selectedAgent = input.selection ? projectMachineAgentForCredential(input.agent,
+        // A Session without a source runs on the Agent's own models.
+        { ...input.selection, modelRef: input.selection.modelRef ?? null }) : null;
     const state = resolveMachineAgentExecutionStateV1({ inventoryState: selectedAgent?.state ?? 'unknown',
         known: Boolean(selectedAgent && !selectedAgent.stale), checking: input.inventory.status === 'loading' });
     const nativeSelected = input.selection && !input.selection.providerRoute && isSessionReadinessNativeSelectionV1({

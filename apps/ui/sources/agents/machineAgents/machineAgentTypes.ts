@@ -136,6 +136,12 @@ export type MachineAgent = Readonly<{
     latestVersion: string | null;
     update: Readonly<{ supported: boolean; command: string | null }> | null;
     signIn: MachineAgentSignIn;
+    /**
+     * The person's own Provider connection this Agent can use here, read while its own sign-in is missing.
+     * `startsAgent`: that connection is why `state` is ready. The Agent's own models still need its sign-in
+     * (`projectMachineAgentForOwnModels`).
+     */
+    ownConnection?: Readonly<{ label: string; startsAgent?: true }>;
     platform: MachineAgentPlatform;
     install: MachineAgentInstall;
     dependencies: readonly MachineAgentDependency[];

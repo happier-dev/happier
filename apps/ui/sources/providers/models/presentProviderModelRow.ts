@@ -87,6 +87,7 @@ export function presentProviderModelRow(input: Readonly<{
     reportedOutputTokens?: number;
     contextLabel?: string;
     authorization?: ProviderModelProjectionAuthorization;
+    modelLoadAction?: DaemonProviderModelProjectionGroupV1['modelLoadAction'];
     compatibility?: ProviderModelProjectionCompatibility;
     endpointHealth?: ProviderModelProjectionEndpointHealth;
     stale?: boolean;
@@ -107,23 +108,27 @@ export function presentProviderModelRow(input: Readonly<{
     const authorizationError = input.authorization?.authorized === false
         ? input.authorization.error
         : null;
+    const needsComputer = isAccountOnlySource(input);
     // An Account view has no computer to confirm against, so its "experimental" and
     // "not checked" are facts about the whole source (see presentProviderSourceStatus), not each row.
-    const compatibility = input.confidence === 'account_unverified'
+    const accountView = needsComputer || input.confidence === 'account_unverified';
+    const compatibility = accountView
         && input.compatibility?.result.status === 'experimental'
         ? undefined
         : input.compatibility;
     const compatibilityStatus = compatibility?.result.status;
     const compatibilityBlocksSelection = compatibilityStatus === 'incompatible';
-    const endpointLabel = input.confidence === 'account_unverified' && input.endpointHealth === 'not_checked'
+    const endpointLabel = accountView && input.endpointHealth === 'not_checked'
         ? null
         : endpointStatusLabel(input.endpointHealth);
     const visibilityLabel = visibilityStatusLabel(input.visibility);
 
-    const primaryStatus: ProviderModelRowPresentation['primaryStatus'] = authorizationError
+    // A preference needs no computer, so a source nobody asked yet has nothing to say in its rows.
+    const primaryStatus: ProviderModelRowPresentation['primaryStatus'] = authorizationError && !(needsComputer && input.purpose === 'preference')
         ? {
             kind: 'authorization',
-            label: t(presentProviderError(authorizationError).titleKey),
+            label: needsComputer ? t('settingsAgents.detailPage.modelsNeedsComputer')
+                : t(presentProviderError(authorizationError).titleKey),
             error: authorizationError,
         }
         : compatibilityBlocksSelection
@@ -201,6 +206,17 @@ export type ProviderSourceStatusPresentation = Readonly<{
 }>;
 
 /**
+ * The Account's own view of a source: no computer was asked, so its "unavailable" says nothing about one.
+ */
+function isAccountOnlySource(group: Readonly<{
+    authorization?: DaemonProviderModelProjectionGroupV1['authorization'];
+    modelLoadAction?: DaemonProviderModelProjectionGroupV1['modelLoadAction'];
+}>): boolean {
+    return group.authorization?.authorized === false && group.authorization.error.code === 'provider_machine_unavailable'
+        && group.modelLoadAction === 'machine_required';
+}
+
+/**
  * Presents the facts that hold for a whole source rather than one of its rows. An Account
  * projection marks every source unavailable and every row unconfirmed because it has no
  * computer to ask; that is "needs a computer", not a broken machine.
@@ -211,9 +227,7 @@ export function presentProviderSourceStatus(group: Readonly<{
     rows: readonly Readonly<{ compatibility?: ProviderModelProjectionCompatibility }>[];
 }>): ProviderSourceStatusPresentation {
     const error = group.authorization?.authorized === false ? group.authorization.error : null;
-    const needsComputer = error !== null
-        && error.code === 'provider_machine_unavailable'
-        && group.modelLoadAction === 'machine_required';
+    const needsComputer = isAccountOnlySource(group);
     return {
         experimental: group.rows.some(row => row.compatibility?.result.status === 'experimental'),
         needsComputer,

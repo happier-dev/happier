@@ -11,7 +11,7 @@ import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentI
 import type { VoiceReadinessFact, VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveVoiceAttemptRecoveryRuntimeTarget } from '@/voice/agent/voiceAgentRecoveryTarget';
-import { projectMachineAgentForCredential } from '@/agents/machineAgents/machineAgentModel';
+import { projectMachineAgentForCredential, projectMachineAgentForOwnModels } from '@/agents/machineAgents/machineAgentModel';
 import { resolveSelectedProviderRoute } from '@/providers/session/resolveSelectedProviderRoute';
 
 /** Passive selection uses the same remembered/catalog facts that Start admits. */
@@ -49,7 +49,8 @@ export function projectVoiceSelectedAgentReadiness(
         && context.activeRuntime.serverId === context.serverId && context.activeRuntime.machineId === context.machineId
         && resolveVoiceAgentRunBackendId(context.activeRuntime.backendTarget) === (target.definitionId ?? agentId);
     const providerRoute = !activeReady && context.modelRoute ? resolveSelectedProviderRoute(context.modelRoute) : null;
-    const agent = providerRoute ? projectMachineAgentForCredential(observed, { credentialBindings: null, providerRoute }) : observed;
+    const agent = providerRoute ? projectMachineAgentForCredential(observed, { credentialBindings: null, providerRoute })
+        : observed && projectMachineAgentForOwnModels(observed);
     let runtime: VoiceSelectedAgentRuntimeReadiness;
     if (activeReady || agent?.state === 'ready' || agent?.state === 'updateAvailable') runtime = 'ready';
     else if (agent?.state === 'needsSignIn' || agent?.state === 'notInstalled') runtime = 'missing';

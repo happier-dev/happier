@@ -16,7 +16,11 @@ import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccou
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { t } from '@/text';
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { projectMachineAgentAuthentication } from './machineAgentAuthentication';
+import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
+import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { projectMachineAgentAuthentication, type MachineAgentAuthenticationMachine } from './machineAgentAuthentication';
+
+const selectProviderCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? null;
 
 const MACHINE_AGENT_AUTH_PROFILE_SCOPE: StorageSubscriptionScope = Object.freeze({
     profileScope: true,
@@ -42,6 +46,7 @@ export function useMachineAgentAuthentication(input: Readonly<{
     const savedProfile = React.useMemo(() => lifetime ? loadAccountProfile(lifetime.scope) : profileDefaults, [lifetime]);
     const profile = lifetime && areServerAccountScopesEqual(profileSlice.scope, lifetime.scope) ? profileSlice : savedProfile;
     const purposeCatalog = useConnectedAccountCatalog('purposes', enabled ? lifetime?.scope ?? null : null);
+    const providerCatalog = useProviderCatalogSelection(selectProviderCatalogData, lifetime?.scope ?? null, { enabled });
     const liveFeatures = useServerFeaturesSnapshotForServerId(serverId, { enabled });
     // Every producer of one Machine inventory must evaluate the same Account fact. The imperative reader
     // (`readMachineAgentAuthentication`) uses the settled cache; a mounted observer whose own snapshot is
@@ -55,9 +60,9 @@ export function useMachineAgentAuthentication(input: Readonly<{
         machineId: input.sourceMachineId,
         enabled: enabled && Boolean(purposeCatalog.value?.teamResourceSelections?.length) });
     const teamCredentialResources = teamCatalog.current ? teamCatalog.resources : undefined;
-    return React.useCallback((projection: DaemonMergedProjectionInputsState) => projectMachineAgentAuthentication({
-        projection, scope: lifetime?.scope ?? null, profile, purposeBindings: purposeCatalog.value, features,
+    return React.useCallback((projection: DaemonMergedProjectionInputsState, machine: MachineAgentAuthenticationMachine) => projectMachineAgentAuthentication({
+        projection, machine, providerCatalog, scope: lifetime?.scope ?? null, profile, purposeBindings: purposeCatalog.value, features,
         accountGroupsEnabled, teamCredentialResources,
         titleForService: entry => resolveConnectedServiceRegistryEntryDisplayName(entry, t, localize), presentIdentity: present,
-    }), [accountGroupsEnabled, features, lifetime, localize, present, profile, purposeCatalog.value, teamCredentialResources]);
+    }), [accountGroupsEnabled, features, lifetime, localize, present, profile, providerCatalog, purposeCatalog.value, teamCredentialResources]);
 }

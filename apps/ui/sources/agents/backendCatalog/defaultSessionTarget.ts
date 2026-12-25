@@ -3,6 +3,7 @@ import { parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happ
 import { isMachineAgentExecutionStateBlockingV1, resolveMachineAgentExecutionStateV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 
 import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
+import { projectMachineAgentForOwnModels } from '@/agents/machineAgents/machineAgentModel';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 
 import { resolveBackendTargetKeyV2 } from './backendTargetKeyV2';
@@ -24,8 +25,9 @@ export function readPurposeDefaultTargets(
     }).some(purpose => purpose.target !== null || purpose.teamResource !== null)).map(entry => entry.backendTarget);
 }
 
-function isBlocked(agent: Pick<MachineAgent, 'state'>): boolean {
-    return isMachineAgentExecutionStateBlockingV1(resolveMachineAgentExecutionStateV1({ inventoryState: agent.state }));
+/** The default model is the Agent's own. */
+function isBlocked(agent: MachineAgent): boolean {
+    return isMachineAgentExecutionStateBlockingV1(resolveMachineAgentExecutionStateV1({ inventoryState: projectMachineAgentForOwnModels(agent).state }));
 }
 
 /**

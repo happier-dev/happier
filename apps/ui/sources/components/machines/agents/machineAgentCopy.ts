@@ -22,7 +22,8 @@ export function formatMachineAgentStatus(status: MachineAgentStatus): string {
     switch (status.kind) {
         case 'ready': {
             const base = status.label
-                ? (status.via === 'connected' ? t('machineAgents.signedInWith', { label: status.label }) : t('machineAgents.signedInAs', { label: status.label }))
+                ? (status.via === 'ownConnection' ? t('connectedServices.authChip.runsThrough', { source: status.label })
+                    : status.via === 'connected' ? t('machineAgents.signedInWith', { label: status.label }) : t('machineAgents.signedInAs', { label: status.label }))
                 : formatMachineAgentExecutionState(status.kind);
             return status.updateTo ? `${base} · ${t('machineAgents.updateTo', { version: status.updateTo })}` : base;
         }

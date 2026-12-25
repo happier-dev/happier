@@ -80,4 +80,24 @@ describe('Workflow model source readiness', () => {
             expect(network.requests.filter(request => request.method === 'capabilities.detect')).toEqual([]);
         },
     );
+
+    it("names the sign-in for a step on the Agent's own default model although an own connection starts the Agent", async () => {
+        const server = await network.addHome('https://own-connection-workflow.test', 'account');
+        await setActiveServer({ serverId: server.id });
+        const scope = { serverId: server.id, accountId: 'account' };
+        const machine = createMachineFixture({ id: 'own-connection', activeAt: Date.now() });
+        storage.setState({ profileScope: scope });
+        storage.getState().applyMachines([machine], true, { sourceServerId: server.id, sourceAccountId: scope.accountId });
+        const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        machineAgentInventoryStore.publish(key, { status: 'ready', lastCheckedAt: Date.now(), items: [{
+            agentId: 'codex', title: 'Codex', installed: true, version: null, latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'signedOut', loginSupport: 'status_only' },
+            platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
+        }], credentialSelectionsByAgentId: { codex: { credentialBindings: null, readOwnConnection: () => ({ label: 'Work' }) } } });
+        expect(machineAgentInventoryStore.read(key).agents[0]?.state).toBe('ready');
+        const definition = createWorkflowDefinitionFixture({ defaults: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } });
+        const hook = await renderHook(() => useWorkflowRunAgentReadiness({ enabled: true, machineId: machine.id, definition }));
+        expect(hook.getCurrent()).toBeTruthy();
+    });
 });

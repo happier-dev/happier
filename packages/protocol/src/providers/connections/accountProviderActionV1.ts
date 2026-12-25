@@ -1,7 +1,7 @@
 import { parseActionExecuteFailure, type ActionExecuteResult } from '../../actions/actionExecutionResult.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.js';
-import { resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
+import { projectProviderBindingCompatibilityForConnectionV1, resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
 export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
@@ -16,7 +16,7 @@ import { createProviderConnectionSecurityFingerprintV1, createProviderConnection
 import { addProviderConnectionV1, bindProviderConnectionSecretV1,
   addOrUpdateProviderManualModelsV1, removeProviderManualModelV1, deleteProviderConnectionV1,
   setProviderModelVisibilityV1, resetProviderModelVisibilityV1, setProviderModelPickerVisibilityV1,
-  removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1 } from '../settings/operationsV1.js';
+  removeProviderMachineGrantV1, resolveProviderAccountGrantV1, readSavedSecretSlotBindingIdAtScopeV1, resolveSavedSecretSlotBindingIdV1 } from '../settings/operationsV1.js';
 import type { ProviderSettingsV1, SavedSecretSlotBindingsV1 } from '../settings/v1.js';
 import { ProviderConnectionV1Schema, type ProviderConnectionV1 } from './v1.js';
 import { prepareProviderConnectionCreationV1 } from './creationV1.js';
@@ -189,6 +189,52 @@ function accountConsentCoversMachine(connection: ProviderConnectionV1, source: R
     && !readOwnRecordValue(connection.endpointOverridesByMachineId, machineId)?.length
     && accountEndpoints(connection, source).every(endpoint => endpoint.baseUrl === null
       || classifyProviderEndpointSyntaxScope(endpoint.baseUrl) === 'account');
+}
+
+/** The connection's own ready addresses as the compatibility owner reads them. */
+function compatibilityEndpoints(connection: ProviderConnectionV1, definition: NonNullable<ReturnType<typeof sourceFor>>['definition'], machineId?: string) {
+  return definition.endpointTemplates.flatMap(template => {
+    const effective = resolveEffectiveProviderEndpointV1({ connection, template, machineId });
+    return effective.ready && effective.baseUrl ? [{ ...template, baseUrl: effective.baseUrl,
+      localUrlCandidates: undefined, requiresEndpointOverride: undefined, publicHeaders: effective.publicHeaders }] : [];
+  });
+}
+
+/**
+ * The first saved connection this Agent can start through on one Machine: it is on there, has its keys, and speaks a
+ * protocol the Agent accepts. Saved facts only; no address is asked. `null` when the Agent has only its own sign-in.
+ */
+export function findAccountProviderConnectionForAgentV1(input: Readonly<{
+  catalog: ProviderConnectionsCatalogV1;
+  definitions: readonly AccountProviderDeclarationV1[];
+  machineId: string;
+  /** Another person's Machine uses a connection only after a yes for that Machine. */
+  machineIsShared: boolean;
+  agentTargetKey: string;
+  agent: AgentProviderRequirementsV1;
+}>): Readonly<{ connectionId: string; displayName: string }> | null {
+  const { catalog, machineId, agentTargetKey, agent } = input;
+  const usable = catalog.connections.find(connection => {
+    const source = sourceFor(connection, input.definitions);
+    if (!source) return false;
+    const { definition } = source;
+    const managed = connection.deployment.kind === 'managedLocal';
+    const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === connection.id);
+    if (!catalog.machineGrants.some(grant => grant.connectionId === connection.id && grant.machineId === machineId
+      && machineGrantCovers(connection, source, grant))
+      && (input.machineIsShared || !(managed ? resolveAccountConnectionGrant(connection, source, accountGrant).authorized
+        : accountConsentCoversMachine(connection, source, accountGrant, machineId)))) return false;
+    const slots = readOwnRecordValue(catalog.secretBindingsByConnectionId, connection.id);
+    const isBound = (slotId: string) => resolveSavedSecretSlotBindingIdV1(slots, machineId, slotId) !== null;
+    if (definition.credential?.required && !isBound(definition.credential.slotId)) return false;
+    const { result } = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey, agent,
+      endpoints: managed ? definition.endpointTemplates : compatibilityEndpoints(connection, definition, machineId),
+      credential: definition.credential,
+      runtimeCredentialConfigured: definition.credential?.required === false && isBound(definition.credential.slotId),
+      ...('compatibilityOverrides' in definition ? { compatibilityOverrides: definition.compatibilityOverrides } : {}) });
+    return projectProviderBindingCompatibilityForConnectionV1(result).status !== 'incompatible';
+  });
+  return usable ? { connectionId: usable.id, displayName: usable.displayName } : null;
 }
 
 function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,
@@ -602,11 +648,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           if (!model && !providerCatalogPermitsUnlistedModelIdV1({ manualModelPolicy: definition.catalog.manualModelPolicy,
             agentSupportsFreeformModelIds: agent.supportsFreeformModelIds })) refuse('provider_model_not_found', connectionId);
           const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
-          const endpoints = definition.endpointTemplates.flatMap(template => {
-            const effective = resolveEffectiveProviderEndpointV1({ connection, template });
-            return effective.ready && effective.baseUrl ? [{ ...template, baseUrl: effective.baseUrl,
-              localUrlCandidates: undefined, requiresEndpointOverride: undefined, publicHeaders: effective.publicHeaders }] : [];
-          });
+          const endpoints = compatibilityEndpoints(connection, definition);
           const compatibility = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey, agent, endpoints,
             model: model?.descriptor ?? { id: modelId, name: modelId }, credential: definition.credential,
             runtimeCredentialConfigured: definition.credential?.required === false

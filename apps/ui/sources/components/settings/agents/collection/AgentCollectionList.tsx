@@ -73,6 +73,7 @@ function resolveRowStatusLabel(row: AgentCollectionRow): string | undefined {
         case 'needsSignIn': return t('machineAgents.needsSignIn');
         case 'ready':
         case 'updateAvailable': {
+            if (row.ownConnection?.startsAgent) return t('connectedServices.authChip.runsThrough', { source: row.ownConnection.label });
             if (row.signIn?.status === 'signedIn') {
                 const via = row.signIn.via;
                 if (via?.kind === 'connected') return t('machineAgents.signedInWith', { label: via.profileLabel ?? via.title });

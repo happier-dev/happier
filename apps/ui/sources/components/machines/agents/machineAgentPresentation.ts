@@ -70,7 +70,7 @@ export function offersMachineAgentNativeSignIn(agent: MachineAgent, canManage: b
 export type MachineAgentStatusTone = 'quiet' | 'warn' | 'bad';
 
 export type MachineAgentStatus =
-    | Readonly<{ kind: 'ready'; tone: 'quiet'; via: 'connected' | 'native'; label: string | null; updateTo: string | null }>
+    | Readonly<{ kind: 'ready'; tone: 'quiet'; via: 'connected' | 'native' | 'ownConnection'; label: string | null; updateTo: string | null }>
     | Readonly<{ kind: 'needsSignIn'; tone: 'warn' }>
     | Readonly<{ kind: 'waitingForSignIn'; tone: 'quiet' }>
     | Readonly<{ kind: 'notInstalled'; tone: 'quiet'; sizeBytes: number | null; manual: boolean }>
@@ -257,6 +257,7 @@ export function resolveMachineAgentStatus(
         case 'ready': {
             const via = agent.signIn.via;
             const updateTo = agent.state === 'updateAvailable' ? agent.latestVersion : null;
+            if (agent.ownConnection?.startsAgent) return { kind: 'ready', tone: 'quiet', via: 'ownConnection', label: agent.ownConnection.label, updateTo };
             if (via?.kind === 'connected') return { kind: 'ready', tone: 'quiet', via: 'connected', label: via.profileLabel ?? via.title, updateTo };
             return { kind: 'ready', tone: 'quiet', via: 'native', label: via?.kind === 'native' ? via.accountLabel : null, updateTo };
         }

@@ -39,6 +39,17 @@ describe('presentProviderModelRow', () => {
         expect(presentProviderModelRow({ ...input, purpose: 'preference', visibility: 'hidden_current_selection' }))
             .toMatchObject({ selectionDisabled: true });
     });
+    it('says nothing about a computer that nobody asked, and why the source waits when it must run', () => {
+        const accountView = { ...base, description: undefined, authorization: { authorized: false as const,
+            error: createProviderErrorV1('provider_machine_unavailable') }, modelLoadAction: 'machine_required' as const,
+            endpointHealth: 'not_checked' as const, loadState: 'unknown' as const };
+        expect(presentProviderModelRow({ ...accountView, purpose: 'preference', compactPicker: true }))
+            .toMatchObject({ selectionDisabled: false, primaryStatus: null, description: undefined });
+        expect(presentProviderModelRow(accountView)).toMatchObject({ selectionDisabled: true,
+            primaryStatus: { label: t('settingsAgents.detailPage.modelsNeedsComputer') } });
+        // The same error from a computer that was asked stays an error.
+        expect(presentProviderModelRow({ ...accountView, modelLoadAction: 'available', purpose: 'preference' }).primaryStatus).not.toBeNull();
+    });
     it.each(['hidden_agent', 'hidden_all_agents'] as const)('presents the canonical %s visibility fact', (visibility) => {
         expect(presentProviderModelRow({ ...base, visibility })).toMatchObject({
             primaryStatus: { kind: 'visibility' },

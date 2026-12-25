@@ -713,13 +713,13 @@ describe('machine inventory lifecycle boundary', () => {
         storage.setState({ profileScope: scope });
         const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const hook = await renderHook(() => useMachineAgentAuthentication({ lifetime, serverId: server.id, enabled: false }));
-        const read = () => hook.getCurrent()({ phase: 'ready', inputs });
+        const read = () => hook.getCurrent()({ phase: 'ready', inputs }, { machineId: 'machine', isShared: false });
         expect(read().connectedServicesByAgentId?.codex?.[0]?.title).toBe('Acquired account');
         expect(reads).toBe(0);
         expect(read().connectedServicesByAgentId?.codex?.[0]?.title).toBe('Acquired account');
         expect(reads).toBe(0);
         const withdrawn = publishDaemonMergedProjectionInputs({ projection: { ...projection, familiesById: {} } });
-        expect(hook.getCurrent()({ phase: 'ready', inputs: withdrawn }).connectedServicesByAgentId?.codex?.[0]?.title)
+        expect(hook.getCurrent()({ phase: 'ready', inputs: withdrawn }, { machineId: 'machine', isShared: false }).connectedServicesByAgentId?.codex?.[0]?.title)
             .toBe('happier.agent.codex/account');
     });
     it.each(['implicit', 'remembered', 'picker', 'draft', 'sending'] as const)('follows the exact Account-purpose default only for an implicit idle selection (%s)', async (selectionSource) => {

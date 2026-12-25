@@ -100,7 +100,18 @@ export type MachineAgentCredentialSelection = Readonly<{
         /** Exact current Agent declaration, for non-React diagnostic readers that do not hydrate Account profiles. */
         acceptedConnectedServiceIds?: readonly string[];
     }> | null;
+    /** The person's own Provider connection this Agent can use on this Machine; asked only while its sign-in is missing. */
+    readOwnConnection?: () => Readonly<{ label: string }> | null;
 }> & Pick<Parameters<typeof resolveMachineAgentSignIn>[0], 'credentialBindingsReady' | 'groupOptionsByServiceId' | 'teamCredentialResources'>;
+
+/**
+ * What the Agent can do with its own models, its default model included: an own Provider connection starts the Agent,
+ * never those models. For a start that has no model of a source.
+ */
+export function projectMachineAgentForOwnModels(agent: MachineAgent): MachineAgent {
+    return agent.ownConnection?.startsAgent
+        ? { ...agent, ownConnection: { label: agent.ownConnection.label }, state: 'needsSignIn' } : agent;
+}
 
 /** Account-default inventory and explicit Session selection share the same credential decision. */
 export function projectMachineAgentForCredential(agent: MachineAgent | null | undefined, selection: MachineAgentCredentialSelection): MachineAgent | null {
@@ -108,8 +119,10 @@ export function projectMachineAgentForCredential(agent: MachineAgent | null | un
     const modelRef = selection.modelRef;
     const unreadRoute = selection.providerRoute == null && modelRef != null
         && isSessionModelRefSourceBound(modelRef);
+    // `undefined` asks about the Agent; `null` and a native ref ask about its own models.
+    const ownModels = modelRef !== undefined && !(modelRef && isSessionModelRefSourceBound(modelRef));
     if (selection.credentialBindings === undefined && selection.providerRoute == null
-        && !unreadRoute && selection.credentialBindingsReady !== false) return agent;
+        && !unreadRoute && selection.credentialBindingsReady !== false) return ownModels ? projectMachineAgentForOwnModels(agent) : agent;
     const suppressedServiceIds = new Set((selection.providerRoute?.ready ? selection.providerRoute.suppressedConnectedServiceIds : [])
         .map(resolveQualifiedConnectedAccountServiceKey).filter((key): key is string => key !== null));
     // The selected route's exact declaration owns accepted services. Inventory
@@ -128,8 +141,9 @@ export function projectMachineAgentForCredential(agent: MachineAgent | null | un
         : selection.credentialBindings;
     // Selected credentials and an admitted Provider route override native policy;
     // the shared execution-state resolver owns native authentication requirements.
-    const authenticationRequired = Object.entries(credentialBindings?.bindingsByServiceId ?? {})
-        .some(([serviceId, binding]) => binding.source !== 'native' && !suppressedServiceIds.has(serviceId))
+    const chosenAccount = Object.entries(credentialBindings?.bindingsByServiceId ?? {})
+        .some(([serviceId, binding]) => binding.source !== 'native' && !suppressedServiceIds.has(serviceId));
+    const authenticationRequired = chosenAccount
         ? true : [...acceptedServiceIds].some(serviceId => suppressedServiceIds.has(serviceId))
             ? false : undefined;
     const signIn = resolveMachineAgentSignIn({
@@ -139,12 +153,21 @@ export function projectMachineAgentForCredential(agent: MachineAgent | null | un
         credentialBindings,
         suppressedServiceIds,
     });
-    return { ...agent, signIn: { ...signIn, native: agent.signIn.native }, state: resolveMachineAgentState({ ...agent, signIn,
+    const facts = { ...agent, signIn,
         // An unread default can make authentication unknown without withdrawing known installation facts.
         known: !agent.unavailableReason && ((agent.installed && agent.signIn.native !== undefined) || (agent.state !== 'unknown' && agent.state !== 'checking')),
         checking: agent.state === 'checking',
         credentialRouteReady: selection.credentialBindingsReady === false || unreadRoute ? false : selection.providerRoute?.ready,
-        authenticationRequired }) };
+        authenticationRequired };
+    const state = resolveMachineAgentState(facts);
+    const label = agent.signIn.native?.status === 'signedOut'
+        ? agent.ownConnection?.label ?? selection.readOwnConnection?.()?.label : undefined;
+    // An account chosen for the Agent that stopped working stays the person's to repair.
+    const startsAgent = label !== undefined && state === 'needsSignIn' && !ownModels && !chosenAccount;
+    const { ownConnection: _previous, ...rest } = agent;
+    return { ...rest, signIn: { ...signIn, native: agent.signIn.native },
+        ...(label === undefined ? {} : { ownConnection: { label, ...(startsAgent ? { startsAgent: true as const } : {}) } }),
+        state: startsAgent ? resolveMachineAgentState({ ...facts, authenticationRequired: false }) : state };
 }
 
 /** Project a held row using the review's selection before its route has been admitted. */

@@ -162,13 +162,14 @@ function observe(input: Readonly<{ lifetime: ServerAccountScopeLifetime; machine
     })) : [];
     // Between two checks (a registry change renews one) nothing has answered yet: that is still loading, not idle.
     const status = observation.status === 'idle' && acquiringInventories.has(key) ? 'loading' as const : observation.status;
+    const authenticationMachine = { machineId: input.machineId, isShared: machine?.isShared === true };
     machineAgentInventoryStore.publish(key, { ...observation, status,
         installedAgentIds: machine?.metadata?.agentInventory?.installedAgentIds,
         installedAgentsCheckedAt: machine?.metadata?.agentInventory?.checkedAt,
         ...(unavailableDefinitions.length ? { unavailable: [...('unavailable' in observation ? observation.unavailable ?? [] : []), ...unavailableDefinitions] } : {}),
         dependencyTitlesByKey, ...(input.authentication
-            ? input.authentication(input.projection)
-            : readMachineAgentAuthentication({ scope: input.lifetime.scope, machineId: input.machineId, projection: input.projection })) });
+            ? input.authentication(input.projection, authenticationMachine)
+            : readMachineAgentAuthentication({ scope: input.lifetime.scope, machine: authenticationMachine, projection: input.projection })) });
     if (observation.status === 'ready' && observation.lastCheckedAt !== null) {
         const items = machineAgentInventoryStore.readObservedItems(key, observation.items);
         createMachineAgentInventoryPersistence(getPersistenceStorage()).write(input.lifetime.scope, input.machineId, { items: [...items], lastCheckedAt: observation.lastCheckedAt });
