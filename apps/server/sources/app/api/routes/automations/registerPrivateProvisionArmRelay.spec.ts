@@ -69,7 +69,6 @@ it('passes the Broker key, a new version and a withdrawal on, only for a person 
         const refused = await registerAs('installed-account');
         expect(refused.statusCode).toBe(409);
         expect(refused.json()).toMatchObject({ ok: false, errorCode: 'automation_broker_unavailable' });
-        const readKeyAs = (authorization: string) => app.inject({ method: 'GET', url: PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, headers: { authorization } });
         const key = { brokerId: 'private-broker', keyId: 'key-a', publicKey: Buffer.alloc(1216, 1).toString('base64url') };
         fetchBoundary.mockResolvedValueOnce(Response.json(key));
         expect((await readKeyAs('installed-account')).json()).toEqual(key);
