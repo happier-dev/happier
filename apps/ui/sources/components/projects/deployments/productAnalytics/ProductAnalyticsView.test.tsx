@@ -1451,8 +1451,15 @@ describe('ProductAnalyticsView', () => {
       expect(overview()).toContain('4');
       expect(screen.findByTestId(`${root}.trend`)).not.toBeNull();
       expect(screen.findByTestId(`${root}.funnel.reading`)).not.toBeNull();
+      // Its figure and chart come from the same read, so they say that they are still loading instead of standing empty.
+      const conversion = () => textIn(screen.findByTestId(`${root}.kpi.conversionRate`));
+      expect(conversion()).toContain('Loading');
+      await screen.pressByTestIdAsync(`${root}.kpi.conversionRate`);
+      expect(screen.findByTestId(`${root}.trend.reading`)).not.toBeNull();
       await act(async () => gate.resolve(undefined));
       await vi.waitFor(() => expect(screen.findByTestId(`${card}-details-toggle`)).not.toBeNull());
+      expect(conversion()).not.toContain('Loading');
+      expect(screen.findByTestId(`${root}.trend.reading`)).toBeNull();
       await screen.pressByTestIdAsync(`${card}-details-toggle`);
       const disclosed = textIn(screen.findByTestId(`${card}-details-code`));
       expect(disclosed).toContain(code);

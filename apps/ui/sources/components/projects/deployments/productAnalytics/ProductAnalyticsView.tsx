@@ -752,6 +752,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             <ProductTrendChart
               metric={metric}
               trend={ready.trend}
+              reading={ready.kpis.some((kpi) => kpi.id === metric && kpi.reading)}
               bucketMs={ready.trendBucketMs}
               markers={ready.markers}
               form={form}

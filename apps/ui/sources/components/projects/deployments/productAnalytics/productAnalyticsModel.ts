@@ -32,6 +32,8 @@ export type ProductKpi = Readonly<{
   previous: number | null;
   /** One point per day (7 d / 30 d) or per bucket: the tile's whisper sparkline. */
   spark: readonly (number | null)[];
+  /** Its own read is still running, so a missing value means "not known yet". */
+  reading?: true;
 }>;
 
 export type ProductMetricValues = Readonly<

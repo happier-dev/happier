@@ -72,6 +72,7 @@ const selectProductFilters = (params: Readonly<Record<string, string | string[] 
   typeof params.productFilters === 'string' ? params.productFilters : undefined;
 const NO_MARKERS: readonly ProductDeployMarker[] = Object.freeze([]);
 const EMPTY_CONVERSION: ProductKpi = { id: 'conversionRate', value: null, previous: null, spark: [] };
+const READING_CONVERSION: ProductKpi = { ...EMPTY_CONVERSION, reading: true };
 const FUNNEL_READING: ProductFunnelStatus = { kind: 'reading' };
 const RETENTION_READING: ProductRetentionState = Object.freeze({ kind: 'reading' });
 const LIVE_PROJECTION = { decode: ({ bytes }: { bytes: Uint8Array }) => readProductLiveSnapshot(bytes) };
@@ -427,7 +428,7 @@ export function ProductAnalyticsTab(
   }, [authoringSource, currentSelection, lifetime, reads.targetMachineId, selectedFunnelDefinition]);
   const overviewInterrupted = overview?.kind === 'ready' && overview.observationInterrupted;
   const funnelInterrupted = selectedFunnel?.kind === 'ready' && selectedFunnel.observationInterrupted;
-  const conversion = funnel?.kpi ?? EMPTY_CONVERSION;
+  const conversion = funnel?.kpi ?? (funnelStatus?.kind === 'reading' ? READING_CONVERSION : EMPTY_CONVERSION);
   const kpis = React.useMemo(() => read ? [
     ...(overviewInterrupted ? read.data.kpis.map(kpi => ({ ...kpi, previous: null })) : read.data.kpis),
     funnelInterrupted ? { ...conversion, previous: null } : conversion,

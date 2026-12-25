@@ -13,6 +13,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
@@ -152,6 +153,8 @@ export function ProductTrendChart(
   props: Readonly<{
     metric: ProductMetricId;
     trend: readonly ProductTrendBucket[];
+    /** The selected metric's own read is still running. */
+    reading: boolean;
     bucketMs: number;
     markers: readonly ProductDeployMarker[];
     form: ProductChartForm;
@@ -445,7 +448,11 @@ export function ProductTrendChart(
         </View>}
       </View>
       <View style={styles.plot}>
-        <StackedSeriesChart
+        {props.reading && !impact ? (
+          <View style={{ minHeight: plotHeight }}>
+            <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} testID={`${props.testID}.reading`} />
+          </View>
+        ) : <StackedSeriesChart
           key={impact ? 'impact' : `${metric}:${props.form}`}
           theme={chartTheme}
           label={label}
@@ -467,7 +474,7 @@ export function ProductTrendChart(
           gapBucketIds={gapBucketIds}
           renderPlotOverlay={renderOverlay}
           testID={`${props.testID}.chart`}
-        />
+        />}
       </View>
     </View>
   );

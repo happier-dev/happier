@@ -174,6 +174,7 @@ const KpiTile = React.memo(function KpiTile(
   const label = t(`deploymentTelemetry.product.metrics.${kpi.id}`);
   const comparison = props.unavailable
     ? t('deploymentTelemetry.product.funnel.noActors')
+    : kpi.reading ? t('common.loading')
     : changeWords === null
       ? null
       : props.short
