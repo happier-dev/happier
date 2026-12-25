@@ -24603,6 +24603,8 @@ const ca: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "Encara no està desactivat",
             reason: "Aquest flux de treball encara es pot iniciar fins que el servei que l’executa confirmi que està desactivat. Si tornar-ho a provar no ajuda, tanca la sessió dels comptes que fa servir.",
+            unopenableReason: "Aquest dispositiu ja no pot obrir aquest flux de treball, així que no pot demanar al servei que l’executa que s’aturi. Tanca la sessió dels comptes que fa servir per aturar-lo.",
+            deleteBody: "Aquest dispositiu ja no pot obrir aquest flux de treball, així que no pot demanar al servei que l’executa que s’aturi. Encara es pot iniciar després d’eliminar-lo. Tancar la sessió dels comptes que fa servir l’atura. Les seves execucions anteriors també s’eliminen.",
         },
         optIn: {
             sectionTitle: "Mentre no hi ets",

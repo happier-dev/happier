@@ -24663,6 +24663,8 @@ const fr: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "Pas encore désactivé",
             reason: "Ce workflow peut encore démarrer tant que le service qui l’exécute n’a pas confirmé l’arrêt. Si un nouvel essai n’aide pas, déconnectez les comptes qu’il utilise.",
+            unopenableReason: "Cet appareil ne peut plus ouvrir ce workflow et ne peut donc pas demander au service qui l’exécute de s’arrêter. Déconnectez les comptes qu’il utilise pour l’arrêter.",
+            deleteBody: "Cet appareil ne peut plus ouvrir ce workflow et ne peut donc pas demander au service qui l’exécute de s’arrêter. Il peut encore démarrer après sa suppression. Déconnecter les comptes qu’il utilise l’arrête. Ses exécutions passées sont aussi supprimées.",
         },
         optIn: {
             sectionTitle: "En votre absence",

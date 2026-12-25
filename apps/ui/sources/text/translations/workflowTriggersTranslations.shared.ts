@@ -614,6 +614,8 @@ export const en = {
         turnOffPending: {
             title: "Not turned off yet",
             reason: "This workflow can still start until the service that runs it confirms. If trying again doesn’t help, sign out the accounts it uses.",
+            unopenableReason: "This device can’t open this workflow any more, so it can’t ask the service that runs it to stop. Sign out the accounts it uses to stop it.",
+            deleteBody: "This device can’t open this workflow any more, so it can’t ask the service that runs it to stop. It may still start after you delete it. Signing out the accounts it uses stops it. Its past runs are deleted too.",
         },
         optIn: {
             sectionTitle: "While you’re away",

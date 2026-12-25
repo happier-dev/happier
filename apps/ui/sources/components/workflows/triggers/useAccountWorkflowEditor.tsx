@@ -151,8 +151,8 @@ export function useAccountWorkflowEditor(props: Readonly<{
         }
         if (!lifetime?.isCurrent()) return;
         if (isWorkflowTriggerSourceGone(set)) {
-            // A Broker may still start this one, and its own content can't be opened to ask for the receipt.
-            if (set.turnOffPending) setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.custody.turnOffPending.reason') });
+            // A Broker may still start this one.
+            if (set.turnOffPending && !set.contentLost) setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.custody.turnOffPending.reason') });
             else if (intent !== undefined) setOpen({ set, triggerId: row.triggerId, anchor, refusal: t('workflows.triggers.legacy.notAvailable') });
             else void remove(row);
             return;

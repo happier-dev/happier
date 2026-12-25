@@ -601,7 +601,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 testID={`${props.testIDPrefix}-trigger-${props.set?.executionPlacement === 'cloud' ? 'controller' : 'runs-on'}`} />
         </>
         : null;
-    const turnOffPending = props.set?.turnOffPending ? <TriggerTurnOffPendingCard testID={`${props.testIDPrefix}-trigger-turn-off-pending`}
+    const turnOffPending = props.set?.turnOffPending || props.set?.contentLost ? <TriggerTurnOffPendingCard testID={`${props.testIDPrefix}-trigger-turn-off-pending`}
         set={props.set} accountLifetime={props.accountLifetime} /> : null;
     // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
     // History, in the card and on the Canvas's Starts card alike.

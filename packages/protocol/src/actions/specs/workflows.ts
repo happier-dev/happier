@@ -15,7 +15,7 @@ import { WORKFLOW_ACTION_IDS_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_D
   WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
   WORKFLOW_VALIDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from '../actionIds.js';
 import { isPrivateSearchConsoleEnrollmentInputV1 } from '../presentUserApprovalAuthority.js';
-import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING } from './workflowInputHints.js';
+import { getWorkflowInputHints, getWorkflowRunStartToolInputHints, WORKFLOW_AUTOMATION_REMOVAL_WARNING, WORKFLOW_MAY_STILL_START_REMOVAL_WARNING } from './workflowInputHints.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 
 /** Spec guidance names authored step-selection fields through the schema's own keys. */
@@ -316,7 +316,8 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       } : {}),
       ...(actionId === 'workflow.definition.delete' || actionId === 'workflow.trigger.remove' ? {
         summary: (input: unknown) => actionId === 'workflow.trigger.remove'
-          && !removesWholeTriggerSet(input) ? null : WORKFLOW_AUTOMATION_REMOVAL_WARNING,
+          && !removesWholeTriggerSet(input) ? null
+          : readRecord(input).mayStillStart === true ? WORKFLOW_MAY_STILL_START_REMOVAL_WARNING : WORKFLOW_AUTOMATION_REMOVAL_WARNING,
       } : {}),
     },
     approval: WORKFLOW_READ_ACTION_IDS.has(actionId) ? { result: 'required' } : { result: 'optional', flow: 'deferred' },

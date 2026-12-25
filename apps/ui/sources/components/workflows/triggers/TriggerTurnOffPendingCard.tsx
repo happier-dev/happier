@@ -5,13 +5,18 @@ import { formatWorkflowProblemMessage } from '@/components/workflows/presentatio
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
+import { removeWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
 import { t } from '@/text';
 
-/** The person turned this set off, but whoever starts it hasn't confirmed that: it may still run. Stays until it has. */
+import { accountTriggerRemoval } from './accountTriggerRows';
+
+/**
+ * The person turned this set off, but whoever starts it hasn't confirmed that: it may still run. Stays until it has.
+ * Content that can't be opened any more can't be used to ask, so there it offers deleting instead of another try.
+ */
 export function TriggerTurnOffPendingCard(props: Readonly<{
     testID: string;
-    set: Pick<WorkflowTriggerSetV1, 'automationId' | 'revision'>;
+    set: WorkflowTriggerSetV1;
     accountLifetime?: ServerAccountScopeLifetime | null;
     onTurnedOff?: (written: WorkflowTriggerSetV1) => void;
 }>): React.ReactElement {
@@ -28,8 +33,18 @@ export function TriggerTurnOffPendingCard(props: Readonly<{
                 ? null : formatWorkflowProblemMessage(error));
         }
     };
+    const remove = async () => {
+        setProblem(null);
+        try {
+            // The Action asks the one question.
+            await removeWorkflowTrigger(accountTriggerRemoval(set, null), accountLifetime === undefined ? {} : { accountLifetime });
+        } catch (error) {
+            setProblem(error instanceof WorkflowActionError && error.rawCode === 'approval_canceled' ? null : formatWorkflowProblemMessage(error));
+        }
+    };
     return <SurfaceStateCard testID={props.testID} size="line" lineLayout="cause" kind="warning"
         title={t('workflows.triggers.custody.turnOffPending.title')}
-        reason={problem ?? t('workflows.triggers.custody.turnOffPending.reason')}
-        action={{ testID: `${props.testID}-retry`, label: t('workflows.triggers.popover.tryAgain'), onPress: tryAgain }} />;
+        reason={problem ?? t(set.contentLost ? 'workflows.triggers.custody.turnOffPending.unopenableReason' : 'workflows.triggers.custody.turnOffPending.reason')}
+        action={set.contentLost ? { testID: `${props.testID}-delete`, label: t('common.delete'), onPress: remove }
+            : { testID: `${props.testID}-retry`, label: t('workflows.triggers.popover.tryAgain'), onPress: tryAgain }} />;
 }

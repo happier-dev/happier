@@ -1211,7 +1211,7 @@ answers with a signed receipt. It keeps the sealed copy until the Account is del
 so that it can give the receipt again. A new recovery key therefore doesn't stop a withdrawal. Until
 the receipt is there, the trigger set carries `turnOffPending` and the App shows
 **Not turned off yet** beside it. An edit withdraws the old version first, and so does
-a delete: without a receipt neither is saved, and the Workflow stays paused and marked.
+a delete: without a receipt neither is saved while the content opens, and the Workflow stays paused and marked.
 Taking back the Allow turns off every such Workflow this way. When one can't be saved
 as off, the others still go off, the Home's setting stays as it was, and Run settings
 says the change was only half saved and offers to turn it off again. The saved recipe
@@ -1220,6 +1220,12 @@ Workflow whose content can no longer be opened: the Home turns it off without a 
 the Home's setting goes off too, and the Workflow stays listed as **Not turned off yet**. When
 the content opens, the signed form inside decides, also if the Home left that word out. A Broker that lost its database can't answer
 with a receipt; signing out the accounts the Workflow uses is what helps then.
+
+Only a Workflow whose content no longer opens can be deleted without a receipt. The device must have the
+Account's current key and, after a new Account key, have read the earlier ones too, and still not open it
+(`contentLost` in the trigger set). A device without one of them doesn't delete it. The App asks one question, which says that the Workflow may still start and
+that signing out its accounts stops it, and `workflow.trigger.remove` carries `mayStillStart`
+for it. When the content opens, that word changes nothing: the Broker is asked first.
 
 Home reserves cloud computer hours for the signed size, payer and time, picks an
 entry with the same policy as for a plain Account, and sends the Broker only the

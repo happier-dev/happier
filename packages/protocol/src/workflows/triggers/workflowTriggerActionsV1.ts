@@ -489,6 +489,11 @@ export const WorkflowTriggerRemoveRequestV1Schema = lazyZodSchema(() => z.strict
   automationId: asProtocolZod(AutomationIdV1Schema),
   /** Omission removes the Account trigger set; a child id removes only that trigger. */
   triggerId: zMini.optional(AutomationTriggerIdSchema),
+  /**
+   * The person was told that a Workflow signed for a private Broker may still start after this. It counts only
+   * where this device has the Account's key and still can't open the content, so nobody can turn it off first.
+   */
+  mayStillStart: zMini.optional(z.literal(true)),
 }));
 /** Admits the retained Automation's manual occurrence; it does not edit or convert the definition. */
 export const WorkflowTriggerRunNowRequestV1Schema = lazyZodSchema(() => z.strictObject({
@@ -539,6 +544,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   cloudGscSchedule: typeof AutomationDefinitionDetailSchema.shape.cloudGscSchedule;
   arming: typeof AutomationDefinitionDetailSchema.shape.arming;
   turnOffPending: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
+  contentLost: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   deploymentEnvironment: typeof AutomationDefinitionDetailSchema.shape.deploymentEnvironment;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
     editable: z.ZodMiniLiteral<false>;
@@ -594,6 +600,8 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   arming: AutomationDefinitionDetailSchema.shape.arming,
   /** The person turned it off, but the Broker that starts it has not confirmed that yet: it may still run. */
   turnOffPending: z.optional(z.literal(true)),
+  /** This device has every key of the Account and its content still doesn't open, so nobody can ask for the receipt any more. */
+  contentLost: z.optional(z.literal(true)),
   deploymentEnvironment: AutomationDefinitionDetailSchema.shape.deploymentEnvironment,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),

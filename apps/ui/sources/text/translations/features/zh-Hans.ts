@@ -24462,6 +24462,8 @@ const zhHans: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "尚未关闭",
             reason: "在运行它的服务确认之前，此工作流仍可能启动。如果重试无效，请退出它使用的账户。",
+            unopenableReason: "此设备已无法打开这个工作流，因此无法让运行它的服务停止。请退出它使用的账户来停止它。",
+            deleteBody: "此设备已无法打开这个工作流，因此无法让运行它的服务停止。删除后它仍可能启动。退出它使用的账户即可停止它。它过去的运行也会被删除。",
         },
         optIn: {
             sectionTitle: "你离开时",

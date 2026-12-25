@@ -1396,6 +1396,16 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.readPresetOwner ? { readPresetOwner: params.readPresetOwner } : {}),
     ...(params.resolveMaterializer ? { resolveMaterializer: params.resolveMaterializer } : {}),
     ...(params.pullRequests ? { pullRequests: params.pullRequests } : {}),
+    holdsEveryAccountKey: async () => {
+      try {
+        const current = await resolveReadEncryption();
+        // After a new Account key, content can still be under an earlier one. Without those keys nobody can say it is lost.
+        return current.rotatedContentKeyFingerprint === undefined || await readHistory(current) !== null;
+      } catch (error) {
+        if (readActionErrorCodeV1(error) !== 'content_unavailable') throw error;
+        return false;
+      }
+    },
     openPullRequestTrigger: async (row, trigger) => (await storedPullRequest(row, trigger.id, await resolveReadEncryption())).definition,
     openPluginEventTrigger: async (row, trigger) => (await storedEvent(row, trigger.id, await resolveReadEncryption())).definition,
     openSessionLifecycleTrigger: async (row, trigger) => (await storedSessionLifecycle(row, trigger.id, await resolveReadEncryption())).definition,

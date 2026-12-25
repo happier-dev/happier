@@ -213,6 +213,8 @@ export type WorkflowTriggerActionsDependencies = Readonly<{
   resolveAgentStartContext?: ActionExecutorDeps['resolveAgentStartContext'];
   resolveServerProfileScopeId?: ActionExecutorDeps['resolveServerProfileScopeId'];
   openContext: (automation: AutomationDefinitionDetail) => Promise<unknown>;
+  /** This device tried the Account's current key and every earlier one, so content that doesn't open here opens nowhere else either. */
+  holdsEveryAccountKey?: () => Promise<boolean>;
   /** Prepares one scoped arm from the exact definition that this Action will write. */
   prepareArm?: (input: WorkflowTriggerArmInput, signal?: AbortSignal) => Promise<AutomationArmingGrantV1 | null>;
   withdrawPrivateProvisionArm?: (arm: NonNullable<WorkflowTriggerContextV1['privateProvisionArm']>, signal?: AbortSignal) => Promise<void>;
@@ -1128,12 +1130,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
    * The content of a Workflow that may be signed for a Broker, or null. What opens decides whether it is signed: a Home
    * may leave the readable mark out. The mark only counts where nothing opens, and there it refuses instead of passing.
    */
-  const openedForBroker = async (row: AutomationDefinitionDetail, caller?: Caller) => {
+  const openedForBroker = async (row: AutomationDefinitionDetail, caller?: Caller, mayStillStart?: true) => {
     const recipe = row.executionRecipe;
     const signed = isSignedForBroker(row);
     if (recipe?.v !== 2 || !(signed || recipe.presetTarget)) return null;
-    return opened(row, false, caller).catch((error: unknown) => {
+    return opened(row, false, caller).catch(async (error: unknown) => {
       const code = readActionErrorCodeV1(error);
+      if (signed && mayStillStart && code === 'content_unavailable' && await deps.holdsEveryAccountKey?.()) return null;
       if (signed || (code !== 'content_unavailable' && code !== 'source_unavailable')) throw error;
       return null;
     });
@@ -1423,7 +1426,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       // A retained existing-Session target may have lost its Session. It does not block listing or removal.
       if (code !== 'source_unavailable' && code !== 'invalid_input' && !(signed && code === 'content_unavailable')
         && !(base.legacy && (code === 'target_unavailable' || code === 'legacy_conversion_unsupported'))) throw error;
-      return { set: { ...base, ...turnOffPending, health: 'source_unavailable' } };
+      const contentLost = signed && code === 'content_unavailable' && await deps.holdsEveryAccountKey?.();
+      return { set: { ...base, ...turnOffPending, ...(contentLost ? { contentLost } : {}), health: 'source_unavailable' } };
     }
   };
   const backupTargets = (value: Awaited<ReturnType<typeof projectedDefinition>>) => {
@@ -2678,7 +2682,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? admission.row : await readRemovalSet(input.automationId, caller);
       let removedGscSchedule: PrivateGscSchedule | undefined;
       const current = row.executionRecipe?.v === 2 && row.cloudGscSchedule?.issuer === 'private_broker'
-        ? await opened(row, false, caller) : await openedForBroker(row, caller);
+        ? await opened(row, false, caller) : await openedForBroker(row, caller, input.mayStillStart);
       if (current) {
         const { privateGscSchedule } = current.context;
         if (row.cloudGscSchedule?.issuer === 'private_broker' && !privateGscSchedule) refuse('gsc_rearm_required');

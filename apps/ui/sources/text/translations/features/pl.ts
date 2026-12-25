@@ -24614,6 +24614,8 @@ const pl: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "Jeszcze nie wyłączono",
             reason: "Ten przepływ pracy może się jeszcze uruchomić, dopóki usługa, która go wykonuje, nie potwierdzi wyłączenia. Jeśli ponowna próba nie pomoże, wyloguj konta, których używa.",
+            unopenableReason: "To urządzenie nie może już otworzyć tego przepływu pracy, więc nie może poprosić usługi, która go uruchamia, o zatrzymanie. Wyloguj konta, których używa, aby go zatrzymać.",
+            deleteBody: "To urządzenie nie może już otworzyć tego przepływu pracy, więc nie może poprosić usługi, która go uruchamia, o zatrzymanie. Po usunięciu może się jeszcze uruchomić. Zatrzyma go wylogowanie kont, których używa. Jego wcześniejsze uruchomienia też zostaną usunięte.",
         },
         optIn: {
             sectionTitle: "Podczas twojej nieobecności",

@@ -573,6 +573,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
   async function signed(source: Pick<Parameters<ReturnType<typeof fixture>['actions']['add']>[0], 'workflow' | 'target'> = { target: { kind: 'inline', definition: listed } }) {
     const f = fixture(listed);
     const broker = { reachable: true, armed: [] as string[], off: [] as string[], asked: [] as string[] };
+    const key = { held: true };
     const prepareArm = vi.fn<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>(async input => {
       if (!input.scheduled || !input.presetTarget) return null;
       const armId = `arm-${broker.armed.length + 1}`;
@@ -586,7 +587,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
           triggerId, trigger: schedule, withdrawalPublicKey, armingDelegation: { delegate: { mlDsa65Pk: withdrawalPublicKey } } },
       } as unknown as Awaited<ReturnType<NonNullable<WorkflowTriggerActionsDependencies['prepareArm']>>>;
     });
-    const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm,
+    const actions = createWorkflowTriggerActions({ ...f.deps, prepareArm, holdsEveryAccountKey: async () => key.held,
       openContext: row => f.deps.openContext(row),
       sealContext: async ({ templateVersion, context }) => AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion,
         workflow: { t: 'plain', v: context }, triggerEvidence: null, presetTarget: { homeId: draft.project.sessionPlacement.homeId, presetId: 'preset' },
@@ -604,7 +605,7 @@ describe('a Workflow a Broker may start while every device is off', () => {
     };
     const update = (patch: Parameters<typeof actions.update>[0]['patch']) => actions.update({ automationId: saved.set.automationId,
       triggerId: saved.triggerId, expectedRevision: read()!.templateVersion, patch }, caller);
-    return { f, actions, broker, prepareArm, read, reference, update, saved };
+    return { f, actions, broker, key, prepareArm, read, reference, update, saved };
   }
 
   it('keeps the only key that turns it off with the Workflow, and turns it off with a receipt', async () => {
@@ -686,10 +687,33 @@ describe('a Workflow a Broker may start while every device is off', () => {
     expect(read()!.enabled).toBe(false);
     const { sets } = await actions.list({ scope: 'account_all' });
     expect(sets.find(set => set.automationId === saved.set.automationId))
-      .toMatchObject({ enabled: false, turnOffPending: true, health: 'source_unavailable' });
+      .toMatchObject({ enabled: false, turnOffPending: true, contentLost: true, health: 'source_unavailable' });
     const other = sets.find(set => set.automationId === second.set.automationId);
     expect(other).toMatchObject({ enabled: false, health: 'available' });
     expect(other).not.toHaveProperty('turnOffPending');
+  });
+
+  it('deletes one it can no longer open only when the person was told it may still start, and only on a device that has the key', async () => {
+    const { f, actions, broker, key, read, saved } = await signed();
+    const { automationId } = saved.set;
+    vi.spyOn(f.deps, 'openContext').mockRejectedValue(Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' }));
+    await expect(actions.remove({ automationId }, caller)).rejects.toMatchObject({ code: 'content_unavailable' });
+    key.held = false;
+    await expect(actions.remove({ automationId, mayStillStart: true }, caller)).rejects.toMatchObject({ code: 'content_unavailable' });
+    expect((await actions.list({ automationId })).sets[0]).not.toHaveProperty('contentLost');
+    expect(read()).toBeDefined();
+    key.held = true;
+    expect(await actions.remove({ automationId, mayStillStart: true }, caller)).toMatchObject({ deleted: true });
+    expect(read()).toBeUndefined();
+    expect(broker.off).toEqual([]);
+  });
+
+  it('still asks the Broker first when the content opens, whatever the person was told', async () => {
+    const { actions, broker, read, saved } = await signed();
+    const { automationId } = saved.set;
+    broker.reachable = false;
+    await expect(actions.remove({ automationId, mayStillStart: true }, caller)).rejects.toMatchObject({ code: 'automation_not_turned_off' });
+    expect(read()).toBeDefined();
   });
 
   it.each(['deleted', 'trigger removed', 'deleted with its saved Workflow', 'no longer allowed'] as const)(

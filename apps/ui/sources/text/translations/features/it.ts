@@ -24586,6 +24586,8 @@ const it: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "Non ancora disattivato",
             reason: "Questo workflow può ancora avviarsi finché il servizio che lo esegue non conferma che è disattivato. Se riprovare non aiuta, esci dagli account che usa.",
+            unopenableReason: "Questo dispositivo non può più aprire questo flusso di lavoro, quindi non può chiedere al servizio che lo esegue di fermarsi. Disconnetti gli account che usa per fermarlo.",
+            deleteBody: "Questo dispositivo non può più aprire questo flusso di lavoro, quindi non può chiedere al servizio che lo esegue di fermarsi. Può ancora avviarsi dopo l’eliminazione. Disconnettere gli account che usa lo ferma. Vengono eliminate anche le sue esecuzioni passate.",
         },
         optIn: {
             sectionTitle: "Mentre non ci sei",

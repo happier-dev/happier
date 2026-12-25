@@ -631,13 +631,30 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             expect(await readState(lost!)).toEqual({ enabled: false, turnOffPending: true, health: 'source_unavailable' });
             expect(await readState(normal!)).toMatchObject({ enabled: false, health: 'available' });
 
-            // Its row says so, and opening it says what helps.
+            // Its row says so.
             const list = await renderScreen(<InjectedAuthProvider credentials={home.credentials}><AccountTriggersSection /></InjectedAuthProvider>);
             const row = `workflows-column:trigger:${lost!}`;
             await vi.waitFor(() => expect(list.findByTestId(row)).not.toBeNull());
             expect(list.getTextContent()).toContain(t('workflows.triggers.custody.turnOffPending.title'));
+
+            // Pressing it asks one question, which says that it may still start. Then it goes, with no word from the Broker.
+            const deleted = vi.fn(() => { home.rows.delete(lost!); return { status: 200, body: { ok: true } }; });
+            harness.answer(home.serverId, `DELETE /v3/automations/${lost!}`, { select: deleted });
+            const questions: unknown[] = [];
+            vi.spyOn(Modal, 'show').mockImplementation(config => {
+                questions.push(config.chrome?.kind === 'card' ? config.chrome.subtitle : undefined);
+                (config.props as { onAnswer: (confirmed: boolean) => void }).onAnswer(questions.length > 1);
+                return 'question';
+            });
             await list.pressByTestIdAsync(row);
-            await vi.waitFor(() => expect(list.getTextContent()).toContain(t('workflows.triggers.custody.turnOffPending.reason')));
+            await vi.waitFor(() => expect(questions).toHaveLength(1));
+            expect(questions[0]).toContain('It may still start after you delete it. Signing out the accounts it uses stops it.');
+            expect(deleted).not.toHaveBeenCalled();
+            // The row takes the next press once the declined one has settled.
+            await vi.waitFor(async () => { await list.pressByTestIdAsync(row); expect(questions).toHaveLength(2); });
+            await vi.waitFor(() => expect(deleted).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(list.findByTestId(row)).toBeNull());
+            expect(asked).toEqual([armIds[1]]);
         } finally {
             home.encryption.retireAccountMaterial();
         }

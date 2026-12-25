@@ -24525,6 +24525,8 @@ const es: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "Todavía no está desactivado",
             reason: "Este flujo de trabajo aún puede iniciarse hasta que el servicio que lo ejecuta confirme que está desactivado. Si volver a intentarlo no ayuda, cierra la sesión de las cuentas que usa.",
+            unopenableReason: "Este dispositivo ya no puede abrir este flujo de trabajo, así que no puede pedir que pare al servicio que lo ejecuta. Cierra la sesión de las cuentas que usa para detenerlo.",
+            deleteBody: "Este dispositivo ya no puede abrir este flujo de trabajo, así que no puede pedir que pare al servicio que lo ejecuta. Aún puede iniciarse después de eliminarlo. Cerrar la sesión de las cuentas que usa lo detiene. Sus ejecuciones anteriores también se eliminan.",
         },
         optIn: {
             sectionTitle: "Mientras no estás",

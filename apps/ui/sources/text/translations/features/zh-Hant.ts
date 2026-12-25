@@ -24482,6 +24482,8 @@ const zhHant: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "尚未關閉",
             reason: "在執行它的服務確認之前，此工作流程仍可能啟動。如果重試無效，請登出它使用的帳戶。",
+            unopenableReason: "此裝置已無法開啟這個工作流程，因此無法讓執行它的服務停止。請登出它使用的帳號來停止它。",
+            deleteBody: "此裝置已無法開啟這個工作流程，因此無法讓執行它的服務停止。刪除後它仍可能啟動。登出它使用的帳號即可停止它。它過去的執行也會被刪除。",
         },
         optIn: {
             sectionTitle: "你離開時",

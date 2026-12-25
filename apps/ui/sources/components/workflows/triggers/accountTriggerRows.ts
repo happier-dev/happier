@@ -168,12 +168,14 @@ export function readAccountCloudDataViewSchedule(
  * The `workflow.trigger.remove` request for Delete on an Account trigger row. A standalone Cloud
  * schedule or inline Workflow with just one trigger is removed as a whole. A saved Workflow keeps
  * its Manual set, and a managed Machine stop/delete rule keeps the record that Machine's Keep choice
- * reads. A row without a trigger is the set.
+ * reads. A row without a trigger is the set. One whose content no longer opens can't be turned off first, so its
+ * question says that it may still start.
  */
 export function accountTriggerRemoval(
-    set: Pick<WorkflowTriggerSetV1, 'automationId' | 'target' | 'observationOnly' | 'triggers'>,
+    set: Pick<WorkflowTriggerSetV1, 'automationId' | 'target' | 'observationOnly' | 'triggers' | 'contentLost'>,
     triggerId: WorkflowTriggerSetV1['triggers'][number]['id'] | null,
-): Readonly<{ automationId: WorkflowTriggerSetV1['automationId']; triggerId?: WorkflowTriggerSetV1['triggers'][number]['id'] }> {
+): Readonly<{ automationId: WorkflowTriggerSetV1['automationId']; triggerId?: WorkflowTriggerSetV1['triggers'][number]['id']; mayStillStart?: true }> {
+    if (set.contentLost) return { automationId: set.automationId, mayStillStart: true };
     const onlyTrigger = set.target?.kind === 'inline' && readManagedMachineTriggerAction(set.target) === null
         && set.triggers.length === 1 && set.triggers[0]?.id === triggerId;
     const cloudSchedule = readAccountCloudDataViewSchedule(set);

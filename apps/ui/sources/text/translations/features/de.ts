@@ -24103,6 +24103,8 @@ const de: WorkflowTriggersCopy = {
         turnOffPending: {
             title: "Noch nicht ausgeschaltet",
             reason: "Dieser Workflow kann noch starten, bis der Dienst, der ihn ausführt, das Ausschalten bestätigt. Wenn ein neuer Versuch nicht hilft, melde die Konten ab, die er verwendet.",
+            unopenableReason: "Dieses Gerät kann diesen Workflow nicht mehr öffnen und deshalb den Dienst, der ihn ausführt, nicht bitten, damit aufzuhören. Melde die Konten ab, die er verwendet, um ihn zu stoppen.",
+            deleteBody: "Dieses Gerät kann diesen Workflow nicht mehr öffnen und deshalb den Dienst, der ihn ausführt, nicht bitten, damit aufzuhören. Er kann auch nach dem Löschen noch starten. Wenn du die Konten abmeldest, die er verwendet, hört er auf. Seine früheren Durchläufe werden auch gelöscht.",
         },
         optIn: {
             sectionTitle: "Während du weg bist",
