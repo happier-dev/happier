@@ -2869,6 +2869,10 @@ async function runHostedSessionRuntime(
     consumer: startupInputConsumer, signal: startupRegistrationLifetime.signal,
     diagnostic, observe: observeProviderInputOutcome,
     retireAfterInput, retryable,
+    readHasHeldMessages: async () => {
+      const pending = await session.readPendingQueueStateForLiveWork();
+      return pending.known && pending.pendingBlockedCount > 0 && pending.pendingCount > pending.pendingBlockedCount;
+    },
   });
   let connectedServiceApplicationSettledHandler: ((request: Readonly<{
     serviceId: string;

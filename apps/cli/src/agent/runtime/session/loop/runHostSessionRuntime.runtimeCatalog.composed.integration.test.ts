@@ -6202,7 +6202,7 @@ describe('runHostSessionRuntime', () => {
       expect(await whose('after-the-press')).toBeNull();
     };
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    expect(harness.runtime.setGoal).toHaveBeenCalledWith('Finish the review');
+    expect(harness.runtime.setGoal).toHaveBeenCalledWith('Finish the review', expect.anything());
   });
 
   it.each([

@@ -14,6 +14,8 @@ export async function serveFailedStartupInputs(params: Readonly<{
     observe: (outcome: HostProviderInputOutcomeEvidence) => void;
     retireAfterInput: boolean;
     retryable: boolean;
+    /** Whether messages stand behind one that only the person can send again. */
+    readHasHeldMessages: () => Promise<boolean>;
 }>): Promise<FailedStartupInputs> {
     while (!params.signal.aborted) {
         // A launch refusal can be returned before the caller admits its original.
@@ -21,8 +23,8 @@ export async function serveFailedStartupInputs(params: Readonly<{
         // Unknown Pending retains custody; the input owner decides emptiness.
         if (params.retireAfterInput) {
             const { input } = await params.consumer.readLiveWork();
-            if (input === 'settled') return 'none';
-            // Messages can wait behind a blocked one. End here, so that Send now starts the Agent anew.
+            // Held messages keep nothing busy. End here, so that Send now starts the Agent anew.
+            if (input === 'settled') return await params.readHasHeldMessages() ? 'held' : 'none';
             if (input === 'active' && (await params.consumer.drainPending({
                 reason: 'failed-startup', abortSignal: params.signal,
             })).stoppedReason === 'no_pending') return 'held';

@@ -21,7 +21,7 @@ describe('serveFailedStartupInputs', () => {
         await expect(serveFailedStartupInputs({ consumer, signal: new AbortController().signal,
             diagnostic: { code: 'resource_unavailable', severity: 'error' },
             observe: () => { throw new Error('No input was admitted'); },
-            retireAfterInput: true, retryable: true,
+            retireAfterInput: true, retryable: true, readHasHeldMessages: async () => false,
         })).resolves.toBe('none');
     });
     it('retires a refused start whose waiting messages stand behind a blocked one', async () => {
@@ -38,7 +38,7 @@ describe('serveFailedStartupInputs', () => {
         await expect(serveFailedStartupInputs({ consumer, signal: new AbortController().signal,
             diagnostic: { code: 'agent_resume_state_missing', severity: 'error' },
             observe: () => { throw new Error('No waiting message may be refused'); },
-            retireAfterInput: true, retryable: true,
+            retireAfterInput: true, retryable: true, readHasHeldMessages: async () => true,
         })).resolves.toBe('held');
     });
     it('refuses the next waiting message once with the start failure', async () => {
@@ -63,7 +63,7 @@ describe('serveFailedStartupInputs', () => {
         await expect(serveFailedStartupInputs({ consumer, signal: new AbortController().signal,
             diagnostic: { code: 'agent_resume_state_missing', severity: 'error' },
             observe: outcome => { if ('localInputId' in outcome && outcome.localInputId) refused.push(outcome.localInputId); },
-            retireAfterInput: true, retryable: true,
+            retireAfterInput: true, retryable: true, readHasHeldMessages: async () => false,
         })).resolves.toBe('refused');
         expect(refused).toEqual(['first']);
         expect(waiting).toEqual(['second']);
@@ -83,7 +83,7 @@ describe('serveFailedStartupInputs', () => {
         const refusal = {
             consumer, signal, diagnostic: { code: 'continuation_unreachable', severity: 'error' as const },
             observe: (outcome: HostProviderInputOutcomeEvidence) => { outcomes.push(outcome); },
-            retireAfterInput: true, retryable,
+            retireAfterInput: true, retryable, readHasHeldMessages: async () => false,
         };
 
         await expect(serveFailedStartupInputs(refusal)).resolves.toBe('refused');
