@@ -9,6 +9,7 @@ import {
   isManagedCreationInterrupted,
   managedCreationStages,
 } from '@/components/settings/machines/managed/managedCreationPresentation';
+import type { MachineAddDevice } from '@/components/machines/add/machineAddPaths';
 import { readMachineAddDevice } from '@/components/machines/add/useMachineAddPaths';
 import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -26,8 +27,9 @@ import type { NewSessionManagedMachineDraftModel } from '../newSessionScreenMode
 const DEVICE_GLYPH = {
   phone: 'device-mobile',
   browser: 'globe',
+  mobileBrowser: 'globe',
   desktop: 'laptop',
-} as const;
+} as const satisfies Record<MachineAddDevice, string>;
 
 /** The Home a created machine joins, by the name the user knows it by. */
 function managedCreationHomeName(homeId: string): string {

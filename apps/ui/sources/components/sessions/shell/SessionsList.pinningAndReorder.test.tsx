@@ -889,7 +889,6 @@ describe('SessionsList pinning + per-group ordering', () => {
             findSessionItem(screen, 'sess_p1'),
             'expected sess_p1 session row',
         );
-        expect(row1.props.variant).toBe('no-path');
         expect(row1.props.rowViewModel.subtitleOverride ?? null).toBe(null);
     });
 

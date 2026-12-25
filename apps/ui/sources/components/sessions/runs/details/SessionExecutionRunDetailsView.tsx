@@ -1029,7 +1029,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const latestResultText = typeof latestResult === 'string' ? latestResult.trim() : null;
     const latestResultSaysNothingNew = latestResult === null || latestResultText === ''
         || latestResultText !== null && showsConversation && findLast(runTranscriptMessages, message => message.kind === 'agent-text'
-            && message.isThinking !== true && resolveTranscriptMessageDisplayText(message).text.trim() === latestResultText) !== undefined;
+            && message.isThinking !== true && resolveTranscriptMessageDisplayText(message).text?.trim() === latestResultText) !== undefined;
 
     const content = state.status === 'loading' || state.status === 'loaded' && loadedRunAddressRef.current !== runAddressKey ? (
         // A named wait (agents lab ST "opening"): what is opening and where it is read from. The

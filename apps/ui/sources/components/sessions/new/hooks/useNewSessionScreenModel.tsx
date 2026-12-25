@@ -5527,7 +5527,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             selectedPath: authoredDirectoryIntent?.kind === 'path' ? authoredDirectoryIntent.path : null,
             // Where each session runs is no edit, unless the Preset names its Machine and the place was changed here,
             // not brought along by the Project it opened from.
-            placementExplicit: placementForPersistence.placementExplicit && typeof preset.placement === 'object' && 'fixed' in preset.placement
+            placementExplicit: placementForPersistence.placementExplicit && preset.placement !== null
+                && typeof preset.placement === 'object' && 'fixed' in preset.placement
                 && !(effectiveMachineIdParam && effectiveMachineIdParam === placementForPersistence.selectedMachineId
                     && (!effectivePathParam || effectivePathParam === placementForPersistence.selectedPath)),
             checkoutCreationDraft,

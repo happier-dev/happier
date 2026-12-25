@@ -1132,7 +1132,7 @@ export const AgentInputAttachmentsSummaryChip = React.memo(function AgentInputAt
                     testID="agent-input-attachments-summary"
                     accessibilityRole="button"
                     accessibilityLabel={label}
-                    accessibilityState={{ expanded: open }}
+                    expanded={open}
                     onPress={toggle}
                     style={styles.attachmentChip}
                 >

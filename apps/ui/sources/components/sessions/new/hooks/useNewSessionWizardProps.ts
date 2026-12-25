@@ -133,6 +133,8 @@ export function useNewSessionWizardProps(params: Readonly<{
     providerModelProjectionResolving?: boolean;
     providerModelProjectionError?: NewSessionWizardAgentProps['providerModelProjectionError'];
     providerModelProjectionFailures?: NewSessionWizardAgentProps['providerModelProjectionFailures'];
+    providerCombinedProjection?: NewSessionWizardAgentProps['providerCombinedProjection'];
+    providerCombinedProjectionRequested?: NewSessionWizardAgentProps['providerCombinedProjectionRequested'];
     retryProviderModelProjection?: NewSessionWizardAgentProps['retryProviderModelProjection'];
     providerModelProjectionApproval?: NewSessionWizardAgentProps['providerModelProjectionApproval'];
     providerCurrentSelectionRecovery?: NewSessionWizardAgentProps['providerCurrentSelectionRecovery'];
@@ -459,6 +461,8 @@ export function useNewSessionWizardProps(params: Readonly<{
             providerModelProjectionResolving: params.providerModelProjectionResolving,
             providerModelProjectionError: params.providerModelProjectionError,
             providerModelProjectionFailures: params.providerModelProjectionFailures,
+            providerCombinedProjection: params.providerCombinedProjection,
+            providerCombinedProjectionRequested: params.providerCombinedProjectionRequested,
             retryProviderModelProjection: params.retryProviderModelProjection,
             providerModelProjectionApproval: params.providerModelProjectionApproval,
             providerCurrentSelectionRecovery: params.providerCurrentSelectionRecovery,
@@ -493,6 +497,8 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.providerModelProjectionResolving,
         params.providerModelProjectionError,
         params.providerModelProjectionFailures,
+        params.providerCombinedProjection,
+        params.providerCombinedProjectionRequested,
         params.retryProviderModelProjection,
         params.providerModelProjectionApproval,
         params.providerCurrentSelectionRecovery,

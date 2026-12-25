@@ -125,7 +125,6 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             allKnownTags={props.allKnownTags}
             tagsEnabled={props.tagsEnabled}
             selected={rowViewModel.selected}
-            variant={props.item.variant}
             reportsDepth={props.item.reportsDepth}
             reportsFirst={props.item.reportsFirst}
             reportsLast={props.item.reportsLast}

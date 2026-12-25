@@ -46,8 +46,10 @@ function projectUploadedDraft(draft: AttachmentDraft, attachment: UploadedAttach
     return { ...uploaded, browserAnnotation: { annotationId: draft.browserAnnotation.annotationId, marks,
         imageRef: { mediaId: attachment.attachmentHandle.id, mediaKind: 'image',
             width: marks.crop?.width ?? marks.image.width, height: marks.crop?.height ?? marks.image.height,
-            sizeBytes: attachment.sizeBytes, file: { sessionId: attachment.attachmentHandle.sessionId, storage: 'session',
-                path: attachment.path, ...(attachment.sha256 ? { sha256: attachment.sha256 } : {}), mimeType: attachment.mimeType ?? 'image/png' } } } };
+            sizeBytes: attachment.sizeBytes,
+            // The stored file is named only when it can be verified: its digest is known and it is the PNG a reference holds.
+            ...(attachment.sha256 && attachment.mimeType === 'image/png' ? { file: { sessionId: attachment.attachmentHandle.sessionId,
+                storage: 'session' as const, path: attachment.path, sha256: attachment.sha256, mimeType: attachment.mimeType } } : {}) } } };
 }
 
 /** Authored ingress carries issued selections; the daemon owns their presentation projection. */

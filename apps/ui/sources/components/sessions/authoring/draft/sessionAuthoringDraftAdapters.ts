@@ -25,7 +25,7 @@ import { buildBackendTargetKeyV2, readBackendTargetRefV2, type BackendTargetRefV
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
-import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
+import { AgentPermissionIntentV1Schema, readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import type { SessionSpawnSourceContextV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnSourceContextV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { MachinePoolSelectionOriginV1 } from '@happier-dev/protocol/machines/pools/v1';
@@ -1130,11 +1130,10 @@ export function buildSessionServerStartSpawnDraftV1FromAuthoringDraft(
 
 /** What the authored Session chose, without where it runs: a Workflow names its place itself. */
 export function buildWorkflowSelectionFromAuthoringDraft(params: SessionServerStartSpawnDraftFromAuthoringParams): WorkflowStepExecutionSelection {
-    const { permissionMode, connectedServices, configuration, ...selection } = resolveSessionAuthoringSpawnInput(params);
+    const { connectedServices, configuration, ...selection } = resolveSessionAuthoringSpawnInput(params);
     const fields = SessionServerStartSpawnDraftV1Schema.shape;
     return buildWorkflowSelectionFromServerStartSpawnDraftV1({
         ...selection,
-        permissionMode: fields.permissionMode.parse(permissionMode),
         connectedServices: fields.connectedServices.parse(connectedServices),
         configuration: fields.configuration.parse(configuration),
     });
@@ -1227,6 +1226,7 @@ export function buildSessionAuthoringCredentialOperands(
 
 /** The ordinary start and managed continuation share every target-independent authored field. */
 function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftFromAuthoringParams) {
+    const permissionMode = AgentPermissionIntentV1Schema.parse(params.permissionMode);
     const fields = resolveSharedSessionAuthoringSpawnFields(params.draft);
     const authoredModel = readAuthoredSessionModelSelection(params.draft);
     const updatedAtMs = Math.max(0, Math.floor(params.configurationUpdatedAtMs));
@@ -1239,10 +1239,10 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
         ...(fields.initialSessionFacts === undefined ? {} : { identity: fields.initialSessionFacts }),
         ...(fields.memoryEnabled === undefined ? {} : { memoryEnabled: fields.memoryEnabled }),
         ...(params.draft.primaryTeamId ? { primaryTeamId: params.draft.primaryTeamId } : {}),
-        ...(params.draft.projectContext === undefined ? {} : { projectContext: params.draft.projectContext }),
+        ...(params.draft.projectContext ? { projectContext: params.draft.projectContext } : {}),
         ...buildSessionAuthoringCredentialOperands(params.draft),
         ...(params.draft.multiProviderPoolId === undefined ? {} : { multiProviderPoolId: params.draft.multiProviderPoolId }),
-        ...(fields.promptStack === undefined ? {} : { promptStack: fields.promptStack }),
+        ...(fields.promptStack === undefined ? {} : { promptStack: [...fields.promptStack] }),
         directory: fields.directory,
         organizationPlacement: normalizeOrganizationPlacement(params.draft.organizationPlacement),
         ...(params.draft.agentTarget ? { agentTarget: params.draft.agentTarget } : {}),
@@ -1254,7 +1254,7 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
             ...(params.draft.keepRunningAsBot ? { keepRunningAsBot: true as const } : {}),
         } : {}),
         ...(fields.approvalProfileId === undefined ? {} : { approvalProfileId: fields.approvalProfileId }),
-        permissionMode: params.permissionMode,
+        permissionMode,
         ...(fields.agentModeId ? { agentModeId: fields.agentModeId } : {}),
         configuration: {
             mode: { value: fields.agentModeId, updatedAtMs },
@@ -1262,11 +1262,11 @@ function resolveSessionAuthoringSpawnInput(params: SessionServerStartSpawnDraftF
                 value: authoredModel?.ref.modelId ?? null,
                 updatedAtMs: authoredModel?.updatedAt ?? updatedAtMs,
             },
-            permissionIntent: { value: params.permissionMode, updatedAtMs },
+            permissionIntent: { value: permissionMode, updatedAtMs },
             options,
             ...(params.draft.providerEnvironment ? { providerEnvironment: params.draft.providerEnvironment }
                 : params.draft.providerSessionResume ? { providerSessionResume: params.draft.providerSessionResume }
-                : fields.resumeSessionId ? { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: fields.resumeSessionId } }
+                : fields.resumeSessionId ? { providerSessionResume: { kind: 'provider_session.v1' as const, providerSessionId: fields.resumeSessionId } }
                     : {}),
         },
         ...(fields.capabilitySelection ? { capabilitySelection: fields.capabilitySelection } : {}),
@@ -1510,7 +1510,7 @@ function selectAuthoredCredentialOperands(draft: SessionAuthoringDraft, connecte
     const teamResourceIds = new Set(Object.values(connectedServices?.bindingsByServiceId ?? {}).flatMap(binding =>
         binding.source === 'team_resource' ? [binding.resourceId] : []));
     const teamCredentialBindings = draft.teamCredentialBindings?.filter(({ slot, resourceId }) =>
-        slot.kind !== 'connected_service_purpose' || teamResourceIds.has(resourceId));
+        slot.kind !== 'connected_service_purpose' || resourceId !== null && teamResourceIds.has(resourceId));
     return {
         connectedServices: connectedServices ?? undefined,
         teamCredentialBindings: teamCredentialBindings?.length ? teamCredentialBindings : undefined,
@@ -1537,10 +1537,11 @@ export function buildSessionSpawnNewInputV2FromAuthoringDraft(
     const configuration = spawnFields.configuration;
     const hasConfiguration = authoredFields?.engineOptions !== false
             && (authoredFields?.engineOptions || configuration.mode.value != null || Object.keys(configuration.options).length > 0)
-        || configuration.providerEnvironment !== undefined || configuration.providerSessionResume !== undefined;
+        || 'providerEnvironment' in configuration || 'providerSessionResume' in configuration;
     const model = authoredFields?.modelSelection;
     const authored = {
         ...spawnFields,
+        connectedServices: SessionServerStartSpawnDraftV1Schema.shape.connectedServices.parse(spawnFields.connectedServices),
         ...(authoredFields ? {
             permissionMode: authoredFields.permission ? spawnFields.permissionMode : undefined,
             transcriptStorage: authoredFields.transcriptStorage ? spawnFields.transcriptStorage : undefined,

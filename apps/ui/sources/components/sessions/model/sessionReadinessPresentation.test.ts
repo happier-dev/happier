@@ -156,5 +156,6 @@ describe('presentSessionReadinessChecklist', () => {
     expect(checklist({ operation: 'credential', credential: { kind: 'team', resourceId: 'r', teamId: 't',
       readiness: { kind: 'policy_denied' }, recoveryAction: null } })[3]).toEqual(['credential', 'bad']);
     expect(checklist({ operation: 'credential', credential: { kind: 'unknown' } })[3]).toEqual(['credential', 'unknown']);
+    expect(checklist({ operation: 'credential', credential: { kind: 'unselected' } })[3]).toEqual(['credential', 'unknown']);
   });
 });

@@ -17,7 +17,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { useActiveServerAccountScope, useWorkspaceRefsSelector } from '@/sync/domains/state/storage';
-import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
+import { resolveWorkflowProjectWorkspaceRefId, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -147,8 +147,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         submittedProject.current = null;
         clearRefusal();
     }, [clearRefusal, refusalAnswered, remove, retireManagedAttempt, selection]);
-    const replaceMachine = React.useCallback((target: { machineId: string }) => {
-        if (!recoveryProject || !selected?.lifetime?.isCurrent() || selectionRef.current !== selection) return;
+    // The recovery offers this person's own computers only, so the choice always names one.
+    const replaceMachine = React.useCallback((target: WorkflowAuthoringTarget) => {
+        if (target.machineId === undefined || !recoveryProject || !selected?.lifetime?.isCurrent() || selectionRef.current !== selection) return;
         chooseRecoveryMachine?.(target.machineId);
     }, [chooseRecoveryMachine, recoveryProject, selected?.lifetime, selection]);
     useCurrentUiContextLocalCommands(selection ? [{ key: 'remove', title: t('workflows.start.remove'),

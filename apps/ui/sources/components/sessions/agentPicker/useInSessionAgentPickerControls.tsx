@@ -959,7 +959,7 @@ export function useInSessionAgentPickerControls(
     }, [accountScope, accountScopeIsCurrent, armedBindings, armedTargetKey, currentAgentId, inspectableTargetSelections, inspections.request, persistArmedContinuation, purposeDefaultsReady]);
 
     const applyDraftAgentIntent = React.useCallback(async (intent: NewSessionDraftAgentIntent) => {
-        if (intent.kind === 'picker') {
+        if (intent.kind === 'picker' || intent.kind === 'target') {
             const key = resolveBackendTargetKeyV2(intent.backendTarget);
             if (source.currentBackendTargetKey && backendTargetKeysMatch(key, source.currentBackendTargetKey)) {
                 if (!accountScope || !accountScopeIsCurrent() || sessionReason !== null) return false;
@@ -967,7 +967,8 @@ export function useInSessionAgentPickerControls(
                 return true;
             }
             const entry = targetEntries.find(candidate => backendTargetKeysMatch(candidate.backendTarget, key));
-            return entry ? await applySelection(entry, intent.selection) : false;
+            return entry ? await applySelection(entry, intent.kind === 'picker'
+                ? intent.selection : readTargetSelection(entry.backendTargetKey)) : false;
         }
         const entry = targetEntries.find(candidate => candidate.backendTargetKey === armed?.backendTargetKey);
         if (!entry || !armed) return false;

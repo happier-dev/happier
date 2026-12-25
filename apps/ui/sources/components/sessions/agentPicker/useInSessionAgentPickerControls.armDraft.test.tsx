@@ -277,6 +277,19 @@ describe('useInSessionAgentPickerControls arm draft', () => {
         expect(second.getCurrent().agentPickerSelectedOptionId).toBe('agent:happier.agent.codex/codex');
     });
 
+    it('arms the Agent an Action names', async () => {
+        const hook = await renderControls();
+        await act(async () => { hook.getCurrent().onAgentPickerVisibilityChange(true); });
+        await act(async () => { await Promise.resolve(); });
+        await act(async () => {
+            expect(await hook.getCurrent().applyDraftAgentIntent({
+                kind: 'target', backendTarget: entry('codex').backendTarget,
+            })).toBe(true);
+        });
+        expect(readPersistedArm()?.intent.selection.agentId).toBe('codex');
+        await hook.unmount();
+    });
+
     it('retains Account and Team sources through armed continuation inspection and remount', async () => {
         const agentTargetKey = 'agent:happier.agent.codex/codex';
         const hook = await renderControls();

@@ -27,7 +27,6 @@ import {
 } from 'react-native';
 import {
     GestureDetector,
-    type ComposedGesture,
     type GestureType,
 } from 'react-native-gesture-handler';
 import { RowSwipeable, type RowSwipeableMethods } from '@/components/ui/lists/RowSwipeable';
@@ -263,7 +262,7 @@ export type SessionItemBaseProps = Readonly<{
     /** Where the row's draft preview text is read; absent for rows drawn without a listed draft. */
     draftPreview?: SessionListRowDraftPreviewSource;
     /** Phone Organize mode: the grip's drag gesture (K1). Desktop rows carry the whole row instead. */
-    dragGripGesture?: GestureType | ComposedGesture;
+    dragGripGesture?: GestureType;
     isBeingDragged?: boolean;
     /** The row can be carried at all (the list's organization and order rules allow it). */
     dragEnabled?: boolean;
@@ -1492,7 +1491,7 @@ const SessionItemContent = React.memo(
         const trailingAttentionReplacesTime = showTrailingAttentionIndicator;
         const trailingStatusWord = showTrailingStatusWord ? (
             <WorkStatusRowWord status={workStatus} seed={resolvedSession.id}>{(word) => (
-                <Text dataSet={themeSurfaceDataSet('session-row', 'status', rowSurfaceState)}
+                <Text {...{ dataSet: themeSurfaceDataSet('session-row', 'status', rowSurfaceState) }}
                     testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                     style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
@@ -1994,7 +1993,7 @@ const SessionItemContent = React.memo(
                             />
                         ) : (
                             <CollectionRowTitle
-                                dataSet={themeSurfaceDataSet('session-row', 'title', rowSurfaceState)}
+                                {...{ dataSet: themeSurfaceDataSet('session-row', 'title', rowSurfaceState) }}
                                 style={themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'title', state: rowSurfaceState } : undefined)}
                                 density={collectionRowDensity}
                                 touchCompact={touchCompactRow}

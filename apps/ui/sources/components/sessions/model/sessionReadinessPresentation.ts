@@ -241,6 +241,7 @@ function checkCredential(credential: SessionReadinessV1['credential']): SessionR
     case 'not_required':
       return null;
     case 'unknown':
+    case 'unselected':
       return row('unknown', t('session.collaboration.readiness.facts.notChecked'));
     case 'personal':
       return credential.usable === null

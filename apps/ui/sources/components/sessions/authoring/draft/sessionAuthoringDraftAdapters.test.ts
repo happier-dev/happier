@@ -360,6 +360,15 @@ describe('sessionAuthoringDraftAdapters', () => {
         expect(applyWorkflowSelectionToServerStartSpawnDraftV1({ spawn: nativeSpawn, selection: {},
             configurationUpdatedAtMs: 2 })).toMatchObject({ kind: 'available', spawn: { projectContext } });
     });
+    it('starts a Session that was authored without a Project on both Session admission paths', () => {
+        const draft = buildNewSessionAuthoringDraftFromTempData({ prompt: 'Start here', directory: '/workspace/project',
+            executionTarget: { kind: 'machine', target: { serverId: 'server-1', machineId: 'machine-1' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, projectContext: null });
+        expect(draft.projectContext).toBeNull();
+        const params = { draft, creationKey: 'no-project-creation', permissionMode: 'default', configurationUpdatedAtMs: 1 };
+        expect(buildSessionSpawnNewInputV2FromAuthoringDraft(params)).not.toHaveProperty('projectContext');
+        expect(buildManagedAcquireAgentStartV1FromAuthoringDraft(params)).not.toHaveProperty('projectContext');
+    });
     it('preserves a qualified Team model through draft storage and both launch carriers', () => {
         const modelSelection = { v: 2 as const, updatedAt: 1, ref: { source: 'team_resource' as const,
             teamId: 'team-a', resourceId: 'resource-a', expectedResourceRevision: 7,
