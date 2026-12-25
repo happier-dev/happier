@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { API_TOKEN_FULL_GRANT_V1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1, decodeBase64 } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -11,6 +11,7 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowRunCancelResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -23,19 +24,20 @@ import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/r
 import type { ExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { db } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount, sealResourceRecipientEnvelopeFixture } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 let harness: LightSqliteHarness;
+const homeUrl = 'https://home.happier.example';
 beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-external-workflow-cancel-', initAuth: true, initEncrypt: true,
         env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '', AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS: '0',
+            HAPPIER_PUBLIC_SERVER_URL: homeUrl,
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
@@ -118,17 +120,16 @@ it('cancels the signed requester’s own Workflow Run and preserves cross-person
     }
 });
 
-it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval owner for a named remote MCP Cancel', async (encryptionMode) => {
+it.each(['plain', 'e2ee'] as const)('applies the %s Account’s Ask choice to a named remote MCP Cancel', async (encryptionMode) => {
     const actionId = WORKFLOW_RUN_CANCEL_ACTION_ID_V1;
     const toolName = getActionSpec(actionId).bindings?.mcpToolName;
     if (!toolName) throw new Error('Cancel is missing its named MCP binding');
     const settings = JSON.stringify({ t: 'plain', v: { actionsSettingsV1: {
         v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['mcp'] },
     } } });
-    const [account, otherAccount] = await Promise.all([
-        db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : createSignedAccountContentBinding()) } }),
-        db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : {}) } }),
-    ]);
+    const encryptedAccount = encryptionMode === 'e2ee' ? await createEnrolledE2eeFixtureAccount() : null;
+    const account = encryptedAccount ?? await db.account.create({ data: { encryptionMode: 'plain', settings } });
+    const otherAccount = await db.account.create({ data: { encryptionMode, ...(encryptionMode === 'plain' ? { settings } : {}) } });
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}' } });
     const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
         definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'answer',
@@ -152,13 +153,11 @@ it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval own
             workflowHasCleanup: hasCleanup, assignments: { create: { machineId: machine.id } },
         } });
         if (storageMode.mode === 'e2ee') {
-            const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (readiness.status !== 'available') throw new Error('The fixture Account has no signed content key binding');
+            const recipient = await sealResourceRecipientEnvelopeFixture(account.id, 'workflow-run', storageMode.runDataKey);
             await db.workflowRunDataKeyEnvelope.create({ data: {
                 runId, recipientAccountId: account.id,
-                recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
-                encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy',
-                    dataKey: storageMode.runDataKey, recipientPublicKey: readiness.binding.contentPublicKey, randomBytes })),
+                recipientContentPublicKeyFingerprint: recipient.recipientContentPublicKeyFingerprint,
+                encryptedDataKey: Uint8Array.from(decodeBase64(recipient.encryptedDataKey)),
             } });
         }
         return run;
@@ -167,7 +166,17 @@ it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval own
     const signIn = (accountId: string) => auth.createToken(accountId, undefined, {
         signIn: 'new', kind: 'account', authority: 'present_user',
     });
-    const [token, foreignToken] = await Promise.all([signIn(account.id), signIn(otherAccount.id)]);
+    const [ownerToken, foreignToken] = await Promise.all([signIn(account.id), signIn(otherAccount.id)]);
+    let token = ownerToken;
+    if (encryptionMode === 'e2ee') {
+        const tokenId = randomUUID();
+        const assistant = await auth.createApiToken({ accountId: account.id, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Workflow assistant'),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1,
+                oauth: { resource: `${homeUrl}/mcp`, scope: 'mcp:tools' } }),
+        });
+        token = assistant.token;
+    }
     const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async () => ({ kind: 'placement_error', code: 'target_required' }));
     const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as AppFastify;
     app.setValidatorCompiler(validatorCompiler);
@@ -182,7 +191,7 @@ it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval own
             method: 'POST', url: '/mcp', headers: { authorization: `Bearer ${bearer}` },
             payload: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: input } },
         }));
-        expect(response.statusCode).toBe(200);
+        expect(response.statusCode, response.body).toBe(200);
         const result = response.json().result;
         return { isError: result.isError === true, payload: JSON.parse(result.content[0].text) };
     };
@@ -199,14 +208,23 @@ it.each(['plain', 'e2ee'] as const)('uses the signed %s Account’s approval own
         });
         await expect(runState(run.id)).resolves.toEqual({ state: 'cancelled', revision: 1 });
         expect(dispatch).not.toHaveBeenCalled();
-        if (encryptionMode === 'e2ee') return;
-
         const heldRun = await createRun();
-        await db.account.update({ where: { id: account.id }, data: { settings: JSON.stringify({
-            t: 'plain', v: { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } },
-        }) } });
+        const askSettings = { actionsSettingsV1: { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['mcp'] } } } };
+        const savedSettings = encryptedAccount
+            ? sealAccountScopedBlobCiphertext({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                kind: 'account_settings', material: encryptedAccount.cliEncryption, payload: askSettings, randomBytes,
+            })
+            : JSON.stringify({ t: 'plain', v: askSettings });
+        await db.account.update({ where: { id: account.id }, data: { settings: savedSettings, settingsVersion: { increment: 1 } } });
         const heldInput = { runId: heldRun.id, expectedRevision: 0 };
         const held = await call(token, heldInput);
+        if (encryptionMode === 'e2ee') {
+            expect.soft(held).toMatchObject({ isError: true, payload: { errorCode: 'e2ee_machine_required' } });
+            await expect(runState(heldRun.id)).resolves.toEqual({ state: 'queued', revision: 0 });
+            expect(dispatch).not.toHaveBeenCalled();
+            return;
+        }
         expect(held).toMatchObject({ isError: true, payload: { errorCode: 'approval_required',
             details: { artifactId: expect.any(String), status: 'open' } } });
         await expect(runState(heldRun.id)).resolves.toEqual({ state: 'queued', revision: 0 });

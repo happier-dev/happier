@@ -250,6 +250,11 @@ Actions your open app answers, except command and file Actions. "Run now" on a
 saved Workflow works, because your computer opens the Workflow itself. Reading the
 Workflow, its steps or its results still gets `e2ee_machine_required`.
 
+Your Home can't read your action settings either, and so doesn't know what you set to
+**Ask first**. Once you have saved settings, changes the Home would make itself, such as
+cancelling a Workflow Run, get `e2ee_machine_required` too. Your own Machine reads
+your choice and follows it.
+
 With it on:
 
 - One of your own Machines opens the content, so it must be online. If none is, the assistant gets `e2ee_machine_required`.

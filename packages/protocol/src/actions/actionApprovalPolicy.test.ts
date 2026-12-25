@@ -6058,6 +6058,15 @@ describe('a connected assistant, which the person connected themselves', () => {
     expect(required(actionId, 'mcp', askFirst)).toBe(true);
   });
 
+  it('does not run a change where the saved choices can’t be read, and leaves it to the computer that can', () => {
+    const routed = (actionId: ActionId, options: Partial<Parameters<typeof resolveActionApprovalRouting>[0]> = {}) => resolveActionApprovalRouting({
+      actionId, spec: getActionSpec(actionId), context: approvalContext('mcp'), accountSettingsUnreadable: true, ...options }).required;
+    expect(routed('workflow.run.cancel')).toBe(true);
+    expect(routed('workflow.run.cancel', { accountSettingsUnreadable: false })).toBe(false);
+    expect(routed('workflow.run.cancel', { approvalOwner: 'receiver' })).toBe(false);
+    expect(routed('session.list')).toBe(false);
+  });
+
   it.each([
     'billing.checkout.open', 'billing.plan.change', 'billing.plan.cancel', 'billing.restore', 'teams.billing.checkout.open',
     'supporter.profile.update', 'supporter.ring.set', 'notifications.test', 'notifications.webhooks.test',

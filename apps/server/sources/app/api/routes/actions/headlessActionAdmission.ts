@@ -13,19 +13,22 @@ import { storageSql } from "@/storage/storageSql";
 export type HeadlessActionAccountState = Readonly<{
     encryptionMode: string;
     settings: string | null;
+    encryptedSettings: 'stored' | null;
 }>;
 
 /**
- * Reads the Account's encryption mode and projects `settings` only for `plain`
- * accounts so PostgreSQL/SQLite/MySQL never detoast or transfer encrypted
- * `Account.settings` blobs that headless admission immediately discards.
+ * Projects Settings content only for Plain Accounts. Approval routing needs
+ * only the presence of Encrypted Account Settings, never the ciphertext.
  */
 export async function readHeadlessActionAccountState(
     accountId: string,
 ): Promise<HeadlessActionAccountState | null> {
     const { sql: runtime, identifier: id } = storageSql();
-    const rows = await db.$queryRaw<Array<{ encryptionMode: string; settings: string | null }>>(
-        runtime.sql`SELECT ${id("encryptionMode")}, CASE WHEN ${id("encryptionMode")} = 'plain' THEN ${id("settings")} ELSE NULL END AS ${id("settings")} FROM ${id("Account")} WHERE ${id("id")} = ${accountId}`,
+    const rows = await db.$queryRaw<HeadlessActionAccountState[]>(
+        runtime.sql`SELECT ${id("encryptionMode")},
+            CASE WHEN ${id("encryptionMode")} = 'plain' THEN ${id("settings")} ELSE NULL END AS ${id("settings")},
+            CASE WHEN ${id("encryptionMode")} = 'e2ee' AND ${id("settings")} IS NOT NULL THEN 'stored' ELSE NULL END AS ${id("encryptedSettings")}
+            FROM ${id("Account")} WHERE ${id("id")} = ${accountId}`,
     );
     return rows[0] ?? null;
 }
@@ -71,7 +74,8 @@ export async function admitHeadlessAction(input: Readonly<{
         && !resolveActionSurfaceAvailability({ actionId, surface, settings }).available) {
         return { ok: false, errorCode: "action_disabled" } as const;
     }
-    const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings, approvalOwner });
+    const approval = resolveActionApprovalRouting({ actionId, spec, input: actionInput, context, settings, approvalOwner,
+        accountSettingsUnreadable: account.encryptedSettings === 'stored' });
     if (approval.required) {
         return {
             ok: false,

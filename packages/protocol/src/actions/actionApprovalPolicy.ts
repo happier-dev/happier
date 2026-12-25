@@ -207,6 +207,8 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   requiresPreparedPersonDecision?: true;
   /** Host fact: the receiving signed root owns this invocation's Ask, so the local host creates none. */
   approvalOwner?: 'receiver' | 'local';
+  /** Host fact: the Account has saved settings whose encrypted content this host cannot read. */
+  accountSettingsUnreadable?: boolean;
   /** Explicit Artifact creation requests approval, independently of target execution defaults. */
   explicitApprovalRequest?: true;
   /** Prepared child review belongs to this parent; a parent waiver does not answer it. */
@@ -809,12 +811,16 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const requesterAnsweredAsk = args.externalRequesterPolicy?.approvalRequired === false
     && settings != null && args.settings === args.externalRequesterPolicy.actionChoices?.settings
     && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true;
+  // A connected assistant's default can answer for absent settings, but cannot answer an unreadable saved Ask.
+  const unreadableAccountAsk = args.accountSettingsUnreadable === true && surface === 'mcp' && !approvalAlreadyOwned
+    && args.spec.sideEffectClass !== 'read' && args.spec.sideEffectClass !== 'none';
   const requiredByPolicy = args.reviewAdmitted === true || directReviewInvocation
     ? false
     : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true
     : readPersonsYesV1(args.context, policyActionId, args.input, args.reviewedParentActionId) === 'named_token'
     // The owner of the shared computer or database chose this Ask, not the person who made the token.
     ? args.externalRequesterPolicy?.approvalRequired === true || args.targetApproval?.databaseAgentLevel === 'readWriteAsk'
+    : unreadableAccountAsk ? true
     : admittedVerificationSuggestion || requesterAnsweredAsk ? false
     : shareConsent ? !!settings
       && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === true
