@@ -76,7 +76,7 @@ export type ManagedMachinePresetSavedSecretReferenceCaptureV1 =
       warning?: SavedSecretUnreadableReferencesWarningV1 }>
   | Readonly<{ kind: 'unavailable' }>;
 
-function unavailable(): ManagedMachinePresetSavedSecretPromotionCaptureV1 {
+function unavailable(): Readonly<{ kind: 'unavailable' }> {
   return { kind: 'unavailable' };
 }
 
