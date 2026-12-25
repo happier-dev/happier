@@ -8,6 +8,7 @@ import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientPro
 import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { SavedSecretResourceEnvelopeCensusRecipientV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -38,18 +39,35 @@ beforeAll(async () => {
   buildInput = { launch: { provider, schemaVersion, choices }, cli };
 });
 
+type FixtureCustody = Exclude<ManagedMachinePresetPreparationCustodyV1, { openDataKey: unknown }>;
+
+/** A stored preset of an Account whose key is still wrapped the earlier way; today's writer seals the content. */
+async function sealedStorageFixture(custody: FixtureCustody, content: ManagedMachinePresetContentV1 = definition, revision = 1) {
+  if (custody.mode === 'plain') return storageFixture(custody, content, revision);
+  const homeId = 'srv_12345678901234567890123456789012';
+  const accountId = 'fixture-author';
+  const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+    homeId, accountId, recoverySecret: new Uint8Array(32).fill(111), randomBytes: custody.randomBytes });
+  const copyDataKey = custody.randomBytes(32);
+  const sealed = await sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'e2ee', content,
+    homeId, actor: null, copyDataKey, randomBytes: custody.randomBytes,
+    recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
+      account: { kind: 'account', accountId, name: 'Author', firstName: 'Author', lastName: null, username: null, avatarUrl: null },
+      readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+      signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk, envelopeStatus: 'missing',
+    })] });
+  const recipientPublicKey = deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(71));
+  return storageFixture(custody, content, revision, { content: sealed.content, recipients: [{ accountId: 'owner', envelope: {
+    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey),
+    encryptedDataKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine-preset',
+      dataKey: copyDataKey, recipientPublicKey, randomBytes: custody.randomBytes }), 'base64'),
+  } }] });
+}
+
 /** The network persistence boundary retains the real mode-tagged private content. */
-function storageFixture(custody: Exclude<ManagedMachinePresetPreparationCustodyV1, { openDataKey: unknown }> = { mode: 'plain' },
-  content: ManagedMachinePresetContentV1 = definition, revision = 1) {
-  const seed = new Uint8Array(32).fill(71);
-  const publicKey = deriveBoxPublicKeyFromSeed(seed);
-  const sealed = custody.mode === 'plain' ? { content: { t: 'plain', v: content }, recipients: [] }
-    : sealManagedMachinePresetContentV1({ presetId: 'preset', ...custody, content,
-      recipientCensus: [SavedSecretResourceEnvelopeCensusRecipientV1Schema.parse({
-        account: { kind: 'account', accountId: 'owner', name: 'Owner', firstName: 'Owner', lastName: null, username: null, avatarUrl: null },
-        readiness: { status: 'available', contentPublicKey: encodeBase64(publicKey, 'base64'),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing',
-      })] });
+function storageFixture(custody: FixtureCustody = { mode: 'plain' },
+  content: ManagedMachinePresetContentV1 = definition, revision = 1,
+  sealed: Pick<ManagedMachinePresetV1, 'content' | 'recipients'> = { content: { t: 'plain', v: content }, recipients: [] }) {
   let row = ManagedMachinePresetV1Schema.parse({ id: 'preset', homeId: 'home', revision,
     owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: custody.mode, ...sealed });
   const writes: ManagedMachinePresetV1[] = [];
@@ -105,7 +123,7 @@ describe('private preset preparation operation', () => {
     const accountId = 'owner';
     const accountKey = deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71));
     const randomBytes = (length: number) => crypto.getRandomValues(new Uint8Array(length));
-    const fixture = storageFixture({ mode: 'e2ee', accountId, accountKey, randomBytes });
+    const fixture = await sealedStorageFixture({ mode: 'e2ee', accountId, accountKey, randomBytes });
     const incumbent = fixture.row();
     const wrapped = incumbent.recipients[0]!.envelope;
     const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(wrapped.encryptedDataKey), recipientSecretKeyOrSeed: accountKey });
@@ -179,7 +197,7 @@ describe('private preset preparation operation', () => {
       : { mode, accountId: 'owner', accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
         randomBytes: length => new Uint8Array(length).fill(nonce++) };
     // Captured A4 Prepare admission used expectedRevision: 0 on a fresh preset.
-    const fixture = storageFixture(custody, definition, 0);
+    const fixture = await sealedStorageFixture(custody, definition, 0);
     const outcome = await settleManagedMachinePresetPreparationOperationV1({ operationId: 'operation-one',
       ...identity, expectedRevision: 0, custody, storage: fixture.storage,
       composeBuild: async () => ({ input: buildInput }), native: nativeFixture() });
@@ -230,7 +248,7 @@ describe('private preset preparation operation', () => {
         randomBytes: length => new Uint8Array(length).fill(nonce++) };
     const nativeCause = { localCause: 'native_command_failed' as const, command: 'run' as const,
       exitCode: 17, stderr: 'setup failed' };
-    const fixture = storageFixture(custody);
+    const fixture = await sealedStorageFixture(custody);
     let inspections = 0;
     const request = { operationId: 'operation-one', ...identity, composeBuild: async () => ({ input: buildInput }), custody,
       storage: fixture.storage, native: nativeFixture({ build: async () => ({ kind: 'unknown', code: 'setup_failed',
@@ -310,7 +328,7 @@ describe('private preset preparation operation', () => {
     const custody: ManagedMachinePresetPreparationCustodyV1 = mode === 'plain' ? { mode }
       : { mode, accountId: 'owner', accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
         randomBytes: length => new Uint8Array(length).fill(nonce++) };
-    const fixture = storageFixture(custody);
+    const fixture = await sealedStorageFixture(custody);
     const request = { operationId: 'operation-one', ...identity, composeBuild: async () => ({ input: buildInput }), custody, storage: fixture.storage,
       native: nativeFixture({ build: async () => {
         expect(fixture.opened().prepared).toMatchObject({ status: 'building', cliBinaryPath: buildInput.cli.binaryPath });
@@ -332,7 +350,7 @@ describe('private preset preparation operation', () => {
     const custody: ManagedMachinePresetPreparationCustodyV1 = mode === 'plain' ? { mode }
       : { mode, accountId: 'owner', accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
         randomBytes: length => new Uint8Array(length).fill(nonce++) };
-    const fixture = storageFixture(custody);
+    const fixture = await sealedStorageFixture(custody);
     const reports: unknown[] = [];
     const request = { operationId: 'operation-one', ...identity, composeBuild: async () => ({ input: buildInput }), custody, storage: fixture.storage,
       onProgress: (progress: unknown) => reports.push(progress),
@@ -433,7 +451,7 @@ describe('private preset preparation operation', () => {
       const custody: ManagedMachinePresetPreparationCustodyV1 = mode === 'plain' ? { mode }
         : { mode, accountId: 'owner', accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
           randomBytes: length => new Uint8Array(length).fill(nonce++) };
-      const fixture = storageFixture(custody);
+      const fixture = await sealedStorageFixture(custody);
       await advanceManagedMachinePresetPreparationOperationV1({ operationId: 'operation-one', ...identity, custody,
         composeBuild: async () => ({ input: buildInput }), storage: fixture.storage, native: nativeFixture() });
       const recipients = fixture.row().recipients;
@@ -477,7 +495,7 @@ describe('private preset preparation operation', () => {
     const custody: ManagedMachinePresetPreparationCustodyV1 = mode === 'plain' ? { mode }
       : { mode, accountId: 'owner', accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
         randomBytes: length => new Uint8Array(length).fill(nonce++) };
-    const fixture = storageFixture(custody);
+    const fixture = await sealedStorageFixture(custody);
     const original = { operationId: 'operation-one', ...identity, machineId: 'original-prepare-host', custody,
       composeBuild: async () => ({ input: buildInput }), storage: fixture.storage,
       native: nativeFixture({ build: async () => ({ kind: 'pending', nativeOperationRef }) }) };
@@ -644,7 +662,7 @@ describe('private preset preparation operation', () => {
     const custody: ManagedMachinePresetPreparationCustodyV1 = mode === 'plain' ? { mode }
       : { mode, accountId: 'owner', accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
         randomBytes: length => new Uint8Array(length).fill(nonce++) };
-    const fixture = storageFixture(custody, { ...definition, setup: bakedSetup });
+    const fixture = await sealedStorageFixture(custody, { ...definition, setup: bakedSetup });
     const request = { operationId: 'operation-one', ...identity, composeBuild: async () => ({ input: buildInput, bakedSetup }),
       custody, storage: fixture.storage,
       native: nativeFixture({ build: async () => {
@@ -703,7 +721,7 @@ describe('private preset preparation operation', () => {
     const custody = { mode: 'e2ee' as const, accountId: 'owner',
       accountKey: deriveBoxSecretKeyFromSeed(new Uint8Array(32).fill(71)),
       randomBytes: (length: number) => new Uint8Array(length).fill(nonce++) };
-    const fixture = storageFixture(custody);
+    const fixture = await sealedStorageFixture(custody);
     const recipients = fixture.row().recipients;
     const request = { operationId: 'operation-one', ...identity, composeBuild: async () => ({ input: buildInput }), custody,
       storage: fixture.storage, native: nativeFixture() };
