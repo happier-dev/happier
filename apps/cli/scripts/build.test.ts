@@ -294,6 +294,56 @@ describe('buildCliDist', () => {
     } finally { rmSync(packageRoot, { recursive: true, force: true }); }
   });
 
+  it('sees each workspace package once when a publication has put copies of them under the CLI', async () => {
+    const repoRoot = createTempDirSync('happier-cli-build-package-copies-');
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(join(repoRoot, path)), { recursive: true });
+      writeFileSync(join(repoRoot, path), text);
+    };
+    const manifest = (name: string, extra = {}) => JSON.stringify({ name: `@happier-dev/${name}`, version: '0.0.0', type: 'module', types: './dist/index.d.ts', main: './dist/index.js', ...extra });
+    // A private member gives the type one identity per declaration file.
+    put('packages/agents/package.json', manifest('agents', { exports: { '.': './dist/index.d.ts', './write': './dist/write.d.ts' } }));
+    put('packages/agents/dist/field.d.ts', 'export declare class Field { private readonly value; }\n');
+    put('packages/agents/dist/index.d.ts', "export { Field } from './field.js';\n");
+    put('packages/agents/dist/write.d.ts', "import type { Field } from './field.js';\nexport declare function write(field: Field): void;\n");
+    put('packages/plugin-sdk/package.json', manifest('plugin-sdk', { dependencies: { '@happier-dev/agents': '0.0.0' } }));
+    put('packages/plugin-sdk/dist/index.d.ts', "import type { Field } from '@happier-dev/agents';\nexport declare const field: Field;\n");
+    mkdirSync(join(repoRoot, 'packages/plugin-sdk/node_modules/@happier-dev'), { recursive: true });
+    symlinkSync(join(repoRoot, 'packages/agents'), join(repoRoot, 'packages/plugin-sdk/node_modules/@happier-dev/agents'), 'junction');
+    const bundled = ['@happier-dev/agents', '@happier-dev/plugin-sdk'];
+    put('apps/cli/package.json', manifest('cli', { main: './dist/index.cjs', bundledDependencies: bundled }));
+    for (const name of ['agents', 'plugin-sdk']) {
+      cpSync(join(repoRoot, 'packages', name), join(repoRoot, 'apps/cli/node_modules/@happier-dev', name), { recursive: true, dereference: true });
+    }
+    put('apps/cli/src/index.ts', "import { write } from '@happier-dev/agents/write';\nimport { field } from '@happier-dev/plugin-sdk';\nwrite(field);\n");
+    put('apps/cli/tsconfig.json', JSON.stringify({
+      compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', strict: true, declaration: true, noEmit: true, types: [],
+        paths: { '@happier-dev/plugin-sdk': ['../../packages/plugin-sdk/dist/index'] } },
+      include: ['src/index.ts'],
+    }));
+    put('apps/cli/tsconfig.build.json', '{"extends":"./tsconfig.json"}');
+    const packageRoot = join(repoRoot, 'apps/cli');
+
+    let diagnostics = '';
+    await buildCliDist({
+      packageRoot, repoRoot, lockPath: join(repoRoot, 'build.lock'),
+      env: { HAPPIER_CLI_BUILD_OUTPUT_DIR: '', HAPPIER_WORKSPACE_BUILD_MODE: 'strict', npm_lifecycle_event: '' },
+      runTypecheckImpl: (scriptPath: string, args: string[], options: { command?: string; cwd: string; env: NodeJS.ProcessEnv }) => {
+        const result = spawnSync(options.command ?? process.execPath, [scriptPath, ...args], { cwd: options.cwd, env: options.env, encoding: 'utf8' });
+        diagnostics = `${result.stdout}\n${result.stderr}`;
+      },
+      runPkgrollBuildImpl: ({ packageJsonPath, outputDir }: { packageJsonPath: string; outputDir: string }) => {
+        const output = join(dirname(packageJsonPath), outputDir);
+        mkdirSync(output, { recursive: true });
+        writeFileSync(join(output, 'index.mjs'), 'export const checked = true;\n');
+      },
+    });
+
+    expect(diagnostics).not.toMatch(/error TS/);
+    expect(existsSync(join(packageRoot, 'node_modules/@happier-dev/agents/package.json'))).toBe(true);
+    expect(existsSync(join(repoRoot, 'packages/agents/package.json'))).toBe(true);
+  });
+
   it.each(['source-dev', 'qa-runtime'])('rejects invalid syntax at the executable compiler (%s)', async (mode) => {
     const packageRoot = createTempDirSync('happier-cli-qa-bundler-');
     try {

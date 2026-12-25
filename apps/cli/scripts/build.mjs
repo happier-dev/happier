@@ -1,10 +1,12 @@
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -20,6 +22,7 @@ import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/reso
 import { resolveTypecheckCacheDirectory } from '../../../scripts/workspaces/workspaceSourceTypecheck.mjs';
 import { readHappyCliRuntimeInputFreshness } from '../../stack/scripts/utils/proc/cli_runtime_inputs.mjs';
 import { readCliNodeWorkspaceRuntimeIdentity } from '@happier-dev/cli-common/componentArtifacts/copyCliNodeRuntimePayload';
+import { resolveWorkspaceBundlesFromPackageJson } from '@happier-dev/cli-common/workspaces';
 import { finalizeDist, readCliDistBuildManifestFingerprint } from './finalizeDist.mjs';
 import { findRepoRoot, withOptionalCliDistBuildLock } from './optionalWorkspaceBundleLock.mjs';
 import { main as rmDist } from './rmDist.mjs';
@@ -86,7 +89,24 @@ async function runNodeScript(scriptPath, args, options = {}) {
   }
 }
 
-function createImmutableBuildSource({ packageRoot, outputDir, reuseCompilerCache = false }) {
+const WORKSPACE_PACKAGE_LINKS = join('node_modules', '@happier-dev');
+
+/**
+ * A publication puts physical copies of the bundled packages under the CLI before
+ * this build. Compiling against them beside the originals (plugin-sdk's paths, and
+ * whatever those import) gives one type two identities, so the snapshot links each
+ * copied package to its workspace, as an ordinary checkout does.
+ */
+function linkCopiedWorkspacePackages({ repoRoot, packageRoot, snapshotRoot }) {
+  for (const { packageName, srcDir, destDir } of resolveWorkspaceBundlesFromPackageJson({ repoRoot, hostPackageDir: packageRoot })) {
+    if (!lstatSync(destDir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const link = join(snapshotRoot, 'node_modules', packageName);
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync(srcDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+  }
+}
+
+function createImmutableBuildSource({ packageRoot, repoRoot, outputDir, reuseCompilerCache = false }) {
   if (!existsSync(join(packageRoot, 'src'))) {
     return {
       packageRoot,
@@ -110,7 +130,7 @@ function createImmutableBuildSource({ packageRoot, outputDir, reuseCompilerCache
     }
     // Retain only compiler metadata between builds. Authored inputs and bundle
     // stages are disposable copies, and deleted inputs cannot survive a copy.
-    for (const relativePath of [...BUILD_SOURCE_PATHS, outputDir]) {
+    for (const relativePath of [...BUILD_SOURCE_PATHS, WORKSPACE_PACKAGE_LINKS, outputDir]) {
       rmDirSafeSync(join(snapshotRoot, relativePath));
     }
   };
@@ -121,6 +141,7 @@ function createImmutableBuildSource({ packageRoot, outputDir, reuseCompilerCache
       if (!existsSync(sourcePath)) continue;
       cpSync(sourcePath, join(snapshotRoot, relativePath), { recursive: true });
     }
+    linkCopiedWorkspacePackages({ repoRoot, packageRoot, snapshotRoot });
     const snapshotConfigPath = join(snapshotRoot, 'tsconfig.json');
     if (existsSync(snapshotConfigPath)) {
       // Parse the captured bytes with the retained compiler API. Compilation
@@ -299,6 +320,7 @@ async function buildCliDistUnlocked(options = {}) {
       }
     : (options.createImmutableBuildSourceImpl ?? createImmutableBuildSource)({
         packageRoot,
+        repoRoot,
         outputDir,
         reuseCompilerCache: options.skipLock !== true,
       });
