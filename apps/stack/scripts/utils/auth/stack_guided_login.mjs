@@ -389,7 +389,7 @@ async function resolveServerWebappUrlForAuth({ stackName, env = process.env }) {
 }
 
 export async function resolveStackWebappTargetForAuth({ rootDir, stackName, env = process.env } = {}) {
-  const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env });
+  const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env, purpose: 'sign-in' });
   const authFlow =
     (env.HAPPIER_STACK_AUTH_FLOW ?? '').toString().trim() === '1' ||
     (env.HAPPIER_STACK_DAEMON_WAIT_FOR_AUTH ?? '').toString().trim() === '1';
@@ -494,7 +494,7 @@ async function prepareCoreAuthEnv({ stackName, webappUrl, env = process.env } = 
 }
 
 export async function resolveStackAuthCliLaunch({ rootDir, env = process.env } = {}) {
-  const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env });
+  const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env, purpose: 'sign-in' });
   const cliLaunchSpec = runtimeLaunchContext.cliLaunchSpec ?? (runtimeLaunchContext.snapshot
     ? await resolveCliRuntimeLaunchSpec({ snapshot: runtimeLaunchContext.snapshot }) : null);
   if (cliLaunchSpec) {

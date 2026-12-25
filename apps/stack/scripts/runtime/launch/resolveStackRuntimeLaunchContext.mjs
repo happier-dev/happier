@@ -115,7 +115,7 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
   const { baseDir: stackBaseDir } = resolveStackBaseDir(stackName, env);
   const statePath = join(stackBaseDir, 'stack.runtime.json');
   if (activeRuntimeState === undefined) {
-    activeRuntimeState = purpose === 'cli'
+    activeRuntimeState = purpose === 'cli' || purpose === 'sign-in'
       ? await readActiveStackRuntimeStateFile(statePath, { stackName }) : null;
   }
   const runtimeMode = resolveStackRuntimeMode({ argv, env, activeRuntimeState });
@@ -175,7 +175,8 @@ export async function resolveStackRuntimeLaunchContext({ argv = [], env = proces
     const retained = recorded?.sourceRuntimeLaunch;
     let sourceRuntimeLaunch = retained?.entrypoint && await pathExists(retained.entrypoint) ? retained : null;
     if (!sourceRuntimeLaunch && directSource) sourceRuntimeLaunch = (await prepareSource(false)).launch;
-    if (!sourceRuntimeLaunch && !remoteDaemon) {
+    // Signing in runs a CLI on this computer, also when the daemon runs on another one.
+    if (!sourceRuntimeLaunch && (!remoteDaemon || purpose === 'sign-in')) {
       try {
         sourceRuntimeLaunch = await readSelected();
       } catch (error) {

@@ -57,6 +57,33 @@ test('remote source-snapshot CLI uses the target loaded source bundle', async t 
   assert.equal(context.cliLaunchSpec?.sourceSnapshot, true);
 });
 
+test('only sign-in uses the CLI saved on this computer when the daemon runs on another one', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-remote-daemon-sign-in-' });
+  const stackBaseDir = fixture.path('stacks', 'consumer');
+  const cliDir = fixture.path('controller/apps/cli');
+  const entrypoint = join(cliDir, 'src/index.mjs');
+  await mkdir(join(cliDir, 'src'), { recursive: true });
+  await writeFile(entrypoint, 'export {}\n');
+  await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+  await writeFile(join(stackBaseDir, 'source-runtime/selected-daemon.json'), JSON.stringify({ entrypoint }));
+  await writeFile(fixture.path('controller/source-bundle.json'), JSON.stringify({
+    identity: 'controller-code', entrypoint, cliDir, env: {}, runtimeDependencyClosure: { captured: true } }));
+  const env = { HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: 'consumer' };
+  const activeRuntimeState = { placement: { daemon: 'target' },
+    remoteTargets: { target: { services: { daemon: true }, runtimeMode: 'source-snapshot' } },
+    sourceRuntimeIdentities: { daemon: { selected: 'target-code', loaded: 'target-code' } } };
+  const resolve = purpose => resolveStackRuntimeLaunchContext({ argv: ['--runtime=source'], env, activeRuntimeState, purpose });
+
+  assert.equal((await resolve('sign-in')).cliLaunchSpec?.entrypoint, entrypoint);
+
+  assert.equal((await resolve('stop')).cliLaunchSpec, undefined);
+  for (const purpose of ['status', 'cli']) {
+    await assert.rejects(resolve(purpose), /loaded source CLI.*unavailable/i, purpose);
+  }
+  // A start already used the saved selection before; it stays that way.
+  assert.equal((await resolve('daemon-start')).sourceRuntimeLaunchUpdate.launch.entrypoint, entrypoint);
+});
+
 test('source server launch executes nonexecutable emitted JS through its managed runtime and honors disabled migrations', async t => {
   const serverDir = await mkdtemp(join(tmpdir(), 'hstack-source-launch-'));
   t.after(() => rm(serverDir, { recursive: true, force: true }));

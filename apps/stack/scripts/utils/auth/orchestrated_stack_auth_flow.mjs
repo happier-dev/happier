@@ -132,7 +132,7 @@ async function appendRunnerLogTailDiagnostics({ message, stackName, lines = 140 
 async function tryStartStackUiInBackgroundForAuth({ rootDir, stackName, env = process.env } = {}) {
   const name = String(stackName ?? '').trim() || 'main';
   try {
-    const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env });
+    const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env, purpose: 'sign-in' });
     const startSpec = buildAuthSafeStackStartSpec({
       rootDir,
       stackName: name,
@@ -202,7 +202,7 @@ export async function prepareGuidedLoginWebapp({
     const tick = async () => {
       if (stopped) return;
       try {
-        const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env });
+        const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env, purpose: 'sign-in' });
         const waitingForRuntimeUi = Boolean(runtimeLaunchContext.snapshot)
           || runtimeLaunchContext.runtimeMode.mode === 'source-snapshot';
         const st = await readStackRuntimeStateFile(getStackRuntimeStatePath(name)).catch(() => null);

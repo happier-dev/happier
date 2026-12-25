@@ -1200,8 +1200,11 @@ test('source snapshot auth follows the running source basis instead of a stale b
   await rm(join(fixture.storageDir, fixture.stackName, 'runtime/builds/snap-auth/cli/happier'));
   await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--runtime=built'], env: fixture.env,
     activeRuntimeState: state }), /missing daemon entrypoints/);
-  await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--no-dev-targets'],
-    env: { ...fixture.env, HAPPIER_STACK_RUNTIME_MODE: 'require' }, purpose: 'deployment' }), /missing daemon entrypoints/);
+  await assert.rejects(resolveStackRuntimeLaunchContext({ argv: ['--runtime=built', '--no-dev-targets'],
+    env: fixture.env, purpose: 'deployment' }), /missing daemon entrypoints/);
+  const deployment = await resolveStackRuntimeLaunchContext({ argv: ['--no-dev-targets'],
+    env: { ...fixture.env, HAPPIER_STACK_RUNTIME_MODE: 'require' }, purpose: 'deployment' });
+  assert.equal(deployment.runtimeMode.mode, 'source-snapshot', 'a QA Stack starts from source unless the command asks for the built runtime');
   await writeFile(statePath, JSON.stringify({ ...state,
     sourceRuntimeIdentities: { ...state.sourceRuntimeIdentities, daemon: { selected: 'loaded-source', loaded: 'loaded-source' } },
   }));
@@ -1236,6 +1239,7 @@ test('remote-daemon source auth uses the controller CLI without changing the loa
   await writeFile(join(stackDir, 'source-runtime/selected-daemon.json'), JSON.stringify({ entrypoint: fixture.sourceEntrypoint }));
   await writeFile(join(stackDir, 'source-runtime/source-bundle.json'), JSON.stringify({
     identity: 'controller-code', entrypoint: fixture.sourceEntrypoint, cliDir: fixture.sourceCliDir, env: {},
+    runtimeDependencyClosure: { captured: true },
   }));
   await writeFile(fixture.sourceEntrypoint, `
     if (process.argv[2] !== 'auth' || process.argv[3] !== 'login') process.exit(0);
@@ -1259,7 +1263,7 @@ test('remote-daemon source auth uses the controller CLI without changing the loa
   const after = JSON.parse(await readFile(statePath, 'utf8'));
   assert.deepEqual(after.sourceRuntimeIdentities, state.sourceRuntimeIdentities);
   assert.deepEqual(after.placement, state.placement);
-  assert.equal(after.sourceRuntimeLaunch.entrypoint, fixture.sourceEntrypoint);
+  assert.equal(after.sourceRuntimeLaunch, null, 'the sign-in CLI is not recorded as the daemon that runs');
 });
 
 test('hstack auth login --force fails closed when guided login exits without usable credentials and skips post-auth daemon start', async (t) => {

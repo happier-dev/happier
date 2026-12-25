@@ -1350,7 +1350,7 @@ async function cmdLogin({ argv, json }) {
 
   const { envWebappUrl } = getWebappUrlEnvOverride({ env: process.env, stackName });
   const expoWebappUrl = await resolveWebappUrlFromRunningExpo({ rootDir, stackName, env: process.env });
-  const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env: process.env });
+  const runtimeLaunchContext = await resolveStackRuntimeLaunchContext({ argv: [], env: process.env, purpose: 'sign-in' });
   const controlledRuntimeActive = Boolean(runtimeLaunchContext.snapshot)
     || runtimeLaunchContext.runtimeMode.mode === 'source-snapshot';
 
