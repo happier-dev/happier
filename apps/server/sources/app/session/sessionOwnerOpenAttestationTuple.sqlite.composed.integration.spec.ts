@@ -11,6 +11,7 @@ import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverH
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
 import { buildSessionMetadataEnvelopeFields } from '../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { updateSessionMetadataWithRetry } from '../../../../cli/src/session/metadata/updateSessionMetadataWithRetry';
+import { patchSessionMetadataEnvelopeTuple } from '../../../../cli/src/session/transport/http/sessionsHttp';
 import { createSessionTurnLifecycle } from '../../../../cli/src/agent/runtime/session/turn/lifecycle';
 import { classifyPrimarySessionRuntimeIssue } from '../../../../cli/src/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { awaitTrackedRunnerAgentSessionOpen, recordTrackedRunnerAgentSessionOpenAttestation } from '../../../../cli/src/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
@@ -103,6 +104,171 @@ describe('owner open-attestation metadata tuple (SQLite)', () => {
         } })).toMatchObject({ ok: true, didApply: false });
         expect(parseStoredSessionRuntimeIssue((await db.session.findUniqueOrThrow({ where: { id: session.id } })).lastRuntimeIssue))
             .toMatchObject({ code: issue.code, occurredAt: issue.occurredAt });
+    });
+
+    it('retains the known parts of a newer Provider model publication on a plain Home', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const credentials = { token: 'fixture', encryption: null };
+        const fields = buildSessionMetadataEnvelopeFields({
+            writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+            credentials,
+            accountEncryptionMode: 'plain',
+            storedContentMode: 'plain',
+            metadata: { path: '/repo', host: 'runner' },
+            agentState: {},
+        });
+        const session = await db.session.create({
+            data: {
+                accountId: owner.id,
+                tag: randomUUID(),
+                encryptionMode: 'plain',
+                active: true,
+                metadataLayoutVersion: 1,
+                metadata: fields.sharedMetadata.ciphertext,
+                ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(fields.ownerMetadata),
+                agentState: fields.agentState,
+            },
+        });
+        type OwnerRuntime = NonNullable<Extract<typeof fields.ownerMetadata, { t: 'plain' }>['v']['runtime']>;
+        type ProviderBinding = NonNullable<OwnerRuntime['providerBindingV1']>;
+        type RuntimeBindingBasis = NonNullable<ProviderBinding['runtimeBindingBasis']>;
+        const model = { id: 'example-model', name: 'Example Model' };
+        const sessionModelsV1 = {
+            v: 1,
+            agentId: 'codex',
+            updatedAt: 1,
+            currentModelId: model.id,
+            availableModels: [model],
+        } satisfies NonNullable<OwnerRuntime['sessionModelsV1']>;
+        const agentSupport = {
+            acceptsProtocols: ['openai-responses'],
+            required: { streaming: true },
+            credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+            authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+            materialization: 'engineConfig',
+            applyPolicy: 'live',
+            supportsFreeformModelIds: true,
+        } satisfies RuntimeBindingBasis['agentSupport'];
+        const endpoint = {
+            endpointTemplateId: 'responses',
+            normalizedUrl: 'https://provider.example/v1',
+            protocol: 'openai-responses',
+            publicHeaders: { 'x-provider': 'example' },
+        } satisfies RuntimeBindingBasis['endpoint'];
+        const runtimeBindingBasis = {
+            v: 1,
+            deployment: { kind: 'external' },
+            agentTargetKey: 'backend:codex',
+            connectionId: 'pc_example',
+            contributionKey: null,
+            endpoint,
+            runtimeCredentialTransport: null,
+            prepared: { v: 1, materialization: 'engineConfig', adapterBindingKey: 'example' },
+            adapterVersion: 1,
+            credentialAuthorization: {
+                connectionSecurityFingerprint: 'connection-security-v1',
+                grantFingerprint: 'grant-v1',
+                selectedSecretBindingId: null,
+                selectedSecretRecordFingerprint: null,
+            },
+            agentSupport,
+        } satisfies RuntimeBindingBasis;
+        const providerBindingV1 = {
+            v: 1,
+            connectionId: runtimeBindingBasis.connectionId,
+            contributionKey: null,
+            connectionRevision: 1,
+            protocol: endpoint.protocol,
+            materialization: agentSupport.materialization,
+            compatibilityFingerprint: 'compatibility-v1',
+            bindingSecurityFingerprint: 'security-v1',
+            runtimeBindingBasis,
+            displaySnapshot: {
+                providerName: 'Example',
+                connectionName: 'Work',
+                connectionRole: 'named',
+                connectionDisplayNameMode: 'custom',
+            },
+        } satisfies ProviderBinding;
+        const newerModel = { ...model, displayGroup: 'Featured' };
+        const newerAgentSupport = { ...agentSupport, defaultReasoningEffortLabel: 'Automatic' };
+        const patch = {
+            mode: 'owner',
+            metadataLayoutVersion: 1,
+            sharedMetadata: { ciphertext: fields.sharedMetadata.ciphertext, expectedVersion: session.metadataVersion },
+            expectedOwnerMetadata: fields.ownerMetadata,
+            agentState: { ciphertext: session.agentState, expectedVersion: session.agentStateVersion },
+            ownerMetadata: {
+                t: 'plain',
+                v: {
+                    v: 1,
+                    runtime: {
+                        sessionModelsV1: {
+                            ...sessionModelsV1,
+                            availableModels: [newerModel],
+                        },
+                        providerBindingV1: {
+                            ...providerBindingV1,
+                            runtimeBindingBasis: {
+                                ...runtimeBindingBasis,
+                                agentSupport: newerAgentSupport,
+                            },
+                        },
+                    },
+                },
+            },
+        } satisfies Parameters<typeof patchSessionMetadataEnvelopeTuple>[0]['patch'];
+
+        const app = createAuthenticatedTestApp();
+        app.addHook('onRequest', async request => {
+            request.headers['x-test-user-id'] = owner.id;
+        });
+        registerSessionPatchRoute(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            const runtime = patch.ownerMetadata.v.runtime;
+            const credentialPatch = {
+                ...patch,
+                ownerMetadata: {
+                    ...patch.ownerMetadata,
+                    v: {
+                        ...patch.ownerMetadata.v,
+                        runtime: {
+                            ...runtime,
+                            sessionModelsV1,
+                            providerBindingV1: {
+                                ...providerBindingV1,
+                                runtimeBindingBasis: {
+                                    ...runtimeBindingBasis,
+                                    endpoint: { ...endpoint, publicHeaders: { authorization: 'fixture-value' } },
+                                },
+                            },
+                        },
+                    },
+                },
+            };
+            const refused = await app.inject({
+                method: 'PATCH',
+                url: `/v2/sessions/${session.id}`,
+                headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                payload: credentialPatch,
+            });
+            expect(refused.statusCode).toBe(400);
+            const readSession = () => db.session.findUniqueOrThrow({ where: { id: session.id } });
+            expect((await readSession()).ownerMetadata).toBe(session.ownerMetadata);
+
+            await runWithServerHttpBaseUrl(origin, async () => {
+                await expect(patchSessionMetadataEnvelopeTuple({ token: credentials.token, sessionId: session.id, patch }))
+                    .resolves.toMatchObject({ success: true });
+            });
+            const saved = await readSession();
+            expect(JSON.parse(saved.ownerMetadata ?? 'null')).toEqual({
+                t: 'plain',
+                v: { v: 1, runtime: { sessionModelsV1, providerBindingV1 } },
+            });
+        } finally {
+            await app.close();
+        }
     });
 
     it('keeps an unrelated owner PATCH predecessor-compatible and still refuses an Account-mode mismatch', async () => {

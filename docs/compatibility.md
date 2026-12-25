@@ -3090,6 +3090,19 @@ The inspected `../0.2` frontier `f0ead7ccca80710a54390100b6b1df5490640ffc`
 has no corresponding Provider binding metadata reader or writer. This uses the
 existing Session metadata storage and schema version.
 
+## Plain Session model publication (unreleased 0.3)
+
+The Home's layout-1 owner metadata schema discards unrecognized fields on
+Session model catalog rows and on the retained Provider Agent support snapshot
+before writing plaintext metadata. Known fields retain their validation.
+The owner envelope, active model selection, credential authorization,
+credential transport and isolation schemas remain closed. Provider public
+headers still reject credential-bearing headers.
+
+This permits additive display and advisory fields across independently updated
+Computers and Homes starting with Homes that use these schemas. A legacy Home
+that refuses the tuple requires a Home update.
+
 ## Provider broker refusal causes (unreleased 0.3)
 
 A retained Team broker Session refresh can admit the selected model at the

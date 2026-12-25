@@ -1037,7 +1037,8 @@ const SessionOwnerModelOptionV1Schema = lazyZodSchema(() => z.strictObject({
   // undeclared field would reject the WHOLE owner metadata rather than drop the rule.
   overridesWhenOn: z.optional(AgentModelOptionOverrideRuleSchema),
 }));
-const SessionOwnerModelCatalogItemV1Schema = lazyZodSchema(() => z.strictObject({
+// Older Homes retain the model fields they can read before storing this presentation row.
+const SessionOwnerModelCatalogItemV1Schema = lazyZodSchema(() => z.object({
   id: SessionOwnerCatalogIdentifierV1Schema,
   name: SessionOwnerCatalogNameV1Schema,
   description: z.optional(z.string().check(z.maxLength(20_000))),

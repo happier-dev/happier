@@ -1052,7 +1052,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     // tuple-only boundary that response is an unsupported-peer result, never
     // authority to retry through the layout-0 socket/metadata path.
     throw Object.assign(
-      new Error('Session metadata requires a privacy-compatible server'),
+      new Error('This Home could not accept the Session metadata. Update the Home and try again.'),
       {
         code: 'metadata_privacy_upgrade_required' as const,
         retryable: false as const,

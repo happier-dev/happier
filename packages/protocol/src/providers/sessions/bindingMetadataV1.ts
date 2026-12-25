@@ -69,7 +69,11 @@ const ProviderRuntimeBindingBasisCommonV1Schema = lazyZodSchema(() => z.strictOb
   roleModels: z.optional(ProviderRoleModelsV1Schema),
   prepared: AgentProviderBindingPreparedV1Schema,
   adapterVersion: z.number().check(z.int(), z.positive()),
-  agentSupport: AgentProviderRequirementsV1Schema,
+  // This is a snapshot of admitted support. Nested credential and isolation schemas stay closed.
+  agentSupport: z.core.clone(AgentProviderRequirementsV1Schema, {
+    ...AgentProviderRequirementsV1Schema._zod.def,
+    catchall: undefined,
+  }),
 }));
 
 const ProviderRuntimeExternalBindingBasisV1Schema =

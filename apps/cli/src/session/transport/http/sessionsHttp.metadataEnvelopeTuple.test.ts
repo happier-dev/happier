@@ -361,6 +361,7 @@ describe('patchSessionMetadataEnvelopeTuple', () => {
     ).rejects.toMatchObject({
       code: 'metadata_privacy_upgrade_required',
       retryable: false,
+      message: 'This Home could not accept the Session metadata. Update the Home and try again.',
     });
   });
 });
