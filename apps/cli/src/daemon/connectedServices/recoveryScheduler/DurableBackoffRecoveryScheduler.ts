@@ -1,6 +1,8 @@
 import { setTimeout, clearTimeout } from 'node:timers';
 import { randomUUID } from 'node:crypto';
 
+import { logger } from '@/ui/logger';
+
 import { sanitizeConnectedServiceDiagnosticString } from '../runtimeAuth/sanitizeConnectedServiceDiagnosticString';
 
 type RecoveryStatus = 'waiting' | 'checking' | 'cancelled' | 'exhausted';
@@ -895,8 +897,20 @@ export class DurableBackoffRecoveryScheduler<TIntent> {
     if (this.#getStatus(intent) !== 'waiting') return;
     const nextRetryAtMs = this.#getNextRetryAtMs(intent);
     if (nextRetryAtMs === null || !Number.isFinite(nextRetryAtMs)) return;
-    this.#scheduleNotBefore(sessionId, nextRetryAtMs, () => {
-      void this.wake({ sessionId, reason: 'timer' });
+    this.#scheduleTimerWake(sessionId, nextRetryAtMs);
+  }
+
+  #scheduleTimerWake(sessionId: string, notBeforeMs: number): void {
+    this.#scheduleNotBefore(sessionId, notBeforeMs, () => {
+      this.wake({ sessionId, reason: 'timer' }).catch((error: unknown) => {
+        if (this.#disposed) return;
+        logger.warn('[recovery] A due recovery could not be read or saved', { sessionId, error: readErrorMessage(error) });
+        // Nobody awaits a timer, so its failure must end here. The wait goes on, but not at once again.
+        const current = this.#intentsBySessionId.get(sessionId);
+        if (current && this.#getStatus(current) === 'waiting') {
+          this.#scheduleTimerWake(sessionId, this.#resolveNextRetryAtMs(this.#getAttemptCount(current)));
+        }
+      });
     });
   }
 

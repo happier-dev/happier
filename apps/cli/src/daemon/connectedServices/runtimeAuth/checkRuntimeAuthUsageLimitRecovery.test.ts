@@ -245,6 +245,7 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
         expectedAttemptId: attemptId, result: { status: 'no_eligible_member', groupExhausted: true, retryAtMs: 5_000, excluded: [] },
         classificationFailureKind: 'usage_limit', classificationResetsAtMs: 5_000 });
       if (cancel) await scheduler.cancelExact({ sessionId: id, attemptId: attemptId! });
+      return attemptId!;
     };
     let scheduler = start();
     try {
@@ -253,11 +254,13 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
       scheduler = start();
       scheduler.hydrate();
       // A wait that goes on shows that the free account is really announced.
-      await wait(scheduler, 'waiting-session', false);
+      const waitingAttemptId = await wait(scheduler, 'waiting-session', false);
       recover.mockClear();
       vi.setSystemTime(2_000);
       await scheduler.wakeMatchingQuotaRecoveries({ fetchedAtMs: 2_000, matches: () => true, owns: async () => true });
       expect(recover.mock.calls.map((call: unknown[]) => (call[0] as { sessionId: string }).sessionId)).toEqual(['waiting-session']);
+      // Its own check at the reset would still write to the store when this test removes it.
+      await scheduler.cancelExact({ sessionId: 'waiting-session', attemptId: waitingAttemptId });
       await vi.advanceTimersByTimeAsync(60_000);
       expect(recover.mock.calls.map((call: unknown[]) => (call[0] as { sessionId: string }).sessionId)).not.toContain(sessionId);
       expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ status: 'cancelled', nextRetryAtMs: null })]);

@@ -224,6 +224,39 @@ describe('DurableBackoffRecoveryScheduler', () => {
     }
   });
 
+  it('keeps a due wait, at its own pace, while its store fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const { DurableBackoffRecoveryScheduler } = await loadModule();
+    let stored: TestIntent | null = intent();
+    let effectClaimToken: string | null = null;
+    let failures = 0;
+    // The store is the file-system boundary; here its lock can't be taken for a while.
+    const store: DurableBackoffRecoveryStore<TestIntent> = {
+      read: () => stored,
+      write: async (_sessionId, value) => { stored = value; },
+      transact: async (_sessionId, transaction) => {
+        if (Date.now() < 20_000) { failures += 1; throw new Error('recovery_intent_file_store_lock_timeout'); }
+        const next = transaction({ intent: stored, effectClaimToken });
+        ({ intent: stored, effectClaimToken } = next);
+        return next.result;
+      },
+    };
+    const recover = vi.fn(async () => ({ status: 'success' as const }));
+    const scheduler = new DurableBackoffRecoveryScheduler<TestIntent>({ ...strategy({ nowMs: () => Date.now(), recover }), store });
+    try {
+      scheduler.load({ sessionId: 'store-failed', intent: intent() });
+      await vi.advanceTimersByTimeAsync(18_000);
+      expect(recover).not.toHaveBeenCalled();
+      expect(failures).toBeLessThan(25);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(recover).toHaveBeenCalledTimes(1);
+    } finally {
+      scheduler.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('does not fire armed timers after dispose and keeps the intent waiting on disk', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
