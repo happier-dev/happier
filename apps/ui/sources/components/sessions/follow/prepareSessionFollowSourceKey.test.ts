@@ -10,7 +10,11 @@ function createDeps(overrides: Partial<Parameters<typeof prepareSessionFollowSou
             serverId: 'home-a',
             accountId: 'account-a',
             release: vi.fn(async () => undefined),
-            resolveSourceCrypto: vi.fn(async () => ({ encryptionMode: 'e2ee' as const, sessionDataKey: new Uint8Array(32).fill(7) })),
+            resolveSourceCrypto: vi.fn(async () => ({
+                encryptionMode: 'e2ee' as const,
+                sessionDataKey: new Uint8Array(32).fill(7),
+                viewerRole: 'owner' as const,
+            })),
         })),
         resolveDestination: vi.fn(() => ({
             machineId: 'runner-a',

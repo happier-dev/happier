@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 
+import type { SessionRunningProgramItem } from './SessionRunningProgramsPill';
+
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
 );
@@ -29,7 +31,7 @@ it('marks the active Stop all targets busy and presents only the exact row refus
     ];
     const failure = { status: 'denied', reasonCode: 'unknown_inventory_entry' };
     const results = new Map<string, (value: { status: string; reasonCode?: string }) => void>();
-    const onStop = vi.fn((program: (typeof programs)[number]) => new Promise(resolve => { results.set(program.id, resolve); }));
+    const onStop = vi.fn((program: SessionRunningProgramItem) => new Promise(resolve => { results.set(program.id, resolve); }));
     const screen = await renderScreen(<SessionRunningProgramsPill programs={programs} open onStop={onStop} />);
     await screen.pressByTestIdAsync('session-running-programs-stop-all');
     expect(onStop.mock.calls.map(([program]) => program.id)).toEqual(['target', 'other']);

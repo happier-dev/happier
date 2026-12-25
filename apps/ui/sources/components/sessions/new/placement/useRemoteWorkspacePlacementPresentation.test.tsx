@@ -84,6 +84,7 @@ function createPlacement(): ManagedProjectPlacementModel {
         },
         selected: 'in_place',
         agent: 'workspace',
+        controllerAgent: 'unknown',
         copyOptionId: null,
         projectFiles: undefined,
         select: vi.fn(),

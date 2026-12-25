@@ -4,6 +4,7 @@ import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { resolveWorkflowContextInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -32,6 +33,7 @@ describe('prestart Review workflow authoring', () => {
             project: { machineId: 'machine-1', directory: '/repo' }, executionTarget: 'session',
         });
         if (!seed.draft) throw new Error('Expected an editable draft');
+        const project = WorkflowProjectTargetV1Schema.parse(seed.project);
         const validation = validateWorkflowEditorDraft(seed.draft);
         expect(validation.valid, JSON.stringify(validation.issues)).toBe(true);
         const definition = validation.normalizedDefinition;
@@ -47,7 +49,7 @@ describe('prestart Review workflow authoring', () => {
                 originSessionId: session === sourceSession ? undefined : session.sessionId, resolveSessionTarget });
             const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
                 context: { source: { kind: 'inline' }, inputs, machineId: 'machine-1', executionTarget: { kind: 'session' },
-                    workspaceTarget: { project: { ...seed.project!, checkoutRootPath: '/repo' } }, origin: { kind: 'direct',
+                    workspaceTarget: { project: { machineId: project.machineId, directory: project.directory, checkoutRootPath: '/repo' } }, origin: { kind: 'direct',
                         ...(session === sourceSession ? {} : { originSessionId: session.sessionId }) },
                     authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
                 effects: { resolveTargetAvailability: async () => true, resolveSessionTarget,
@@ -71,7 +73,7 @@ describe('prestart Review workflow authoring', () => {
                 agentStartContext: { caller: { kind: 'originless', runId: 'workflow-1', runDepth: 0 },
                     baseline: { machineId: 'machine-1', directory: '/repo' }, ledSubtreeSessionIds: [],
                     workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' },
-                executionRunTargetMachineId: 'machine-1', externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: seed.project! } });
+                executionRunTargetMachineId: 'machine-1', externalActionTarget: { kind: 'machine', machineId: 'machine-1', project } });
             expect(prepared).toMatchObject({ kind: 'ready' });
         }
         expect(seed).toMatchObject({ inputValues: { sourceSession } });
