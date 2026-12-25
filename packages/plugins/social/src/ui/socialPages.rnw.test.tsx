@@ -2459,6 +2459,22 @@ describe('Growth → Social → New post', () => {
     expect(await page.findByRole('menuitemradio', { name: 'Site second' })).toBeDefined();
   });
 
+  it('offers Design visual on a saved draft before any account is connected', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const page = await mountNative(surface, { executeAction: ({ action }) => {
+      const id = typeof action === 'string' ? action : action.localId;
+      if (id === 'connectedServices.accounts.list') return { accounts: [] };
+      if (id === 'scheduled-list') return { items: [], nextCursor: null };
+      if (id === SOCIAL_ACTIONS.draftsList) return { items: [{ draft: { id: 'draft-1', text: 'Lumen 1.43 ships today.', accounts: [] }, revision: 1 }] };
+      if (id === 'action.spec.get') return {};
+      throw new Error(`unexpected ${id}`);
+    } });
+    await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('Lumen 1.43 ships today.'));
+    await page.press(await buttonNamed(page, 'Lumen 1.43 ships today.'));
+    await page.findByRole('button', { name: 'Design visual' });
+    expect(byTestId('social.compose.designMissing')).toBeNull();
+  });
+
   it('says that there is no Site to track links for and opens Growth to add one, keeping the post', async () => {
     const opened: unknown[] = [];
     const saved: unknown[] = [];

@@ -114,7 +114,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const handoff = useComposeHandoff(hostApi, launchInput);
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
     useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
-  const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || handoff !== null);
+  const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || composerOpen || handoff !== null);
   const drafts = useSocialDrafts(hostApi, (activeTab ?? 'queue') === 'queue');
   const resolvedHandoff = handoff === null || handoff === 'preparing' || 'retry' in handoff ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
