@@ -242,14 +242,16 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
  * 2026-10-29, no present-user floors).
  */
 function defaultsPersonClassActionToAsk(
-  ctx: Pick<ActionExecutorContext, 'surface' | 'actionRequestAttributionV1' | 'runtimeAccountId'> | null | undefined,
-  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody' | 'safety' | 'safetyForInput'>,
+  ctx: ApprovalInvocationContext | null | undefined,
+  spec: Pick<ActionSpec, 'id' | 'requiredAuthority' | 'approvalInputCustody' | 'approvalPolicy' | 'safety' | 'safetyForInput'>,
   input: unknown,
 ): boolean {
   // A use the Action itself declares safe (a preview) shares nothing and changes nothing, so its Agent doesn't ask.
   // Work another person asked for still asks this Account's person.
   if (spec.safety === 'danger' && spec.safetyForInput?.(input) === 'safe' && ctx && !isSharedRequesterActionV1(ctx)
     && sharesAgentApprovalDefault(resolveApprovalSurface(ctx))) return false;
+  // A step of the person's own Workflow whose Action says that this use reaches nobody else: their start answered it.
+  if (isOwnWorkflowStepV1(ctx?.actionCaller) && spec.approvalPolicy?.ownWorkflowStepDirect?.(input) === true) return false;
   return canRequestPresentUserApprovalForActionInputV1(spec, input)
     && isAutomationApprovalRequestSurface(ctx?.surface, spec, input);
 }

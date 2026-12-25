@@ -20,6 +20,12 @@ function isMountedCanvasDiscussionWithoutInvitations(input: unknown): boolean {
       .some(part => part.t === 'mention' && part.participant.kind === 'session');
 }
 
+/** A canvas comment that names nobody, so that it reaches nobody the person didn't choose. */
+function isCanvasDiscussionWithoutMentions(input: unknown): boolean {
+  if (!isMountedCanvasDiscussionWithoutInvitations(input)) return false;
+  return !readDiscussionMessagePartsV1(DiscussionCreateInputV1Schema.parse(input).firstMessage.content).some(part => part.t === 'mention');
+}
+
 /** The person's own answer on a design comment. Mentioning a Session starts work, so that still asks. */
 function isMountedCanvasCommentReplyWithoutSessions(input: unknown): boolean {
   const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.reply'].safeParse(input);
@@ -290,7 +296,8 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.create', executionPlacement: 'account',
-    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedCanvasDiscussionWithoutInvitations },
+    approvalPolicy: { uiConfirmation: 'direct', mountedHostedUiDirect: isMountedCanvasDiscussionWithoutInvitations,
+      ownWorkflowStepDirect: isCanvasDiscussionWithoutMentions },
     approval: { result: 'optional', flow: 'deferred' },
     sessionTarget: { field: 'participants.*.sessionId', cardinality: 'one' },
     title: 'Start a Discussion',

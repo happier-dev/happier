@@ -813,13 +813,17 @@ it.each([
         action: {
             executor,
             buildContext: async (execution): Promise<ActionExecutorContext> => ({
-                ...(signedReplay ? buildWorkflowActionContext(execution) : {}),
+                ...(signedReplay || signedImprovement ? buildWorkflowActionContext(execution) : {}),
                 surface: 'agent', authority: 'account_automation', serverId: 'home',
                 defaultSessionId: originSessionId, expectedAccountId: accountId, signal: execution.signal,
                 ...(signedReplay ? { runtimeAccountId: accountId, serverIdentityId: 'home',
                     defaultSessionMachineId: workspace.machineId, actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
                         actions: { 'discussion.create': { approvalRequiredSurfaces: ['agent'] } },
-                    }) } : { bypassApprovals: true }),
+                    }) } : signedImprovement
+                    // The person pressed "Keep improving" on the Design page, whose own Action starts the Run, and has set nothing for these Actions.
+                    ? { runtimeAccountId: accountId, serverIdentityId: 'home', defaultSessionMachineId: workspace.machineId,
+                        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) }
+                    : { bypassApprovals: true }),
             }),
             observeRun: async () => { throw new Error('Unexpected Run observer'); },
         },
@@ -867,7 +871,8 @@ it.each([
                     inputs: start.inputs ?? {}, machineId: workspace.machineId,
                     executionTarget: start.executionTarget ?? { kind: 'session' }, workspaceTarget: { project: workspace },
                     origin: { kind: 'direct', originSessionId: admittedOriginSessionId,
-                        ...(signedReplay ? { authenticatedStarterV1: { requestRef: start.runId, requester: { serverId: 'home', accountId } } } : {}) },
+                        ...(signedReplay || signedImprovement ? { authenticatedStarterV1: { requestRef: start.runId, requester: { serverId: 'home', accountId } } } : {}),
+                        ...(signedImprovement ? { actionPolicy: { surface: 'plugin', authority: 'account_automation' } } : {}) },
                     authorization: { principal: signedReplay ? { kind: 'session', sessionId: admittedOriginSessionId } : { kind: 'host' } } },
                 admission: { kind: 'user' }, effects: {
                     resolveTargetAvailability: async () => true,

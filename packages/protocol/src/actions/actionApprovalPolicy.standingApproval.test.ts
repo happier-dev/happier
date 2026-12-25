@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { prepareCanvasDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { getActionSpec } from './actionSpecs.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
@@ -100,6 +101,33 @@ describe('Workflow steps under the default question', () => {
       expect(asks(actionId, caller)).toBe(true);
       expect(asks(actionId, { kind: 'plugin', pluginId: 'acme.posts', initiatingCaller: caller }, none, { surface: 'plugin' })).toBe(true);
     }
+  });
+
+  it('puts a comment on the person\'s own canvas without a question, and asks once it brings in a person or a Session', () => {
+    const spec = getActionSpec('discussion.create');
+    const creation = prepareCanvasDiscussionMutationV1({ localId: 'comment',
+      target: { v: 1, ref: { serverId: 'home', artifactId: 'design' }, baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'frame', frameRevision: 1, nodeId: 'button' },
+      content: { v: 1, parts: [{ t: 'text', text: 'The button is hard to read.' }] } }, 'home');
+    if (creation.actionId !== 'discussion.create') throw new Error('Expected a new canvas Discussion');
+    const comment = creation.input;
+    const authored = comment.firstMessage.content;
+    if (!('kind' in authored) || authored.kind !== 'canvas_node_comment') throw new Error('Expected a canvas comment');
+    const mentioning = (participant: object) => ({ ...comment, firstMessage: { ...comment.firstMessage,
+      content: { ...authored, content: { ...authored.content, parts: [...authored.content.parts, { t: 'mention', participant }] } } } });
+    const asksFor = (input: unknown, actionCaller: Parameters<typeof asks>[1], settings: Parameters<typeof normalizeActionsSettingsV1>[0] = none) => resolveActionApprovalRouting({ actionId: 'discussion.create', spec, input,
+      settings: normalizeActionsSettingsV1(settings), context: { surface: 'agent', authority: 'account_automation', actionCaller } }).required;
+    for (const caller of [started, approved, triggered]) {
+      expect(asksFor(comment, caller)).toBe(false);
+      expect(asksFor({ ...comment, participants: [{ kind: 'account', accountId: 'carol' }] }, caller)).toBe(true);
+      expect(asksFor({ ...comment, firstMessage: { ...comment.firstMessage, mentionedSessionIds: ['other'] } }, caller)).toBe(true);
+      expect(asksFor(mentioning({ kind: 'account', accountId: 'carol' }), caller)).toBe(true);
+      expect(asksFor(mentioning({ kind: 'session', sessionId: 'other' }), caller)).toBe(true);
+      expect(asksFor({ ...comment, anchor: undefined }, caller)).toBe(true);
+      expect(asksFor(comment, caller, { v: 1, actions: { 'discussion.create': { approvalRequiredSurfaces: ['agent'] } } })).toBe(true);
+      expect(asksFor(comment, { ...caller, stepSavedByOwner: undefined })).toBe(true);
+    }
+    expect(asksFor(comment, run)).toBe(true);
+    expect(asksFor(comment, { kind: 'host' })).toBe(true);
   });
 
   it('asks for a step in a version another person saved', () => {

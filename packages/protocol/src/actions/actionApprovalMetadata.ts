@@ -14,6 +14,8 @@ export const ActionApprovalPolicySchema = lazyZodSchema(() => z.strictObject({
   /** Skip default approval for a host-admitted effect of the plugin's own mounted UI. */
   mountedHostedUiDirect: z.optional(z.union([z.literal(true),
     z.custom<(input: unknown) => boolean>(value => typeof value === 'function')])),
+  /** A present-user Action whose use here changes nothing for anyone else: in the person's own Workflow step it runs as their other steps do. */
+  ownWorkflowStepDirect: z.optional(z.custom<(input: unknown) => boolean>(value => typeof value === 'function')),
   /** The admitted input requires a decision by a person, including when standing consent allows it. */
   deciderRequirementForInput: z.optional(z.custom<(input: unknown) => ApprovalRequestV2['deciderRequirement']>(
     (value) => typeof value === 'function')),
