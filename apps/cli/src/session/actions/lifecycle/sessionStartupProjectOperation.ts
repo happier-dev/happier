@@ -150,8 +150,9 @@ export function createSessionStartupProjectSpawn(input: Readonly<{
             const code = opened.status === 'construction_failed' ? opened.failure.code : opened.code;
             const creation = operation?.operationAcceptance?.actionId === 'session.spawn_new';
             // The same answer as for a Stop that came before the process: what waits for this Session keeps waiting.
-            if (code === 'intent_changed' && !creation) {
-                return projectDaemonSpawnUnavailable('intent_changed', 'The Session was stopped while it was starting');
+            if (code === 'intent_changed') {
+                return creation ? { type: 'error', sessionId, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' }
+                    : projectDaemonSpawnUnavailable('intent_changed', 'The Session was stopped while it was starting');
             }
             const failureCause = opened.status === 'construction_failed' ? opened.failure.failureCause : opened.failureCause;
             const agentId = code === 'agent_cli_not_runnable' && options.backendTarget?.kind === 'backend'

@@ -71,7 +71,7 @@ import { WORKFLOW_STEP_INPUT_EVENT_MESSAGE, isSessionContextOnlyHostInput } from
 import { createWorkflowOriginContextInputPort, type WorkflowOriginDeliveryReader } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
 import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
-import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
+import { readAppliedParentConnectedServices, stopDaemonSession } from '@/daemon/controlClient';
 import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { readSessionReasoningEffortChoice } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { projectAppliedChildConnectedServices } from './appliedChildConnectedServices';
@@ -602,6 +602,8 @@ export type HostSessionRuntimeHookRuntime = SessionProviderInputOutcomePort & Re
 export type HostSessionRuntimeFactoryParams = Readonly<{
   directory: string;
   metadata: Metadata;
+  /** Ends an open that still waits, for example for an answer about the Project's setup steps. It never aborts once the Agent opened. */
+  openStopSignal?: AbortSignal;
   /** Retire retained Keep going before applying a native Goal transition. */
   prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   /** Actual host protocol selected while the admitted Agent opens its Session. */
@@ -1121,6 +1123,8 @@ async function runHostedSessionRuntime(
   };
   const startupRegistrationLifetime = new AbortController();
   const startupStop = new AbortController();
+  const agentOpenStop = new AbortController();
+  let agentOpening = false;
   let sessionAccountRuntime: RetainedAccountExecutionRuntime | undefined;
   let workerUpdatePublication: ReturnType<typeof createHostWorkerUpdatePublication> | null = null;
   let currentSessionPresentationHost: CurrentSessionPresentationHost | null = null;
@@ -1145,6 +1149,8 @@ async function runHostedSessionRuntime(
   const requestRuntimeStop = (): Promise<void> => {
     runtimeStopRequested = true;
     startupStop.abort();
+    // Once the Agent opened, the loop ends it in order.
+    if (agentOpening) agentOpenStop.abort();
     dispatchRuntimeStop();
     return runtimeStopCompletion;
   };
@@ -3541,6 +3547,7 @@ async function runHostedSessionRuntime(
         ...(config.runtimeActionSettingsProvider ? { actionsSettingsProvider: config.runtimeActionSettingsProvider } : {}),
       }).prepareNativeGoalOwner(signal);
     },
+    openStopSignal: agentOpenStop.signal,
     onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
     ...(hostOwnsSessionConstructionCleanup ? {
       deferNativeStartupFailureAttestation: (report: () => Promise<void>) => { reportNativeStartupFailure = report; },
@@ -3696,11 +3703,20 @@ async function runHostedSessionRuntime(
     && initialResumeId
     ? readSessionExplicitStopV1FromMetadata(currentLifecycleSession.getMetadataSnapshot())
     : null;
+  // Until the loop is up there is no turn to stop, so Stop ends the start. The daemon stops it, as Stop Session does,
+  // and then knows that nothing failed; without a daemon this process ends by itself.
+  currentControlRpcRegistrar.registrar.registerHandler('abort', async () => {
+    void stopDaemonSession(currentLifecycleSession.sessionId).catch(() => null)
+      .then(() => requestRuntimeStop()).catch(() => {});
+    return undefined;
+  });
   startupPhase = 'agent_runtime_open';
+  agentOpening = true;
   try {
     createdRuntime = await config.createSessionRuntime(sessionRuntimeParams);
     recordStartupPhase('agent_runtime_open');
   } catch (error) {
+    if (agentOpenStop.signal.aborted && await terminalizeBeforeAgentAdmission()) return;
     if (error instanceof SessionStartupInputRefusalError) {
       startupInputRefusal = { code: error.code, severity: 'error' };
     }
@@ -3708,6 +3724,8 @@ async function runHostedSessionRuntime(
       await invalidateTrackedNativeReturnIdentity(initialResumeId);
     }
     throw error;
+  } finally {
+    agentOpening = false;
   }
   const {
     runtime,

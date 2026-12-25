@@ -2193,6 +2193,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const signal = AbortSignal.any([
                 ownedAbortController.signal,
                 ...(params.generationSignal ? [params.generationSignal] : []),
+                ...(hostRuntimeParams.openStopSignal ? [hostRuntimeParams.openStopSignal] : []),
             ]);
             let startupInstructions: AgentSessionStartupInstructionsV1 | null =
                 openIntent.kind === 'fork' ? null : openIntent.startupInstructions ?? null;

@@ -11040,6 +11040,47 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it.each(['the Stop button', 'Stop Session'] as const)('ends a Session its person stops while its Agent still opens (%s)', async by => {
+    const harness = createHarness();
+    const opening = createDeferred<void>();
+    let endOpen = () => {};
+    // The Agent's launch waits, as it does for an answer about the Project's setup steps, until its signal ends it.
+    setSessionRuntimeFactory(harness.config, params => new Promise((_, reject) => {
+      endOpen = () => reject(new Error('Launch ended'));
+      params.openStopSignal?.addEventListener('abort', endOpen, { once: true });
+      opening.resolve();
+    }));
+    let endFromDaemon: (() => Promise<void>) | undefined;
+    harness.config.onRuntimeStopReady = stop => { endFromDaemon = stop; };
+    // The daemon's Stop reaches this runner through its host, as Stop Session does.
+    const daemonStop = vi.spyOn(daemonControl, 'stopDaemonSession').mockImplementation(async () => {
+      await endFromDaemon!();
+      return { status: 'stopped' };
+    });
+    onTestFinished(() => daemonStop.mockRestore());
+    const enterLoop = vi.fn(async () => {});
+    harness.deps.runSessionLoopLifecycleFn = enterLoop;
+    const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps).then(() => 'ended' as const);
+    try {
+      await opening.promise;
+      if (by === 'the Stop button') {
+        const abort = harness.handlers.get('abort');
+        expect(abort).toBeTypeOf('function');
+        await expect(abort!({ reason: 'stop' })).resolves.toBeUndefined();
+      } else void endFromDaemon!();
+      await expect(Promise.race([running, new Promise(resolve => setTimeout(() => resolve('still waiting'), 2_000))])).resolves.toBe('ended');
+      expect(daemonStop.mock.calls).toEqual(by === 'the Stop button' ? [[harness.session.sessionId]] : []);
+      expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
+      // A stopped start is no failed turn, and nothing was sent to an Agent.
+      expect(harness.session.enqueueSessionTurnMutation).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'fail' }));
+      expect(enterLoop).not.toHaveBeenCalled();
+    } finally {
+      endOpen();
+      void endFromDaemon?.().catch(() => {});
+      await running.catch(() => {});
+    }
+  });
+
   it('attributes a held startup publisher claim before custody and model publication complete', async () => {
     const harness = createHarness();
     const releaseClaim = createDeferred<void>();

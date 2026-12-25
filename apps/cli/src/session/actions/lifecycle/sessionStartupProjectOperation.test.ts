@@ -284,6 +284,22 @@ describe('resume native startup observation', () => {
         await expect(start(false)).rejects.toThrow('preparation failed');
     });
 
+    it('answers a new Session stopped while its Agent still opened as cancelled', async () => {
+        const operations = createHostActionOperationRuntime({ machineId: 'machine', resolveAccountId: async () => 'person', generateOperationId: () => 'stopped-start' });
+        let started: unknown;
+        await operations.observeExecution({ actionId: 'session.spawn_new', input: createPreparedSessionStart('creation'), execute: async operation => {
+            started = await createSessionStartupProjectSpawn({
+                context: { signal: operation.signal, localActionContext: operation },
+                stopSession: async () => true,
+                spawnSession: async () => ({ type: 'success', sessionId: 'stopped-session' }),
+                // Stop Session ended the runner; the start's own operation was not cancelled.
+                awaitAgentSessionOpen: async () => ({ status: 'runner_exited', code: 'intent_changed', childExit: { code: 0, signal: null } }),
+            })({ directory: '/repo' });
+            return { ok: true, result: null };
+        } });
+        expect(started).toEqual({ type: 'error', sessionId: 'stopped-session', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'cancelled' });
+    });
+
     it('retains the exact admitted spawn Action for setup autostart rather than inferring a new parent', async () => {
         const target = { kind: 'machine' as const, machineId: 'machine' };
         const originalInput = { directory: '/original-project', creationKey: 'original-creation' };
