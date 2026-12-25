@@ -816,10 +816,10 @@ export function SeoSiteSurface(
 }
 
 /** Landing view when Growth opens from the rail with no siteId: picks the first site or shows the first-run scene. */
-function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }> = {}) {
+function SeoGrowthLanding({ removedSiteId, addSite = false }: Readonly<{ removedSiteId?: string; addSite?: boolean }> = {}) {
   const text = usePluginTranslation();
   const hostApi = usePluginHostApi();
-  const [adding, setAdding] = React.useState(false);
+  const [adding, setAdding] = React.useState(addSite);
   const [selectedId, setSelectedId] = React.useState<string>();
   const { value: sites, refresh } = useSeoSites();
   if (!sites.value && !sites.error) {
@@ -855,7 +855,10 @@ function SeoGrowthLanding({ removedSiteId }: Readonly<{ removedSiteId?: string }
   );
 }
 
-/** The site page as a mounted surface: uses launchInput.siteId when supplied, or loads the landing view from the rail. */
+/**
+ * The site page as a mounted surface: uses launchInput.siteId when supplied, or loads the landing view from the rail.
+ * `view: 'addSite'` opens the landing view of an Account without a Site with its form (Social asks for it).
+ */
 export const renderSurface: RenderSurface = defineUiSurface((context) => {
   const input = context.launchInput as { siteId?: unknown; view?: unknown; listId?: unknown } | undefined;
   if (input?.view === 'keywords') {
@@ -864,6 +867,8 @@ export const renderSurface: RenderSurface = defineUiSurface((context) => {
   }
   return typeof input?.siteId === 'string' && input.siteId.length > 0 ? (
     <SeoSiteSurface key={input.siteId} siteId={input.siteId} />
+  ) : input?.view === 'addSite' ? (
+    <SeoGrowthLanding key="add-site" addSite />
   ) : (
     <SeoGrowthLanding />
   );

@@ -49,7 +49,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
   const save = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.siteSave });
   const [name, setName] = useState(site?.displayName ?? '');
   const [url, setUrl] = useState(site?.baseUrl ?? '');
-  const [machineId, setMachineId] = useState(site?.homeMachineId ?? '');
+  const [chosenMachineId, setMachineId] = useState(site?.homeMachineId ?? '');
   const [gscProperty, setGscProperty] = useState(site?.gscProperty ?? (site && connectGscAccount ? searchConsoleDomainProperty(site.baseUrl) : ''));
   const [gscAccount, setGscAccount] = useState(connectGscAccount ?? site?.gscConnectedAccountId ?? null);
   const [cloudGscSecret, setCloudGscSecret] = useState(site?.cloudGscSecret ?? null);
@@ -71,6 +71,7 @@ export function SeoSiteForm({ site, connectGscAccount, onSave, onCancel }: Reado
     });
   }, [host]);
   const choices = machines.kind === 'ready' ? machines.value : [];
+  const machineId = chosenMachineId || (choices.length === 1 ? choices[0]!.machineId : '');
   const machine = site ?? choices.find(item => item.machineId === machineId);
   const home = machine?.serverId;
   const { resource: environments, refresh: retryEnvironments } = usePluginResource({

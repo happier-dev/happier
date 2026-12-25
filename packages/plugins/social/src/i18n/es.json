@@ -1,6 +1,8 @@
 {
   "plugins.social.compose.trackLinks": "Hacer seguimiento de los enlaces de un sitio web",
   "plugins.social.compose.site.none": "Sin sitio web",
+  "plugins.social.compose.site.empty": "Todavía no tienes ningún sitio web. Añade uno para ver qué aportan los enlaces de esta publicación.",
+  "plugins.social.compose.site.add": "Añadir un sitio web",
   "plugins.social.compose.previewLinks": "Vista previa de los enlaces con seguimiento",
   "plugins.social.metric.conversions": "Conversiones",
   "plugins.social.metric.site.coverageOne": "1 entrada al sitio web observada · {date}",

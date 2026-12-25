@@ -2459,6 +2459,25 @@ describe('Growth → Social → New post', () => {
     expect(await page.findByRole('menuitemradio', { name: 'Site second' })).toBeDefined();
   });
 
+  it('says that there is no Site to track links for and opens Growth to add one, keeping the post', async () => {
+    const opened: unknown[] = [];
+    const saved: unknown[] = [];
+    const page = await liveComposer(['x'], () => ({ status: 'published' }), {
+      openSurface: ({ view, input }) => { opened.push([view, input]); },
+    }, {
+      'action.spec.get': () => ({}),
+      'sites/list': () => ({ items: [], nextCursor: null }),
+      [SOCIAL_ACTIONS.draftsList]: () => ({ items: [] }),
+      [SOCIAL_ACTIONS.draftsSave]: input => { saved.push(input); return { id: 'draft-1', revision: 1 }; },
+    });
+    expect(byTestId('social.compose.noSite')).toBeNull();
+    await page.press(await page.findByRole('button', { name: 'Track links for a Site' }));
+    await vi.waitFor(() => expect(byTestId('social.compose.noSite')?.textContent).toContain('You have no Site yet'));
+    await page.press(await page.findByRole('button', { name: 'Add a site' }));
+    expect(opened).toEqual([[{ pluginId: 'happier.seo', localId: 'growth' }, { view: 'addSite' }]]);
+    expect(saved).toHaveLength(1);
+  });
+
   it('says when the Sites could not be read, and reads them again on Retry', async () => {
     let reads = 0;
     const page = await liveComposer(['x'], () => ({ status: 'published' }), {}, {
@@ -2999,6 +3018,14 @@ describe('Social surface: Send to Social', () => {
       text: 'Lumen 1.43 ships today.', draftId: expect.any(String) } }]]);
     await first.dispose();
     mounted.splice(mounted.indexOf(first), 1);
+
+    const empty = await mountNative(surface, handlers);
+    await empty.press(await empty.findByRole('button', { name: 'New post' }));
+    await empty.press(await empty.getByRole('button', { name: 'Design visual' }));
+    // Design still learns that a post asked for the picture.
+    expect(opened.at(-1)).toEqual([{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: {} }]);
+    await empty.dispose();
+    mounted.splice(mounted.indexOf(empty), 1);
 
     await mountNative(surface, handlers, { compose: { text: 'Lumen 1.43 ships today.', media: [capture] } });
     const field = [...document.querySelectorAll('textarea')].find(item => item.getAttribute('aria-label') === 'Post text');

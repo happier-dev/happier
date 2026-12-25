@@ -79,6 +79,15 @@ describe('Speed tab', () => {
     ).toBeTruthy();
   });
 
+  it('names each repair of a lab run in words, also one it does not know yet', async () => {
+    const run = { ...LAB_RUN, diagnostics: [{ id: 'render-blocking-resources', savingsMs: 640 }, { id: 'some-later-insight', savingsMs: 90 }] };
+    mounted = await mountSeo(() => <SeoSpeedTab {...speedProps({ openRunId: run.id, runs: [run] })} />);
+    const detail = mounted.byTestId('seo-lab-detail')!.textContent ?? '';
+    expect(detail).toContain('Stop styles and scripts from holding up the page');
+    expect(detail).toContain('Some later');
+    expect(detail).not.toMatch(/render-blocking|some-later/u);
+  });
+
   it('shows lab TBT with the reason there is no lab INP, and compares with the previous deploy', async () => {
     const onFix = vi.fn();
     mounted = await mountSeo(() => (

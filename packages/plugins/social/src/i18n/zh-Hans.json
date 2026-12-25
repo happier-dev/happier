@@ -1,6 +1,8 @@
 {
   "plugins.social.compose.trackLinks": "跟踪网站链接",
   "plugins.social.compose.site.none": "无网站",
+  "plugins.social.compose.site.empty": "你还没有网站。添加一个，即可查看这篇帖子中的链接带来的效果。",
+  "plugins.social.compose.site.add": "添加网站",
   "plugins.social.compose.previewLinks": "预览跟踪链接",
   "plugins.social.metric.conversions": "转化次数",
   "plugins.social.metric.site.coverageOne": "观测到 1 次网站访问入口 · {date}",

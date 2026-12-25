@@ -19,7 +19,7 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
+  DESIGN_HOME_SURFACE, GROWTH_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
   type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
 } from './surfaceData.js';
 
@@ -416,7 +416,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }}
     onComposerClose={() => setScheduleSitesRequested(false)}
     scheduleProjects={projects}
-    cloudSites={cloudSites}
+    {...(sitesRead?.status === 'fulfilled' ? { cloudSites } : {})}
     cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
@@ -431,15 +431,16 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       previewLinks: previewDraft,
       nextSlot: readNextSlot,
       requestScheduledSites: () => setScheduleSitesRequested(true),
+      addSite: () => hostApi.openSurface(GROWTH_SURFACE, { view: 'addSite' }),
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
       prepareMedia,
       previewImage: async (target, signal) => {
         const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });
         return result && typeof result === 'object' && 'uri' in result && typeof result.uri === 'string' ? result.uri : null;
       },
-      designVisual: (draft, draftId) => hostApi.openSurface(DESIGN_HOME_SURFACE, draftId || draft.text ? { socialDraft: {
+      designVisual: (draft, draftId) => hostApi.openSurface(DESIGN_HOME_SURFACE, { socialDraft: {
         ...(draft.text ? { text: draft.text } : {}), ...(draftId ? { draftId } : {}),
-      } } : undefined),
+      } }),
     }}
     campaignIntents={{
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),

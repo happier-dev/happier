@@ -1,6 +1,8 @@
 {
   "plugins.social.compose.trackLinks": "サイトのリンクを追跡する",
   "plugins.social.compose.site.none": "サイトなし",
+  "plugins.social.compose.site.empty": "サイトがまだありません。追加すると、この投稿のリンクの成果を確認できます。",
+  "plugins.social.compose.site.add": "サイトを追加",
   "plugins.social.compose.previewLinks": "追跡リンクをプレビュー",
   "plugins.social.metric.conversions": "コンバージョン",
   "plugins.social.metric.site.coverageOne": "サイトへの流入を1件確認 · {date}",

@@ -1,6 +1,8 @@
 {
   "plugins.social.compose.trackLinks": "Отслеживать ссылки для сайта",
   "plugins.social.compose.site.none": "Без сайта",
+  "plugins.social.compose.site.empty": "У вас пока нет сайта. Добавьте его, чтобы видеть, что приносят ссылки из этой публикации.",
+  "plugins.social.compose.site.add": "Добавить сайт",
   "plugins.social.compose.previewLinks": "Предпросмотр отслеживаемых ссылок",
   "plugins.social.metric.conversions": "Конверсии",
   "plugins.social.metric.site.coverageOne": "Зафиксирован 1 вход на сайт · {date}",

@@ -1306,6 +1306,18 @@ describe('the site surface', () => {
     expect(mounted.text()).toContain('Name the site to add it.');
     await mounted.getByRole('button', { name: 'Add site', state: { disabled: true } });
   });
+  it('opens the Add Site form at once when another page asked for a new Site', async () => {
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      executeAction: ({ action }) => {
+        if (typeof action === 'object' && action.localId === SEO_ACTION_IDS.sitesList) return { items: [] };
+        if (action === 'action.options.resolve') return {
+          actionId: null, fieldPath: null, optionsSourceId: 'host-input:machine', options: [],
+        };
+        throw new Error(`unexpected ${JSON.stringify(action)}`);
+      },
+    }, { view: 'addSite' });
+    await mounted.getByRole('textbox', { name: 'Site URL' });
+  });
   it('opens Machine setup once and lets the Add Site form pick the Machine after it appears', async () => {
     const machine = { label: 'New History Machine', value: { serverId: 'home', machineId: 'new-machine' } };
     const options = vi.fn().mockReturnValueOnce([]).mockReturnValueOnce([machine]);
@@ -1335,9 +1347,8 @@ describe('the site surface', () => {
     expect(options).toHaveBeenCalledOnce();
     await mounted.pressByName('Refresh machines');
     expect(await mounted.getByRole('textbox', { name: 'Site name' })).toHaveProperty('value', 'Recovery draft');
-    await mounted.pressByName('History Machine');
-    await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: machine.label })));
     expect(options).toHaveBeenCalledTimes(2);
+    // The only Machine is the choice already.
     expect(await mounted.getByRole('button', { name: `History Machine: ${machine.label}` })).toBeDefined();
   });
   it('enrolls the chosen Environment for deploy crawling when a fresh Site is saved', async () => {
@@ -1420,9 +1431,6 @@ describe('the site surface', () => {
           field!.dispatchEvent(new InputEvent('input', { bubbles: true }));
         }
       });
-      await settle(mounted, 'History Machine');
-      await mounted.pressByName('History Machine');
-      await act(async () => mounted!.kit.press(await mounted!.getByRole('menuitemradio', { name: 'Growth Machine' })));
       await vi.waitFor(() => expect(mounted!.text()).toContain('Deployment Environment'));
       await mounted.pressByName('Deployment Environment: None');
       await act(async () => {

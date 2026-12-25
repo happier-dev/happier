@@ -4,6 +4,7 @@
  * Takes typed props only; the surface reads `cwv/read` and Telemetry's `events/web-vitals` and maps them through
  * `speedModel.ts`.
  */
+import { seoSpeedFixWords } from './checkWords.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
 import * as React from 'react';
@@ -500,7 +501,7 @@ export function SeoLabRunDetail(
             {run.diagnostics.map((item) => (
               <Row key={item.id} gap="medium">
                 <Stack grow>
-                  <Text variant="label" value={item.id} />
+                  <Text variant="label" value={seoSpeedFixWords(item.id, text)} />
                 </Stack>
                 <Text
                   variant="meta"

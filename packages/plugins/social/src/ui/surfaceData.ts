@@ -350,6 +350,9 @@ export function projectSocialReadRecovery(read: PromiseSettledResult<unknown> | 
 /** Happier Design's home, where Design visual makes the image a post's Send to Social brings back. */
 export const DESIGN_HOME_SURFACE = { pluginId: 'happier.design', localId: 'design-home' } as const;
 
+/** Happier SEO's Growth page, which holds the Sites. */
+export const GROWTH_SURFACE = { pluginId: seoSitesListRef.pluginId, localId: 'growth' } as const;
+
 /**
  * Attach the images another plugin handed the Posts page (`socialComposeLaunchInput`) through `media/prepare`, one call
  * per image; captured digests are kept, so no image is read here. The saved draft they belong to comes with them. `null` when the launch is not a hand-over.

@@ -1,6 +1,8 @@
 {
   "plugins.social.compose.trackLinks": "Śledź linki dla witryny",
   "plugins.social.compose.site.none": "Brak witryny",
+  "plugins.social.compose.site.empty": "Nie masz jeszcze witryny. Dodaj ją, aby zobaczyć, co przynoszą linki z tego posta.",
+  "plugins.social.compose.site.add": "Dodaj witrynę",
   "plugins.social.compose.previewLinks": "Podgląd śledzonych linków",
   "plugins.social.metric.conversions": "Konwersje",
   "plugins.social.metric.site.coverageOne": "Zarejestrowano 1 wejście do witryny · {date}",

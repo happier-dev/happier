@@ -1,6 +1,8 @@
 {
   "plugins.social.compose.trackLinks": "Track links for a Site",
   "plugins.social.compose.site.none": "No Site",
+  "plugins.social.compose.site.empty": "You have no Site yet. Add one to see what the links in this post bring.",
+  "plugins.social.compose.site.add": "Add a site",
   "plugins.social.compose.previewLinks": "Preview tracked links",
   "plugins.social.metric.conversions": "Conversions",
   "plugins.social.metric.site.coverageOne": "1 site entry observed · {date}",
