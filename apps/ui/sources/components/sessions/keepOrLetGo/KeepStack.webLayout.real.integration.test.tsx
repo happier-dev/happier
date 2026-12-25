@@ -15,9 +15,9 @@ vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-reanimated', async () => {
   const { createReanimatedModuleMock } =
     await import('@/dev/testkit/mocks/reanimated');
-  const { View: HostView, ScrollView } = await import('react-native');
+  const { View: HostView, ScrollView, Text } = await import('react-native');
   return createReanimatedModuleMock({
-    hostComponents: { View: HostView, ScrollView },
+    hostComponents: { View: HostView, ScrollView, Text },
   });
 });
 vi.mock('@shopify/react-native-skia', async () =>

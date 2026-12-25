@@ -12,8 +12,8 @@ vi.mock('react-native', async () => vi.importActual('react-native-web'));
 // Reanimated draws real react-native-web views, so Chromium measures what the column draws.
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    const { View, ScrollView } = await import('react-native');
-    return createReanimatedModuleMock({ hostComponents: { View, ScrollView } });
+    const { View, ScrollView, Text } = await import('react-native');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);

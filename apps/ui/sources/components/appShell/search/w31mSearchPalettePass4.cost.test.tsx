@@ -250,7 +250,7 @@ describe('W31-M Global Search, Command Palette & Memory UI Pass 4 cost contracts
         await hook.unmount();
     });
 
-    it('useSessionSearchInventory uses O(1) key lookup when sourceScoped and asks for no Session content across store updates', async () => {
+    it('useSessionSearchInventory uses O(1) key lookup and asks for no Session content across store updates', async () => {
         const serverRows: Record<string, ReturnType<typeof createSessionListRenderableSessionFixture>> = {};
         for (let i = 0; i < 500; i += 1) {
             serverRows[`sess-${i}`] = createSessionListRenderableSessionFixture({
@@ -275,7 +275,7 @@ describe('W31-M Global Search, Command Palette & Memory UI Pass 4 cost contracts
                 (props: { sessionId: string }) => useSessionSearchInventory({
                     bindings: [binding],
                     discover: false,
-                    sourceScoped: true,
+
                     sessionId: props.sessionId,
                 }),
                 { initialProps: { sessionId: 'sess-42' } },

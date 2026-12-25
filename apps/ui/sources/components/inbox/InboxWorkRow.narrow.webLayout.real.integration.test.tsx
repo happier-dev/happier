@@ -125,7 +125,7 @@ it('keeps a Collection column row focused when selection changes its native role
     document.body.appendChild(host);
     root = createRoot(host);
     await act(async () => root!.render(<CollectionRowSelectionScope store={store}>
-        {['a', 'b'].map(key => <CollectionNavigationRow key={key} testID={`column-${key}`} title={key}
+        {['a', 'b'].map(key => <CollectionNavigationRow key={key} testID={`column-${key}`} title={key} selected={false}
             multiSelection={{ store, key }} onPress={() => {}} />)}
     </CollectionRowSelectionScope>));
     await act(async () => host!.querySelector<HTMLElement>('[data-testid="column-a"]')!.focus());

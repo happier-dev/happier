@@ -14,8 +14,8 @@ vi.mock('react-native', async () => vi.importActual('react-native-web'));
 // The sliding thumb is a real react-native-web view, so Chromium measures the box it draws.
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    const { View, ScrollView } = await import('react-native');
-    return createReanimatedModuleMock({ hostComponents: { View, ScrollView } });
+    const { View, ScrollView, Text } = await import('react-native');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);

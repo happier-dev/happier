@@ -381,7 +381,7 @@ describe(
       const model = useHappierCollection({ items: ['Review draft'], keyOf, openKey: null, onOpenChange: () => undefined });
       return <Collection model={model} accessibilityLabel="Tasks" anatomy={{
         title: keyOf, accessibilityLabel: keyOf, glyph: () => null, columnTitles: { title: 'Task' },
-      }} search={{ label: 'Search tasks', testID: 'search' }}
+      }} search={{ label: 'Search tasks', testID: 'search', value: '', onValueChange: () => undefined }}
         header={slots => <CollectionToolbar slots={slots} sectionSwitch={<Text value="Tasks" />} testID="toolbar"
           primary={{ label: 'New task', testID: 'new-task', onPress: () => undefined }} />} />;
     }

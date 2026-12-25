@@ -212,7 +212,7 @@ function FoldPage() {
     const model = useHappierCollection({ items: entries, keyOf, groups, window: { kind: 'complete' }, openKey: null, onOpenChange: () => {} });
     return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" title="Tasks" presentation="table" detail="none"
         minListWidth={320} minDetailWidth={320} preferredListRatio={0.5}
-        search={{ label: 'Search tasks', testID: 'fold-search' }}
+        search={{ label: 'Search tasks', testID: 'fold-search', value: '', onValueChange: () => {} }}
         header={(slots) => <CollectionToolbar slots={slots} testID="toolbar"
             primary={{ label: 'New task', onPress: () => {} }} />}
         testID="collection" listTestID="collection-list" />;

@@ -179,7 +179,7 @@ describe('useYourHomeModel activity projection cost contract', () => {
         const s1 = makeSession('hidden-s1', home.id, machine.id, { thinking: false });
         publishServerRows(home.id, [s1]);
 
-        let latest: YourHomeModel | null = null;
+        let latest = null as YourHomeModel | null;
         const Probe = React.memo(function Probe() {
             latest = useYourHomeModel();
             return null;
