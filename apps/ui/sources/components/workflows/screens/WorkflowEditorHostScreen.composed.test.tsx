@@ -3127,6 +3127,30 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(boundary.updates).toHaveLength(1);
     });
 
+    it('saves a new edit after a conflict was discarded, without opening the Workflow again', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const original = await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID });
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get()!, name: 'Edited here' }));
+        await updateWorkflowDefinition({ definitionId: original.definitionId, expectedRevision: original.revision,
+            definition: original.definition, metadata: { ...original.metadata, title: 'Edited elsewhere' } });
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()!.saveConflict?.currentDraft?.name).toBe('Edited elsewhere'));
+
+        await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'discardChanges')?.onSelect());
+        await vi.waitFor(() => expect(readBodyProps()!.draftStore.get()!.name).toBe('Edited elsewhere'));
+        await flushHookEffects();
+        expect(readBodyProps()!.saveConflict).toBeNull();
+        // One Undo still brings the discarded edits back.
+        expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved', discarded: true });
+
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get()!, name: 'Edited again' }));
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect((await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).metadata.title).toBe('Edited again');
+    });
+
     it('surfaces a different pushed revision while this editor Save is pending', async () => {
         const boundary = await serveMountedDraftActionHome();
         const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);

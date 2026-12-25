@@ -677,7 +677,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const openAgentAuthoring = useWorkflowAgentAuthoring();
     const detailsPaneAvailable = useDetailsPaneAvailable();
     const [hydrationFailure, setHydrationFailure] = React.useState<Readonly<{ error: unknown }> | null>(null);
-    const hydrationRefreshRef = React.useRef<(() => void) | null>(null);
+    const hydrationRefreshRef = React.useRef<((checkAcceptedRevision?: boolean, conflictDiscarded?: boolean) => void) | null>(null);
     const isPhone = useDeviceType() === 'phone';
     const [view, setView] = React.useState<WorkflowEditorView>(definitionDraftSeed?.initialView ?? resolveDefaultWorkflowEditorView(isPhone));
     const [selection, setSelection] = React.useState<WorkflowEditorViewState>(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
@@ -2309,7 +2309,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (lifetime === null) return;
         let controller: AbortController | null = null;
         let cancelled = false;
-        const refresh = (checkAcceptedRevision = false) => {
+        const refresh = (checkAcceptedRevision = false, conflictDiscarded = false) => {
             controller?.abort();
             const attempt = new AbortController();
             controller = attempt;
@@ -2329,8 +2329,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     if (cancelled || attempt.signal.aborted || !lifetime.isCurrent()) return;
                     setHydrationFailure(null);
                     setDefinitionAccess(result.access);
-                    // Exact reviewed Agent snapshots retain their bytes; this read supplies access only.
-                    if (agentRevision !== null || agentSeedId !== null) return;
+                    // Exact reviewed Agent snapshots retain their bytes until a conflict with the saved version
+                    // is discarded; otherwise this read supplies access only.
+                    if (!conflictDiscarded && (agentRevision !== null || agentSeedId !== null)) return;
                     acceptSavedRevision(result);
                 } catch (error) {
                     if (cancelled || attempt.signal.aborted || !lifetime.isCurrent()) return;
@@ -2589,13 +2590,18 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
      */
     const { record: recordHistory } = history;
     const handleDiscardChanges = React.useCallback(async (): Promise<WorkflowDraftMutationResultV1> => {
-        const savedDraft = savedDraftRef.current;
         if (!canEditDefinition) return { status: 'refused', reason: 'workflow_draft_read_only' };
-        if (saved === null || savedDraft === null) return { status: 'unavailable' };
+        if (saved === null || savedDraftRef.current === null) return { status: 'unavailable' };
         const lifetime = accountLifetime;
         if (!lifetime?.isCurrent()) return { status: 'unavailable' };
         const before = snapshotRef.current;
         if (before === null) return { status: 'refused', reason: 'draft_retired' };
+        // After a conflict the saved version is the one saved elsewhere, so one Undo spans the whole discard.
+        if (saveConflict?.currentDraft) {
+            savedDraftRef.current = { ...saveConflict.currentDraft, draftId: before.draft.draftId };
+            savedDescriptionRef.current = saveConflict.currentDescription ?? '';
+        }
+        const savedDraft = savedDraftRef.current;
         const after = {
             ...before,
             draft: savedDraft,
@@ -2617,8 +2623,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSaveFailure(undefined);
         setSaveConflict(null);
         await clearDeviceDraft();
+        // The next save must start from that version's revision, not from the one the conflict refused.
+        if (saveConflict !== null) hydrationRefreshRef.current?.(false, true);
         return { status: 'applied', draftRevision: history.getRevision() };
-    }, [accountLifetime, canEditDefinition, captureTriggerSnapshot, clearDeviceDraft, recordHistory, saved, setTriggerDraft, updateIncompleteTriggers]);
+    }, [accountLifetime, canEditDefinition, captureTriggerSnapshot, clearDeviceDraft, recordHistory, saveConflict, saved, setTriggerDraft, updateIncompleteTriggers]);
 
     // Both native settings controls and admitted Actions author one revisioned snapshot.
     const editMountedDraft = (edit: Readonly<{
