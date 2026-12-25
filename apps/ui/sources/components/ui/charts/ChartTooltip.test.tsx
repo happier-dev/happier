@@ -80,7 +80,7 @@ describe('ChartTooltip', () => {
             const trigger = screen.findByTestId('scroll-trigger')!;
             act(() => trigger.props.onHoverIn());
             expect(screen.findByType('Popover' as never).props.open).toBe(true);
-            act(() => document.body.dispatchEvent(new Event('scroll')));
+            act(() => { document.body.dispatchEvent(new Event('scroll')); });
             expect(screen.findByType('Popover' as never).props.open).toBe(false);
             act(() => { trigger.props.onHoverOut(); trigger.props.onHoverIn(); });
             expect(screen.findByType('Popover' as never).props.open).toBe(true);

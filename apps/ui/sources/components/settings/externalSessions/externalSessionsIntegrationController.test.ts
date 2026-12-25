@@ -1185,7 +1185,7 @@ describe('externalSessionsIntegrationController', () => {
                 rows: [{ agent, status: { state: 'installed_enabled', installationId: 'installation-2' } }],
                 nextCursor: null,
                 diagnostics: [],
-            } as const;
+            } satisfies Awaited<ReturnType<ExternalSessionsHookManagementTransport['status']>>;
             const status = vi.fn<ExternalSessionsHookManagementTransport['status']>()
                 .mockResolvedValueOnce({
                     ok: true,

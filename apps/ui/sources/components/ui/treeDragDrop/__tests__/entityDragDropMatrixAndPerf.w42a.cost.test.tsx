@@ -445,7 +445,7 @@ describe('W42-A Entity DnD x Split-Pane x Perf Contracts', () => {
                 effect: { actionId: 'workflow.authoring.conversation.bind', input: {}, preview: { verb: 'Bind', target: 'Step' } },
             }),
             execute: async () => ({ status: 'applied' }),
-            bind: async () => {},
+            bind: async () => ({ status: 'applied' }),
         };
         const rectSpies: Array<ReturnType<typeof vi.fn>> = [];
         const nodes = new Map<string, { getBoundingClientRect: ReturnType<typeof vi.fn>; addEventListener: () => void; removeEventListener: () => void }>();
