@@ -1,5 +1,5 @@
 import { deploymentDomainProviderObservationProofPayloadV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
@@ -20,6 +20,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORI
     projectExternalActionDeploymentNativeEnvelopeAdmissionV1, createDeploymentEnvironmentContentArtifactIdV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentEnvironmentV1, createDeploymentTargetLinkV1, createDeploymentV1 } from '@happier-dev/deployments/testing/v1';
+import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { initEncrypt } from '@/modules/encrypt';
@@ -33,6 +34,7 @@ import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymen
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 
 const provider = getDbProviderFromEnv(process.env, 'postgres');
+const createEventsPublicKey = () => `pub_${randomBytes(32).toString('base64url')}`;
 describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment telemetry native storage and routing', () => {
     const serverId = `srv_${'e'.repeat(32)}`;
     const previousIdentity = process.env.HAPPIER_SERVER_IDENTITY_ID;
@@ -87,8 +89,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(value) })),
             dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
         const createContentArtifact = (artifactId: string, telemetry?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean; events?: boolean },
-            bindings = definition.v.bindings) => createPlainArtifact(artifactId, 'deployment-environment.v1', {
-            ...definition.v, bindings, ...(telemetry ? { telemetry } : {}),
+            bindings = definition.v.bindings, eventsPublicKey?: string) => createPlainArtifact(artifactId, 'deployment-environment.v1', {
+            ...definition.v, bindings, ...(telemetry ? { telemetry } : {}), ...(eventsPublicKey ? { eventsPublicKey } : {}),
         });
         const createReference = async (kind: 'deployment-target-link.v1' | 'deployment-receipt.v1') => {
             const content = kind === 'deployment-target-link.v1' ? createDeploymentTargetLinkV1().content : createDeploymentV1().content;
@@ -181,7 +183,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                     contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
                     referencedSavedSecretRevisions: [{ resourceId, revision: 1 }],
                     grants: [{ v: 1, kind: 'secret', environmentId: f.environment.id, machineId: f.controller.id,
-                        installationId: f.controller.installationId!, resourceId, resourceRevision: 1, sealedContent: 'synthetic-seal' }],
+                        installationId: f.controller.installationId!, resourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: f.owner.id }, ciphertext: 'synthetic-seal' }) }],
                 } });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ ok: true, revision: 2 });
@@ -258,9 +260,9 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
             let reference = f.reference;
             let previousCapabilities: string | undefined;
             const write = async (expectedRevision: number, telemetryMachineId: string | null,
-                telemetryCapabilities?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean; events?: boolean }) => {
+                telemetryCapabilities?: { metrics: boolean; appLlmCost: boolean; exceptions: boolean; events?: boolean }, eventsPublicKey?: string) => {
                 if (telemetryCapabilities && JSON.stringify(telemetryCapabilities) !== previousCapabilities) {
-                    const artifact = await f.createContentArtifact(randomUUID(), telemetryCapabilities);
+                    const artifact = await f.createContentArtifact(randomUUID(), telemetryCapabilities, undefined, eventsPublicKey);
                     if (!artifact.ok) throw new Error(artifact.error);
                     reference = { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
                     previousCapabilities = JSON.stringify(telemetryCapabilities);
@@ -269,7 +271,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                     url: `/v1/deployments/environments/${f.environment.id}/bindings`, headers: { authorization: `Bearer ${ownerBearer}` },
                     payload: { serverId, environmentId: f.environment.id, expectedRevision, ...reference,
                         referencedSavedSecretRevisions: [], grants: [], telemetryMachineId,
-                        ...(telemetryCapabilities ? { telemetryCapabilities } : {}) } });
+                        ...(telemetryCapabilities ? { telemetryCapabilities } : {}),
+                        ...(eventsPublicKey ? { eventsPublicKeyHash: createHash('sha256').update(eventsPublicKey).digest('hex') } : {}) } });
             };
             expect((await write(1, f.oldCollector.id)).statusCode).toBe(200);
             const assignments = async (machine = f.oldCollector,
@@ -305,10 +308,11 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                     contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 } });
             }
             const selected = { metrics: true, appLlmCost: false, exceptions: true, events: true };
-            const changed = await write(2, f.oldCollector.id, selected);
+            // The device makes the key and keeps it in the Environment's content; the Home stores its hash.
+            const publicKey = createEventsPublicKey();
+            const changed = await write(2, f.oldCollector.id, selected, publicKey);
             expect(changed.statusCode, changed.body).toBe(200);
-            const publicKey = changed.json().eventsPublicKey;
-            expect(publicKey).toMatch(/^pub_/u);
+            expect(changed.body).not.toContain(publicKey);
             const eventsPublicKeyHash = createHash('sha256').update(publicKey).digest('hex');
             expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
                 .toMatchObject({ telemetryEventsEnabled: true, analyticsPublicKeyHash: eventsPublicKeyHash });
@@ -432,11 +436,14 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                 { input: rotationInput, deploymentNativeAdmission: projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope }) });
             const rotationArtifactId = createDeploymentEnvironmentContentArtifactIdV1({ ...authorization.binding,
                 actionId: effectActionId, environmentId: f.environment.id });
-            expect(await f.createContentArtifact(rotationArtifactId, selected)).toMatchObject({ ok: true });
+            const rotatedKey = createEventsPublicKey();
+            const rotatedHash = createHash('sha256').update(rotatedKey).digest('hex');
+            expect(await f.createContentArtifact(rotationArtifactId, selected, undefined, rotatedKey)).toMatchObject({ ok: true });
             const rotationPath = `/v1/deployments/environments/${f.environment.id}/bindings`;
             const rotationBody = { serverId, environmentId: f.environment.id, expectedRevision: 3,
                 contentArtifactId: rotationArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
-                referencedSavedSecretRevisions: [], grants: [], telemetryMachineId: f.oldCollector.id };
+                referencedSavedSecretRevisions: [], grants: [], telemetryMachineId: f.oldCollector.id,
+                telemetryCapabilities: selected, eventsPublicKeyHash: rotatedHash };
             const reviewedChild = { actionId: effectActionId, role: 'telemetry.bindings',
                 inputDigest: computeActionInputApprovalDigestV1(effectActionId, {
                     serverId, environmentId: f.environment.id, expectedRevision: 3, set: [], remove: [], telemetryMachineId: f.oldCollector.id,
@@ -452,9 +459,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tel
                     requestId, method: 'POST', path: rotationPath, body: rotationBody, reviewedChild, privateKey: f.keys.secretKey }),
             } });
             expect(rotated.statusCode, rotated.body).toBe(200);
-            expect(rotated.json()).toMatchObject({ revision: 4, eventsPublicKey: expect.stringMatching(/^pub_/u) });
-            const rotatedHash = createHash('sha256').update(rotated.json().eventsPublicKey).digest('hex');
-            expect(rotatedHash).not.toBe(eventsPublicKeyHash);
+            expect(rotated.json()).toMatchObject({ revision: 4 });
             expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
                 .toMatchObject({ telemetryEventsEnabled: true, analyticsPublicKeyHash: rotatedHash });
             expect((await assignments()).json()).toEqual({ ok: true, assignments: [

@@ -8,6 +8,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent,
 import { createDeploymentEnvironmentV1 } from '@happier-dev/deployments/testing/v1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { encodeEnvironmentMachineSecretGrantEnvelope } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
 import { createDbMaintenanceClient, type PrismaClientType } from '@/storage/prisma';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -300,7 +301,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('deployment tra
                 source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }]),
             referencedSavedSecretRevisions: [{ resourceId, revision: 1 }], grants: [{ v: 1, kind: 'secret',
                 environmentId: environment.id, machineId: machine.id, installationId: machine.installationId!,
-                resourceId, resourceRevision: 1, sealedContent: 'synthetic-revision-one-seal' }] };
+                resourceId, resourceRevision: 1, sealedContent: encodeEnvironmentMachineSecretGrantEnvelope({ issuer: { homeId: serverId, accountId: owner.id }, ciphertext: 'synthetic-revision-one-seal' }) }] };
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app);
             registerSavedSecretResourceRoutes(app);

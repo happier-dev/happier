@@ -305,7 +305,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
             .toEqual({ ok: false, error: 'artifact_not_found' });
         expect(await readArtifactForCaller({ ...input, artifactId: randomUUID() })).toEqual({ ok: false, error: 'artifact_not_found' });
         expect(await updateArtifact({ actorUserId: owner.id, artifactId: created.artifact.id,
-            header: { bytes: content({ title: 'Changed header' }), expectedVersion: 1 } }))
+            header: { bytes: content({ kind: 'deployment-domain.v1', title: 'Changed header' }), expectedVersion: 1 } }))
             .toMatchObject({ ok: true });
         expect(await readArtifactForCaller(input)).toMatchObject({ ok: false, error: 'artifact_content_unavailable' });
     });
@@ -927,7 +927,8 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
                 expect(environmentQuery).toHaveLength(1);
                 expect(environmentQuery[0]?.query).toMatch(/"id"\s+IN\s*\(/);
                 expect(statements.filter(event => /\bFROM\s+"public"\."Deployment"/.test(event.query))).toEqual([]);
-                const exactArtifactReads = statements.filter(event => /\bFROM\s+"public"\."Artifact"/.test(event.query));
+                // The candidate lookup by the person's own Link grants (f3b7cd647ce) joins Artifact but reads no content.
+                const exactArtifactReads = statements.filter(event => /\bFROM\s+"public"\."Artifact" AS "t0"/.test(event.query));
                 expect(exactArtifactReads).toHaveLength(1);
                 expect(exactArtifactReads[0]?.query).not.toMatch(/"Artifact"\."body"/);
                 expect(exactArtifactReads[0]?.params).toContain(artifact.id);
@@ -936,7 +937,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
                 const retainedQuery = statements.filter(event => /\bFROM\s+"public"\."DeploymentEnvironment"/.test(event.query));
                 expect(retainedQuery).toHaveLength(1);
                 expect(retainedQuery[0]?.params).toContain(visibleSource.source.id);
-                const retainedArtifactReads = statements.filter(event => /\bFROM\s+"public"\."Artifact"/.test(event.query));
+                const retainedArtifactReads = statements.filter(event => /\bFROM\s+"public"\."Artifact" AS "t0"/.test(event.query));
                 expect(retainedArtifactReads).toHaveLength(1);
                 expect(retainedArtifactReads[0]?.query).not.toMatch(/"Artifact"\."body"/);
                 expect(retainedArtifactReads[0]?.params).toContain(artifact.id);

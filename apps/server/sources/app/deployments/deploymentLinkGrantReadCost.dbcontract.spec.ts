@@ -80,7 +80,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('E
                 { serverId, projectSourceId: source.source.id }));
             expect(result).toMatchObject({ ok: true, items: [{ id: environment.id }],
                 currentDeployments: [{ id: receipt.id }], servingDeployments: [{ id: receipt.id }] });
-            const grantReads = statements.filter(query => /FROM\s+"public"\."DeploymentTargetLink"/i.test(query)
+            // The candidate lookup starts from the person's own Link grants (f3b7cd647ce); this counts the lineage scan.
+            const grantReads = statements.filter(query => /FROM\s+"public"\."DeploymentTargetLink" AS "t0"/i.test(query)
                 && /FROM\s+"public"\."ArtifactGrant"/i.test(query));
             console.info('Environment list cost', { statements: statements.length, lineageGrantReads: grantReads.length });
             expect(grantReads, `one Link grant scan across ${statements.length} PostgreSQL statements`).toHaveLength(1);
