@@ -343,6 +343,14 @@ describe('createDaemonArchivePluginChangePreparer', () => {
       expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins).toEqual({});
     } finally { await service.shutdown(); }
   });
+  it('reads the manifest of an archive that is not installed yet', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-inspect-home-'));
+    roots.push(happyHomeDir);
+    const fixture = await createArchiveFixture();
+    expect(await inspectPluginSource({ happyHomeDir, locator: fixture.archivePath })).toMatchObject({
+      ok: true, alreadyInstalled: false, manifest: { id: 'acme.archive-candidate', displayName: 'Acme archive candidate' },
+    });
+  });
   it('omits the retained archive query from failed acquisition diagnostics', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-archive-query-failure-home-'));
     roots.push(happyHomeDir);

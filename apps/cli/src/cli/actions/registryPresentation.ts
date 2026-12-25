@@ -47,7 +47,7 @@ export const REGISTRY_CLI_PRESENTATION: ActionCliPresentation = {
           { label: 'Publisher', value: summary.publisher?.name },
           { label: 'License', value: summary.license },
           { label: 'Package', value: summary.pluginListing?.packageName },
-          { label: 'Adds', value: summary.pluginListing?.contributions.map(({ family, count }) => `${family} (${count})`).join(', ') },
+          { label: 'Adds', value: summary.pluginListing?.contributions.map(family => family.replace('.', ' ')).join(', ') },
           { label: 'Website', value: summary.links?.website },
           { label: 'Repository', value: summary.links?.repository },
         ].flatMap(({ label, value }) => value ? [{ label, value: terminalText(value) }] : []));

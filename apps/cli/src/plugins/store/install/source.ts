@@ -260,7 +260,7 @@ export async function inspectPluginSource(params: Readonly<{
         manifestVersion: staged.manifest.version,
         manifestPath,
         installedPath: null,
-        manifest: staged.manifest,
+        manifest: staged.manifest.value,
       };
     } finally {
       if (stagedCandidate) {
