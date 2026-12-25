@@ -641,6 +641,10 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
       connectionResolution.status === 'resolved'
       && connectionResolution.record.deployment.kind === 'managedLocal'
     ) {
+      const { authorization } = connectionResolution.record;
+      if (!authorization.authorized) {
+        return { ok: false, error: createProviderErrorV1(authorization.errorCode, { connectionId, machineId: input.machineId }) };
+      }
       if (
         !input.resolveManagedPurposeBindingIntent
         && !managedPurposeBindingSnapshot

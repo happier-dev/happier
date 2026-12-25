@@ -1098,6 +1098,36 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(confirm).toHaveBeenCalledTimes(accountOn ? 1 : 0);
     });
 
+    it("says why a gateway can't run on somebody else's Machine and offers no switch there", async () => {
+        installBundledProviderDeclarationsRpcBoundary(providerHarness);
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
+            source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
+            role: 'named', displayName: 'Subscriptions', displayNameMode: 'custom',
+            deployment: { kind: 'managedLocal' }, revision: 3, createdAt: 1, updatedAt: 1 });
+        const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [saved] });
+        await account.restore({ accountId: 'account-gateway-elsewhere', catalog, machines });
+        await account.home.selectHomes([account.serverId]);
+        await account.selectMachine(account.serverId, 'machine-a');
+        state.connection = createProviderConnectionViewFixture({ connectionId: saved.id,
+            contributionKey: 'happier.provider.cliproxyapi/cliproxyapi', revision: saved.revision, displayName: saved.displayName,
+            displayNameMode: saved.displayNameMode, role: saved.role,
+            deployment: { kind: 'managedLocal', targetMachineId: 'machine-a', effects: null },
+            grants: { accountEnabled: false, enabledMachineIds: [], accountState: 'absent', machineState: 'absent', effectiveState: 'absent' },
+            authorizationError: createProviderErrorV1('provider_own_machine_required', { connectionId: saved.id, machineId: 'machine-a' }) });
+        installDetailCatalog({ saved });
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        const reason = 'settingsProviders.errors.ownMachineRequiredDescription';
+        await waitForHomeGovernance(() => {
+            const row = screen.findAllByType(Item).find(item => item.props.title === 'Mac');
+            expect(row?.props.subtitle).toBe(reason);
+            expect(row?.props.rightElement).toBeUndefined();
+        });
+        expect(screen.findByTestId('provider-connection-enabled')).toBeNull();
+        expect(screen.findAll(node => node.props.diagnosticCode === 'provider_own_machine_required')[0]?.props)
+            .toMatchObject({ reason });
+        expect(screen.findByTestId('provider-error-action:provider_own_machine_required')).toBeNull();
+    });
+
     it('explains why a Restricted Machine cannot check the saved connection', async () => {
         const template = buildCustomProviderTemplate({
             ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',

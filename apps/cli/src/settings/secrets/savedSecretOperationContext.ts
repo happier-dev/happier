@@ -44,6 +44,8 @@ export type SavedSecretOperationContextV1 = Readonly<{
   serverHttpBaseUrl: string;
   /** The person's own Settings can't be read on this installation; the snapshot holds stand-in rows. */
   settingsWithheld?: true;
+  /** This installation holds no sign-in of the person's connected accounts. */
+  accountMaterialWithheld?: true;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
   /** A service effect can demand Settings using the already-admitted Account. */
   prepareSettings?(signal?: AbortSignal): Promise<void>;
@@ -99,6 +101,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
   credentials: StoredCredentials;
   snapshot: ActiveAccountSettingsSnapshot | null;
   settingsWithheld?: boolean;
+  accountMaterialWithheld?: true;
   loadSettingsSnapshot?: () => Promise<ActiveAccountSettingsSnapshot>;
   selectedProviderConnection?: SelectedProviderConnectionV1;
   captureLaunchCatalogRead?: LaunchCatalogCapture;
@@ -127,7 +130,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     const incumbent = next.providerConnectionsCatalog;
     const providerConnectionsCatalog = incumbent && grantedHere(incumbent);
     return next.requiresMachineGrant && providerConnectionsCatalog === incumbent ? next
-      : { ...next, requiresMachineGrant: true, ...(providerConnectionsCatalog ? { providerConnectionsCatalog } : {}) };
+      : { ...next, requiresMachineGrant: next.requiresMachineGrant ?? true, ...(providerConnectionsCatalog ? { providerConnectionsCatalog } : {}) };
   };
   let snapshot: ActiveAccountSettingsSnapshot | null = input.snapshot ? captureSnapshot(captureInvocationSecretMaterial(input.snapshot)) : null;
   let mcpLaunchRead: LaunchCatalogRead | undefined;
@@ -259,6 +262,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ...(input.selectedProviderConnection ? { selectedProviderConnection: input.selectedProviderConnection } : {}),
     serverHttpBaseUrl: input.serverHttpBaseUrl,
     ...(input.settingsWithheld ? { settingsWithheld: true as const } : {}),
+    ...(input.accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
     ...(prepareSettings ? { prepareSettings } : {}),
     readSnapshot: () => {
       if (input.snapshot || snapshot) return readSnapshot();

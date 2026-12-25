@@ -58,6 +58,10 @@ export function createProviderAccessOperations(context: ProviderConnectionServic
         machineId: input.machineId, registry: snapshot.registry, dnsEvidence,
       });
       if (resolution.status !== 'resolved') return { status: 'error', error: errorForProviderResolution(resolution, input.machineId) };
+      const { authorization } = resolution.record;
+      if (!authorization.authorized && authorization.errorCode === 'provider_own_machine_required') {
+        return { status: 'error', error: errorForProviderResolution(resolution, input.machineId) };
+      }
       if (resolution.record.scope !== 'machine') return { status: 'error', error: createProviderErrorV1('provider_account_scope_required', {
         connectionId: input.connectionId, machineId: input.machineId,
       }) };

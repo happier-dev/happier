@@ -427,7 +427,7 @@ export async function executeSpawnSessionRequest(
     const suppliedProviderSnapshot = suppliedProvider ? projectSelectedProviderSnapshot(
         { ...suppliedProvider, credentials: suppliedProviderGrants.map(({ ref }) => ({ ref, value: '' })) },
         { scopeKey: resolveAccountSettingsScopeKeyForAccount(scopedStartAuthorization.binding.accountId),
-            ownerAccountId: scopedStartAuthorization.binding.accountId }) : null;
+            ownerAccountId: scopedStartAuthorization.binding.accountId, withoutAccountSignIn: true }) : null;
     const suppliedAccountModel = scopedStartAuthorization && suppliedStart?.connectedAccountModel;
     // The Machine's one request service; the grants of this Session decide whose account it uses.
     const { connectedAccountRequestAuth: machineRequestAuth, managedProviderOperationAuthority } = params;

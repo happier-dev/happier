@@ -1396,6 +1396,7 @@ async function admitRequesterAccountActionContextForAccount(
         role: binding.admittedMachineRole },
       snapshot: accountSettingsContext, serverHttpBaseUrl: input.serverHttpBaseUrl,
       settingsWithheld: foreignInvocation || foreignCustodySettingsWithheld,
+      ...(accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
       ...(selectedProviderConnection ? { selectedProviderConnection } : {}),
       isCurrent: authorization.requesterAccountProjection!.isCurrent,
       captureLaunchCatalogRead: observation.captureLaunchCatalogRead,

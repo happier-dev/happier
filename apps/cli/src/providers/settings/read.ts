@@ -23,12 +23,13 @@ export function readProviderProjectionSnapshot(
     ownerAccountId: readAccountIdFromToken(operation.credentials.token) ?? '',
     scopeKey: runWithServerHttpBaseUrl(operation.serverHttpBaseUrl,
       () => resolveAccountSettingsScopeKey(operation.credentials)),
+    withoutAccountSignIn: operation.accountMaterialWithheld === true,
   });
 }
 
 /** One selected connection as the only Account state its operation or Session can read. */
 export function projectSelectedProviderSnapshot(selected: SelectedProviderConnectionV1,
-  { scopeKey, ownerAccountId }: Readonly<{ scopeKey: string; ownerAccountId: string }>): ActiveAccountSettingsSnapshot {
+  { scopeKey, ownerAccountId, withoutAccountSignIn }: Readonly<{ scopeKey: string; ownerAccountId: string; withoutAccountSignIn: boolean }>): ActiveAccountSettingsSnapshot {
   return {
     source: 'none',
     scopeKey,
@@ -37,7 +38,7 @@ export function projectSelectedProviderSnapshot(selected: SelectedProviderConnec
     loadedAtMs: 0,
     settingsSecretsReadKeys: [],
     providerConnectionsCatalog: readSelectedProviderConnectionCatalogV1(selected),
-    requiresMachineGrant: true,
+    requiresMachineGrant: withoutAccountSignIn ? 'without_account_sign_in' : true,
     ...(selected.credentials ? {
       savedSecretCatalogState: 'ready' as const,
       savedSecretResources: selected.credentials.flatMap(({ ref, value }) => {

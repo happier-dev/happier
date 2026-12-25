@@ -1,3 +1,4 @@
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type {
   AccountSettings,
   CustomProviderTemplateV1,
@@ -182,7 +183,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
     machineId: string;
     registry: ProviderContributionRegistryView;
     dnsEvidence: ProviderEndpointDnsEvidence;
-    requiresMachineGrant?: boolean;
+    requiresMachineGrant?: ActiveAccountSettingsSnapshot['requiresMachineGrant'];
     additionalEndpointTemplateIds?: readonly string[];
   }>): ProviderConnectionResolution;
   runtimeSummary(input: ProviderConnectionRuntimeSummaryInput): Promise<ProviderConnectionRuntimeProjection>;

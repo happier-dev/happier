@@ -325,7 +325,7 @@ export type ResolveProviderSpawnAuthorizationInput = Readonly<{
   teamCredentialResource?: Readonly<{ resourceId: string; resourceRevision: number }>;
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
-  requiresMachineGrant?: boolean;
+  requiresMachineGrant?: ActiveAccountSettingsSnapshot['requiresMachineGrant'];
   localCandidateUrlsByConnectionId?: Parameters<typeof resolveProviderConnectionForMachine>[0]['localCandidateUrlsByConnectionId'];
   lease: PluginRuntimeRegistryLease;
   /** Exact selected-model descriptor from the current runtime catalog snapshot. */

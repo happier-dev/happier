@@ -212,7 +212,7 @@ export async function describeProviderConnections(
         machineId: input.machineId,
         registry,
         dnsEvidence,
-        ...(admission.scoped ? { requiresMachineGrant: true, additionalEndpointTemplateIds: admission.read.additionalEndpointTemplateIdsByConnectionId.get(connection.id) } : {}),
+        ...(admission.scoped ? { requiresMachineGrant: 'without_account_sign_in' as const, additionalEndpointTemplateIds: admission.read.additionalEndpointTemplateIdsByConnectionId.get(connection.id) } : {}),
       });
       const resolved = resolution.status === 'resolved' ? resolution : null;
       const accountView = describeAccountProviderConnectionV1(settings, connection, accountDefinitions);

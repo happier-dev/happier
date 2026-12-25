@@ -2648,7 +2648,12 @@ again. Moving it keeps it on for them when the person does it in their own form
 or approves the question about it themselves; a Session that is already running
 goes on. A yes by somebody else, or by voice, leaves it off after the move. A
 machine that belongs to another person never uses the Account's yes: it keeps
-its own question, and a move asks there again.
+its own question, and a move asks there again. An encrypted Account's sign-ins
+stay off such a machine, so a gateway can't run there: the resolver answers
+`provider_own_machine_required` before it reads any grant, and the list, the
+enable request and the start all show that reason instead of the question. A
+start on a Restricted machine gets the same reason, because it has no sign-in
+either.
 
 Locality is derived by the endpoint-safety owner, not selected by the user. A machine grant binds:
 

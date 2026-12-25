@@ -954,7 +954,7 @@ describe('happier providers command domain', () => {
     const h = harness();
     await executeProvidersCommand(['add', contributionKey], h.deps);
     await executeProvidersCommand(['enable', 'pc_1'], h.deps);
-    const resolved = (requiresMachineGrant: boolean) => {
+    const resolved = (requiresMachineGrant?: true) => {
       const outcome = resolveProviderConnectionForMachine({ providerSettings: settings(h.getRaw()), registry: h.registry,
         connectionId: ProviderConnectionIdSchema.parse('pc_1'), machineId: 'machine-a', requiresMachineGrant,
         dnsEvidenceByEndpointUrl: new Map([['https://gateway.example/v1', [address]]]) });
@@ -974,7 +974,7 @@ describe('happier providers command domain', () => {
       /separate access.*"machine-a".*removed.*on for all computers.*can still use it if.*public.*not shared with you.*"happier providers disable pc_1"/) } });
     expect(JSON.stringify(answer)).not.toMatch(/is now off/);
     // What the sentence leaves open is what the computer itself decides afterwards.
-    const usable = resolved(sharedComputer);
+    const usable = resolved(sharedComputer || undefined);
     const endpoint = usable.endpoints[0]!;
     expect(usable.authorization.authorized && (usable.scope === 'machine' || endpoint.endpointScope === 'account'))
       .toBe(address === '1.1.1.1' && !sharedComputer);

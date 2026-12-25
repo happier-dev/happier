@@ -20,7 +20,7 @@ export const ProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
   'model_not_granted', 'model_selection_required', 'model_context_window_required', 'permission_mode_not_granted',
   'provider_feature_disabled', 'provider_connection_not_found', 'provider_connection_changed', 'provider_contribution_unavailable', 'provider_connection_disabled',
-  'provider_account_grant_stale', 'provider_account_scope_required', 'provider_not_enabled_on_machine', 'provider_machine_grant_stale',
+  'provider_account_grant_stale', 'provider_account_scope_required', 'provider_not_enabled_on_machine', 'provider_own_machine_required', 'provider_machine_grant_stale',
   'provider_incompatible_with_agent', 'provider_compatibility_unverified', 'provider_secret_missing', 'provider_secret_unavailable',
   'provider_credential_transport_unavailable', 'provider_run_credential_selection_required', 'provider_endpoint_unreachable', 'provider_endpoint_unavailable',
   'provider_machine_unavailable',
@@ -74,6 +74,8 @@ const ERROR_DEFAULTS = {
   provider_account_grant_stale: [false, 'review_account_grant'],
   provider_account_scope_required: [false, 'enable_connection'],
   provider_not_enabled_on_machine: [false, 'enable_on_machine'],
+  // Its sign-in stays off a Restricted Machine and off another person's, so enabling the gateway there can't help.
+  provider_own_machine_required: [false, 'choose_connection'],
   provider_machine_grant_stale: [false, 'review_machine_grant'],
   provider_incompatible_with_agent: [false, 'choose_connection'],
   provider_compatibility_unverified: [false, 'review_compatibility'],

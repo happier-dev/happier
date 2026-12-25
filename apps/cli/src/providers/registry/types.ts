@@ -12,6 +12,7 @@ import type {
   QualifiedConnectedAccountPurposeBindingsV1,
 } from '@happier-dev/protocol';
 import type { ProviderConnectionSecurityFingerprintV1 } from '@happier-dev/protocol/providers';
+import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderConnectionInvalidReasonV1 } from '@happier-dev/protocol/providers/errors';
 
 import type {
@@ -81,6 +82,7 @@ export type ResolvedProviderConnectionAuthorization =
         | 'provider_connection_disabled'
         | 'provider_account_grant_stale'
         | 'provider_not_enabled_on_machine'
+        | 'provider_own_machine_required'
         | 'provider_machine_grant_stale'
       >;
     }>;
@@ -179,7 +181,7 @@ export type ResolveProviderConnectionForMachineInput = Readonly<{
   registry: ProviderContributionRegistryView;
   dnsEvidenceByEndpointUrl: ProviderEndpointDnsEvidence;
   /** From the Account snapshot: a public address needs this Machine's own grant too. */
-  requiresMachineGrant?: boolean;
+  requiresMachineGrant?: ActiveAccountSettingsSnapshot['requiresMachineGrant'];
   additionalEndpointTemplateIds?: readonly string[];
   localCandidateUrlsByConnectionId?: ReadonlyMap<
     ProviderConnectionId,

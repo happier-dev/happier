@@ -1439,7 +1439,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                         {/* Share is a header action, as on an account or a pool (lab crDetail). */}
                         {credentialShareSource && !headerActionsFold ? <CredentialShareButton testID="provider-connection-share" name={presentation.title}
                             source={credentialShareSource} /> : null}
-                        <PageHeaderStateSwitch
+                        {headerMachineId && connection.authorizationError?.code === 'provider_own_machine_required' ? null : <PageHeaderStateSwitch
                             testID="provider-connection-enabled"
                             label={headerMachineId ? t('settingsProvidersCollection.onMachine', { machine: selectedMachineName ?? headerMachineId })
                                 : gatewayHeader ? t('settings.account') : t('settingsProvidersCollection.enabled')}
@@ -1450,7 +1450,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                             onValueChange={(next) => {
                                 void (headerMachineId ? setMachineEnabled(headerMachineId, next) : setConnectionEnabled(next));
                             }}
-                        />
+                        />}
                         <PageHeaderMenu testID="provider-connection-menu" actions={menuActions} />
                     </ProviderHeaderActions>
                 )}
@@ -1836,12 +1836,14 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                     .flatMap((endpoint) => endpoint.baseUrl ? [endpoint.baseUrl] : [])
                                     .join(' · ');
                                 const machineError = machineViewState?.status === 'error' ? machineViewState.error : null;
-                                const machineErrorPresentation = presentProviderError(machineError);
+                                // This gateway can't run there whatever the person answers, so the row says why and asks nothing.
+                                const cannotRunHere = machineView?.authorizationError?.code === 'provider_own_machine_required';
+                                const machineErrorPresentation = presentProviderError(cannotRunHere ? machineView?.authorizationError : machineError);
                                 return (
                                     <React.Fragment key={rowKey}>
                                         <Item
                                             title={row.displayName}
-                                            subtitle={machineError
+                                            subtitle={machineError || cannotRunHere
                                                 ? t(machineErrorPresentation.descriptionKey)
                                                 : machineViewState?.status === 'loading'
                                                     ? t('common.loading')
@@ -1849,7 +1851,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                                         ? t('settingsProviders.detail.currentMachine')
                                                         : t('settingsProviders.detail.selectMachineToManage'))}
                                             detail={sharedAccess}
-                                            rightElement={!selected || sharedAccess ? undefined : mutation.isPending(`machine:${rowMachineId}`)
+                                            rightElement={!selected || sharedAccess || cannotRunHere ? undefined : mutation.isPending(`machine:${rowMachineId}`)
                                                 || (!granted && !machineGrantTargetReady)
                                                 || machineViewState?.status === 'loading'
                                                 ? <ActivitySpinner size="small" />

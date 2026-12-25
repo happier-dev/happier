@@ -36,6 +36,7 @@ const ERROR_SUMMARIES = {
   provider_connection_disabled: 'The Provider connection is disabled.',
   provider_account_grant_stale: 'The Provider account access grant changed.',
   provider_not_enabled_on_machine: 'The Provider is not enabled on this machine.',
+  provider_own_machine_required: 'This Provider’s sign-in isn’t sent to a computer that has Restricted access or belongs to somebody else.',
   provider_machine_grant_stale: 'The Provider machine access grant changed.',
   provider_incompatible_with_agent: 'This Agent cannot use this Provider connection or model.',
   provider_compatibility_unverified: 'Happier on the selected machine is out of date and refuses models it has not checked with this Agent.',
@@ -120,6 +121,8 @@ export function summarizeProviderRefusalV1(error: ProviderErrorV1): readonly [su
     `${notListed ? 'The Provider’s model list does not include this model.' : ERROR_SUMMARIES[error.code]} (${error.code})`,
     error.code === 'provider_run_credential_selection_required'
       ? 'Select a Team credential explicitly for this Run.'
+      : error.code === 'provider_own_machine_required'
+        ? 'Choose one of your own computers with Full access.'
       : error.code === 'runner_entrypoint_unavailable'
         ? 'Check the Happier installation on this machine, then reopen the Session.'
       : error.code === 'provider_account_scope_required'

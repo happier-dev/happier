@@ -76,6 +76,10 @@ const PRESENTATIONS = Object.freeze({
         titleKey: 'settingsProviders.errors.notEnabledOnMachineTitle',
         descriptionKey: 'settingsProviders.errors.notEnabledOnMachineDescription',
     },
+    provider_own_machine_required: {
+        titleKey: 'common.unavailable',
+        descriptionKey: 'settingsProviders.errors.ownMachineRequiredDescription',
+    },
     provider_connection_disabled: {
         titleKey: 'settingsProviders.errors.disabledTitle',
         descriptionKey: 'settingsProviders.errors.disabledDescription',
@@ -317,7 +321,9 @@ function severityFor(error: ProviderErrorV1): ProviderErrorPresentation['severit
 }
 
 /** A refusal no Provider setting can fix: the reason itself, without a repair. */
-function resolveRefusalDescriptionKey({ failureCause }: ProviderErrorV1): TranslationKeyNoParams | null {
+function resolveRefusalDescriptionKey({ code, failureCause }: ProviderErrorV1): TranslationKeyNoParams | null {
+    // Nothing about the connection helps here: the sentence says which computer to choose.
+    if (code === 'provider_own_machine_required') return PRESENTATIONS[code].descriptionKey;
     return isMachineCustodyRefusal(undefined, failureCause) ? 'errors.custodianOnly'
         : resolveApprovalNotSupportedDescriptionKey(failureCause?.errorCode, failureCause);
 }

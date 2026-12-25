@@ -41,8 +41,9 @@ export type ActiveAccountSettingsSnapshot = Readonly<{
   profileCatalog?: ProfileCatalogSnapshotV1;
   approvalProfileCatalog?: readonly import('@happier-dev/protocol/actions/approvalProfiles').ReadableApprovalProfileV1[];
   providerConnectionsCatalog?: ProviderConnectionsCatalogSnapshotV1;
-  /** Read for another person's Machine, where each Provider needs that Machine's own grant. */
-  requiresMachineGrant?: true;
+  /** Read for another person's Machine, where each Provider needs that Machine's own grant. An encrypted Account's
+   * sign-ins aren't there either, so no grant lets a gateway run on it. */
+  requiresMachineGrant?: true | 'without_account_sign_in';
   promptLibraryCatalog?: PromptLibraryCatalogSnapshotV1;
   acpCatalog?: AcpCatalogSnapshotV1;
   mcpServerCatalog?: McpServerCatalogSnapshotV1;

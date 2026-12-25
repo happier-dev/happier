@@ -342,7 +342,10 @@ function resolveProviderConnectionFromSettings(
       connectionId,
       record: {
         ...recordWithoutAuthorization,
-        authorization: authorizationForRecord(settings, recordWithoutAuthorization),
+        // Decided before the grant: enabling a gateway where its sign-in never arrives can't help.
+        authorization: input.requiresMachineGrant === 'without_account_sign_in'
+          ? { authorized: false, errorCode: 'provider_own_machine_required' }
+          : authorizationForRecord(settings, recordWithoutAuthorization),
       },
       diagnostics,
     };
