@@ -2480,6 +2480,9 @@ async function prepareOriginalAccountAction(
             authorization = sealed;
           } else {
             const { binding: root } = authorization;
+            // Where nothing takes the sign-in, the Home makes none and the person's device list names none.
+            const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
+            if (refusal) return refusal;
             const credentials = await prepareRequesterCredentials(input.credentials, {
               machineId: root.machineId, ownMachine: !foreign, serverHttpBaseUrl: homeUrl, signal });
             const providerStorage = invocation?.selectedProviderConnection ? undefined : requesterStorage;

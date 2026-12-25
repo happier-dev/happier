@@ -1535,6 +1535,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             try {
                 // The installation sealer refuses a Home-delivered key that this Account's opened Machine content does not pin.
                 if ((foreignGuest || params.invocation) && custody.installationPublicKey) {
+                    // Where nothing takes the sign-in, the Home makes none and the person's device list names none.
+                    const refusal = readRestrictedRequesterAccountRefusalV1(root, 'account_credentials');
+                    if (refusal) return refusal;
                     const credentials = await prepareRequesterAccountCredentials(account,
                         { machineId: executionAuthorization.binding.machineId, ownMachine: !foreignGuest }, params.signal);
                     params.signal?.throwIfAborted();

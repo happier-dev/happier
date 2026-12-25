@@ -778,6 +778,33 @@ describe('captured Account Action response decoding', () => {
         expect(noticeWrites).toEqual([{ mutations: [{ key: requesterMachineNoticeKey(machineId), version: -1, value: expect.any(String) }] }]);
     });
 
+    it('asks the Home for no sign-in when a Restricted Machine takes none, as when its page lists terminals', async () => {
+        const machineId = 'machine-1';
+        const custodian = { accountId: 'custodian', displayName: 'Custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
+                ...createPlainMachineRowFixture({ id, accountId: custodian.accountId }),
+                accessClass: 'restricted', installationId: 'installation-1', installationPublicKey: encodeBase64(installation.publicKey),
+                access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
+            } : null).json(),
+        }) });
+        const path = '/v1/actions/machines.terminal.list';
+        homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'home-read-proof', binding: { ...binding, actionId: 'machines.terminal.list',
+                requestId: envelope.requestId, target: envelope.target, machineId, installationId: 'installation-1',
+                custodianAccountId: custodian.accountId, accountEncryptionMode: 'plain', restrictedTarget: true,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        } });
+        const result = await executeOriginalAccountMachineAction({ account: account!, actionId: 'machines.terminal.list',
+            requestId: 'terminals-of-a-restricted-machine', authority: 'present_user', machineId, input: { machineId } });
+        expect(homes.requestsFor(`${path}/execution-authorization`)).toHaveLength(1);
+        expect(result).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+        expect(homes.requestsFor(path)).toEqual([]);
+        expect(homes.requestsFor('/v1/account/sign-ins/other-computer')).toEqual([]);
+    });
+
     it.each([[2, 1], [400, 3]])('pins %i restricted Start Profile defaults in %i selected Home reads and names a withdrawn default', async (count, readsPerStart) => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';

@@ -3524,6 +3524,18 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect((await dispatch('session.goal.set', goal, false)).events).toEqual(['home-authorized', 'dispatch']);
   });
 
+  it('asks the Home for no sign-in when a Restricted Machine takes none', async () => {
+    const events: string[] = [];
+    const target = await home('plain', events, { originalOwnAction: 'agents.models.list', sessionsWithoutSignIn: true, restrictedProviderTarget: true,
+      onRequestPath: path => { if (path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) events.push('sign-in made'); } });
+    await expect(dispatchOriginalAccountAction({ actionId: 'agents.models.list', requestId: 'request-1', input: ownMachineInput,
+      target: { kind: 'machine', machineId: 'alice-machine' },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable', effectAttempted: false });
+    expect(events).toEqual(['home-authorized']);
+  });
+
   it('refuses a paired terminal before it asks the Home to start a Session on another person\'s Machine', async () => {
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
