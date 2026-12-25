@@ -12647,7 +12647,7 @@ describe('native Agent session host adapter', () => {
                     ? { causalPermissionAuthority: { ...ceiling, admittedPermissionCeiling: 'yolo',
                         sourceAuthority: { ...ceiling.sourceAuthority, admittedPermissionCeiling: 'yolo' } } }
                     : { actionRequestAttributionV1: { ...attribution, requester: { ...requester, accountId: 'other' } } }),
-            })).rejects.toThrow('requires fresh turn admission');
+            })).rejects.toThrow('native_steer_requires_turn_admission');
             expect(deliveredSteer).toBeUndefined();
             expect(read()).toEqual(previousSource);
             expect(runtime.readCurrentTurnAuthorityInput?.()).toEqual({ turnId, inputId: 'initial' });

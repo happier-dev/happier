@@ -737,8 +737,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
     };
     /** Not an outcome of the message: whoever handed it over lets it wait for its own turn. */
-    const steerRequiresOwnTurn = (inputId: string | null) => new RuntimeInputRejectionError({
-        kind: 'input-rejected', sessionId: expectedSessionId, emittedAtMs: Date.now(), inputIds: inputId ? [inputId] : [],
+    const steerRequiresOwnTurn = (inputId: string) => new RuntimeInputRejectionError({
+        kind: 'input-rejected', sessionId: expectedSessionId, emittedAtMs: Date.now(), inputIds: [inputId],
         diagnostic: { code: STEER_REQUIRES_OWN_TURN, severity: 'warning' }, retryable: true,
     });
     const retireUndispatchedInput = (correlation: NativeInputCorrelation, reason: Error): void => {
@@ -2277,7 +2277,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         },
         async steerInFlightTurn(message: string, meta?: RuntimeTurnPromptMeta): Promise<void> {
             const activeTurnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
-            if (!activeTurnId) throw steerRequiresOwnTurn(resolveSingleNativeInputId(meta));
+            if (!activeTurnId) {
+                const inputId = resolveSingleNativeInputId(meta);
+                throw inputId ? steerRequiresOwnTurn(inputId) : new Error('Native Agent runtime delivery requires exactly one Queue localId');
+            }
             const correlation = resolveNativeInputCorrelation(
                 meta ? { ...meta, turnId: activeTurnId } : { turnId: activeTurnId },
                 'steer',
