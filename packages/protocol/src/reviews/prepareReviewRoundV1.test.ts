@@ -41,6 +41,16 @@ it('retains the captured PR head per round, including a person-only reround', as
   expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
 });
 
+it('says how to continue a Review that Agents took part in', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  await prepareReviewRoundV1({ reviewInput: start({}),
+    reviewStart: { reviewId: 'agents', subjectKind: 'repository', sourceKind: 'direct', reviewerIds: ['codex'], initialState: 'running' },
+  }, { reviewRecords: records, startedAt: 1, captureComparison: async () => { throw new Error('No comparison here'); } });
+  await expect(prepareReviewHumanRoundV1((await records.read('agents'))!, { reviewRecords: records, startedAt: 2,
+    captureComparison: async () => { throw new Error('No comparison here'); } }))
+    .rejects.toMatchObject({ rpcErrorCode: 'invalid_parameters', message: expect.stringContaining('runId') });
+});
+
 describe('preparedReviewTitleV1', () => {
   it.each<[string, ScmComparisonSource, string]>([
     [

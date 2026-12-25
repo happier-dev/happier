@@ -101,6 +101,14 @@ describe('CLI Action failure presentation', () => {
     expect(formatCliActionFailureText(undefined, failure)).toContain(SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1);
   });
 
+  it('keeps the sentence of a refusal that says something else about that computer', () => {
+    const failure = normalizeActionExecuteResult({ ...refuseActionOnSessionWithoutRequesterSignInV1(), error: 'Not available there. Nothing was sent.' });
+    if (failure.ok) throw new Error('Expected the refusal');
+    const text = formatCliActionFailureText(undefined, failure);
+    expect(text).toContain('Not available there. Nothing was sent.');
+    expect(text).not.toContain(SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1);
+  });
+
   it('shows the typed seal refusal in human output without displaying unrecognized reason text', () => {
     const { failure } = normalizeCliActionThrownError(new AccountRecipientKeyUnavailableError('encryption_inconsistent'));
     expect(formatCliActionFailureText(undefined, failure)).toContain('encryption_inconsistent');

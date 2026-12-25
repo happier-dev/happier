@@ -139,7 +139,10 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   signal?: AbortSignal;
 }>): Promise<ReviewPreparedRoundV1> {
   const previous = review.rounds.at(-1);
-  if (!previous || !isPersonOnlyReviewRoundV1(previous)) throw new RpcError('invalid_parameters', 'invalid_parameters');
+  if (!previous) throw new RpcError('invalid_parameters', 'invalid_parameters');
+  if (!isPersonOnlyReviewRoundV1(previous)) {
+    throw new RpcError('Agents took part in this Review. Continue it by its Run: pass runId, and sessionId if the Run belongs to a Session.', 'invalid_parameters');
+  }
   const retained = previous.comparisonCapture;
   const pullRequest = readReviewPullRequestCaptureV1(review)?.source;
   const newCommits = deps.scope === 'new_commits';
