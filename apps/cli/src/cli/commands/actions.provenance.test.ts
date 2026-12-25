@@ -14,14 +14,14 @@ it('reports mounted plugin callers truthfully through actions get while retainin
     return true;
   });
   const executor = createActionExecutor({});
-  for (const id of ['sessions.external.materialize.start', 'machines.list', ...PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS] as const) {
+  for (const id of ['machines.list', 'sessions.external.materialize.start', ...PLUGIN_PROVENANCE_ONLY_API_EXCLUSION_ACTION_IDS] as const) {
     output = '';
     await handleActionsCommand(['get', id, '--json'], {
       readCredentialsFn: async () => ({ token: 'fixture', encryption: null, credentialProvenance: 'stored_session' }),
       createExecutorFn: () => ({ ...executor, resolveSessionTarget: async sessionId => ({ ok: true as const, sessionId }) }),
     });
     const envelope = JSON.parse(output);
-    if (id === 'machines.list') {
+    if (id === 'machines.list' || id === 'sessions.external.materialize.start') {
       expect(envelope.ok, id).toBe(true);
       expect(envelope.data.actionSpec.surfaces.cli).toBe(true);
     } else {
@@ -39,7 +39,7 @@ it('reports mounted plugin callers truthfully through actions get while retainin
 it('explains the supported host-mounted import in Action invoke help without authentication', async () => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   const readCredentialsFn = vi.fn();
-  await handleActionsCommand(['invoke', 'sessions.external.materialize.start', '--help'], { readCredentialsFn });
+  await handleActionsCommand(['invoke', 'scm.reviewWorkspace.materializePrepared', '--help'], { readCredentialsFn });
   expect(log.mock.calls.flat().join('\n')).toContain('host-mounted import');
   expect(readCredentialsFn).not.toHaveBeenCalled();
 });

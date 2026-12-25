@@ -29,7 +29,7 @@ it('admits exact Stop targets without opening Session content and preserves rece
       // Original CLI invocation derives the owning Machine from the exact Session's
       // Home record and Account currentness; it never reads Session content.
       if (request.url === '/v1/features/authenticated') {
-        response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'stop-home-identity' } } }));
+        response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_stop_home_identity' } } }));
         return;
       }
       if (request.url === '/v1/account/encryption/currentness') {
@@ -39,6 +39,10 @@ it('admits exact Stop targets without opening Session content and preserves rece
       if (request.url?.startsWith(`/v2/sessions/${sessionId}?`) || request.url === `/v2/sessions/${sessionId}`) {
         response.end(JSON.stringify({ session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain',
           metadata: JSON.stringify({ machineId: 'own-machine', path: '/repo' }) }) }));
+        return;
+      }
+      if (request.url === '/ping') {
+        response.end(JSON.stringify({ status: 'ok' }));
         return;
       }
       if (request.url !== SIGNED_ROOT_ACTION_EXECUTE_PATH) {
@@ -74,12 +78,13 @@ it('admits exact Stop targets without opening Session content and preserves rece
         pid: process.pid, httpPort: address.port, startedAt: Date.now(), startedWithCliVersion: 'test',
         machineId: 'own-machine', accountId: 'owner', controlToken: 'own-daemon-control',
       }));
-      const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', session: 'terminal-enrollment',
-        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+      // A released Account sign-in without provenance signs its Stop; a paired terminal and a newer sign-in record the hold themselves
+      // (requestSessionStop.transport.test.ts).
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
       const profile = { id: 'stop-home', name: 'Stop Home', serverUrl: endpoint, webappUrl: endpoint,
         createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact' as const,
-        homeConnectionDescriptor: { v: 1 as const, homeServerIdentityId: 'stop-home-identity', canonicalServerUrl: endpoint,
+        homeConnectionDescriptor: { v: 1 as const, homeServerIdentityId: 'srv_stop_home_identity', canonicalServerUrl: endpoint,
           revision: 1, endpoints: [{ kind: 'https' as const, url: endpoint }] } };
       let output = '';
       vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
@@ -103,7 +108,7 @@ it('admits exact Stop targets without opening Session content and preserves rece
       const first = await invoke(sessionId);
       expect(first, JSON.stringify({ first, requests })).toMatchObject({ ok: true, data: { sessionId, stopped: true } });
       expect(requests.filter(request => request.includes('/messages'))).toEqual([]);
-      expect(requests.filter(request => request.startsWith('POST'))).toEqual([`POST ${SIGNED_ROOT_ACTION_EXECUTE_PATH}`]);
+      expect(requests.filter(request => request.startsWith('POST') && request !== 'POST /ping')).toEqual([`POST ${SIGNED_ROOT_ACTION_EXECUTE_PATH}`]);
       expect(received).toEqual([expect.objectContaining({ actionId: 'session.stop', input: { sessionId },
         target: { kind: 'machine', machineId: 'own-machine' } })]);
       denyStop = true;

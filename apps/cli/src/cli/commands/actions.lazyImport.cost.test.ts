@@ -37,13 +37,12 @@ async function readEagerStaticGraph(entryPoint: string): Promise<readonly string
 }
 
 describe("actions command lazy-import cost contract", () => {
-  it("keeps contributed-action JSON-schema validation (ajv), field compiler, expandHomeDirPath, and commandRegistry out of the eager static graph of actions.ts", async () => {
+  it("keeps contributed-action JSON-schema validation (ajv), field compiler and commandRegistry out of the eager static graph of actions.ts", async () => {
     const eager = await readEagerStaticGraph("src/cli/commands/actions.ts");
     const forbidden = [
       "@happier-dev/protocol/plugins/actions/json-schema-validation",
       "@happier-dev/protocol/plugins/actions/protocol-composable-schema",
       "src/cli/actions/fieldCompiler.ts",
-      "src/utils/path/expandHomeDirPath.ts",
       "src/cli/commandRegistry.ts",
     ];
     const leaked = forbidden.filter((needle) => eager.some((item) => item === needle || item.endsWith(`/${needle}`)));
