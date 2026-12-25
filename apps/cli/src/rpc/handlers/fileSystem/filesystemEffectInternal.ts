@@ -3,6 +3,7 @@ import type { Readable, Writable } from 'node:stream';
 
 import { FilesystemEffectConfigurationSchema, createMemberTranscriptFilesystemEffect, executeFilesystemEffectOperation, invalidOperation } from './filesystemEffectOperation';
 import { createFilesystemEffectByteOwner } from './filesystemEffectBytes';
+import { SessionSecretFileOperationSchema, executeSessionSecretFileOperation } from '@/daemon/sessions/sessionSecretFile';
 import type { DirectoryPreflightRefusal } from '@/session/creation/directoryPreflightDiagnostic';
 
 async function writeResponse(output: Writable, response: unknown): Promise<void> {
@@ -31,6 +32,11 @@ export async function runFilesystemEffectInternal(input: Readable, output: Writa
         if (!request || typeof request !== 'object' || Array.isArray(request)) throw invalidOperation();
         if (!('kind' in request)) {
           await writeResponse(output, await executeFilesystemEffectOperation(request, signal));
+          return;
+        }
+        if (request.kind === 'session_secret_file') {
+          await executeSessionSecretFileOperation(SessionSecretFileOperationSchema.parse(request));
+          await writeResponse(output, { ok: true });
           return;
         }
         const { kind, ...configuration } = request;

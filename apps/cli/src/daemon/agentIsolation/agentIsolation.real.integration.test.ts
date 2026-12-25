@@ -227,7 +227,7 @@ describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_REAL_UID
                         if (!delivered || typeof delivered !== 'object' || !('locator' in delivered)
                             || typeof delivered.locator !== 'string') throw new Error('Expected a file locator');
                         const { locator } = delivered;
-                        expect(dirname(locator)).toBe(stateRoot);
+                        expect(dirname(dirname(locator))).toBe(stateRoot);
                         const read = ['/usr/bin/node', '-e', `const { readFileSync, statSync } = require('node:fs');
 const { createHash } = require('node:crypto');
 try { const path = process.argv[1]; const bytes = readFileSync(path); console.log(JSON.stringify({ reader: process.getuid(),

@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import { configuration } from '@/configuration';
 import { getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -31,9 +32,9 @@ import { persistAcceptedSpawnMarker } from '../spawn/persistAcceptedSpawnMarker'
 import { createConfidentialActionInputsExecutor } from '../surfaces/confidentialSecretFill';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import type { TrackedSession } from '../types';
-import type { SpawnResourceCleanupByKey } from './cleanupSessionResources';
+import { cleanupSessionResources, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
 import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
-import { createSessionSecretRequestTargetResolver, projectSessionCommandSecretCustody } from './sessionSecretRequests';
+import { adoptSessionSecretFiles, createSessionSecretRequestTargetResolver, projectSessionCommandSecretCustody } from './sessionSecretRequests';
 import { mintSessionTrackingKey, type SessionTrackingKey } from './sessionTrackingKey';
 
 const sessionId = 'live-session';
@@ -42,7 +43,9 @@ const machineId = 'machine';
 /** A Session's own process that outlives the daemon that started it, tracked and recorded by that daemon. */
 async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody'>,
   run: (daemon: Readonly<{ sessions: Map<SessionTrackingKey, TrackedSession>;
-    restart(): Promise<Map<SessionTrackingKey, TrackedSession>> }>) => Promise<void>): Promise<void> {
+    restart(): Promise<Map<SessionTrackingKey, TrackedSession>>;
+    /** The Session's own process ends without a daemon to see it. */
+    exit(): Promise<void> }>) => Promise<void>): Promise<void> {
   await withConfiguredDaemonTestHome({ prefix: 'session-secret-restart-' }, async ({ homeDir }) => {
     const entrypoint = join(homeDir, 'versions', '0.0.1', 'package-dist', 'index.mjs');
     await mkdir(join(entrypoint, '..'), { recursive: true });
@@ -63,7 +66,7 @@ async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody
         await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: sessions, credentials: null });
         expect([...sessions.values()].map(session => session.happySessionId)).toEqual([sessionId]);
         return sessions;
-      } });
+      }, async exit() { child.kill('SIGKILL'); await exited; } });
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       await exited;
@@ -266,3 +269,60 @@ it('refuses a guest whose Agent runs as another user of this computer, who could
     native: { kind: 'sharedAgent', requesterIdentity, snapshot: undefined,
       identity: { agentUid: 2_002, agentGid: 2_002, home: '/home/happier-agent' } } })).toBeUndefined();
 });
+
+const exists = (path: string) => stat(path).then(() => true, () => false);
+const localSession = (accountId: string, happySessionId: string): TrackedSession => ({ trackingKey: mintSessionTrackingKey(),
+  pid: process.pid, startedBy: 'daemon', happySessionId,
+  commandSecretCustody: projectSessionCommandSecretCustody({ accountId, daemonAccountId: 'person' }) });
+const secretTargetOf = (session: TrackedSession, cleanup: SpawnResourceCleanupByKey) => createSessionSecretRequestTargetResolver({
+  trackedSessions: new Map([[session.trackingKey, session]]), cleanup, machineId: () => machineId, daemonAccountId: 'person',
+  isQuiescing: () => false, registerTranscriptSecrets: async () => {} })({ sessionId: session.happySessionId!,
+  accountId: session.commandSecretCustody!.accountId })!;
+/** A secret delivered by the daemon that ran before this one. */
+async function deliverTo(session: TrackedSession): Promise<string> {
+  const delivered = await secretTargetOf(session, new Map()).deliver({ variable: 'API_TOKEN', value: 'secret-value' });
+  expect(delivered).toMatchObject({ ok: true, result: { kind: 'delivered' } });
+  return (delivered as { result: { locator: string } }).result.locator;
+}
+
+it('deletes the secrets an earlier daemon wrote when the Session ends, and only those', async () => {
+  const facts = { commandSecretCustody: projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person' }) };
+  await withLiveSession(facts, async ({ sessions, restart }) => {
+    const [before] = sessions.values();
+    const theirs = [await deliverTo(before!), await deliverTo(before!)];
+    // Another running Session whose id begins with this one's.
+    const other = localSession('guest', `${sessionId}-2`);
+    const others = await deliverTo(other);
+
+    const adopted = await restart();
+    adopted.set(other.trackingKey, other);
+    const cleanup: SpawnResourceCleanupByKey = new Map();
+    await adoptSessionSecretFiles({ trackedSessions: adopted, cleanup, inventoryReliable: true });
+    expect(await Promise.all([...theirs, others].map(exists))).toEqual([true, true, true]);
+    const session = [...adopted.values()].find(({ happySessionId }) => happySessionId === sessionId)!;
+
+    expect(await cleanupSessionResources({ trackingKey: session.trackingKey, spawnResourceCleanupByKey: cleanup,
+      sessionAttachCleanupByKey: new Map() })).toBe(true);
+    expect(await Promise.all([...theirs, others].map(exists))).toEqual([false, false, true]);
+  });
+}, 60_000);
+
+it('deletes at its start the secrets of a Session that ended while no daemon ran', async () => {
+  await withLiveSession({ commandSecretCustody: projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person' }) },
+    async ({ sessions, exit }) => {
+      const live = localSession('guest', 'other-session');
+      const ended = await deliverTo({ ...[...sessions.values()][0]!, commandSecretCustody: live.commandSecretCustody });
+      const kept = await deliverTo(live);
+      await exit();
+      const adopted = new Map<SessionTrackingKey, TrackedSession>();
+      await reattachTrackedSessionsFromMarkers({ trackedSessionsByKey: adopted, credentials: null });
+      expect(adopted.size).toBe(0);
+      adopted.set(live.trackingKey, live);
+      // Without a certain list of what still runs, nothing goes.
+      await adoptSessionSecretFiles({ trackedSessions: adopted, cleanup: new Map(), inventoryReliable: false });
+      expect(await exists(ended)).toBe(true);
+      await adoptSessionSecretFiles({ trackedSessions: adopted, cleanup: new Map(), inventoryReliable: true });
+      expect([await exists(ended), await exists(kept)]).toEqual([false, true]);
+      expect(await readdir(join(configuration.activeServerDir, 'session-command-secrets'))).toHaveLength(1);
+    });
+}, 60_000);

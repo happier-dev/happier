@@ -507,3 +507,20 @@ describe('native filesystem mounted byte corridor', () => {
     });
   });
 });
+
+it("writes and deletes a Session's secret for the guest whose own computer user runs it", async () => {
+  await withTempDir('happier-native-session-secret-', async root => {
+    const run = async (request: object) => {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      stdin.end(`${JSON.stringify({ kind: 'session_secret_file', ...request })}\n`);
+      await runFilesystemEffectInternal(stdin, stdout);
+      return JSON.parse(String(stdout.read()));
+    };
+    const path = join(root, 'session-secret-session', 'secret');
+    expect(await run({ operation: 'write', path, value: 'guest-value' })).toEqual({ ok: true });
+    expect(await readFile(path, 'utf8')).toBe('guest-value');
+    expect(await run({ operation: 'remove', path: dirname(path) })).toEqual({ ok: true });
+    expect(await readdir(root)).toEqual([]);
+  });
+});

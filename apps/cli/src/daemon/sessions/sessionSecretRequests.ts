@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
@@ -31,6 +32,11 @@ type StoredMemberCustody = Extract<StoredSessionCommandSecretCustody, { kind: 'm
 export type SessionCommandSecretCustody = Exclude<StoredSessionCommandSecretCustody, StoredMemberCustody>
   | StoredMemberCustody & Readonly<{ native?: MemberIdentity }>;
 
+const localStateRoot = () => join(configuration.activeServerDir, 'session-command-secrets');
+const SESSION_FOLDER_PREFIX = 'session-secret-';
+/** One folder per Session, so that a later daemon can tell whose files these are. */
+const sessionFolderName = (sessionId: string) => `${SESSION_FOLDER_PREFIX}${encodeURIComponent(sessionId)}`;
+
 /**
  * Projects the admitted OS placement. A guest whose Agent runs as the daemon's own user is served like the owner;
  * the separate Agent user can't read a file of this daemon, so it isn't served.
@@ -48,7 +54,7 @@ export function projectSessionCommandSecretCustody(input: Readonly<{
     return { kind: 'member', accountId, stateRoot: nativeStateRoot, requesterIdentity: native.requesterIdentity, native };
   }
   if (!native && input.daemonAccountId) {
-    return { kind: 'local', accountId, stateRoot: join(configuration.activeServerDir, 'session-command-secrets') };
+    return { kind: 'local', accountId, stateRoot: localStateRoot() };
   }
   return undefined;
 }
@@ -91,6 +97,53 @@ async function executeMemberSecretFileOperation(input: Readonly<{
       await native.dispose().catch(() => logger.warnLocalFile('[SESSION SECRET] Native operation cleanup was unconfirmed'));
     }
   }
+}
+
+async function executeSecretFileOperation(input: Readonly<{
+  custody: SessionCommandSecretCustody;
+  prepareNativeOperation: PrepareNativeOperation | undefined;
+  operation: SessionSecretFileOperation;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const { custody, prepareNativeOperation, operation, signal = new AbortController().signal } = input;
+  if (custody.kind === 'local') return await executeSessionSecretFileOperation(operation);
+  if (!prepareNativeOperation) throw new Error('Session command secret native execution unavailable');
+  await executeMemberSecretFileOperation({ prepareNativeOperation, custody, operation, signal });
+}
+
+/**
+ * Takes over the secret files an earlier daemon wrote. A running Session's go when it ends, like those this daemon
+ * writes; those of a Session that ended while no daemon ran go now, unless it isn't certain what still runs.
+ */
+export async function adoptSessionSecretFiles(input: Readonly<{
+  trackedSessions: ReadonlyTrackedSessionMap;
+  cleanup: SpawnResourceCleanupByKey;
+  inventoryReliable: boolean;
+  prepareNativeOperation?: PrepareNativeOperation;
+}>): Promise<void> {
+  const running = new Set<string>();
+  for (const tracked of input.trackedSessions.values()) {
+    const { commandSecretCustody: custody, happySessionId: sessionId } = tracked;
+    if (!sessionId) continue;
+    running.add(sessionFolderName(sessionId));
+    if (!custody) continue;
+    registerSessionSpawnResourceCleanup({ trackingKey: tracked.trackingKey, spawnResourceCleanupByKey: input.cleanup,
+      isCurrentOwner: () => isCurrentTrackedSession(input.trackedSessions, tracked), label: 'earlier command secrets',
+      // Not known to have files, so a failure here must not hold up the Session's end.
+      cleanup: () => executeSecretFileOperation({ custody, prepareNativeOperation: input.prepareNativeOperation,
+        operation: { kind: 'session_secret_file', operation: 'remove', path: join(custody.stateRoot, sessionFolderName(sessionId)) },
+      }).catch(() => logger.warnLocalFile('[SESSION SECRET] Session file cleanup was unconfirmed')) });
+  }
+  if (!input.inventoryReliable) return;
+  const root = localStateRoot();
+  const entries = await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') logger.warnLocalFile('[SESSION SECRET] Files of ended Sessions could not be listed');
+    return [];
+  });
+  await Promise.all(entries
+    .filter(entry => entry.isDirectory() && entry.name.startsWith(SESSION_FOLDER_PREFIX) && !running.has(entry.name))
+    .map(entry => executeSessionSecretFileOperation({ kind: 'session_secret_file', operation: 'remove', path: join(root, entry.name) })
+      .catch(() => logger.warnLocalFile('[SESSION SECRET] Session file cleanup was unconfirmed'))));
 }
 
 export function createSessionSecretRequestTargetResolver(input: Readonly<{
@@ -162,23 +215,19 @@ export function createSessionSecretRequestTargetResolver(input: Readonly<{
       } catch { return signal?.aborted ? cancelled : targetUnavailable; }
       if (signal?.aborted) return cancelled;
 
-      const path = join(custody.stateRoot, `session-secret-${randomUUID()}`);
-      const execute = async (operation: SessionSecretFileOperation, operationSignal = new AbortController().signal) => {
-        if (custody.kind === 'member' && prepareNativeOperation) {
-          await executeMemberSecretFileOperation({ prepareNativeOperation, custody, operation, signal: operationSignal });
-        } else {
-          await executeSessionSecretFileOperation(operation);
-        }
-      };
+      const folder = join(custody.stateRoot, sessionFolderName(sessionId));
+      const path = join(folder, randomUUID());
+      const execute = (operation: SessionSecretFileOperation, operationSignal?: AbortSignal) =>
+        executeSecretFileOperation({ custody, prepareNativeOperation, operation, signal: operationSignal });
       let write: Promise<void> | undefined;
       let removal: Promise<void> | undefined;
-      const remove = () => removal ??= (async () => {
+      const remove = (target: string) => removal ??= (async () => {
         if (!write) return;
         await write.catch(() => undefined);
-        await execute({ kind: 'session_secret_file', operation: 'remove', path });
+        await execute({ kind: 'session_secret_file', operation: 'remove', path: target });
       })().catch(error => { removal = undefined; throw error; });
       const release = registerSessionSpawnResourceCleanup({ trackingKey: tracked.trackingKey,
-        spawnResourceCleanupByKey: input.cleanup, isCurrentOwner: isCurrent, label: 'command secret', cleanup: remove });
+        spawnResourceCleanupByKey: input.cleanup, isCurrentOwner: isCurrent, label: 'command secret', cleanup: () => remove(folder) });
       if (!release) return targetUnavailable;
       write = execute({ kind: 'session_secret_file', operation: 'write', path, value }, signal);
       let failure: ActionExecuteFailure;
@@ -189,7 +238,7 @@ export function createSessionSecretRequestTargetResolver(input: Readonly<{
       } catch {
         failure = signal?.aborted ? cancelled : projectUnexpectedActionFailureV1(true);
       }
-      try { await remove(); release(); }
+      try { await remove(path); release(); }
       catch { logger.warnLocalFile('[SESSION SECRET] Session file cleanup was unconfirmed'); }
       return failure;
     } };

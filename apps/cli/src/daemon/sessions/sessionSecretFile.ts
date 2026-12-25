@@ -11,10 +11,10 @@ export const SessionSecretFileOperationSchema = z.discriminatedUnion('operation'
 ]);
 export type SessionSecretFileOperation = z.infer<typeof SessionSecretFileOperationSchema>;
 
-/** Called under the OS identity admitted for the Session. The caller chooses the file name. */
+/** Called under the OS identity admitted for the Session. The caller chooses the file, or a Session's whole folder to remove. */
 export async function executeSessionSecretFileOperation(operation: SessionSecretFileOperation): Promise<void> {
   if (operation.operation === 'remove') {
-    await rm(operation.path, { force: true });
+    await rm(operation.path, { force: true, recursive: true });
     return;
   }
   const bytes = Buffer.from(operation.value, 'utf8');

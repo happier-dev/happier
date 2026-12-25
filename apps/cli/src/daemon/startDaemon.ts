@@ -41,7 +41,7 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '@/api/apiMachine';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
 import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransport';
-import { createSessionSecretRequestTargetResolver } from './sessions/sessionSecretRequests';
+import { adoptSessionSecretFiles, createSessionSecretRequestTargetResolver } from './sessions/sessionSecretRequests';
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { TrackedSession } from './types';
 import { readTrackedSessionDirectory } from './sessions/readTrackedSessionDirectory';
@@ -1416,13 +1416,14 @@ export async function startDaemon(
       onError: error => logger.warn('[DAEMON RUN] Machine vitals alert failed', error),
     });
     const spawnResourceCleanupByKey: SpawnResourceCleanupByKey = new Map();
+    const prepareSessionSecretNativeOperation: ApiMachineClient['prepareNativeOperation'] = async args => {
+      if (!apiMachineForSessions) throw new Error('Session command secret native execution unavailable');
+      return await apiMachineForSessions.prepareNativeOperation(args);
+    };
     resolveSessionSecretRequestTarget = createSessionSecretRequestTargetResolver({
       trackedSessions: trackedSessionsByKey, cleanup: spawnResourceCleanupByKey, machineId: () => machineId,
       daemonAccountId: externalActionAccountId, isQuiescing: () => isDaemonQuiescing() || homeTransportCancellation.signal.aborted,
-      prepareNativeOperation: args => {
-        if (!apiMachineForSessions) throw new Error('Session command secret native execution unavailable');
-        return apiMachineForSessions.prepareNativeOperation(args);
-      },
+      prepareNativeOperation: prepareSessionSecretNativeOperation,
     });
     const sessionAttachCleanupByKey: SessionAttachCleanupByKey = new Map();
     const connectedServicesRestartRequestedSessions = new Set<SessionTrackingKey>();
@@ -1571,6 +1572,8 @@ export async function startDaemon(
       loadTerminalHostAdapters,
     });
     orphanedDeadDaemonSessions = startupReattachResult.orphanedDeadDaemonSessions;
+    await adoptSessionSecretFiles({ trackedSessions: trackedSessionsByKey, cleanup: spawnResourceCleanupByKey,
+      inventoryReliable: startupReattachResult.inventoryReliable, prepareNativeOperation: prepareSessionSecretNativeOperation });
     for (const session of orphanedDeadDaemonSessions) {
       if (session.recoveredLiveSession || session.processStartTimeMs === undefined) continue;
       const marker = startupProcessMarkers.find(candidate => candidate.pid === session.pid
