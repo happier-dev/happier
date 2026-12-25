@@ -55,7 +55,6 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { ContributionPolicyFacts } from '@/plugins/runtime/policy/evaluate';
 import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
-import { createUnavailablePluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -1060,8 +1059,11 @@ export async function executeContributedAction(params: Readonly<{
             resolveAuthorizationFacts: () => ({ generation: { targetGeneration: contributorOccurrenceId,
               desiredGeneration: contributorOccurrenceId, appliedGeneration: contributorOccurrenceId },
               resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
-            resolveHostBinding: async resolved => ({ action: resolved,
-              serviceBinding: createUnavailablePluginInvocationServiceBinding(contributorOccurrenceId, contributorOccurrenceId) }),
+            // Only an approval needs this; the daemon starts without the plugin services.
+            resolveHostBinding: async resolved => {
+              const { createPluginInvocationServiceBinding } = await import('@/plugins/runtime/invocation/services/unavailable');
+              return { action: resolved, serviceBinding: createPluginInvocationServiceBinding(contributorOccurrenceId, contributorOccurrenceId) };
+            },
             requestCurrentIntent: request => requestCurrentIntent({ ...request, answeringApp: chosen.app }),
             invoke: async () => {
               settled = await dispatch(chosen.app);
