@@ -878,7 +878,7 @@ describe('Saved Secret operations through their real Account and Action owners',
 
     it.each([
         { title: 'promotes exact Home Cloud consent', mode: 'plain' },
-        { title: 'refuses encrypted Cloud promotion', mode: 'e2ee' },
+        { title: 'sends no key in an encrypted Cloud promotion, and keeps the refusal of the Home', mode: 'e2ee' },
     ] as const)('$title', async ({ mode }) => {
         const account = await openAccount(mode);
         const id = 'home-cloud-consent';
@@ -888,7 +888,9 @@ describe('Saved Secret operations through their real Account and Action owners',
         } } as const;
         const hostedWorkerConsents = [{ service: 'always_on', purpose: 'cloud_session' }] as const;
         const termsAcceptance = { version: HAPPIER_CLOUD_TERMS_VERSION };
-        account.setEffect(() => Response.json({ resourceId: id, settingsVersion: 7 }));
+        // An encrypted Account may allow Cloud Sessions, but its Home takes that only together with the key the person allowed.
+        account.setEffect(() => mode === 'e2ee' ? Response.json({ error: 'account_mode_mismatch' }, { status: 409 })
+            : Response.json({ resourceId: id, settingsVersion: 7 }));
         const context = await captureLazyActionAccountContext(account.scope.serverId);
         try {
             const { createSavedSecretResourcesWithCatalogMutationInContext } = await import('./savedSecretResourceOperations');
@@ -897,19 +899,17 @@ describe('Saved Secret operations through their real Account and Action owners',
                 resources: [{ id, name: 'Cloud Sessions', kind: 'token', source, hostedWorkerConsents }],
                 termsAcceptance,
             });
+            expect(account.writes.map(write => write.path)).toEqual([SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']]);
+            const input = SharedSavedSecretPromoteInputV1Schema.parse(account.writes[0]?.body);
+            expect(input).toMatchObject({ encryptionMode: 'plain', accountGrants: [], teamGrants: [], groupGrants: [],
+                storedContent: { t: 'plain', storage: { kind: 'connectedAccount' } }, termsAcceptance });
+            // The whole content: a link to the connected account and the permission, no key.
+            expect(input.storedContent).toHaveProperty('v', { v: 3, name: 'Cloud Sessions', kind: 'token', source, hostedWorkerConsents });
+            expect(input.keyEnvelopes).toBeUndefined();
+            expect(input.connectedAccountCredentialMutation).toBeUndefined();
             if (mode === 'e2ee') {
-                expect(promoted).toMatchObject({ ok: false, failure: { code: 'account_mode_mismatch',
-                    actionFailure: { effectAttempted: false } } });
-                expect(account.writes).toEqual([]);
+                expect(promoted).toMatchObject({ ok: false, failure: { code: 'account_mode_mismatch' } });
             } else {
-                expect(account.writes.map(write => write.path)).toEqual([SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']]);
-                const input = SharedSavedSecretPromoteInputV1Schema.parse(account.writes[0]?.body);
-                expect(input).toMatchObject({ encryptionMode: 'plain', accountGrants: [], teamGrants: [], groupGrants: [],
-                    storedContent: { t: 'plain', storage: { kind: 'connectedAccount' },
-                        v: { v: 3, name: 'Cloud Sessions', kind: 'token', source, hostedWorkerConsents } },
-                    termsAcceptance });
-                expect(input.keyEnvelopes).toBeUndefined();
-                expect(input.connectedAccountCredentialMutation).toBeUndefined();
                 expect(promoted).toMatchObject({ ok: true, resourceRefs: new Map([[id, `happier:shared-secret:v1:${id}`]]) });
             }
         } finally { context.dispose(); }

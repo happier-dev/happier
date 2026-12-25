@@ -429,22 +429,28 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
     it('lists only the exact consented Plain Connected Account for Cloud Session execution on this Home', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const encrypted = await db.account.create({ data: { publicKey: 'cloud-session-encrypted-fixture', encryptionMode: 'e2ee' } });
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const encrypted = await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee',
+            contentPublicKey, contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }) } });
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'selected-cursor-account' };
         const resourceId = randomUUID();
         const app = createAuthenticatedTestApp();
         registerSavedSecretResourceRoutes(app);
         vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
         try {
+            const cloudConnection = (id: string) => ({
+                resourceId: id, displayName: 'Cursor connection', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: {
+                    v: 3, name: 'Cursor connection', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
+                } },
+            });
             const create = (accountId: string, id: string, accepted: boolean) => app.inject({
                 method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
                 headers: { 'x-test-user-id': accountId },
                 payload: {
-                    resourceId: id, displayName: 'Cursor connection', kind: 'token', encryptionMode: 'plain',
-                    storedContent: { t: 'plain', v: {
-                        v: 3, name: 'Cursor connection', kind: 'token', source: { kind: 'qualified-connected-account', ref },
-                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
-                    } },
+                    ...cloudConnection(id),
                     ...(accepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                 },
             });
@@ -490,6 +496,17 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             const denied = await create(encrypted.id, encryptedResource, true);
             expect(denied.statusCode, denied.body).toBe(409);
             expect(denied.json()).toEqual({ error: 'account_mode_mismatch' });
+            const deniedPromotion = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.promote', 'POST'),
+                headers: { 'x-test-user-id': encrypted.id },
+                payload: {
+                    ...cloudConnection(encryptedResource), nextSettings: null,
+                    referenceCensus: { scope: 'catalogs', accountMode: 'e2ee', catalogs: {} },
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                },
+            });
+            expect(deniedPromotion.statusCode, deniedPromotion.body).toBe(409);
+            expect(deniedPromotion.json()).toEqual({ error: 'account_mode_mismatch' });
             expect(await db.savedSecretResource.count({ where: { id: encryptedResource } })).toBe(0);
         } finally {
             vi.unstubAllEnvs();
