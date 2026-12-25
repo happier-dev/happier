@@ -142,7 +142,7 @@ it('retains historical consent through load admission, cold reads and publicatio
     expect([...generations!.generations.keys()].sort()).toEqual([healthyId, staleId]);
     expect(await readFile(path, 'utf8')).toBe(bytes);
 
-    const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir, runtimeOptions: { pluginIds: [healthyId] } });
+    const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir, runtimeOptions: { pluginIds: [healthyId, 'happier.agent.gemini'] } });
     try {
       expect(runtime.controller.getState().lastResult).toMatchObject({ ok: true, registryStatus: 'active' });
       expect(runtime.registry.pluginDiagnosticsByPluginId[staleId] ?? []).not.toContainEqual(expect.objectContaining({

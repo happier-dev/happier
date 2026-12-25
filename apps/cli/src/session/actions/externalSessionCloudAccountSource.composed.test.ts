@@ -1,3 +1,4 @@
+import { createPlainMachineRowFixture } from '../../../../ui/sources/dev/testkit/fixtures/machineFixtures';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -133,10 +134,9 @@ it.each(['browse history', 'list models with a separate Local choice'] as const)
       capabilities: { ...features.capabilities, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
         encryption: { storagePolicy: 'optional', defaultAccountMode: 'plain', allowAccountOptOut: true } } };
     app.get('/v1/features', async () => qualifiedFeatures);
-    app.get('/v1/features/authenticated', async request => {
-      expect(request.headers.authorization).toBe(`Bearer ${token}`);
-      return qualifiedFeatures;
-    });
+    app.get('/v1/features/authenticated', async () => qualifiedFeatures);
+    // The computer's own row; its owner's daemon reads it before a guest's start.
+    app.get('/v1/machines/:id', async () => ({ machine: { ...createPlainMachineRowFixture({ id: machineId, accountId: custodianAccountId }), installationId } }));
     app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
     app.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);

@@ -292,6 +292,8 @@ async function setup(requester: Requester, options: Readonly<{
         }
       : reply.status(404).send({ error: 'Session not found' });
   });
+  // Which of these the person wants to be asked about is read from their own Home.
+  home.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
   home.get('/v2/sessions/:sessionId/pending', async () => ({ pending: [] }));
   home.get('/v2/sessions/:sessionId/messages/by-local-id/:localId', async (_request, reply) =>
     reply.status(404).send({ error: 'Message not found' }));

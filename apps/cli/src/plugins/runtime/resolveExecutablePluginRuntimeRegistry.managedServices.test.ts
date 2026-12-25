@@ -292,7 +292,7 @@ describe('resolveExecutablePluginRuntimeRegistry managed-services production own
                     machineId: input.workspace.machineId, cwd: input.cwd, declaration: input.declaration,
                 })).toEqual({ status: 'found', handle: service });
                 expect(await currentLease.registry.projectManagedServices.superviseProject(input)).toBe(service);
-                await expect(service.stop()).rejects.toMatchObject({ code: 'plugin_managed_service_unavailable' });
+                await expect(service.stop()).rejects.toMatchObject({ cause: { code: 'native_stop_unsupported' } });
                 expect(service.snapshot().state).toBe('running');
                 expect(currentLease.registry.projectManagedServices.listProjectServices()).toEqual([service]);
                 stoppable = true;

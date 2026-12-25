@@ -1,3 +1,4 @@
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, AccountSettingsV2UpdateRequestSchema, accountSettingsParse, ingestPluginManifestV2 } from '@happier-dev/protocol';
@@ -942,6 +943,7 @@ describe('CLI declared Account settings', () => {
     });
     const write = vi.mocked(axios.post).getMockImplementation()!;
     vi.mocked(axios.post).mockImplementation(async (url, raw, config) => {
+      if (url.endsWith('/v1/artifacts/read')) return artifactReadResponse(raw, id => artifacts.get(id) ?? null);
       if (!url.endsWith('/v1/artifacts')) return write(url, raw, config);
       const wire = ArtifactJsonCreateHttpInputV1Schema.parse(raw);
       const artifact = ArtifactCreateHttpResponseV1Schema.parse({

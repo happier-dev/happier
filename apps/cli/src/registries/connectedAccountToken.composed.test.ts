@@ -432,7 +432,8 @@ describe('registry native GitHub credentials after Machine admission', () => {
           },
         }, { sessionId: agent.id, isCurrent, signal });
         expect(result).toMatchObject({ ok: true, result: { pages: [{ status: { state: 'github_account_required' }, items: [] }] } });
-        expect(sessionActionMintStatuses).toContain(200);
+        // The Agent of a guest's Session reads with the guest's own sign-in there; nothing is signed for it.
+        expect(sessionActionMintStatuses).toEqual([]);
         expect(forgeAuthorization).toEqual([null]);
         expect(native).not.toHaveBeenCalled();
       } else if (readsFiles || copiesBoard) {
