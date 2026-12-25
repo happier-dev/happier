@@ -55,7 +55,7 @@ export function useProviderFoundContinuation(input: Readonly<{
         }
         const connectionId = candidate.connection.status === 'matched' ? candidate.connection.connectionId : `pc_${randomUUID()}`;
         const result = await mutation.run({ action: 'enableDetected', machineId, connectionId, candidateId,
-            displayName: null, savedSecretId: null }, providerCandidatePendingKey(candidate));
+            displayName: null, savedSecretId: null }, providerCandidatePendingKey(candidate), { confirmed: true });
         if (result?.status === 'error' && result.error.code === 'provider_secret_missing') {
             if (candidate.connection.status === 'matched') input.openConnection(candidate.connection.connectionId);
             else openAuthoringDraft(null);

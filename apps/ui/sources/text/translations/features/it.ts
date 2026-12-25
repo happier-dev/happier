@@ -16054,6 +16054,7 @@ const it: ProviderCollectionCopy = {
         editConnection: 'Modifica connessione',
         editDescription: 'Le modifiche valgono per le sessioni avviate dopo. Chiave e modelli restano nella sua pagina.',
         changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Cambiare l’indirizzo di ${connection} da ${from} a ${to}?${keySaved ? ' La chiave salvata verrà usata lì.' : ''}`,
+        connectDetectedQuestion: ({ provider, address, keySaved }: { provider: string; address: string; keySaved: boolean }) => `Collegare ${provider} all’indirizzo ${address}?${keySaved ? ' La chiave salvata verrà usata lì.' : ''}`,
         turnOnTitle: "Attiva il provider",
         turnOffTitle: "Disattiva il provider",
         machineOutdatedTitle: "Happier non è aggiornato su questa macchina",

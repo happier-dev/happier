@@ -96,11 +96,14 @@ export function summarizeProviderEndpointPolicyReviewV1(review: ProviderEndpoint
   return lines.join('\n\n');
 }
 
+export function hasSavedProviderConnectionKeyV1({ credential }: Pick<DaemonProviderConnectionViewV1, 'credential'>): boolean {
+  return credential !== null && [credential, ...credential.additionalCredentials ?? []].some(key => key.accountBound || key.boundMachineIds.length > 0);
+}
+
 export function prepareProviderEndpointPolicyReviewFromViewV1(view: DaemonProviderConnectionViewV1, patch: PolicyPatch) {
   const endpoint = view.endpoints.find(candidate => candidate.endpointTemplateId === patch.endpointTemplateId);
   if (!endpoint) throw createProviderErrorV1('provider_connection_invalid', { connectionId: patch.connectionId });
-  const { credential } = view;
   return prepareProviderEndpointPolicyReviewV1({ connectionId: view.connectionId, connectionName: view.displayName,
-    keySaved: credential !== null && [credential, ...credential.additionalCredentials ?? []].some(key => key.accountBound || key.boundMachineIds.length > 0), revision: view.revision, endpoint,
+    keySaved: hasSavedProviderConnectionKeyV1(view), revision: view.revision, endpoint,
     authorityDescription: view.credential?.authorityDescription }, patch);
 }

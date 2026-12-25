@@ -5,7 +5,6 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
-import { readDetectedProviderConfirmation } from '@/components/approvals/providerConnectionApprovalPresentation';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -100,7 +99,6 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       return confirmed;
     }
     const presentationInput = { actionId, actionArgs: input, serverId: accountContext.serverId, ...(preview === undefined ? {} : { preview }) };
-    const detectedProvider = readDetectedProviderConfirmation(actionId, input, accountContext);
     const reference = readActionApprovalSubject(presentationInput)
       ?? (actionId === 'scm.diffSummary.result.clear' && context.externalActionTarget?.kind === 'machine'
         ? { kind: 'machine' as const, id: context.externalActionTarget.machineId } : undefined);
@@ -129,7 +127,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       && mayProviderHoldTeamCredential(readTeamCredentialResourceApprovalProjection(accountContext.accountLifetime.scope,
         TeamCredentialResourceDeleteInputV1Schema.safeParse(input).data?.resourceId ?? ''));
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
-      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, subject: detectedProvider?.name ?? (reading.named ? reading.text : null), role, formatPath });
+      preview: reviewPreview, kind: 'confirmation', removedAccountKey, heldByProvider, subject: reading.named ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removedMember = actionId === TEAM_MEMBER_REMOVE_ACTION_ID_V1 ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
     const rejoinNotice = removedMember?.success
@@ -140,10 +138,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const title = creationReview ? resolvePluginConfirmationText(creationReview.title) : presentation.title;
     const confirmLabel = creationReview ? title : presentation.confirmLabel;
     const authoredBody = creationReview ? resolvePluginConfirmationText(creationReview.body) : null;
-    const confirmationSummary = [authoredBody, reading.explained ? reading.text : null, presentation.summary, rejoinNotice,
-      ...(detectedProvider ? [detectedProvider.where, detectedProvider.availability,
-        detectedProvider.models?.title, detectedProvider.models?.subtitle] : []),
-    ].filter(Boolean).join('\n\n');
+    const confirmationSummary = [authoredBody, reading.explained ? reading.text : null, presentation.summary, rejoinNotice].filter(Boolean).join('\n\n');
     // A receiving executor's carried review with host-discovered facts (the command a Service starts, a deploy's
     // effect, its included steps) reads through the approval family presenters, not as a bare sentence.
     const reviewFacts = preview !== undefined || reviewRecovery

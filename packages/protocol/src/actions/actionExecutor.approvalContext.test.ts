@@ -236,7 +236,12 @@ describe('approval captured canonical context', () => {
         readCatalog: async () => ({ status: 'ready', revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 }),
         readDefinitions: async () => [], writeCatalog: async input => { catalogWrites.push(input); return { status: 'updated' }; },
       }),
-      rpc: async () => ({ status: 'error', error: { code: 'provider_endpoint_unavailable', retryable: true } }),
+      rpc: async ({ request }) => request.actionId === 'providers.connections.describe' && actionId === 'providers.connections.enable_detected'
+        ? { status: 'success', connections: [], available: [], availableTruncated: false, diagnostics: [], diagnosticsTruncated: false,
+          discoveryCandidates: [{ v: 1, machineId: 'machine', contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama',
+            endpointTemplateId: 'native', normalizedEndpointUrl: 'http://127.0.0.1:11434', candidateId: 'discovery-candidate:v1:candidate',
+            evidence: { kind: 'attributed_listener' }, ownership: 'adopted', connection: { status: 'requires_named_connection' } }] }
+        : { status: 'error', error: { code: 'provider_endpoint_unavailable', retryable: true } },
       setDefault: async input => { defaultWrites.push(input); return { status: 'applied' }; },
     });
     const secret = createPersonalSavedSecretActionExecuteV1({
@@ -331,7 +336,7 @@ describe('approval captured canonical context', () => {
     }
     expect(effects).toEqual([input]);
     expect(metadataReads).toBe(actionId === 'providers.connections.create_contribution'
-      || actionId === 'providers.connections.secrets.bind' ? 1 : 0);
+      || actionId === 'providers.connections.secrets.bind' || actionId === 'providers.connections.enable_detected' ? 1 : 0);
   });
 
   it('still reads stored Session approval consents and profiles for non-Review admitted requester policies', async () => {

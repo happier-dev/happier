@@ -240,7 +240,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
                 }],
             }),
         };
-        await account.restore({ serverIdentityId: 'srv_provider_list', machines: [machine], waivedActions: task.name.startsWith('reviews a detected Provider') ? [] : [
+        await account.restore({ serverIdentityId: 'srv_provider_list', machines: [machine], waivedActions: task.name.startsWith('shows a detected Provider before Connect') ? [] : [
             'providers.connections.enable_detected', 'providers.connections.start_local',
         ], features: createRootLayoutFeaturesResponse({ features: {
             providers: { enabled: true, localDiscovery: { enabled: true }, localModelManagement: { enabled: true } },
@@ -731,7 +731,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(picker.onClose).not.toHaveBeenCalled();
     });
 
-    it('reviews a detected Provider with the selected Machine, declared models and unchecked availability', async () => {
+    it('shows a detected Provider before Connect and asks nothing after it', async () => {
         // This case retains the Action's default person confirmation in beforeEach.
         installBundledProviderDeclarationsRpcBoundary(providerHarness);
         const candidate = {
@@ -750,26 +750,16 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await waitForHomeGovernance(() => expect(picker.config().catalog.items.some((row: { kind: string }) => row.kind === 'found')).toBe(true));
         const found = picker.config().catalog.items.find((row: { kind: string }) => row.kind === 'found');
         await picker.select(found.key);
-        const readsBeforeReview = providerConnectionReads().length;
-        await picker.modal.pressByTestIdAsync('providers.add:primary');
-        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
-        const [, reviewBody] = vi.mocked(Modal.confirm).mock.calls.at(-1)!;
-        const { t } = await import('@/text');
-        expect(reviewBody).toContain('Ollama');
-        expect(reviewBody).toContain('Mac');
         const { readAccountProviderDeclaration } = await import('@/providers/catalog/accountProviderDeclarations');
         const declaration = readAccountProviderDeclaration(candidate.contributionKey, { kind: 'account' })!;
         const models = 'staticModels' in declaration.definition.catalog ? declaration.definition.catalog.staticModels : [];
         expect(models.length).toBeGreaterThan(0);
-        const detailModels = picker.modal.findAllByType(Item).map(item => item.props.subtitle).filter(Boolean).join(' ');
-        for (const model of models) {
-            expect(reviewBody).toContain(model.name);
-            expect(detailModels).toContain(model.name);
-        }
-        expect(reviewBody).toContain(t('settingsProviders.status.notChecked'));
-        expect(providerConnectionReads()).toHaveLength(readsBeforeReview);
-        expect(run).not.toHaveBeenCalled();
-        expect(picker.onClose).not.toHaveBeenCalled();
+        const detail = picker.modal.findAllByType(Item).map(item => `${item.props.title} ${item.props.subtitle}`).join(' ');
+        for (const model of models) expect(detail).toContain(model.name);
+        await picker.modal.pressByTestIdAsync('providers.add:primary');
+        await vi.waitFor(() => expect(run).toHaveBeenCalledWith(
+            expect.objectContaining({ action: 'enableDetected', machineId: machine.id, candidateId: candidate.candidateId }), expect.any(String)));
+        expect(Modal.confirm).not.toHaveBeenCalled();
     });
 
     it('closes the Provider picker after successful detected Connect withdraws its found row', async () => {

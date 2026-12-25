@@ -16077,6 +16077,7 @@ const fr: ProviderCollectionCopy = {
         editConnection: 'Modifier la connexion',
         editDescription: 'Les modifications s’appliquent aux sessions démarrées ensuite. Sa clé et ses modèles restent sur sa page.',
         changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Changer l’adresse de ${connection} de ${from} à ${to} ?${keySaved ? ' Sa clé enregistrée y sera utilisée.' : ''}`,
+        connectDetectedQuestion: ({ provider, address, keySaved }: { provider: string; address: string; keySaved: boolean }) => `Connecter ${provider} à l’adresse ${address} ?${keySaved ? ' Sa clé enregistrée y sera utilisée.' : ''}`,
         turnOnTitle: "Activer le fournisseur",
         turnOffTitle: "Désactiver le fournisseur",
         machineOutdatedTitle: "Happier n’est pas à jour sur cette machine",

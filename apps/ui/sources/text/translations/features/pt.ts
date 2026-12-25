@@ -16040,6 +16040,7 @@ const pt: ProviderCollectionCopy = {
         editConnection: 'Editar ligação',
         editDescription: 'As alterações aplicam-se às sessões iniciadas depois. A chave e os modelos ficam na respetiva página.',
         changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Alterar o endereço de ${connection} de ${from} para ${to}?${keySaved ? ' A chave guardada será usada lá.' : ''}`,
+        connectDetectedQuestion: ({ provider, address, keySaved }: { provider: string; address: string; keySaved: boolean }) => `Conectar ${provider} em ${address}?${keySaved ? ' A chave guardada será usada lá.' : ''}`,
         turnOnTitle: "Ativar provedor",
         turnOffTitle: "Desativar provedor",
         machineOutdatedTitle: "O Happier está desatualizado nesta máquina",

@@ -82,6 +82,22 @@ describe('the shared Action approval presentation owner', () => {
         expect(readApprovalPreviewSummary(preview, { actionId, actionArgs })).toContain('x-team: not set → blue');
     });
 
+    it.each(['en', 'de'] as const)('asks to connect a detected Provider by its name and address, without an id, in %s', async language => {
+        await preloadTranslations(language); setPreferredLanguageFromSettings(language);
+        const actionId = 'providers.connections.enable_detected';
+        const actionArgs = { action: 'enableDetected', connectionId: 'pc_new', machineId: 'machine-1',
+            candidateId: 'discovery-candidate:v1:found', displayName: null, savedSecretId: null };
+        const preview = { actionId, actionArgs, summary: 'Connect Ollama at http://127.0.0.1:11434?',
+            detectedProvider: { provider: 'Ollama', address: 'http://127.0.0.1:11434', keySaved: false } };
+        const question = t('settingsProvidersCollection.connectDetectedQuestion', { provider: 'Ollama', address: 'http://127.0.0.1:11434', keySaved: false });
+        expect(question).toContain('Ollama');
+        for (const shown of [readApprovalPreviewSummary(preview, { actionId, actionArgs }),
+            presentActionApproval({ actionId, actionArgs, preview, kind: 'confirmation' }).summary]) expect(shown).toBe(question);
+        // The computer is what the rows add; the ids stay under Technical details.
+        expect(describeApprovalActionFields({ actionId, actionArgs, preview }).rows.flatMap(row => row.kind === 'value' && !row.technical ? [row.path] : []))
+            .toEqual(['machineId']);
+    });
+
     it('says what stays when a Project is removed', () => {
         expect(presentActionApproval({ actionId: 'projects.workspace.forget', kind: 'confirmation',
             actionArgs: { serverId: 'home', workspaceId: 'ref' } }).summary).toBe(t('projects.actions.removeConsequence'));

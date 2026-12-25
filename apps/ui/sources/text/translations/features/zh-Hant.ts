@@ -15959,6 +15959,7 @@ const zhHant: ProviderCollectionCopy = {
         editConnection: '編輯連線',
         editDescription: '變更會套用到之後開始的工作階段。金鑰和模型仍在它的頁面上管理。',
         changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `將 ${connection} 的位址從 ${from} 變更為 ${to}？${keySaved ? '已儲存的金鑰將用於新位址。' : ''}`,
+        connectDetectedQuestion: ({ provider, address, keySaved }: { provider: string; address: string; keySaved: boolean }) => `連接位於 ${address} 的 ${provider}？${keySaved ? '已儲存的金鑰將用於該位址。' : ''}`,
         turnOnTitle: "開啟供應商",
         turnOffTitle: "關閉供應商",
         machineOutdatedTitle: "這台機器上的 Happier 版本過舊",

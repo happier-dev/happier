@@ -424,7 +424,6 @@
     "sources/components/approvals/observeActionApprovalContinuation.ts",
     "sources/components/approvals/pluginInstallApprovalFacts.ts",
     "sources/components/approvals/presentApprovalProfileSelection.tsx",
-    "sources/components/approvals/providerConnectionApprovalPresentation.ts",
     "sources/components/approvals/requestOwnedActionExecution.ts",
     "sources/components/approvals/resolveApprovalRequestTitle.ts",
     "sources/components/approvals/resourceProposal/ResourceProposalBody.tsx",

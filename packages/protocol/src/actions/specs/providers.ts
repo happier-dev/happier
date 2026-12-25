@@ -200,6 +200,7 @@ function providerFields(id: ProviderActionIdV1): readonly ActionInputFieldHint[]
       { path: 'gatewayPlacement', title: 'Gateway runs on', widget: 'json' }, { path: 'roleModels', title: 'Additional models', widget: 'json' },
       { path: 'modelSettings', title: 'Model generation settings', widget: 'json' },
     ],
+    'providers.connections.enable_detected': [{ path: 'displayName', title: 'Connection name', widget: 'text' }],
     'providers.connections.endpoint.set': [
       { path: 'endpointTemplateId', title: 'Endpoint', widget: 'text' }, { path: 'baseUrl', title: 'Provider address', widget: 'json' },
       { path: 'scope', title: 'Scope', widget: 'text' },
@@ -251,6 +252,8 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     projectObservationInput: projectProviderInputObservation, projectObservationOutput: projectProviderObservation,
     approvalPresentation: { referenceForField: providerApprovalReference, summary: () => summary,
       projectInput: input => projectProviderApprovalInput(id, input), retainInputOnSettlement: true,
+      // The question names the found Provider; these ids only correlate it.
+      ...(id === 'providers.connections.enable_detected' ? { technicalInputPaths: ['connectionId', 'candidateId'] } : {}),
       ...(id === batchAction.submit ? {
         inputSchema: batchSubmitReviewSchema,
         inputHints: { ...inputHints, fields: inputHints.fields.map((field): ActionInputFieldHint => field.path === 'batch.requests'

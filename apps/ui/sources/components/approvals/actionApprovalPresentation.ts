@@ -15,6 +15,7 @@ import { presentPluginActionApprovalDescription } from '@/sync/domains/plugins/u
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_RECOVERY_KEY_ROTATE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/accountLifecycleActionIdsV1';
 import { readShownProviderAddressChangeV1 } from '@happier-dev/protocol/providers/connections/v1';
+import { readShownDetectedProviderV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { AccountErasureReviewV1Schema, deploymentTargetKindLabelV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { describeTeamItemsLockedAfter } from '@/components/artifacts/teamArtifactCustodyCopy';
@@ -561,7 +562,9 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const addressQuestion = addressChange && addressChange.from !== addressChange.to
         ? [t('settingsProvidersCollection.changeAddressQuestion', addressChange),
             ...(readCarriedApprovalSummary(input.preview)?.split('\n\n').slice(1) ?? [])].join('\n\n') : null;
-    const visibleSummary = serviceShare?.summary ?? addressQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
+    const detectedProvider = spec.id === 'providers.connections.enable_detected' ? readShownDetectedProviderV1(input.preview) : null;
+    const detectedQuestion = detectedProvider ? t('settingsProvidersCollection.connectDetectedQuestion', detectedProvider) : null;
+    const visibleSummary = serviceShare?.summary ?? addressQuestion ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === 'account.credentials.forgetAll' ? [t('settingsAccount.forgetAllCredentialsSubtitle'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')

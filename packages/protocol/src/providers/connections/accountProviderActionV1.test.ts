@@ -1068,6 +1068,28 @@ describe('shared Provider Account Action producer', () => {
     expect(change.state()).toEqual({ address: 'https://next.example/v1', state: 'valid' });
   });
 
+  it('asks an Agent\'s detected Provider by its name and address, and says when a saved key goes there', async () => {
+    const candidateId = 'discovery-candidate:v1:found';
+    const connection = { ...describeAccountProviderConnectionsV1(agentAddressChange().row.catalog, []).connections[0]!, scope: 'machine' };
+    const prepare = (matched: boolean, savedSecretId: string | null = null, id = candidateId) => {
+      const input = PROVIDER_ACTION_INPUT_SCHEMAS_V1['providers.connections.enable_detected'].parse({ action: 'enableDetected', machineId: 'machine',
+        connectionId: matched ? connection.connectionId : 'pc_new', candidateId: id, displayName: null, savedSecretId });
+      // The daemon is the boundary: it says what it found on its computer.
+      const deps = createActionExecutorBoundaryFixture({ providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, setDefault: async () => ({ status: 'unchanged' }),
+        rpc: async () => ({ status: 'success', available: [], availableTruncated: false, diagnostics: [], diagnosticsTruncated: false, connections: matched ? [connection] : [],
+          discoveryCandidates: [{ v: 1, machineId: 'machine', contributionKey: 'happier.provider.ollama/ollama', providerName: 'Ollama', endpointTemplateId: 'native',
+            normalizedEndpointUrl: 'http://127.0.0.1:11434', candidateId, evidence: { kind: 'attributed_listener' }, ownership: 'adopted',
+            connection: matched ? { status: 'matched', connectionId: connection.connectionId } : { status: 'enable_default' } }] }) }) });
+      return prepareApprovalRequest({ deps, actionId: 'providers.connections.enable_detected', input, actionArgs: input,
+        context: { surface: 'agent', authority: 'account_automation', serverId: 'home' } });
+    };
+    expect(await prepare(false)).toMatchObject({ preview: { summary: 'Connect Ollama at http://127.0.0.1:11434?' } });
+    expect(await prepare(false, 'saved-secret')).toMatchObject({ preview: { summary: 'Connect Ollama at http://127.0.0.1:11434? Its saved key will be used there.' } });
+    expect(await prepare(true)).toMatchObject({ preview: { summary: expect.stringContaining('Its saved key will be used there.') } });
+    // A Provider that is gone by now has nothing to ask about.
+    expect(await prepare(false, null, 'discovery-candidate:v1:gone')).toMatchObject({ ok: false, errorCode: 'provider_authorization_changed' });
+  });
+
   it('asks nothing when the address is already set, and still asks before it drops a set address', async () => {
     const change = agentAddressChange(); await change.turnOn();
     const before = change.state();

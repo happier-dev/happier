@@ -10,6 +10,7 @@ import {
   ProviderLocalIdSchema,
   ProviderMachineIdSchema,
 } from '../ids.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 
 export {
   ProviderCatalogCommandFallbackV1Schema,
@@ -85,3 +86,15 @@ export const ProviderLocalInstallationSummaryV1Schema = lazyZodSchema(() => z.st
   managedStartAvailable: z.boolean(),
 }));
 export type ProviderLocalInstallationSummaryV1 = z.infer<typeof ProviderLocalInstallationSummaryV1Schema>;
+
+/** The found Provider a question names, or null where it named none. */
+export function readShownDetectedProviderV1(preview: unknown) {
+  const { provider, address, keySaved } = readRecord(readRecord(preview).detectedProvider);
+  return typeof provider === 'string' && typeof address === 'string' ? { provider, address, keySaved: keySaved === true } : null;
+}
+
+export type ShownDetectedProviderV1 = NonNullable<ReturnType<typeof readShownDetectedProviderV1>>;
+
+export function summarizeDetectedProviderV1({ provider, address, keySaved }: ShownDetectedProviderV1): string {
+  return `Connect ${provider} at ${address}?${keySaved ? ' Its saved key will be used there.' : ''}`;
+}

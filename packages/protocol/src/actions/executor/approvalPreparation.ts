@@ -58,8 +58,9 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1
 import { MachinePoolDeleteInputV1Schema, MachinePoolDeleteReviewV1Schema } from '../../machines/pools/v1.js';
 import { parseProviderActionRequestV1, PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '../../providers/providerActionsV1.js';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '../../rpc/providers.js';
-import { changesNothingAtProviderEndpointV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from '../../providers/connections/endpointPolicyReviewV1.js';
+import { changesNothingAtProviderEndpointV1, hasSavedProviderConnectionKeyV1, prepareProviderEndpointPolicyReviewFromViewV1, summarizeProviderEndpointPolicyReviewV1 } from '../../providers/connections/endpointPolicyReviewV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
+import { summarizeDetectedProviderV1 } from '../../providers/detection/v1.js';
 import { areProviderContributionKeysEqualV1 } from '../../providers/contributionIdentityV1.js';
 import { projectApprovalReviewInput, projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
 import { appendTeamCredentialSourceSummary, prepareTeamCredentialSources, readTeamCredentialApprovalSources } from '../specs/teamCredentialApproval.js';
@@ -579,6 +580,26 @@ export async function prepareApprovalRequest(params: Readonly<{
     return { actionArgs: params.actionArgs, preview: { actionId: params.actionId, actionArgs: projectApprovalReviewInput(spec, params.input),
       summary: authorityDescription ? `${summary}\n\n${typeof authorityDescription === 'string' ? authorityDescription : authorityDescription.fallback}` : summary,
       ...(authorityDescription ? { providerCredentialAuthority: { authorityDescription } } : {}) } };
+  }
+  if (params.actionId === 'providers.connections.enable_detected') {
+    if (!params.deps.providerActionExecute) return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable' };
+    const input = PROVIDER_ACTION_INPUT_SCHEMAS_V1['providers.connections.enable_detected'].parse(params.input);
+    params.context.signal?.throwIfAborted();
+    // The request carries only ids; the computer that found the Provider knows its name and address.
+    const read = await params.deps.providerActionExecute(parseProviderActionRequestV1('providers.connections.describe',
+      { machineId: input.machineId }), params.context);
+    if (!read.ok) return read;
+    const described = DaemonProviderConnectionsDescribeResponseV1Schema.safeParse(read.result);
+    if (!described.success || described.data.status !== 'success') return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable' };
+    const { connections, discoveryCandidates } = described.data;
+    const found = discoveryCandidates.find(candidate => candidate.candidateId === input.candidateId);
+    if (!found) return { ok: false, errorCode: 'provider_authorization_changed', error: 'provider_authorization_changed' };
+    const { connection } = found;
+    const detectedProvider = { provider: found.providerName, address: found.normalizedEndpointUrl.replace(/\/$/, ''),
+      keySaved: input.savedSecretId !== null || connection.status === 'matched'
+        && connections.some(view => view.connectionId === connection.connectionId && hasSavedProviderConnectionKeyV1(view)) };
+    return { actionArgs: params.actionArgs, preview: { actionId: params.actionId, actionArgs: projectApprovalReviewInput(spec, params.input),
+      summary: summarizeDetectedProviderV1(detectedProvider), detectedProvider } };
   }
   if (params.actionId === 'providers.connections.endpoint.set') {
     if (!params.deps.providerActionExecute) return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable' };

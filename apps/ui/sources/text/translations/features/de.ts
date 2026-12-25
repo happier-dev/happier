@@ -16064,6 +16064,7 @@ const de: ProviderCollectionCopy = {
         editConnection: 'Verbindung bearbeiten',
         editDescription: 'Änderungen gelten für danach gestartete Sessions. Schlüssel und Modelle bleiben auf seiner Seite.',
         changeAddressQuestion: ({ connection, from, to, keySaved }: { connection: string; from: string; to: string; keySaved: boolean }) => `Adresse von ${connection} von ${from} in ${to} ändern?${keySaved ? ' Der gespeicherte Schlüssel wird dort verwendet.' : ''}`,
+        connectDetectedQuestion: ({ provider, address, keySaved }: { provider: string; address: string; keySaved: boolean }) => `${provider} unter ${address} verbinden?${keySaved ? ' Der gespeicherte Schlüssel wird dort verwendet.' : ''}`,
         turnOnTitle: "Provider einschalten",
         turnOffTitle: "Provider ausschalten",
         machineOutdatedTitle: "Happier auf diesem Rechner ist veraltet",
