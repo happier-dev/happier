@@ -26,7 +26,8 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('public Doc
     }));
     const { result } = await executeReviewedReachabilityConfigure(fixture, api, review);
     expect(result).toMatchObject({ ok: true });
-    expect(fixture.hostNative.engineReads()).toBe(1);
+    // The other Docker calls look for containers Happier set up itself.
+    expect(fixture.hostNative.calls.filter(call => call.executable === 'docker' && call.args[0] === 'info')).toHaveLength(1);
     expect(fixture.hostNative.dockerUnitMutations.length).toBeGreaterThan(0);
     expect(fixture.elevation.launches.length).toBeGreaterThan(0);
   });

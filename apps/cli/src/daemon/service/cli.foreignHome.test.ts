@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { DaemonOwnerEvaluation } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
 import { planDaemonServiceInstall } from './plan';
@@ -22,6 +23,21 @@ const envScope = createEnvKeyScope([
 
 function isHappierTaskFolderListing(command: string, args: readonly string[] = []): boolean {
   return command === 'powershell.exe' && args.some((arg) => arg.includes('.GetFolder("\\Happier")'));
+}
+
+/** With --json the refusal is the printed answer and a failing exit code. */
+async function expectForeignHomeRefusal(run: () => Promise<void>): Promise<void> {
+  const output = captureStdoutJsonOutput();
+  const previousExitCode = process.exitCode;
+  process.exitCode = undefined;
+  try {
+    await run();
+    expect(output.json()).toMatchObject({ ok: false, error: 'foreign_home_service' });
+    expect(process.exitCode).toBe(1);
+  } finally {
+    output.restore();
+    process.exitCode = previousExitCode;
+  }
 }
 
 afterEach(() => { envScope.restore(); vi.resetModules(); spawnSyncMock.mockReset(); });
@@ -61,7 +77,7 @@ describe('service definition home attribution', () => {
       const cli = await import('./cli');
       expect(cli.resolveDaemonServiceInstallationSnapshotFromEnv()).toMatchObject({ installed: false, autostart: null });
       for (const action of ['stop', 'start', 'restart', 'uninstall'] as const) {
-        await expect(cli.runDaemonServiceCliCommand({ argv: [action, '--json'] })).rejects.toMatchObject({ code: 'foreign_home_service' });
+        await expectForeignHomeRefusal(() => cli.runDaemonServiceCliCommand({ argv: [action, '--json'] }));
       }
       expect(spawnSyncMock.mock.calls.every(([command, args]) => args.includes('/Query') || isHappierTaskFolderListing(command, args))).toBe(true);
       const runtime = cli.resolveDaemonServiceCliRuntimeFromEnv();
@@ -105,8 +121,7 @@ describe('service definition home attribution', () => {
         // An old valid local wrapper cannot authorize an unrelated registered job.
         writeFileSync(definition.path, 'Write-Output "unrelated scheduled task"');
         for (const action of ['stop', 'start', 'restart', 'uninstall'] as const) {
-          await expect(cli.runDaemonServiceCliCommand({ argv: [action, '--json', '--dry-run'] }))
-            .rejects.toMatchObject({ code: 'foreign_home_service' });
+          await expectForeignHomeRefusal(() => cli.runDaemonServiceCliCommand({ argv: [action, '--json', '--dry-run'] }));
         }
       }
       // On Windows the registered wrapper remains authoritative over a local candidate.

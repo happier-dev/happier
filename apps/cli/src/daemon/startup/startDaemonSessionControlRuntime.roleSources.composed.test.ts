@@ -48,7 +48,9 @@ it('reads a selected Role using only the tracked Session requester and refuses a
   const read = () => h.dispatch({ kind: 'admitted_facts.read', demand });
   expect(h.requester.bootstrap.credentials.token).not.toBe('custodian-token');
   expect(await read()).toMatchObject({ ok: true, result: { facts: { kind: 'role_sources', inventory: {
-    status: 'ready', entries: [{ roleId, role }], diagnostics: [],
+    // A Role saved with plain text is read as one inline part.
+    status: 'ready', entries: [{ roleId, role: { ...role,
+      instructions: [{ id: 'inline', kind: 'inline', scope: 'session', text: role.instructions }] } }], diagnostics: [],
   } } } });
   expect(readers).toEqual([`Bearer ${h.requester.bootstrap.credentials.token}`]);
   shared = true;

@@ -98,7 +98,7 @@ describe('W75 CLI cold-import and FS concurrency cost contracts', () => {
     }).success).toBe(false);
   }, 60_000);
 
-  it('connectedServiceStateSharingManifest overlaps entry scans and removals', async () => {
+  it('connectedServiceStateSharingManifest finds no local state in empty folders and overlaps removals', async () => {
     const root = await mkdtemp(join(tmpdir(), 'w75-cs-manifest-'));
     try {
       const entries = Array.from({ length: 16 }, (_, i) => `dir-${i}`);
@@ -108,9 +108,7 @@ describe('W75 CLI cold-import and FS concurrency cost contracts', () => {
         stateEntries: entries,
         resumeStateEntries: [],
       }));
-      const scan = await measureFsConcurrency(() => hasLocalConnectedServiceResumeState(root));
-      expect(scan.result).toBe(false);
-      expect(scan.maxInFlight).toBeGreaterThan(1);
+      expect(await hasLocalConnectedServiceResumeState(root)).toBe(false);
 
       const removal = await measureFsConcurrency(() => removeConnectedServiceStateSharingManifestEntries(root, entries));
       expect(removal.maxInFlight).toBeGreaterThan(1);

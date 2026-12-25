@@ -100,8 +100,10 @@ describe('CLI path canonicalization', () => {
     ));
   });
 
-  it('preserves POSIX case-sensitive identity while normalizing separator input', () => {
-    const upper = resolveCanonicalAbsolutePath('/Users/Alice\\projects/../acme', { platform: 'linux' });
+  it('preserves POSIX case-sensitive identity, and a backslash as part of a name', () => {
+    expect(resolveCanonicalAbsolutePath('/Users/Alice\\projects/acme', { platform: 'linux' })?.path)
+      .toBe('/Users/Alice\\projects/acme');
+    const upper = resolveCanonicalAbsolutePath('/Users/Alice/projects/../acme', { platform: 'linux' });
     const lower = resolveCanonicalAbsolutePath('/users/alice/acme', { platform: 'linux' });
 
     expect(upper).toEqual({

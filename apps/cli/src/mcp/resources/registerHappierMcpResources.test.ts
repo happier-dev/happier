@@ -50,8 +50,7 @@ describe('registerHappierMcpResources', () => {
     const { actionSpecs } = JSON.parse(result.contents[0]!.text) as { actionSpecs: Array<{ id: string }> };
     const ids = actionSpecs.map(spec => spec.id);
     expect(ids).toContain('settings.get');
-    expect(ids).not.toContain('scm.remote.push');
-    expect(ids.includes('file.view.get')).toBe(voiceTransport === 'mounted_client');
+    for (const mounted of ['file.view.get', 'scm.remote.push']) expect(ids.includes(mounted)).toBe(voiceTransport === 'mounted_client');
   });
 
   it('filters the action-specs catalog by surface', async () => {

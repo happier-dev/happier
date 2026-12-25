@@ -7,6 +7,7 @@ import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, readDeploymentTargetLinkArtifa
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
@@ -72,6 +73,8 @@ describe('private target link content through the canonical Account Artifact rea
             getAccountEncryptionMode: async () => 'e2ee' });
         const read = () => runWithServerHttpBaseUrl('http://home.test', () => store.read(reference.contentArtifactId, readOptions));
         get.mockResolvedValueOnce({ status: 200, data: row });
+        // Before it says that a key is missing, the reader asks the Home which key is current.
+        get.mockResolvedValueOnce({ status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }) });
         await expect(read()).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
         get.mockResolvedValueOnce({ status: 200, data: { ...row, encryptionMode: 'plain' } });
         await expect(read()).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });

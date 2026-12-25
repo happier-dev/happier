@@ -29,6 +29,16 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
   };
 });
+// The process list reads /proc synchronously first.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
+    if (probe.deniedPid && String(args[0]) === `/proc/${probe.deniedPid}/cmdline`) {
+      throw Object.assign(new Error('command line unavailable'), { code: 'EACCES' });
+    }
+    return actual.readFileSync(...args);
+  }) as typeof actual.readFileSync };
+});
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {

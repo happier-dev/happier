@@ -73,13 +73,13 @@ describe('dispatchCli (codex local TUI default)', () => {
 
   it('does not force daemon autostart for `happier codex` in a TTY when unset', async () => {
     await expect(dispatchCli({
-      args: ['codex', '--help'],
-      rawArgv: ['happier', 'codex', '--help'],
+      args: ['codex', '--version'],
+      rawArgv: ['happier', 'codex', '--version'],
       terminalRuntime: null,
     })).rejects.toBe(processExit);
 
     expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('0');
-    expect(spawnSync).toHaveBeenCalledWith(executable, ['--help'], expect.any(Object));
+    expect(spawnSync).toHaveBeenCalledWith(executable, ['--version'], expect.any(Object));
   });
 
   it('does not disable daemon autostart when `--started-by=daemon` is used', async () => {

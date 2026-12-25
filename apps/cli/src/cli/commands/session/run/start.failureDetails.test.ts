@@ -23,7 +23,7 @@ describe('session run start failure details through API Token transport', () => 
     // target resolution, SDK transport and CLI result normalization stay real.
     server = createServer(async (request, response) => {
       requests.push(`${request.method} ${request.url}`);
-      if (request.method === 'GET' && request.url === '/v1/machines') {
+      if (request.method === 'GET' && new URL(request.url ?? '/', 'http://home.test').pathname === '/v1/machines') {
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify([ExternalActionMachineBootstrapV1Schema.parse({
           id: 'machine-a', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,

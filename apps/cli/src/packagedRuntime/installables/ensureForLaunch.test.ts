@@ -110,6 +110,7 @@ describe('ensureRuntimeInstallablesForLaunch', () => {
       installableKey: INSTALLABLE_KEYS.CODEX_ACP,
       errorMessage: 'codex-acp is not available on PATH',
       logPath: null,
+      autoInstallRefused: true,
     });
 
     expect(adapter.installOrUpgrade).not.toHaveBeenCalled();
@@ -220,6 +221,7 @@ describe('ensureRuntimeInstallablesForLaunch', () => {
       installableKey: pluginKey,
       errorMessage: 'consent-required-tool is missing',
       logPath: null,
+      autoInstallRefused: true,
     });
     expect(adapter.installOrUpgrade).not.toHaveBeenCalled();
   });
@@ -298,6 +300,7 @@ describe('ensureRuntimeInstallablesForLaunch', () => {
       installableKey: pluginKey,
       errorMessage: 'localharness is missing',
       logPath: null,
+      autoInstallRefused: true,
     });
     expect(adapter.installOrUpgrade).not.toHaveBeenCalled();
   });
@@ -376,6 +379,7 @@ describe('ensureRuntimeInstallablesForLaunch', () => {
       installableKey: pluginKey,
       errorMessage: 'localharness is missing',
       logPath: null,
+      autoInstallRefused: true,
     });
     expect(adapter.installOrUpgrade).not.toHaveBeenCalled();
   });
@@ -751,6 +755,7 @@ describe('ensureRuntimeInstallablesForLaunch', () => {
       installableKey: pluginKey,
       errorMessage: 'acme-runtime-tool is missing',
       logPath: null,
+      autoInstallRefused: true,
     });
     expect(adapter.installOrUpgrade).not.toHaveBeenCalled();
   });
