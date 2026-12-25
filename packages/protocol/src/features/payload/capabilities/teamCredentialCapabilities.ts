@@ -53,7 +53,8 @@ export const TeamCredentialCapabilitiesSchema = lazyZodSchema(() => z.object({
   summariesReadBatchVersion: z.catch(z.optional(z.literal(1)), undefined),
   groupsListBatchVersion: z.catch(z.optional(z.literal(1)), undefined),
   credentialResources: z.object({
-    externalApi: TeamCredentialExternalApiAvailabilityV1Schema,
+    // An answer this build can't read closes the external API only, not every feature of the Home.
+    externalApi: z.catch(TeamCredentialExternalApiAvailabilityV1Schema, { available: false, reason: 'deployment_readiness_unavailable' }),
   }),
 }));
 export type TeamCredentialCapabilities = z.infer<typeof TeamCredentialCapabilitiesSchema>;
