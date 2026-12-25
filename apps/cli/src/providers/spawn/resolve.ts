@@ -976,17 +976,19 @@ export function resolveProviderSpawnDefinitiveRejection(input: Readonly<{
   if (!support.success) {
     return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', { connectionId }) };
   }
-  if (declaration.credential && declaration.credential.transports.length > 1) {
-    try {
-      // Only ambiguity is locally definitive. The canonical resolver owns model
-      // pattern/protocol eligibility; its provisional capability result is ignored.
-      resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: input.agentTargetKey,
-        endpoints: declaration.endpointTemplates, credential: declaration.credential, agent: support.data,
-        model: { id: selection.data.modelId, name: selection.data.modelId } });
-    } catch (error) {
-      if (!(error instanceof ProviderCredentialTransportAmbiguityErrorV1)) throw error;
-      return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', { connectionId }, error) };
+  try {
+    // Only ambiguity and a kind of endpoint this Agent does not speak are locally
+    // definitive; the resolver's provisional capability result is ignored. Later, the
+    // model list leaves out such a connection, which reads as an unreachable endpoint.
+    const { result } = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: input.agentTargetKey,
+      endpoints: declaration.endpointTemplates, credential: declaration.credential, agent: support.data,
+      model: { id: selection.data.modelId, name: selection.data.modelId } });
+    if (result.status === 'incompatible' && result.reasons.includes('no_compatible_protocol')) {
+      return { ok: false, error: createProviderErrorV1(providerBindingIncompatibilityCodeV1(result), { connectionId }) };
     }
+  } catch (error) {
+    if (!(error instanceof ProviderCredentialTransportAmbiguityErrorV1)) throw error;
+    return { ok: false, error: createProviderErrorV1('provider_incompatible_with_agent', { connectionId }, error) };
   }
 
   // The cold manifest is the complete set of model ids only when the Provider

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AgentAcpModelControls, AgentProviderBindingAdapter, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectAnthropicNativeBasePath, readAnthropicNativeCredentialOptionV1 } from '@happier-dev/plugin-sdk/providers';
 import { OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES, ohMyPiPurposeOwnedEnvironmentKeys } from './auth/services/accountPurposes.js';
 
 const PROVIDER_ID = 'happier-provider';
@@ -15,7 +16,11 @@ export const OH_MY_PI_PROVIDER_BINDING_ADAPTER = {
   v: 1, adapterVersion: 1,
   prepare: () => ({ v: 1, materialization: 'configFile' }),
   materialize(input) {
-    if (input.credential.kind !== 'apiKey') throw new Error('Oh My Pi Responses requires a bearer credential');
+    if (input.credential.kind !== 'apiKey') throw new Error('Oh My Pi requires a credential for its selected Provider');
+    const { protocol, normalizedUrl } = input.binding.endpoint;
+    const anthropic = protocol === 'anthropic';
+    // OMP sends a custom Anthropic endpoint only a bearer key unless x-api-key is configured.
+    const xApiKey = anthropic && readAnthropicNativeCredentialOptionV1(input.credential.transport.destination) === 'apiKey';
     const publicHeaders = Object.entries(input.binding.endpoint.publicHeaders);
     // Native string configuration treats an empty environment value as a missing reference.
     if (publicHeaders.some(([, value]) => value === '')) {
@@ -28,8 +33,10 @@ export const OH_MY_PI_PROVIDER_BINDING_ADAPTER = {
     }));
     const headerEnvironment = Object.fromEntries(headers.map(header => [header.reference, header.value]));
     const config = {
-      api: 'openai-responses', baseUrl: input.binding.endpoint.normalizedUrl,
-      headers: Object.fromEntries(headers.map(header => [header.name, header.reference])),
+      api: anthropic ? 'anthropic-messages' : 'openai-responses',
+      // OMP's Anthropic client appends /v1/messages itself.
+      baseUrl: anthropic ? projectAnthropicNativeBasePath(normalizedUrl).replace(/\/$/u, '') : normalizedUrl,
+      headers: { ...Object.fromEntries(headers.map(header => [header.name, header.reference])), ...(xApiKey ? { 'x-api-key': SECRET_ENV_KEY } : {}) },
       // OMP's native custom-model owner supplies its defaults for omitted facts.
       models: [{ id: model.id, name: model.name, ...(model.capabilities?.reasoningControls === 'supported' ? { reasoning: true } : model.capabilities?.reasoningControls === 'unsupported' ? { reasoning: false } : {}), ...(model.contextWindowTokens === undefined ? {} : { contextWindow: model.contextWindowTokens }) }],
     };

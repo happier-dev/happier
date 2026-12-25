@@ -1204,6 +1204,21 @@ describe('provider spawn authorization resolver', () => {
       expect(result).toEqual({ ok: true });
     });
 
+    it('refuses a probed connection of a kind the Agent does not speak as incompatible, not as unreachable', () => {
+      const claudeOnly: ResolvedProviderContribution = { ...contribution, definition: ProviderContributionV1Schema.parse({
+        ...definition, compatibilityOverrides: [],
+        endpointTemplates: [{ ...definition.endpointTemplates[0]!, id: 'claude', protocol: 'anthropic' }],
+        credential: { kind: 'apiKey', required: true, transports: [{ id: 'key', protocols: ['anthropic'], uses: ['probe', 'runtime'],
+          destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' } }] },
+        catalog: { ...definition.catalog, probes: [{ endpointTemplateId: 'claude', path: '/models', parser: 'anthropic-models' }] },
+      }) };
+      expect(resolveProviderSpawnDefinitiveRejection({
+        selection: definitiveSelection('probe-only'), agentTargetKey: 'agent:happier.agent.codex/codex', agentId: 'codex',
+        providerSettings: providerSettings(),
+        registry: staticPreflightRegistry(new Map([[canonicalContributionKey, claudeOnly]])),
+      })).toMatchObject({ ok: false, error: { code: 'provider_incompatible_with_agent', action: 'choose_connection', connectionId } });
+    });
+
     it('keeps a static catalog model eligible when authorization is deferred', () => {
       const result = resolveProviderSpawnDefinitiveRejection({
         selection: definitiveSelection(),

@@ -260,7 +260,7 @@ describe('OhMyPi plugin activation', () => {
       transport: {
         kind: 'stdio',
         executable: { kind: 'systemTool', id: 'ohmypi-cli' },
-        args: ['acp'],
+        args: ['acp', '--approval-mode', 'always-ask'],
       },
       definition: expect.objectContaining({
         acceptsVerifiedImageInput: true,

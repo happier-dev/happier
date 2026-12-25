@@ -1,6 +1,7 @@
 import { OH_MY_PI_PROVIDER_BINDING_ADAPTER, OH_MY_PI_PROVIDER_OWNED_ENV_KEYS } from './agent/providerBinding.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1, OPENAI_RESPONSES_BEARER_TRANSPORT_V1 } from '@happier-dev/plugin-sdk/providers';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import type { HookHandler } from '@happier-dev/plugin-sdk/hooks';
 import { resolveSessionFileStoreLaunchEnvironment } from '@happier-dev/plugin-sdk/sessions/file-stores';
@@ -109,13 +110,11 @@ export const OH_MY_PI_PLUGIN = definePlugin({
         })),
         providerRequirements: {
           supportsReasoningEffort: true,
-          acceptsProtocols: ['openai-responses'],
+          acceptsProtocols: ['openai-responses', 'anthropic'],
           required: { streaming: true, toolRoundTrips: true },
           credentialSupport: {
             supportsNoAuth: false,
-            apiKeyTransports: [{ protocol: 'openai-responses', destination: {
-              kind: 'httpHeader', names: ['authorization'], formats: ['bearer'],
-            } }],
+            apiKeyTransports: [OPENAI_RESPONSES_BEARER_TRANSPORT_V1, ...Object.values(ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1)],
           },
           authIsolation: {
             suppressConnectedServiceIds: [...new Set(OH_MY_PI_CONNECTED_ACCOUNT_PURPOSES.map(row => buildQualifiedPluginContributionKey(row.service)))],

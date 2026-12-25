@@ -37,7 +37,7 @@ const ERROR_SUMMARIES = {
   provider_account_grant_stale: 'The Provider account access grant changed.',
   provider_not_enabled_on_machine: 'The Provider is not enabled on this machine.',
   provider_machine_grant_stale: 'The Provider machine access grant changed.',
-  provider_incompatible_with_agent: 'The Provider is incompatible with this Agent.',
+  provider_incompatible_with_agent: 'This Agent cannot use this Provider connection or model.',
   provider_compatibility_unverified: 'Happier on the selected machine is out of date and refuses models it has not checked with this Agent.',
   provider_secret_missing: 'The Provider credential is missing.',
   provider_secret_unavailable: 'The Provider credential is temporarily unavailable.',
@@ -85,7 +85,7 @@ const ERROR_SUMMARIES = {
 
 const RECOVERY_GUIDANCE = {
   review_features: 'Review Provider availability and try again.',
-  choose_connection: 'Choose an available Provider connection.',
+  choose_connection: 'Choose a Provider connection that this Agent supports.',
   restore_plugin: 'Restore or re-enable the Provider plugin.',
   enable_connection: 'Enable the Provider connection and try again.',
   review_account_grant: 'Review the Provider account access grant.',

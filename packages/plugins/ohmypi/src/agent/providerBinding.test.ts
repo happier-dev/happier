@@ -5,6 +5,8 @@ import type { AgentProviderBindingAdapter, AgentProviderBindingMaterializeInput,
 import { activate, PLUGIN_MANIFEST } from '../index.js';
 import { join } from 'node:path';
 import { ProviderPublicHeadersV1Schema } from '@happier-dev/protocol';
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { resolveProviderBindingDeclarationCompatibilityV1 } from '@happier-dev/protocol/providers/compatibility/resolve';
 
 function materializeInput(adapter: AgentProviderBindingAdapter, publicHeaders: Readonly<Record<string, string>>): AgentProviderBindingMaterializeInput {
   const transport = { id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
@@ -76,6 +78,36 @@ describe('Oh My Pi selected Provider binding', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([
+    { name: 'x-api-key', format: 'raw', headers: { 'x-api-key': 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY' } },
+    { name: 'authorization', format: 'bearer', headers: {} },
+  ] as const)('hands an Anthropic connection with a $name key to Oh My Pi', async ({ name, format, headers }) => {
+    const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const adapter = fixture.registration('agents', 'ohmypi')?.providerBinding;
+      if (!adapter) throw new Error('Expected selected Provider adapter');
+      const transport = { id: 'key', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name, format } } as const;
+      expect(resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: 'agent:happier.agent.ohmypi/ohmypi',
+        endpoints: [{ id: 'claude', protocol: 'anthropic', baseUrl: 'https://claude.example.test/v1',
+          capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } }],
+        credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [transport] },
+        agent: AgentProviderRequirementsV1Schema.parse(PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements),
+        model: { id: 'claude-selected', name: 'Selected model', capabilities: { toolRoundTrips: 'supported' } } }).result).toMatchObject({ status: 'experimental', selectedProtocol: 'anthropic' });
+      const input = materializeInput(adapter, {});
+      const materialized = await adapter.materialize({ ...input,
+        binding: { ...input.binding, runtimeCredentialTransport: transport,
+          endpoint: { ...input.binding.endpoint, protocol: 'anthropic', normalizedUrl: 'https://claude.example.test/v1' } },
+        credential: { kind: 'apiKey', transport, value: 'fake-downstream-only' } });
+      if (materialized.kind !== 'configFile') throw new Error('Expected private extension');
+      const registration: unknown[][] = [];
+      const extension = await import(/* @vite-ignore */ `data:text/javascript;base64,${Buffer.from(materialized.files[0]!.utf8).toString('base64')}`);
+      await extension.default({ registerProvider: (...args: unknown[]) => registration.push(args) });
+      expect(registration).toEqual([['happier-provider', expect.objectContaining({ api: 'anthropic-messages',
+        baseUrl: 'https://claude.example.test', apiKey: 'HAPPIER_OH_MY_PI_PROVIDER_API_KEY', headers })]]);
+      expect(materialized.files[0]!.utf8).not.toContain('fake-downstream-only');
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['create', 'resume'] as const)('launches the selected model on the native %s ACP route', async (kind) => {
     const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
     const factory = fixture.registration('agents', 'ohmypi')?.factory;
@@ -98,7 +130,7 @@ describe('Oh My Pi selected Provider binding', () => {
       } } } } as unknown as AgentSessionRuntimeContext;
     const opened = await runtime.sessions.open(request, context);
     expect(open).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
-      args: ['acp', '--extension', join('/private/binding', 'provider.mjs'), '--model', 'happier-provider/vendor/selected-model'],
+      args: ['acp', '--approval-mode', 'always-ask', '--extension', join('/private/binding', 'provider.mjs'), '--model', 'happier-provider/vendor/selected-model'],
     }) }));
     const codec = open.mock.calls[0]![1].definition?.models;
     const native = { id: 'happier-provider/vendor/selected-model', name: 'Selected' };
@@ -128,7 +160,7 @@ describe('Oh My Pi selected Provider binding', () => {
       } } } } as unknown as AgentExecutionRunRuntimeContextV1;
     const opened = await (runtime.sessions?.open as AgentConversationOpener)(request, context);
     expect(openExecutionRunConversationV1).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
-      args: ['acp', '--extension', join('/private/binding', 'provider.mjs'), '--model', 'happier-provider/vendor/selected-model'],
+      args: ['acp', '--approval-mode', 'always-ask', '--extension', join('/private/binding', 'provider.mjs'), '--model', 'happier-provider/vendor/selected-model'],
     }) }));
     await opened?.dispose(); await fixture.dispose();
   });

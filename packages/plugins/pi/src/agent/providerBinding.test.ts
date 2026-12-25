@@ -1,6 +1,8 @@
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { AgentProviderBindingMaterializeInput } from '@happier-dev/plugin-sdk/agents/runtime';
+import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+import { resolveProviderBindingDeclarationCompatibilityV1 } from '@happier-dev/protocol/providers/compatibility/resolve';
 import { activate, PLUGIN_MANIFEST } from '../index.js';
 
 // The models.json file is the native configuration boundary. Registration and
@@ -67,5 +69,39 @@ describe('Pi selected Provider binding', () => {
       expect(native.resolveConfigValue(provider.apiKey, { HAPPIER_PI_PROVIDER_API_KEY: 'fake-downstream-only' })).toBe('fake-downstream-only');
       expect(native.resolveConfigValue(provider.headers['x-literal']!)).toBe('!do-not-execute $HOME');
     }
+  });
+
+  it.each([
+    { url: 'https://api.anthropic.com/', baseUrl: 'https://api.anthropic.com', name: 'x-api-key', format: 'raw', authHeader: undefined, efforts: ['low', 'high', 'max'] },
+    { url: 'http://127.0.0.1:7777/gateway/v1', baseUrl: 'http://127.0.0.1:7777/gateway', name: 'authorization', format: 'bearer', authHeader: true, efforts: ['low', 'high'] },
+  ] as const)('hands an Anthropic connection with a $name key to Pi', async ({ url, baseUrl, name, format, authHeader, efforts }) => {
+    const fixture = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    onTestFinished(() => fixture.dispose());
+    const adapter = fixture.registration('agents', 'pi')?.providerBinding;
+    if (!adapter) throw new Error('selected Provider binding is missing');
+    const transport = { id: 'key', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name, format } } as const;
+    expect(resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey: 'agent:happier.agent.pi/pi',
+      endpoints: [{ id: 'claude', protocol: 'anthropic', baseUrl: url,
+        capabilities: { streaming: 'supported', toolRoundTrips: 'supported', statefulResponses: 'unknown', reasoningControls: 'supported' } }],
+      credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [transport] },
+      agent: AgentProviderRequirementsV1Schema.parse(PLUGIN_MANIFEST.contributes.agents[0]?.providerRequirements),
+        model: { id: 'claude-selected', name: 'Selected model', capabilities: { toolRoundTrips: 'supported' } } }).result).toMatchObject({ status: 'experimental', selectedProtocol: 'anthropic' });
+    const model = { id: 'claude-selected', name: 'Selected model', capabilities: { reasoningControls: 'supported' as const },
+      modelOptions: [{ id: 'reasoning_effort', name: 'Effort', type: 'select' as const, currentValue: 'high',
+        options: efforts.map(value => ({ value, name: value })) }] };
+    const materialized = await adapter.materialize({
+      v: 1, prepared: adapter.prepare({ v: 1, agentTargetKey: 'agent-target', connectionId: 'pc_claude', model }),
+      binding: { v: 1, agentTargetKey: 'agent-target', contributionKey: null, selection: { connectionId: 'pc_claude', model },
+        endpoint: { endpointTemplateId: 'claude', normalizedUrl: url, protocol: 'anthropic', publicHeaders: {} },
+        runtimeCredentialTransport: transport, compatibilityFingerprint: 'admitted' },
+      credential: { kind: 'apiKey', transport, value: 'fake-downstream-only' },
+    });
+    if (materialized.kind !== 'configFile') throw new Error('Expected private configuration');
+    // Pi 1.11.0 api/anthropic-messages.js appends /v1/messages; its models refuse a thinking budget where "max" effort exists.
+    expect(JSON.parse(materialized.files[0]!.utf8)).toEqual({ providers: { 'happier-provider': {
+      api: 'anthropic-messages', baseUrl, apiKey: '${HAPPIER_PI_PROVIDER_API_KEY}', ...(authHeader ? { authHeader } : {}), headers: {},
+      models: [{ id: 'claude-selected', name: 'Selected model', reasoning: true,
+        ...(efforts.length === 3 ? { compat: { forceAdaptiveThinking: true } } : {}) }],
+    } } });
   });
 });
