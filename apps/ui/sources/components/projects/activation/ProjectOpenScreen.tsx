@@ -1001,7 +1001,8 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
         case 'opened':
             // Accepted but not focused here: the only next step is to go to it ("prepared" is readiness, not setup success).
             return props.open.focusUnavailable ? <AttentionBanner testID="projects.open.acceptedUnfocused" tone="neutral"
-              title={t('projects.open.opened', { machine: props.sentenceMachineName(result.workspace.machineId) })}
+              title={t('projects.open.opened', { machine: props.sentenceMachineName('controller' in result.workspace
+                  ? result.workspace.controller.machineId : result.workspace.machineId) })}
               description={result.directory} details={[result.setup]}
               action={{ label: t('projects.open.focus'), onPress: () => props.open.submit() }} /> : null;
         case 'ambiguous':

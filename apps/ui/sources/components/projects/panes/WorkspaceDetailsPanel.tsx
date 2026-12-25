@@ -39,6 +39,7 @@ import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browse
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveProjectCheckoutWorkspaceRef, resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { useWorkspaceDetailsMachineName } from './useWorkspaceDetailsMachineName';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
@@ -211,12 +212,13 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         pane.openDetailsTab(createWorkspaceSyncRelationshipDetailsTab(summary, workspaceSyncSelectedRefId(summary)), { intent: 'pinned' });
     }, [pane.openDetailsTab, workspaceSyncSelectedRefId]);
     const openWorkspaceSyncAddMachineForProject = React.useCallback(() => {
-        openWorkspaceSyncAddMachine(selectedWorkspaceRef ?? {
+        if (isManagedWorkspaceRefV2(props.workspaceRef)) return;
+        openWorkspaceSyncAddMachine(selectedWorkspaceRef && !isManagedWorkspaceRefV2(selectedWorkspaceRef) ? selectedWorkspaceRef : {
             serverId: props.workspaceRef.serverId,
             machineId: props.workspaceRef.machineId,
             rootPath: effectiveRootPath,
         }, openWorkspaceSyncDetails);
-    }, [effectiveRootPath, openWorkspaceSyncDetails, props.workspaceRef.machineId, props.workspaceRef.serverId, selectedWorkspaceRef]);
+    }, [effectiveRootPath, openWorkspaceSyncDetails, props.workspaceRef, selectedWorkspaceRef]);
 
     const emptyEditorScope = workspaceScope;
     // The editor column with nothing open (lab EM1). The Project's own facts and where it is available open from the
@@ -244,7 +246,8 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
                 title={t('workspaceSync.availableOn')}
                 serverId={props.workspaceRef.serverId}
                 workspaceRefId={selectedWorkspaceRef?.id ?? null}
-                onAddMachine={openWorkspaceSyncAddMachineForProject}
+                // Sync links folders on computers; a folder on a server is reached where it is.
+                onAddMachine={isManagedWorkspaceRefV2(props.workspaceRef) ? undefined : openWorkspaceSyncAddMachineForProject}
                 onOpenDetails={openWorkspaceSyncDetails}
                 onOpenConflicts={openWorkspaceSyncConflicts}
             />
@@ -255,15 +258,15 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         kind: 'project',
         workspaceRefId: props.workspaceRef.id,
         serverId: props.workspaceRef.serverId,
-        machineId: props.workspaceRef.machineId,
+        machineId: workspaceScope.machineId,
         rootPath: props.workspaceRef.rootPath,
         activeRootPath: effectiveRootPath,
     }), [
         effectiveRootPath,
         props.workspaceRef.id,
-        props.workspaceRef.machineId,
         props.workspaceRef.rootPath,
         props.workspaceRef.serverId,
+        workspaceScope.machineId,
     ]);
 
     const detailsSurfaceCallbacks = React.useMemo(() => createDetailsSurfacePaneCallbacks({
@@ -286,7 +289,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         scopeId: props.scopeId, scope: 'workspaceDetails', accountLifetime: scopedPluginProjection.accountLifetime,
         openDetailsTab: pane.openDetailsTab, platform: resolveBrowserSurfacePlatform(props.platform),
         browserProfile: props.browserProductModels?.browserProfile?.profile,
-        localServiceAddressScope: { machineId: props.workspaceRef.machineId,
+        localServiceAddressScope: { machineId: workspaceScope.machineId,
             scope: 'workspace', workspaceRoot: effectiveRootPath },
     });
     const detailsSurfaceRenderers = React.useMemo(() => createWorkspaceDetailsSurfaceRenderers({
@@ -301,7 +304,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         workspaceCacheKey,
         workspaceScope,
         serverId: props.workspaceRef.serverId,
-        machineId: props.workspaceRef.machineId,
+        machineId: workspaceScope.machineId,
         rootPath: props.workspaceRef.rootPath,
         activeRootPath: effectiveRootPath,
         presentation: deviceType === 'phone' ? 'screen' : 'panel',
@@ -343,7 +346,6 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         props.scopeId,
         props.sessionIdForAugmentation,
         props.workspaceRef.id,
-        props.workspaceRef.machineId,
         props.workspaceRef.rootPath,
         props.workspaceRef.serverId,
         pluginSurfaceFormFactor,

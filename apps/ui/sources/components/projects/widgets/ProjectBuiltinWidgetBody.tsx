@@ -65,8 +65,9 @@ type Props = Readonly<{ id: Exclude<BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidg
 
 /** Native Project bodies consume only the generic binder's admitted exact checkout, or the Project surface itself. */
 export function ProjectBuiltinWidgetBody(props: Props | Readonly<{ id: ProjectSurfaceBuiltinWidgetIdV1; target: ProjectSurfaceTargetV1; serverId: string; testID: string }>): React.ReactElement {
-    if (props.id === 'project_readiness') return <ProjectReadinessWidgetBody target={props.target} testID={props.testID} />;
-    if (props.id === 'project_automations') return <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
+    if ('target' in props) return props.id === 'project_readiness'
+        ? <ProjectReadinessWidgetBody target={props.target} testID={props.testID} />
+        : <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
     if (props.id === 'project_about') return <AboutBody {...props} />;
     if (props.id === 'project_code') return <CodeBody {...props} />;
     if (props.id === 'project_readme') return <ReadmeBody {...props} />;
@@ -82,9 +83,9 @@ function useScope(checkout: WorkspaceRefV1): WorkspaceScopeBase {
     return React.useMemo(() => workspaceScopeFromProject(checkout, checkout.rootPath),
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [workspace.serverId, workspace.workspaceId, workspace.rootPath,
-            'kind' in workspace ? workspace.managedId : workspace.machineId,
-            'kind' in workspace ? workspace.controller.machineId : null,
-            'kind' in workspace ? workspace.controller.installationId : null]);
+            workspace.kind === 'managed' ? workspace.managedId : workspace.machineId,
+            workspace.kind === 'managed' ? workspace.controller.machineId : null,
+            workspace.kind === 'managed' ? workspace.controller.installationId : null]);
 }
 
 function useProjectNavigation(workspace: WorkspaceAddressV2, checkout: WorkspaceRefV1) {

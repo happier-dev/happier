@@ -62,4 +62,19 @@ describe('Project shared folder summary', () => {
         expect(folderReads).toHaveLength(2);
         expect(folderReads[1]?.searchParams.get('projectKey')).toBe('other-project');
     });
+
+    it('offers no Add computer for a folder on a server, which cannot be linked to another computer', async () => {
+        const checkout = { id: 'checkout-id', serverId: runtime.serverId, rootPath: '/repo', projectKey: 'canonical-project', createdAtMs: 1 };
+        const destinationTab = { ...createProjectInfoDetailsTab(), isPinned: true, isPreview: false };
+        const screen = await renderScreen(<runtime.Wrapper>
+            <WorkspaceDetailsPanel workspaceRef={{ ...checkout, machineId: 'm1' }} scopeId="session:s1" destinationTab={destinationTab} />
+        </runtime.Wrapper>);
+        expect(screen.findByTestId('workspace-sync-add-machine')).not.toBeNull();
+        await screen.update(<runtime.Wrapper>
+            <WorkspaceDetailsPanel workspaceRef={{ ...checkout, v: 2, kind: 'managed', managedId: 'guest',
+                controller: { machineId: 'm1', installationId: 'installation' } }} scopeId="session:s1" destinationTab={destinationTab} />
+        </runtime.Wrapper>);
+        expect(screen.findByTestId('workspace-sync-none')).not.toBeNull();
+        expect(screen.findByTestId('workspace-sync-add-machine')).toBeNull();
+    });
 });

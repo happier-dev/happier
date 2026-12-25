@@ -88,9 +88,9 @@ export function useMachineFreshCopies(serverId: string, machineId: string) {
     return getWorkspaceSyncCommittedCopyPreview({ accountId, signal, request: {
       kind: 'preview', workspace: { serverId, refId: copy.source.id },
       machineId: copy.relationship.controllerMachineId, expectedRelationship: copy.relationship,
-      targetMachineId: copy.target.machineId, targetWorkspaceRefId: copy.target.id,
+      targetMachineId: machineId, targetWorkspaceRefId: copy.target.id,
     } });
-  }, [accountId, binding, serverId]);
+  }, [accountId, binding, machineId, serverId]);
   React.useEffect(() => {
     if (!binding || !rawCopies || lifetime.signal.aborted) return;
     // Settlement requests a refresh; pending/dismissed notices do not change copy facts.

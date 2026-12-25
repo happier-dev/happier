@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { WorkspaceSyncPersistentModeV1, WorkspaceSyncDestinationIntentV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { evaluateSessionHandoffWorkspaceTransferSourcePathSafety } from '@happier-dev/protocol/sessions/control/handoff/workspaceTransferSourcePathSafety';
 import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -36,7 +36,7 @@ import {
 import { useMachineListStatusByServerId, useMachineRecordValues, useMachineListByServerId } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readCurrentMachineIrohEndpoint } from '@/sync/domains/transfers/runtime/transferRuntime/routing/resolveMachineCarrierPreselection';
-import { tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { canAttemptMachineSpawn } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -151,9 +151,10 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         : sourceRef?.machineId === props.source.machineId ? sourceRef : null;
     const linkedSource = summaries.some((summary) => props.source.id
         && (summary.alpha.workspaceRefId === props.source.id || summary.beta.workspaceRefId === props.source.id));
-    const hub = linkedSource
+    const hubFolder = linkedSource
         ? selectWorkspaceSyncAddMachineHub(summaries, props.source.id ?? '')
         : source;
+    const hub = hubFolder && !isManagedWorkspaceRefV2(hubFolder) ? hubFolder : null;
     const hubConflict = linkedSource && !hub;
     const allMachines = React.useMemo(() => resolveServerScopedMachines({
         serverId: props.source.serverId,
@@ -233,7 +234,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         const other = summary.alpha.workspaceRefId === hubId ? summary.beta
             : summary.beta.workspaceRefId === hubId ? summary.alpha
                 : null;
-        return other?.workspaceRef && tryBuildWorkspaceCacheKey(other.workspaceRef) === targetKey;
+        return other?.workspaceRef && tryBuildWorkspaceCacheKey(workspaceScopeFromProject(other.workspaceRef, other.workspaceRef.rootPath)) === targetKey;
     }) ?? null : null;
     // While this form's own link is being made, and once it is, the link found here is that one.
     const alreadyLinked = phase === 'idle' && !replacement ? existing : null;
@@ -370,7 +371,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 if (!opened.ok) throw workspaceSyncActionError(opened.errorCode, opened.error, opened);
                 const accepted = OpenProjectResultV1Schema.parse(opened.result);
                 if (accepted.kind === 'outcomeUnknown') setInspectRequired(true);
-                if (accepted.kind !== 'opened' || accepted.workspace.serverId !== props.source.serverId
+                if (accepted.kind !== 'opened' || accepted.workspace.kind === 'managed' || accepted.workspace.serverId !== props.source.serverId
                     || accepted.workspace.machineId !== props.source.machineId) throw new Error(t('common.saveError'));
                 sourceCheckout = accepted.workspace;
                 setMaterializedSource(sourceCheckout);
@@ -635,7 +636,7 @@ export function openWorkspaceSyncReplaceRelationship(summary: WorkspaceSyncRelat
     onOpenExisting: (summary: WorkspaceSyncRelationshipSummary) => void): void {
     const source = summary.alpha.workspaceRef;
     const target = summary.beta.workspaceRef;
-    if (!source || !target) return;
+    if (!source || !target || isManagedWorkspaceRefV2(source) || isManagedWorkspaceRefV2(target)) return;
     openWorkspaceSyncAddMachine(source, onOpenExisting, {
         targetMachineId: target.machineId,
         ...(summary.relationship.provenance?.kind === 'worker_clean_copy' ? { purpose: 'worker_clean_copy' } : {}),

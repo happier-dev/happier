@@ -12,6 +12,7 @@ import { scmStatusSync } from '@/scm/scmStatusSync';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useWorkspaceRefs, useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
 import { useProjectSource } from './useProjectSources';
 
@@ -46,8 +47,7 @@ export function useProjectSourceWorkspaceChoice(input: Readonly<{
     const selected = selectedKey ? resolveWorkspaceRefV1(candidates, selectedKey,
         { normalizeServerId: resolveServerProfileScopeIdForIdentifier }) : null;
     const workspace = selected?.kind === 'resolved' ? selected.ref : null;
-    const scope = React.useMemo(() => workspace ? { serverId: workspace.serverId, machineId: workspace.machineId,
-        rootPath: workspace.rootPath } : null, [workspace?.serverId, workspace?.machineId, workspace?.rootPath]);
+    const scope = React.useMemo(() => workspace ? workspaceScopeFromProject(workspace, workspace.rootPath) : null, [workspace]);
     const snapshot = useWorkspaceScmSummarySnapshot(scope);
     const [loading, setLoading] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);

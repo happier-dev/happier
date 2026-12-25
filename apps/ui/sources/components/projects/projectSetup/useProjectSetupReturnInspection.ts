@@ -14,7 +14,7 @@ export function useProjectSetupReturnInspection(origin: PluginUiNewSessionSeedOr
     const setupOrigin = origin?.kind === 'project' && origin.page === 'scripts' && origin.purpose !== 'session' ? origin : null;
     const { binding } = useServerCredentialAccountScopeBinding(setupOrigin?.workspace.serverId);
     const { read, effectiveDefinition } = useProjectDefinitionInspection(
-        setupOrigin?.workspace ?? null,
+        setupOrigin && setupOrigin.workspace.kind !== 'managed' ? setupOrigin.workspace : null,
         binding?.accountId === setupOrigin?.accountId ? binding : null,
         { kind: 'setup' },
     );

@@ -1,4 +1,5 @@
 import { resolveWorkspaceDisplayLabel } from '@/sync/domains/workspaces/workspaceLabel';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
@@ -6,17 +7,18 @@ import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces
 const MANAGED_FOLDER_NAME = /^[a-f0-9]{64}$/;
 
 function projectWorkspaceDisplayFacts(workspaceRef: WorkspaceRefV1) {
-    const { id, serverId, machineId, rootPath } = workspaceRef;
+    const { id, serverId, rootPath } = workspaceRef;
+    const scope = workspaceScopeFromProject(workspaceRef, rootPath);
     const folderName = resolveWorkspacePathBasenameV1(String(rootPath ?? '').trim());
     const label = resolveWorkspaceDisplayLabel({
-        scope: { serverId, machineId, rootPath },
+        scope,
         workspaceRef,
         fallbackPathLabel: folderName && MANAGED_FOLDER_NAME.test(folderName) ? folderName.slice(0, 7) : folderName ?? rootPath,
     });
     const path = rootPath.replace(/[\\/]+$/, '');
     const parent = path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
     return { label, path, parentName: resolveWorkspacePathBasenameV1(parent),
-        identity: JSON.stringify([id, serverId, machineId, rootPath]) };
+        identity: JSON.stringify([id, serverId, scope.machineId, rootPath]) };
 }
 
 function resolveWorkspaceDisplayNames(rows: readonly ReturnType<typeof projectWorkspaceDisplayFacts>[]): string[] {

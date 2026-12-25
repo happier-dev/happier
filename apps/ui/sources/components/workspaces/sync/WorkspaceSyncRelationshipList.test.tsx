@@ -316,6 +316,18 @@ describe('WorkspaceSyncRelationshipRow', () => {
         expect(items.at(-1)).toMatchObject({ id: 'terminate', category: 'stop' });
     });
 
+    it('offers a link change only between folders on computers, not for a folder on a server', async () => {
+        const summary = createSummary(0, 'keep_synced');
+        const { machineId, ...alphaRef } = summary.alpha.workspaceRef as Readonly<{ id: string; serverId: string; machineId: string; rootPath: string; createdAtMs: number }>;
+        const itemIds = (screen: RenderedScreen) => (screen.findAllByType('DropdownMenu')[0]?.props.items as ReadonlyArray<{ id: string }>).map(item => item.id);
+        const screen = await renderScreen(<WorkspaceSyncRelationshipRow summary={summary} />);
+        expect(itemIds(screen)).toContain('replace');
+        await screen.update(<WorkspaceSyncRelationshipRow summary={{ ...summary, alpha: { ...summary.alpha, workspaceRef: {
+            ...alphaRef, v: 2, kind: 'managed', managedId: 'guest', controller: { machineId, installationId: 'installation' } } } }} />);
+        expect(itemIds(screen)).toContain('open-alpha');
+        expect(itemIds(screen)).not.toContain('replace');
+    });
+
     it('tells two folders on the same machine apart in the open actions', async () => {
         const summary = createSummary(0, 'keep_synced');
         const sameNameSummary = {

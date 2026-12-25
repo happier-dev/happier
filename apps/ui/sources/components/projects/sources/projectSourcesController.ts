@@ -548,10 +548,11 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 const basis = current ? draftBases.get(current.id) ?? draftOf(current) : submittedDraft;
                 // Only a first Save repeats who has access. Later the list goes along only when the owner changes it.
                 const repeatsAudience = current !== null && await audienceUnrecorded(current);
+                let created: ReturnType<typeof ProjectSourcesCreateActionOutputV1Schema.parse> | null = null;
                 const result = current
                     ? ProjectSourcesUpdateOutputV1Schema.parse(await invoke('projects.sources.update', { serverId: scope.serverId, sourceId: current.id, expectedRevision: current.revision,
                         patch: { ...(repeatsAudience ? { audience: current.audience } : {}), ...editedFields(draft, basis) } }))
-                    : ProjectSourcesCreateActionOutputV1Schema.parse(await invoke('projects.sources.create', createIntent!.input, undefined, createIntent!.input.requestKey));
+                    : created = ProjectSourcesCreateActionOutputV1Schema.parse(await invoke('projects.sources.create', createIntent!.input, undefined, createIntent!.input.requestKey));
                 if (disposed) return;
                 if (result.ok) {
                     const latest = target ? drafts.get(target) : materializeCreationDraft(state.creationDraft);
@@ -564,7 +565,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                     if (retained) { drafts.set(result.source.id, retained); draftBases.set(result.source.id, draftOf(result.source)); }
                     if (state.selectedId === target) publish({ selectedId: result.source.id, draft: retained });
                     if (!current) {
-                        createdCheckout = 'checkout' in result ? result.checkout : undefined;
+                        createdCheckout = created?.ok ? created.checkout : undefined;
                         createIntent = null; uncertainDraft = null; inspectedCreateAbsence = false; createRetryConfirmed = false;
                         publish({ uncertainCreate: false, creationDraft: null });
                     }

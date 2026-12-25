@@ -75,7 +75,6 @@ describe('buildProjectsListGroups', () => {
             activeServerId: 'server-a', workspaceRefs: [first, second], pinnedWorkspaceRefIds: ['duplicate'],
         });
         expect(groups.pinned.map((ref) => ref.rootPath)).toEqual(['/repo-a', '/repo-b']);
-        expect(groups.machineGroups).toEqual([]);
     });
 
     it('orders equally recent leaves deterministically without changing their exact Home/root', () => {
@@ -86,7 +85,7 @@ describe('buildProjectsListGroups', () => {
         ];
         const project = (items: readonly WorkspaceRefV1[]) => buildProjectsListGroups({
             activeServerId: 'server-a', workspaceRefs: items, pinnedWorkspaceRefIds: [],
-        }).machineGroups[0]?.items.map(({ id, serverId, rootPath }) => ({ id, serverId, rootPath }));
+        }).projectGroups.flatMap(group => group.items).map(({ id, serverId, rootPath }) => ({ id, serverId, rootPath }));
         expect(project(refs)).toEqual([
             { id: 'a', serverId: 'server-a', rootPath: '/a' },
             { id: 'z', serverId: 'server-a', rootPath: '/z' },
@@ -94,7 +93,7 @@ describe('buildProjectsListGroups', () => {
         expect(project([...refs].reverse())).toEqual(project(refs));
     });
 
-    it('orders pinned by pinned ids and groups remaining by machineId', () => {
+    it('orders pinned by pinned ids', () => {
         const refs: WorkspaceRefV1[] = [
             makeWorkspaceRef({ id: 'a', machineId: 'm1', rootPath: '/a', lastOpenedAtMs: 10 }),
             makeWorkspaceRef({ id: 'b', machineId: 'm2', rootPath: '/b', lastOpenedAtMs: 20 }),
@@ -109,11 +108,9 @@ describe('buildProjectsListGroups', () => {
         });
 
         expect(result.pinned.map((ref) => ref.id)).toEqual(['c', 'b']);
-        expect(result.machineGroups.map((group) => group.machineId)).toEqual(['m1']);
-        expect(result.machineGroups[0]?.items.map((ref) => ref.id)).toEqual(['a']);
     });
 
-    it('sorts items within a machine group by lastOpenedAtMs desc then createdAtMs desc', () => {
+    it('sorts Projects by last opened, and one added but never opened last', () => {
         const refs: WorkspaceRefV1[] = [
             makeWorkspaceRef({ id: 'a', machineId: 'm1', lastOpenedAtMs: 10, createdAtMs: 1 }),
             makeWorkspaceRef({ id: 'b', machineId: 'm1', lastOpenedAtMs: 10, createdAtMs: 5 }),
@@ -129,8 +126,7 @@ describe('buildProjectsListGroups', () => {
             projectOrganizations: [{ key: { kind: 'project-organization' as const, serverId: 'server-a', projectKey: 'd' }, value: { hidden: false } }],
         });
 
-        expect(result.machineGroups).toHaveLength(1);
-        expect(result.machineGroups[0]?.items.map((ref) => ref.id)).toEqual(['c', 'b', 'a', 'd']);
+        expect(result.projectGroups.flatMap((group) => group.items.map((ref) => ref.id))).toEqual(['c', 'a', 'b', 'd']);
     });
 
     it('keeps folders only a Session brought out of the list, newest first for "From your sessions"', () => {
@@ -140,7 +136,6 @@ describe('buildProjectsListGroups', () => {
             makeWorkspaceRef({ id: 'session-new', lastOpenedAtMs: null, createdAtMs: 9 }),
         ] });
         expect(groups.projectGroups.map(group => group.projectKey.projectKey)).toEqual(['opened']);
-        expect(groups.machineGroups.flatMap(group => group.items.map(ref => ref.id))).toEqual(['opened']);
         expect(groups.unlistedProjectGroups.map(group => group.projectKey.projectKey)).toEqual(['session-new', 'session-old']);
     });
 });

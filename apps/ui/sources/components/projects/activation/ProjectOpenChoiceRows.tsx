@@ -107,7 +107,7 @@ export const ProjectOpenWhereRow = React.memo(function ProjectOpenWhereRow(
             testID="projects.open.where.row"
             title={props.machineName ?? t('projects.open.chooseMachine')}
             // An online Machine says so through the one inline Status (UI refinements 2026-11-15 08:57Z).
-            subtitle={status.kind === 'online' ? <InlineStatus tone="success" label={subtitle} /> : subtitle}
+            subtitle={status.kind === 'online' && subtitle !== undefined ? <InlineStatus tone="success" label={subtitle} /> : subtitle}
             icon={
               <Icon
                 name={resolveMachineKindGlyph({ isThisComputer: props.isThisComputer, platform: props.platform })}

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     useReportSessionInfoSectionSummary,
@@ -90,24 +91,24 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
     const runAction = React.useCallback(async (action: 'sync' | 'disable' | 'enable' | 'terminate') => {
         setPendingAction(action);
         setMenuOpen(false);
-        const settled = <T extends Readonly<{ ok: true }>>(result: T | ActionExecuteFailure): T => {
+        const settle = (result: Readonly<{ ok: true }> | ActionExecuteFailure): void => {
             if (!result.ok) throw createActionExecuteFailureError(result);
-            return result;
         };
         try {
             if (action === 'sync') {
-                const result = settled(await flushWorkspaceSyncRelationshipAction(actionInput, null, actionExecution.execute));
-                if ('status' in result) setWorkspaceSyncStatus(scope, result.status);
+                const result = await flushWorkspaceSyncRelationshipAction(actionInput, null, actionExecution.execute);
+                if (!result.ok) throw createActionExecuteFailureError(result);
+                if (!('kind' in result)) setWorkspaceSyncStatus(scope, result.status);
                 return;
             }
             if (action === 'terminate') {
-                settled(await terminateWorkspaceSyncRelationship(actionInput, null, actionExecution.execute));
+                settle(await terminateWorkspaceSyncRelationship(actionInput, null, actionExecution.execute));
                 return;
             }
             if (action === 'disable') {
-                settled(await disableWorkspaceSyncRelationshipAction(actionInput, null, actionExecution.execute));
+                settle(await disableWorkspaceSyncRelationshipAction(actionInput, null, actionExecution.execute));
             } else {
-                settled(await enableWorkspaceSyncRelationshipAction(actionInput, null, actionExecution.execute));
+                settle(await enableWorkspaceSyncRelationshipAction(actionInput, null, actionExecution.execute));
             }
         } catch (caught) {
             // A Stop removes the relationship before it settles, so the list can drop this row and retire its
@@ -146,7 +147,7 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
                 ? []
                 : [{ id: 'sync', title: t('workspaceSync.actions.syncNow') }]),
             toggleAction,
-            ...(props.summary.alpha.workspaceRef && props.summary.beta.workspaceRef
+            ...([props.summary.alpha, props.summary.beta].every(({ workspaceRef }) => workspaceRef && !isManagedWorkspaceRefV2(workspaceRef))
                 ? [{ id: 'replace', title: t('workspaceSync.replace.action') }] : []),
             ...(props.summary.alpha.workspaceRef ? [{ id: 'open-alpha', title: t('workspaceSync.actions.openOnMachine', { machine: endpointLabel(props.summary.alpha) }) }] : []),
             ...(props.summary.beta.workspaceRef ? [{ id: 'open-beta', title: t('workspaceSync.actions.openOnMachine', { machine: endpointLabel(props.summary.beta) }) }] : []),

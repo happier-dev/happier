@@ -27,7 +27,7 @@ import { ProjectTerminalSurface } from '@/components/projects/detail/surfaces/Pr
 import { readTerminalDetailsCwd, readTerminalDetailsInstanceId } from '@/components/terminal/terminalDetailsTabModel';
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
-import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { PluginUiDestinationRuntimeFormFactorV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiProjectionPhase } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
 import type { ProjectWidgetAreaContextV1 } from '@/sync/domains/widgets/projectWidgetAreaContext';
@@ -50,7 +50,7 @@ export type WorkspaceDetailsSurfaceRendererOptions = Readonly<{
     machineId: string;
     rootPath: string;
     activeRootPath: string;
-    terminalWorkspace?: WorkspaceAddressV1 | null;
+    terminalWorkspace?: WorkspaceAddressV2 | null;
     presentation: 'screen' | 'panel';
     formFactor?: PluginUiDestinationRuntimeFormFactorV1;
     pluginUiProjectionPhase?: PluginUiProjectionPhase;

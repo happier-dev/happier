@@ -50,7 +50,7 @@ export function useDeploymentTelemetryBrief(lifetime: ServerAccountScopeLifetime
         if (signal.aborted) return;
         const code = result.kind === 'unavailable' ? result.reason
           : result.kind === 'failed' ? result.failure.errorCode
-          : result.kind === 'authoringResult' && result.result.kind !== 'opened' ? result.result.reason
+          : result.kind === 'authoringResult' && 'reason' in result.result ? result.result.reason
           : null;
         const reason = result.kind === 'failed' ? presentActionFailureOutcome(result.failure, 'deployment').reason : null;
         if (code) alertActionFailure({ reason: reason ?? t('deploymentTelemetry.request.investigateFailed'), code });

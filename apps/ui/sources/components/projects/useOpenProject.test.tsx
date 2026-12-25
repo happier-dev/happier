@@ -275,6 +275,26 @@ describe('useOpenProject', () => {
         await screen.unmount();
     });
 
+    it('names the computer that serves a server folder when its accepted Open could not be focused', async () => {
+        const { ProjectOpenScreen } = await import('./activation/ProjectOpenScreen');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const draftId = '00000000-0000-4000-8000-000000000082';
+        const accepted = { kind: 'opened' as const, workspace: { v: 2 as const, kind: 'managed' as const, serverId: serverIdA,
+            workspaceId: 'wr_guest', managedId: 'guest', controller: { machineId: 'machine-a', installationId: 'installation' },
+            rootPath: '/guest/project' }, directory: '/guest/project', setup: 'approvalRequired' as const };
+        writeProjectOpenDraft({ scope: { serverId: serverIdA, accountId: 'account-a' }, draftId,
+            patch: { selection: { serverId: serverIdA, machineId: 'machine-a', source: { kind: 'folder', path: '/repo' },
+                materialization: { kind: 'attach' } }, result: accepted }, materializationIntent: 'seeded' });
+        const screen = await renderScreen(React.createElement(ProjectOpenScreen, { routeParams: { draftId } }), { wrapper: PaneWrapper });
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')).not.toBeNull());
+        homes.answer(serverIdA, 'POST /v1/account/project-rows/list', { status: 503, body: { error: 'unavailable' } });
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.acceptedUnfocused')).not.toBeNull());
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('projects.open.opened', { machine: 'machine-a' }));
+        await screen.unmount();
+    });
+
     it('exposes deep-link ambiguity without staging resource or navigation state, and distinguishes missing and invalid', async () => {
         workspaceRefs.current.push({ ...workspaceRefs.current[0]!, serverId: serverIdB, rootPath: '/other' });
         await refreshWorkspaceRefs();

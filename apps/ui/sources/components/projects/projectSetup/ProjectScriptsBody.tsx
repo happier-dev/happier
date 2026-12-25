@@ -1626,9 +1626,8 @@ function useSetupOpening(
         ? result.errorCode
         : awaitingApproval ? 'approval_required' : !acknowledgement?.success
           ? 'project_authoring_invalid_result'
-          : acknowledgement.data.kind === 'opened'
-            ? undefined
-            : acknowledgement.data.reason === 'aborted' ? undefined : acknowledgement.data.reason;
+          : 'reason' in acknowledgement.data && acknowledgement.data.reason !== 'aborted'
+            ? acknowledgement.data.reason : undefined;
       if (currentKey.current === key)
         setOpening({ key, pending: false, ...(reason ? { kind, reason } : {}) });
     } catch {

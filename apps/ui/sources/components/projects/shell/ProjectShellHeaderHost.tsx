@@ -238,7 +238,8 @@ export function useProjectShellCheckout(
     parts: resolveMachineDisplayNameParts(machineDisplays),
   }), [machineDisplays]);
   const machineName = React.useCallback((machineId: string) => names.settled.get(machineId) ?? '', [names]);
-  const machineNameParts = (names.settled.has(props.workspaceRef.machineId) ? names.parts.get(props.workspaceRef.machineId) : null)
+  const ownMachineId = isManagedWorkspaceRefV2(props.workspaceRef) ? null : props.workspaceRef.machineId;
+  const machineNameParts = (ownMachineId && names.settled.has(ownMachineId) ? names.parts.get(ownMachineId) : null)
     ?? RESOLVING_MACHINE_NAME;
   // Only a branch the checkout reported: a folder name is not a branch (an unread checkout shows its machine).
   const branch = snapshot?.branch.head ?? null;
@@ -267,8 +268,8 @@ export function useProjectShellCheckout(
           managedName,
           providerPluginId: managedProviderPluginId,
         })
-      : { machineName: machineName(props.workspaceRef.machineId), machineNameParts, machineIcon: 'desktop' as const }
-  ), [machineName, machineNameParts, managedName, managedProviderPluginId, managedRef, names, props.workspaceRef.machineId]);
+      : { machineName: ownMachineId ? machineName(ownMachineId) : '', machineNameParts, machineIcon: 'desktop' as const }
+  ), [machineName, machineNameParts, managedName, managedProviderPluginId, managedRef, names, ownMachineId]);
 
   const choices = React.useMemo((): DropdownMenuItem[] => {
     const glyph = (name: IconName) => (
