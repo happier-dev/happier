@@ -7,6 +7,7 @@ import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protoco
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import {
   applyProjectAccountRowsFixture,
   createMachineFixture,
@@ -189,7 +190,7 @@ async function openColdSetup(machineId: string, statusAnswered: Promise<void> = 
           installedPackagesById: {
             [github.id]: {
               id: github.id,
-              displayName: github.displayName,
+              displayName: resolvePluginLocalizedStringV2Text(github.displayName),
               version: github.version,
               enabled: true,
               source: { kind: 'path', locator: '/fixture/github' },

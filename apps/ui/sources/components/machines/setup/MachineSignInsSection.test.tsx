@@ -5,6 +5,7 @@ import { createMachineFixture, flushHookEffects, renderScreen, standardCleanup }
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { MachineCliSignInRow } from '@/agents/machineAgents/signIn/useAgentSignIn';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -83,7 +84,7 @@ async function installSignInsMachine(status: StatusAnswer, agentsById: Record<st
     if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
       protocolVersion: 1, projection: { v: 2, generation: 1,
         installedPackagesById: { [github.id]: {
-          id: github.id, displayName: github.displayName, version: github.version, enabled: true,
+          id: github.id, displayName: resolvePluginLocalizedStringV2Text(github.displayName), version: github.version, enabled: true,
           source: { kind: 'path', locator: '/fixture/github' }, occurrenceId: github.id,
         } },
         agentsById,
