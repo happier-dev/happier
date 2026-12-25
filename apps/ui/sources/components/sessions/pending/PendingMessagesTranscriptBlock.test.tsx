@@ -796,6 +796,34 @@ describe('PendingMessagesTranscriptBlock', () => {
             await screen.unmount();
         });
 
+        it.each([
+            { access: 'owner' as const, unblocks: true }, { access: 'edit' as const, unblocks: true }, { access: 'owner' as const, unblocks: false },
+        ])('delivers a blocked original with one press for $access access: takes the block off, then resumes ($unblocks)', async ({ access, unblocks }) => {
+            sessionValue = personStoppedSession(createSessionAccessFixture(access));
+            pendingResponse = unblocks ? null : () => Response.json({ error: 'action-conflict' }, { status: 409 });
+            const writesBeforeResume: unknown[] = [];
+            const resume = vi.fn(async () => {
+                writesBeforeResume.push(...pendingWrites.map(({ method, path, body }) => ({ method, path, body })));
+                return true;
+            });
+            const screen = await renderHeld(resume, { pendingDeliveryStatus: 'blocked' as const,
+                pendingDeliveryBlockedReason: 'encryption_material_unavailable' as const } as never);
+            try {
+                await hoverPendingMessageRow(screen, 'pending-held');
+                await screen.pressByTestIdAsync('pendingMessages.deliverAndResume:pending-held');
+                if (unblocks) {
+                    await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith(undefined, { heldOriginalLocalId: 'held-original' }));
+                    // The person's press starts the Session: the computer is not asked to start it by itself as well.
+                    expect(writesBeforeResume).toEqual([{ method: 'PATCH', path: `${pendingPath('held-original')}/action`,
+                        body: { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false } }]);
+                    expect(modalAlert).not.toHaveBeenCalled();
+                } else {
+                    await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledOnce());
+                    expect(resume).not.toHaveBeenCalled();
+                }
+            } finally { await screen.unmount(); }
+        });
+
         it('lists the way forward first in the message menu and Remove last', async () => {
             sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
             const screen = await renderHeld(vi.fn(async () => true));

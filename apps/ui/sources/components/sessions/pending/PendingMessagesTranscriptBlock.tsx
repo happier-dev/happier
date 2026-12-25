@@ -450,14 +450,15 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     }, [setPendingMaterializing]);
 
     const executePendingRecovery = React.useCallback(async (
-        actionId: 'session.pending.retry' | 'session.pending.markHandled' | 'session.pending.dismiss' | 'session.pending.sendAsNew' | 'session.pending.withdraw' | 'session.pending.requeue',
+        actionId: 'session.pending.retry' | 'session.pending.markHandled' | 'session.pending.dismiss' | 'session.pending.sendAsNew' | 'session.pending.withdraw' | 'session.pending.requeue' | 'session.pending.action.set',
         message: Pick<PendingMessage, 'id' | 'localId' | 'recipient'>,
+        fields: Readonly<Record<string, unknown>> = {},
     ) => {
         if (!accountActorViewerScope) throw new Error('action_account_scope_changed');
         const { serverId, accountId } = accountActorViewerScope;
         const input = { sessionId: props.sessionId, localId: message.localId ?? message.id };
         const result = await pendingRecoveryExecutor.execute(actionId, actionId === 'session.pending.retry' ? input : {
-            ...input, serverId,
+            ...input, ...fields, serverId,
             ...(message.recipient ? { targetExecutionRunId: message.recipient.runId } : {}),
         }, { surface: 'ui', authority: 'present_user', defaultSessionId: props.sessionId, serverId, expectedAccountId: accountId });
         if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) throw new Error(result.error);
@@ -568,6 +569,16 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const handleSteerNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'steer_now'), [handlePendingSend]);
     const handleDeliverAndResume = React.useCallback(async (message: PendingMessage) => {
         await runPendingDeliveryAction(message, async () => {
+            // Resuming alone leaves a blocked message blocked. This press starts the Session, so none is asked for beside it.
+            if (message.pendingDeliveryStatus === 'blocked' && !message.recipient) {
+                try {
+                    if (!await executePendingRecovery('session.pending.action.set', message,
+                        { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: false })) return;
+                } catch (e) {
+                    Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.errors.sendFailed'));
+                    return;
+                }
+            }
             try {
                 await emitSessionResumeRequest(props.sessionId, exactSessionAddress?.serverId, undefined,
                     { heldOriginalLocalId: getPendingMaterializingKey(message) });
@@ -576,7 +587,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 Modal.alert(t('common.error'), t('session.resumeFailed'));
             }
         });
-    }, [exactSessionAddress?.serverId, props.sessionId, runPendingDeliveryAction]);
+    }, [exactSessionAddress?.serverId, executePendingRecovery, props.sessionId, runPendingDeliveryAction]);
     const handleSendNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'interrupt_and_send'), [handlePendingSend]);
 
     const handleRequeueDiscarded = React.useCallback(async (pendingId: string) => {
