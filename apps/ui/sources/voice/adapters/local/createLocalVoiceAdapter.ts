@@ -54,6 +54,7 @@ export function createLocalVoiceAdapter(
     return {
       ...snapshot,
       inputEndsOnSilence: localVoiceRuntimeController.isInputEndpointDriven(),
+      inputToComposer: localVoiceRuntimeController.isInputForComposer(),
       inputDeviceLabel: localVoiceRuntimeController.getInputDeviceLabel(snapshot.sessionId),
     };
   };

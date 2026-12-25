@@ -264,6 +264,13 @@ describe('a call that waits for Send', () => {
         expect(voice.onToggle).not.toHaveBeenCalled();
     });
 
+    it('says Insert on the pill when the words go into the composer', async () => {
+        screen = await renderScreen(<VoiceTopBarPresence voice={{ ...projection('listening', { canCommitInput: true }), inputToComposer: true }} />);
+
+        expect(screen.getTextContent()).toContain(t('voicePresence.captions.listeningInsert'));
+        expect(screen.getTextContent()).not.toContain(t('voicePresence.captions.listeningSend'));
+    });
+
     it('puts Send on the island and leads its second line with the same instruction', async () => {
         const voice = projection('listening', { canCommitInput: true });
         screen = await renderScreen(<VoiceIsland voice={voice} phone={false} width={330} anchorRef={anchor} sectionOpen={false}

@@ -874,6 +874,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         snap.canStop,
         snap.canCommitInput,
         snap.inputEndsOnSilence,
+        snap.inputToComposer,
         snap.micMuted,
         snap.inputHeld,
         snap.sessionId,
@@ -963,7 +964,8 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         if (control.canCommitInput !== true || !snapSessionId || !voiceSessionManager.matchesAttempt(expectedAttempt)) return;
         return executeControl('ui.voice_global.turn_control', { expectedAttempt, control: 'commit_input' }, 'VoiceAttemptControl.commitInput');
     }, [control.canCommitInput, executeControl, expectedAttempt, snapSessionId]);
-    const commitInputLabel = control.canCommitInput === true ? t('voicePresence.sendNow') : null;
+    const commitInputLabel = control.canCommitInput !== true ? null
+        : t(control.inputToComposer ? 'promptLibrary.templateBehaviorInsert' : 'voicePresence.sendNow');
 
     const recoverBeforeAttempt = React.useMemo(() => createVoiceAttemptRecoveryDispatch({
         expectedAttempt,

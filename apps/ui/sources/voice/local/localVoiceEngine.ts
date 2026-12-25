@@ -123,6 +123,8 @@ type LocalVoiceCaptureAttempt = Readonly<{
   settings: Settings;
   provider: LocalVoiceCaptureProvider;
   handsFree: boolean;
+  /** The person chose the composer: the words join the Session's draft instead of being sent. */
+  toComposer: boolean;
   localNeuralExecution?: LocalNeuralCaptureExecution;
   executionMachineId: string | null;
 }>;
@@ -258,6 +260,7 @@ function resolveLocalVoiceCaptureAttempt(
     settings,
     provider: capturePlan.provider,
     handsFree: isHandsFreeCaptureEnabled(settings, capturePlan.provider, config),
+    toComposer: config.conversationMode === 'direct_session' && config.transcriptDelivery === 'composer',
     ...(capturePlan.localNeuralExecution
       ? { localNeuralExecution: capturePlan.localNeuralExecution }
       : {}),
@@ -678,6 +681,11 @@ function isEndpointDrivenCaptureProvider(provider: LocalVoiceCaptureProvider): p
 export function isLocalVoiceInputEndpointDriven(): boolean {
   const captureAttempt = captureAdmission?.captureAttempt;
   return captureAttempt?.handsFree === true && isEndpointDrivenCaptureProvider(captureAttempt.provider);
+}
+
+/** The admitted capture puts the person's words into the composer, so nothing is sent. */
+export function isLocalVoiceInputForComposer(): boolean {
+  return captureAdmission?.captureAttempt.toComposer === true;
 }
 
 async function maybeRearmHandsFreeCapture(
@@ -1155,7 +1163,7 @@ async function surfaceLocalVoiceTurnFailure(
 }
 
 /**
- * The person chose the composer: the words join the Session's draft for them to send, and no reply follows.
+ * The words join the Session's draft for the person to send, and no reply follows.
  * A hands-free call listens on; any other call ends.
  */
 async function deliverTranscriptToComposer(
@@ -1164,8 +1172,7 @@ async function deliverTranscriptToComposer(
   text: string,
   rearm?: () => Promise<boolean>,
 ): Promise<boolean> {
-  const { config } = resolveLocalVoiceAdapterSettings(captureAttempt.settings);
-  if (config.conversationMode !== 'direct_session' || config.transcriptDelivery !== 'composer') return false;
+  if (!captureAttempt.toComposer) return false;
   const sessionId = captureAttempt.controlSessionId;
   try {
     const { appendSessionDraftText } = await import('@/components/sessions/composer/sessionDraftAppendAction');

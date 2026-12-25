@@ -21932,7 +21932,7 @@ const voicePresenceTranslations = { ja: {
         unmute: "ミュート解除",
         end: "終了",
         sendNow: "今すぐ送信",
-        captions: { thinkingInputUnavailable: "返信をお待ちください", connecting: "まだ聞き取っていません", listening: "どうぞ", listeningSend: "話したら「送信」を押してください", transcribing: "テキストに変換しています", thinking: "回答を考えています", speaking: "いつでも割り込めます", interrupted: "どうぞ", muted: "音声は引き続き話せます", reconnecting: "接続が切れました · 再試行中", blocked: "話すにはマイクへのアクセスを許可してください", failed: "もう一度試すか、音声の設定を確認してください", needsYou: "あなたの判断を待っています" },
+        captions: { thinkingInputUnavailable: "返信をお待ちください", connecting: "まだ聞き取っていません", listening: "どうぞ", listeningSend: "話したら「送信」を押してください", listeningInsert: "話したら「挿入」を押してください", transcribing: "テキストに変換しています", thinking: "回答を考えています", speaking: "いつでも割り込めます", interrupted: "どうぞ", muted: "音声は引き続き話せます", reconnecting: "接続が切れました · 再試行中", blocked: "話すにはマイクへのアクセスを許可してください", failed: "もう一度試すか、音声の設定を確認してください", needsYou: "あなたの判断を待っています" },
         recovery: { allow: "許可", setUp: "設定", moveHere: "ここに移動", moveHereFailed: "もう一方の会話を終了できず、まだ続いています。もう一度お試しください。" },
         readAloud: { preparing: "読み上げを準備中", speaking: "読み上げ中", stop: "読み上げを停止" },
         nativeGuidance: { point: "指し示す", viewerFallback: "画面上のガイドは利用できません。共有ビューアーを使ってください。", localMacOnly: "画面上のガイドには共有中の Mac 上の Happier が必要です。共有ビューアーを使ってください。" },

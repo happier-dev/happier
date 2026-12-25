@@ -21872,7 +21872,7 @@ const voicePresenceTranslations = { 'zh-Hans': {
         unmute: "取消静音",
         end: "结束",
         sendNow: "立即发送",
-        captions: { thinkingInputUnavailable: "请等待回复", connecting: "尚未开始聆听", listening: "请说", listeningSend: "说完后按“发送”", transcribing: "正在转成文字", thinking: "正在思考回答", speaking: "你可以随时打断", interrupted: "请说", muted: "语音仍可说话", reconnecting: "连接中断 · 正在重试", blocked: "允许访问麦克风即可说话", failed: "请重试，或检查语音设置", needsYou: "等待你的决定" },
+        captions: { thinkingInputUnavailable: "请等待回复", connecting: "尚未开始聆听", listening: "请说", listeningSend: "说完后按“发送”", listeningInsert: "说完后按“插入”", transcribing: "正在转成文字", thinking: "正在思考回答", speaking: "你可以随时打断", interrupted: "请说", muted: "语音仍可说话", reconnecting: "连接中断 · 正在重试", blocked: "允许访问麦克风即可说话", failed: "请重试，或检查语音设置", needsYou: "等待你的决定" },
         recovery: { allow: "允许", setUp: "设置", moveHere: "移到这里", moveHereFailed: "无法结束另一个对话，它仍在进行。请重试。" },
         readAloud: { preparing: "正在准备朗读", speaking: "正在朗读", stop: "停止朗读" },
         nativeGuidance: { point: "指示", viewerFallback: "屏幕引导不可用。请使用共享查看器。", localMacOnly: "屏幕引导需要在共享屏幕的 Mac 上运行 Happier。请使用共享查看器。" },

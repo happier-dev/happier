@@ -10,7 +10,7 @@ import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceS
 
 import { t } from '@/text';
 
-import { resolveVoiceBarCaption, resolveVoiceUnnamedFailure } from './resolveVoicePresenceCaption';
+import { resolveVoiceAwaitingSendCaption, resolveVoiceBarCaption, resolveVoiceUnnamedFailure } from './resolveVoicePresenceCaption';
 import { VoiceStatusCell } from './VoiceStatusCell';
 import { VOICE_TOP_BAR_REASON_MAX_WIDTH } from './voicePresenceAnatomy';
 import { VOICE_STATUS_LINE_METRICS, type VoiceStatusLineSize } from './voiceStatusLineMetrics';
@@ -70,7 +70,7 @@ export const VoiceStatusLine = React.memo(function VoiceStatusLine(props: Readon
     // The pill has no caption line: the next step a call waits on, or why it failed, rides the status line.
     const failureReason = props.size === 'pill' && props.voice.tone === 'error' ? resolveVoiceBarCaption(props.voice) : null;
     const nextStep = props.size !== 'pill' ? null
-        : props.voice.awaitingSend ? t('voicePresence.captions.listeningSend')
+        : props.voice.awaitingSend ? resolveVoiceAwaitingSendCaption(props.voice)
             : props.voice.surfaceState === 'connecting' ? resolveVoiceBarCaption(props.voice) : null;
     const unnamedFailure = hero ? null : resolveVoiceUnnamedFailure(props.voice);
     return (

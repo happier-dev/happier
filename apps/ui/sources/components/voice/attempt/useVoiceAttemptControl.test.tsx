@@ -1935,14 +1935,25 @@ describe('useVoiceAttemptControl capture and caption projection', () => {
       expect(resolveVoicePresenceCaption(hook.getCurrent())).toBe(
         t('voiceSurface.a11y.microphoneInactive'),
       );
-      await act(async () => setVoiceSessionSnapshot({
+      const listening = {
         adapterId: 'local_conversation',
         sessionId: 'connected-without-phase',
         status: 'connected',
         mode: 'listening',
         canStop: true,
-      }));
+      } as const;
+      await act(async () => setVoiceSessionSnapshot(listening));
       expect(hook.getCurrent().statusWord).toBe(t('voiceAssistant.listening'));
+
+      // Words that go into the composer are never called sent.
+      for (const [inputToComposer, label, caption] of [
+        [undefined, t('voicePresence.sendNow'), t('voicePresence.captions.listeningSend')],
+        [true, t('promptLibrary.templateBehaviorInsert'), t('voicePresence.captions.listeningInsert')],
+      ] as const) {
+        await act(async () => setVoiceSessionSnapshot({ ...listening, canCommitInput: true, inputToComposer }));
+        expect(hook.getCurrent().commitInputLabel).toBe(label);
+        expect(resolveVoicePresenceCaption(hook.getCurrent())).toBe(caption);
+      }
       expect(readVoiceElapsedStartedAt(hook.getCurrent())).toBe(startedAt);
     } finally {
       await hook.unmount();

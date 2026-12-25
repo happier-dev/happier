@@ -103,6 +103,8 @@ export type VoiceSessionSnapshot = Readonly<{
   canCommitInput?: boolean;
   /** The capture finishes the turn itself on silence; Send is only an early finish. */
   inputEndsOnSilence?: boolean;
+  /** Finishing the turn puts the words into the composer; nothing is sent. */
+  inputToComposer?: boolean;
   canHoldToTalk?: boolean;
   micMuted?: boolean;
   /** A held turn has the microphone open now, whatever `micMuted` says about the call. */

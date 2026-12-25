@@ -195,6 +195,7 @@ const SNAPSHOT_FIELDS = {
   canStop: true,
   canCommitInput: true,
   inputEndsOnSilence: true,
+  inputToComposer: true,
   canHoldToTalk: true,
   micMuted: true,
   inputHeld: true,
@@ -237,6 +238,7 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
     // Zustand merges snapshots: omitted capability facts must retire with their owner.
     canCommitInput: snapshot.canCommitInput,
     inputEndsOnSilence: snapshot.inputEndsOnSilence,
+    inputToComposer: snapshot.inputToComposer,
     canHoldToTalk: snapshot.canHoldToTalk,
     micMuted: snapshot.micMuted === true ? true : undefined,
     inputHeld: snapshot.inputHeld === true ? true : undefined,

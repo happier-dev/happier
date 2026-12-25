@@ -73,6 +73,8 @@ export type VoiceAttemptControl = Readonly<{
     canCommitInput?: boolean;
     /** The call is waiting on the person's Send: only then do compact containers carry it and say so. */
     awaitingSend?: boolean;
+    /** Finishing the turn puts the words into the composer, so its control and caption say Insert. */
+    inputToComposer?: boolean;
     muted: boolean;
     /** The canonical runtime capture fact; distinct from the user's mute preference. */
     capturing: boolean;
@@ -105,6 +107,7 @@ export function resolveVoiceAttemptControl(input: Readonly<{
     canCommitInput?: boolean;
     /** The capture ends the turn on silence, so nothing is waiting on Send. */
     inputEndsOnSilence?: boolean;
+    inputToComposer?: boolean;
     capturing: boolean;
     /**
      * The canonical start-admission answer from `resolveVoiceStartAdmission`.
@@ -164,6 +167,7 @@ export function resolveVoiceAttemptControl(input: Readonly<{
         awaitingSend: input.status === 'connected' && Boolean(input.sessionId)
             && input.canCommitInput === true && input.inputEndsOnSilence !== true
             && input.surfaceState === 'listening' && !input.muted,
+        inputToComposer: input.inputToComposer === true,
         // Muting is available for a connected attempt even while a half-duplex provider has
         // temporarily closed capture; the preference still governs the next capture window.
         canMute:

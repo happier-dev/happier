@@ -75,7 +75,7 @@ describe('local voice engine device STT (experimental)', () => {
         try {
             await engine.toggleLocalVoiceTurn('s1');
             const adapter = createLocalVoiceAdapter('local_direct', { contextUpdates: false, textTurns: false });
-            expect(adapter.getSnapshot()).toMatchObject({ canCommitInput: true, inputEndsOnSilence: endsOnSilence });
+            expect(adapter.getSnapshot()).toMatchObject({ canCommitInput: true, inputEndsOnSilence: endsOnSilence, inputToComposer: false });
         } finally {
             await engine.stopLocalVoiceSession();
         }
@@ -846,8 +846,11 @@ describe('local voice engine device STT (experimental)', () => {
         const readDraft = () => getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: 's1' })?.composer.text.value;
         writeExistingSessionDraft({ scope, sessionId: 's1', patch: { text: existing } });
         const engine = await loadLocalVoiceEngineWithCompatState();
+        const { createLocalVoiceAdapter } = await import('@/voice/adapters/local/createLocalVoiceAdapter');
         try {
             await engine.toggleLocalVoiceTurn('s1');
+            expect(createLocalVoiceAdapter('local_conversation', { contextUpdates: false, textTurns: false }).getSnapshot())
+                .toMatchObject({ canCommitInput: true, inputToComposer: true });
             emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'check the forecast', confidence: 0.9 }] });
             if (!handsFree) await engine.commitLocalVoiceInput('s1');
             await vi.waitFor(() => expect(readDraft()).toBe(`${existing && `${existing}\n\n`}check the forecast`), { timeout: 20_000 });

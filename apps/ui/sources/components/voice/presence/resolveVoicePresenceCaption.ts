@@ -13,12 +13,17 @@ const FAILED: ReadonlySet<string> = new Set(['permission_required', 'error']);
 const CALL_FIRST: ReadonlySet<string> = new Set(['connecting', 'ending', 'reconnecting', 'permission_required', 'error']);
 
 type CaptionFacts = Pick<VoiceAttemptControlProjection, 'live' | 'muted' | 'surfaceState' | 'captionLabel'>
-    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'failureMessage' | 'homeUnreachable'>>
+    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'inputToComposer' | 'failureMessage' | 'homeUnreachable'>>
     & Readonly<{ publicPresentation?: Readonly<{ failureTitle?: string; failureMessage?: string | null }> | null }>;
 
 /** The call does not hear the person until this reply is done. */
 const waitsForReply = (voice: CaptionFacts): boolean => voice.surfaceState === 'thinking'
     && voice.canCommitInput === false && voice.capturing !== true;
+
+/** What finishes the turn while the call waits on the person: their words are sent, or join the composer. */
+export function resolveVoiceAwaitingSendCaption(voice: Pick<VoiceAttemptControlProjection, 'inputToComposer'>): string {
+    return t(voice.inputToComposer ? 'voicePresence.captions.listeningInsert' : 'voicePresence.captions.listeningSend');
+}
 
 export function resolveVoiceListeningNotice(voice: CaptionFacts): string | null {
     return voice.live && (voice.surfaceState === 'listening' || voice.surfaceState === 'live') && !voice.muted
@@ -44,7 +49,7 @@ export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: str
     if (voice.live && voice.muted) return t('voicePresence.captions.muted');
     const notice = resolveVoiceListeningNotice(voice);
     if (notice) return notice;
-    if (voice.awaitingSend) return t('voicePresence.captions.listeningSend');
+    if (voice.awaitingSend) return resolveVoiceAwaitingSendCaption(voice);
     if (voice.surfaceState === 'live') return voice.captionLabel.trim() || null;
     if (voice.live && waitsForReply(voice)) return t('voicePresence.captions.thinkingInputUnavailable');
     if (voice.surfaceState === 'connecting' && targetName) {
