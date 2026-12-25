@@ -130,6 +130,8 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
         recipientPublicKey: fixture.credentials.encryption.publicKey, randomBytes: size => new Uint8Array(size).fill(17) }));
     fixture.setAccountSettings({ actionsSettingsV1: setActionApprovalOverride({ settings: normalizeActionsSettingsV1(null),
         actionId: 'deployments.deploy', surface: 'ui', approvalRequired: false }) });
+    // The Home names itself to the signed-in Account; new content is sealed for that Home.
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } })));
     const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
         controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
     const previousPath = process.env.PATH;
@@ -181,6 +183,7 @@ it('re-admits an encrypted cold pending intent through compact Deploy and clears
     } finally {
         operations.runner.cancel(scope, operationId);
         await operations.runner.waitForTerminal(scope, operationId, undefined, true);
+        vi.unstubAllGlobals();
         await fresh?.dispose(); await mounted.dispose();
         if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
         await rm(directory, { recursive: true, force: true });

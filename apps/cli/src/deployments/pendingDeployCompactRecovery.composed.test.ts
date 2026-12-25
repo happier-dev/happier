@@ -17,6 +17,7 @@ import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testki
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readCompactPendingDeploymentRecovery } from './pendingDeploymentRecovery';
+import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createOwnServerDockerBoundary } from './targets/ownServer/ownServerDeployment.testkit';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
@@ -83,6 +84,10 @@ it.each([
         },
     });
     installationId = fixture.installation.installationId;
+    // A daemon has a stored profile of its Home; the native target keeps its files under that Home's id.
+    await adoptServerProfileHomeConnectionDescriptor({ observation: 'exact', createIfMissing: true, expectedProfileId: serverId,
+        descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: 'https://cancel-home.invalid', revision: 1,
+            endpoints: [{ kind: 'https', url: 'https://cancel-home.invalid' }] } });
     const mounted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
         controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
     let fresh: Awaited<ReturnType<typeof fixture.prepareRoot>> = null;

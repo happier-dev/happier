@@ -13,7 +13,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { DeploymentDeployAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { readReviewedDeploymentDeployInput } from '@/api/externalActionExecutionAuthorization';
@@ -89,6 +89,8 @@ it.each([
     const store = createActionOperationStore();
     const runner = createActionOperationRunner({ store, resolveAction: () => null });
     const fixture = await createActionOperationCancellationFixture({ mode, accountId, actionId: 'deployments.deploy', admittedMachineRole: 'manage',
+        // The person's own computer opens the request with the Account keys it already holds.
+        ...(mode === 'e2ee' && !reconnect ? { accountSecret: new Uint8Array(32).fill(17) } : {}),
         actionInput: changed === 'compact retry' ? compactInput : input,
         deploymentCandidateSource: { id: environment.projectSourceId, revision: 1 },
         address: { serverId, machineId, operationId }, store, runner,
@@ -246,7 +248,7 @@ it.each([
                 // invocation before candidate authoring, through the public
                 // executor and its real current-resource/approval policy.
                 const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
-                    serverId, machineId,
+                    serverId, machineId, actionAutomations: createEmptyActionAutomationPort(accountId),
                     runActionOperation: operation => runtime.runActionOperation({ ...operation,
                         recoverPendingDeployment: () => deps.readPendingDeploymentRecovery(operation.input, operation.context) }),
                 });
