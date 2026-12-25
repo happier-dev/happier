@@ -878,7 +878,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
             root: { kind: source.rootKind ?? 'default', path: source.root },
             consent: source.consented ? 'enabled' : 'disabled',
             status: unavailable ? 'unavailable' : errorCode === 'unsupported' || errorCode === 'native_ingest_unsupported' ? 'unsupported'
-                : errorCode ? 'error' : !source.supported ? 'unsupported' : reading ? 'reading' : source.consented ? 'ready' : source.cursor ? 'stopped' : 'found',
+                : errorCode ? 'error' : !source.supported ? 'unsupported' : reading ? 'reading' : source.consented ? 'ready'
+                    // A deletion forgets the position. The source was read all the same, and other days of it can still be at the Home.
+                    : source.cursor || source.asOf !== undefined ? 'stopped' : 'found',
             coverage: !source.supported ? 'unsupported' : !source.coverage ? 'unknown' : source.coverage.complete ? 'complete' : 'partial',
             pendingCount: source.pendingCount - (checkpoint?.rows.size ?? 0), asOfMs: source.asOf ?? null,
             ...(errorCode ? { errorCode } : {}),
@@ -1046,13 +1048,16 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 // A crash after server success must not resurrect it through pending replay.
                 await commit(next => {
                     const current = next.find(candidate => candidate.sourceId === sourceId)!;
-                    const wasConsented = current.consented;
+                    const { consented, cursor, coverage } = current;
                     current.consented = false;
-                    if (!current.pendingCount) return wasConsented;
+                    // Allowing it again reads from the beginning, as its question says: what was deleted comes back, and the Home knows the rest.
+                    delete current.cursor;
+                    delete current.coverage;
+                    if (!current.pendingCount) return consented || cursor !== undefined || coverage !== undefined;
                     return { sourceId, discard: { range, signal: sourceReadSignal(signal) } };
                 }, [sourceId]);
                 const current = requireSource(sourceId);
-                if (previous.consented || previous.pendingCount !== current.pendingCount) input.onSourceChanged?.();
+                if (!isDeepStrictEqual(previous, current)) input.onSourceChanged?.();
                 try {
                     return await input.deleteHistory(current, range);
                 } catch (error) {

@@ -5539,7 +5539,9 @@ retires the old capture and requires consent for the new root. Delete history
 removes that source's native captures in the selected range; it does not delete
 vendor files or runtime witnesses from Happier Sessions. Deletion retires
 collection until explicit consent is granted again, so source replacement cannot
-silently repopulate deleted history. An invalid root leaves the old scope intact.
+silently repopulate deleted history. It also forgets how far the source was
+read: allowing it again reads from the beginning, so deleted records whose files
+still exist come back, and the Home recognizes the others. An invalid root leaves the old scope intact.
 Paths may be shown through the admitted Machine transport but never enter usage
 ingest. All root-bearing Source results use live-only Approval custody, including
 discover/get when a policy forces approval of those safe reads. See

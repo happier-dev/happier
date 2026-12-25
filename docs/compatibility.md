@@ -3658,7 +3658,11 @@ read again.
 
 A sum has the time of its last record. The App asks for whole days; a direct
 query with a range that starts or ends inside a quarter counts the whole quarter
-or none of it.
+or none of it. A direct deletion with such a range removes the sums whose time
+lies in it. Reading the source again then brings back its replies, but not the
+running totals of that quarter that are older than what is left in it, nor the
+tokens that only those totals told. After deleting whole quarters, or everything,
+all that the files still hold comes back.
 
 Rows stored one by one before this change stay as they are and give the same
 answers. An earlier 0.3 development Home on the same database starts, but it

@@ -1526,6 +1526,108 @@ describe('consented native accounting collector', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+    it.each(['everything', 'one day', 'one day whose file is gone', 'nothing yet when the daemon dies'] as const)('reads the whole history again once it is allowed after deleting %s', async deleted => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-delete-reread-'));
+        const file = join(directory, 'sessions', 'rollout-native-session.jsonl');
+        const line = (type: string, timestamp: string, payload: object) => JSON.stringify({ type, timestamp, payload }) + '\n';
+        const reply = (id: string, timestamp: string) => line('token_usage_record', timestamp,
+            { thread_id: 'native-session', response_id: id, model: 'gpt-5.4', usage: { input_tokens: 10, output_tokens: 2 } });
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, line('session_meta', '2026-01-01T00:00:00.000Z', { id: 'native-session' })
+            + reply('first', '2026-01-01T10:00:00.000Z') + reply('second', '2026-01-01T11:00:00.000Z') + reply('third', '2026-01-02T10:00:00.000Z'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const source: ExternalSessionsSource = { kind: 'codexHome', home: 'user', homePath: directory };
+        const contribution = createCodexExternalSessionsContribution({ env: { NODE_ENV: 'test', CODEX_HOME: directory } });
+        const home = new Map<string, number>();
+        const deletionAsked = Promise.withResolvers<void>();
+        let sent: string[] = [];
+        let saves = 0;
+        let isHomeReachable = true;
+        let fileChanged = () => {};
+        const start = () => {
+            const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+            return createNativeUsageCollector({ store: { ...store, save: (...change) => { saves++; return store.save(...change); } }, storage, authority,
+                budgetRegistry: new ExecutionBudgetRegistry(),
+                discoverSources: async () => [{ agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, source, sourceKey: directory, root: directory, supported: true }],
+                resolveRoot: async () => { throw new Error('Not used'); },
+                readAccounting: async (candidate, signal) =>
+                    contribution.readAccounting!({ source: candidate.source, cursor: candidate.cursor, ...createExternalSessionsInvocationFixture(signal) }),
+                // Only the OS watcher and the Home behind HTTP are replaced.
+                subscribeSource: async (_source, onChange) => { fileChanged = () => onChange(); return { dispose() {} }; },
+                publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
+                    postJson: async request => {
+                        if (!isHomeReachable) throw new Error('HTTP transport unavailable');
+                        const events = UsageNativeEventIngestBatchRequestSchema.parse(request.body).events.map(event => UsageEventIngestRequestSchema.parse(event));
+                        for (const { externalKey, observedAt } of events) { sent.push(externalKey!); home.set(externalKey!, observedAt!); }
+                        return { ok: true, data: { acknowledgedCount: events.length } };
+                    },
+                }).publishNativeBatch,
+                deleteHistory: async (_source, range) => {
+                    deletionAsked.resolve();
+                    if (deleted === 'nothing yet when the daemon dies') return new Promise(() => {});
+                    const gone = [...home].filter(([, at]) => !range || at >= range.startMs && at <= range.endMs);
+                    for (const [key] of gone) home.delete(key);
+                    return { success: true, deletedEventCount: gone.length };
+                },
+            });
+        };
+        const first = start();
+        let collector = first;
+        try {
+            const [{ sourceId }] = await collector.discover();
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            expect(home.size).toBe(3);
+            const pendingCount = async () => (await collector.get(sourceId))[0]!.pendingCount;
+            const isOneDay = deleted.startsWith('one day');
+            if (isOneDay) {
+                // One more record of each day still waits on the computer.
+                isHomeReachable = false;
+                await appendFile(file, reply('fourth', '2026-01-01T12:00:00.000Z') + reply('fifth', '2026-01-02T12:00:00.000Z'));
+                fileChanged();
+                await collector.flushPending();
+                expect(await pendingCount()).toBe(2);
+                isHomeReachable = true;
+            }
+            const range = isOneDay ? { startMs: Date.parse('2026-01-01T00:00:00.000Z'), endMs: Date.parse('2026-01-01T23:59:59.999Z') } : undefined;
+            const deletion = collector.deleteHistory(sourceId, range);
+            await deletionAsked.promise;
+            if (deleted === 'nothing yet when the daemon dies') collector = start();
+            else {
+                await deletion;
+                // A long history is deleted in many calls. Only the first has something to save.
+                await collector.flushPending();
+                const savesBefore = saves;
+                await collector.deleteHistory(sourceId, range);
+                await collector.flushPending();
+                if (!isOneDay) expect(saves).toBe(savesBefore);
+            }
+            // The record of the other day goes on waiting.
+            expect(await pendingCount()).toBe(isOneDay ? 1 : 0);
+            sent = [];
+            await collector.discover();
+            await collector.flushPending();
+            expect(sent).toEqual([]);
+            expect(home.size).toBe({ everything: 0, 'one day': 1, 'one day whose file is gone': 1, 'nothing yet when the daemon dies': 3 }[deleted]);
+            // It was read, so it isn't offered as a new source. The Home that refused a record stays the reason shown.
+            expect((await collector.get(sourceId))[0]).toMatchObject({ consent: 'disabled', status: isOneDay ? 'error' : 'stopped' });
+
+            const isFileGone = deleted === 'one day whose file is gone';
+            if (isFileGone) await rm(file);
+            await collector.setConsent(sourceId, true);
+            await collector.flushPending();
+            const time = (day: number, hour: number) => Date.UTC(2026, 0, day, hour);
+            expect([...home.values()].toSorted()).toEqual([...isFileGone ? [] : [time(1, 10), time(1, 11), ...isOneDay ? [time(1, 12)] : []],
+                time(2, 10), ...isOneDay ? [time(2, 12)] : []]);
+            expect(new Set(sent).size).toBe(isFileGone ? 1 : isOneDay ? 5 : 3);
+            expect((await collector.get(sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+        } finally {
+            await collector.dispose();
+            await first.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
     it('keeps Claude record replay identity separate from witnessed inference correlation', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-correlation-'));
         let collector: ReturnType<typeof createNativeUsageCollector> | undefined;

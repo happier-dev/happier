@@ -424,6 +424,22 @@ export function registerNativeUsageSumTests(): void {
             await expectSamePages(owner, events);
         });
 
+        it.each([
+            ['a day of replies', 0, 24 * 60 * MINUTE - 1],
+            ['replies from inside one quarter to inside another', 10 * MINUTE, 40 * MINUTE],
+            ['a day with running totals', 7 * 24 * 60 * MINUTE, 8 * 24 * 60 * MINUTE - 1],
+            ['four quarters with running totals', 7 * 24 * 60 * MINUTE + 45 * MINUTE, 7 * 24 * 60 * MINUTE + 105 * MINUTE - 1],
+        ])('brings %s back when the source is read again after deleting them', async (_name, from, to) => {
+            const [startMs, endMs] = [START + from, START + to];
+            const events = [...claudeHistory(owner.machineId), ...codexHistory(owner.machineId, { startMs: START + 7 * 24 * 60 * MINUTE })];
+            await send(owner.accountId, events);
+            const rows = await readRows(owner.accountId);
+            await deleteNativeUsageHistory(owner.accountId, { machineId: owner.machineId, sourceRootKey: 'root', dateRange: { startMs, endMs } });
+            expect((await readRows(owner.accountId)).length).toBeLessThan(rows.length);
+            await send(owner.accountId, events);
+            await expectSamePages(owner, events);
+        });
+
         it('deletes the history and says how many records that were', async () => {
             const events = [...claudeHistory(owner.machineId), ...codexHistory(owner.machineId)];
             await send(owner.accountId, events);

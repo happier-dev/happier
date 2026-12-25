@@ -5,7 +5,7 @@ import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1 } from '@happier-dev/protocol/sessi
 import { UsageAnalyticsQueryResponseSchema, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { UsageSourcesActionListV1Schema, UsageSourceResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import {
-  USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID,
+  USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID,
 } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
 import { expect, it } from 'vitest';
 
@@ -191,14 +191,17 @@ it('counts everything once when the daemon dies between two parts of a history b
         await expect.poll(async () => (await sources()).map(({ status, pendingCount, errorCode }) => ({ status, pendingCount, errorCode })), { timeout: 60_000 })
           .toEqual(found.map(() => ({ status: 'ready', pendingCount: 0, errorCode: undefined })));
       };
-      for (const { sourceId } of found) {
-        const result = await runCliJson({ testDir, cliHomeDir: machine.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
-          env: process.env, label: `consent-${Date.now()}`, args: ['actions', 'invoke', USAGE_SOURCE_CONSENT_SET_ACTION_ID, '--machine-id', machine.target.machineId,
-            '--yes', '--json', '--input-json', JSON.stringify({ ...machine.target, sourceId, enabled: true })],
-          launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true } });
-        expect(result.ok).toBe(true);
-      }
-      return { machine, query, until };
+      const onEach = async (id: string, input: object = {}) => {
+        for (const { sourceId } of found) {
+          const result = await runCliJson({ testDir, cliHomeDir: machine.homeDir, serverUrl: fixture.actionServerApiUrl, webappUrl: fixture.server.baseUrl,
+            env: process.env, label: `${id}-${Date.now()}`, args: ['actions', 'invoke', id, '--machine-id', machine.target.machineId,
+              '--yes', '--json', '--input-json', JSON.stringify({ ...machine.target, sourceId, ...input })],
+            launchOptions: { preferSourceEntrypoint: true, skipSharedDepsBuild: true } });
+          expect(result.ok).toBe(true);
+        }
+      };
+      await onEach(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { enabled: true });
+      return { machine, query, until, onEach };
     };
     const sentKeys = () => new Set((fixture.requestProxy?.entries() ?? []).filter(entry => isBatch(entry) && entry.statusCode === 200)
       .flatMap(entry => UsageNativeEventIngestBatchRequestSchema.parse(JSON.parse(entry.body!.text)).events.map(event => event.externalKey!)));
@@ -231,7 +234,15 @@ it('counts everything once when the daemon dies between two parts of a history b
     // The same numbers as for a person whose daemon reads the finished logs once.
     const once = await start('native-usage-once');
     await once.until(3_000_014 + 10 * replies);
-    expect(await query()).toEqual(await once.query());
+    const numbers = await query();
+    expect(numbers).toEqual(await once.query());
+
+    // Deleting takes all of it away, and allowing the sources again brings it back.
+    await once.onEach(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID);
+    expect((await once.query()).totals.tokens.total).toBe(0);
+    await once.onEach(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { enabled: true });
+    await once.until(3_000_014 + 10 * replies);
+    expect(await once.query()).toEqual(numbers);
   } finally {
     parts.late.resolve();
     await fixture.stop();
