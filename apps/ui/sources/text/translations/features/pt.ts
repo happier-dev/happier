@@ -3464,7 +3464,7 @@ const pt: Copy = {
     recoverAutomationTemplatesComplete: 'Gatilhos recuperados. A chave antiga permanece neste dispositivo até você escolher esquecê-la.',
     recoverAutomationTemplatesRetained: 'Recuperação verificada. Alguns gatilhos continuam criptografados, bloqueados ou alterados. A chave antiga permanece neste dispositivo.',
     turnOffEncryption: 'Desativar a criptografia',
-    turnOffEncryptionSummary: "Sem a criptografia de ponta a ponta, este Home pode ler o conteúdo da sua conta e os itens que pertencem a você. Isso inclui comentários e revisões que outras pessoas escreveram neles, mesmo as que não têm mais acesso. As suas sessões criptografadas continuam criptografadas e passam a ser somente leitura. Você pode continuá-las numa nova sessão.",
+    turnOffEncryptionSummary: "Sem a criptografia de ponta a ponta, este Home pode ler o conteúdo da sua conta e os itens que pertencem a você. Isso inclui comentários e revisões que outras pessoas escreveram neles, mesmo as que não têm mais acesso. As suas sessões criptografadas continuam criptografadas e passam a ser somente leitura. Você pode continuá-las numa nova sessão. Os acionadores de fluxos de trabalho dessas sessões param até que você os salve novamente.",
     forgetEncryptionKey: 'Esquecer a chave de criptografia antiga',
     forgetEncryptionKeyDescription: 'As sessões criptografadas antigas ficam bloqueadas neste dispositivo.',
     forgetEncryptionKeyAction: 'Esquecer',

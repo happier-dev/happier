@@ -3373,7 +3373,7 @@ const zhHans: Copy = {
     recoverAutomationTemplatesComplete: '已恢复触发器。旧密钥会保留在此设备上，直到你选择忘记它。',
     recoverAutomationTemplatesRetained: '已检查恢复。部分触发器仍处于加密、锁定或已更改状态。旧密钥保留在此设备上。',
     turnOffEncryption: '关闭加密',
-    turnOffEncryptionSummary: "没有端到端加密时，此 Home 可以读取你的账户内容和归你所有的项目。这也包括其他人在其中写下的评论和审查，即使他们已不再有访问权限。已加密的会话会保持加密并变为只读。你可以在新会话中继续。",
+    turnOffEncryptionSummary: "没有端到端加密时，此 Home 可以读取你的账户内容和归你所有的项目。这也包括其他人在其中写下的评论和审查，即使他们已不再有访问权限。已加密的会话会保持加密并变为只读。你可以在新会话中继续。这些会话的工作流触发器会停止，直到你再次保存它们。",
     forgetEncryptionKey: '忘记旧加密密钥',
     forgetEncryptionKeyDescription: '此设备上的旧加密会话将被锁定。',
     forgetEncryptionKeyAction: '忘记',

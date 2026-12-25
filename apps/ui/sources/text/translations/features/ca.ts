@@ -3470,7 +3470,7 @@ const ca: Copy = {
     recoverAutomationTemplatesComplete: 'Activadors recuperats. La clau antiga es queda en aquest dispositiu fins que decideixis oblidar-la.',
     recoverAutomationTemplatesRetained: 'Recuperació comprovada. Alguns activadors continuen xifrats, bloquejats o modificats. La clau antiga es queda en aquest dispositiu.',
     turnOffEncryption: 'Desactiva el xifratge',
-    turnOffEncryptionSummary: "Sense xifratge d’extrem a extrem, aquest Home pot llegir el contingut del teu compte i els elements que són teus. Això inclou els comentaris i les revisions que hi han escrit altres persones, fins i tot les que ja no hi tenen accés. Les teves sessions xifrades continuen xifrades i passen a ser només de lectura. Les pots continuar en una sessió nova.",
+    turnOffEncryptionSummary: "Sense xifratge d’extrem a extrem, aquest Home pot llegir el contingut del teu compte i els elements que són teus. Això inclou els comentaris i les revisions que hi han escrit altres persones, fins i tot les que ja no hi tenen accés. Les teves sessions xifrades continuen xifrades i passen a ser només de lectura. Les pots continuar en una sessió nova. Els activadors de fluxos de treball per a aquestes sessions s’aturen fins que els tornis a desar.",
     forgetEncryptionKey: 'Oblida la clau de xifratge antiga',
     forgetEncryptionKeyDescription: 'Les sessions xifrades antigues queden bloquejades en aquest dispositiu.',
     forgetEncryptionKeyAction: 'Oblida',
