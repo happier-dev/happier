@@ -81,6 +81,8 @@ const registerHomeRoutes = homeRoutes(false);
 /** A person's own Role that may delegate but not change the workspace. */
 const readRoleSources = createRoleSourceReader({ readPluginRoles: () => [{ pluginId: 'test.roles', localId: 'careful', role: { name: 'Careful',
   instructions: roleInstructionsFromTextV1('Do not change the workspace.'), runsAs: { kind: 'background_run', intent: 'delegate' },
+  workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }, { pluginId: 'test.roles', localId: 'careful-session', role: { name: 'Careful Session',
+  instructions: roleInstructionsFromTextV1('Do not change the workspace.'), runsAs: { kind: 'session' },
   workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }] });
 
 type Fixture = Parameters<Parameters<typeof withAdmittedSessionRun>[0]['run']>[0];
@@ -237,8 +239,10 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
   const opened: AgentSessionOpenRequest['configuration'][] = [];
   const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
   let fixture!: Fixture;
-  const crew = applySessionCrewRowEditV1({}, 'admitted-session', { kind: 'upsert', row: { rowId: 'helper', label: 'Helper', as: 'subagent',
-    job: 'Help out.', setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({}) } } });
+  const setup = { kind: 'custom' as const, setup: SessionSetupBodyV1Schema.parse({}) };
+  const crew = applySessionCrewRowEditV1(applySessionCrewRowEditV1({}, 'admitted-session', { kind: 'upsert', row: { rowId: 'helper', label: 'Helper', as: 'subagent',
+    job: 'Help out.', setup } }), 'admitted-session', { kind: 'upsert', row: { rowId: 'careful', label: 'Careful', as: 'subagent',
+    job: 'Look, do not touch.', roleId: 'plugin:test.roles/careful-session', setup } });
   await withAdmittedSessionRun({ resume: true, tools: startSessionInDaemon(() => fixture, spawned),
     parentMetadata: { ...crew, machineId: 'admitted-machine' }, registerHomeRoutes,
     registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); }, async run(current) {
@@ -261,16 +265,18 @@ const startFromRun = async (caller: Readonly<Record<string, unknown>>,
         .toEqual([[], roads.map(() => 'started'), 1 + roads.length]); }, { timeout: 150_000 });
     } finally { await parent.close(); }
   } });
-  return { runs: opened.slice(1), sessions: spawned };
+  return { own: opened[0], runs: opened.slice(1), sessions: spawned };
 };
 
 it.each([
   { limit: 'no write access', caller: { roleId: 'plugin:test.roles/careful' }, child: {},
     run: { workspaceWrites: 'deny' }, session: { configuration: expect.objectContaining({ workspaceWrites: 'deny' }) } },
+  { limit: 'the no write access of a Session Role on its subagent row', caller: { crewRowId: 'careful' }, child: {},
+    run: { workspaceWrites: 'deny' }, session: { configuration: expect.objectContaining({ workspaceWrites: 'deny' }) } },
   { limit: 'a short tool list', caller: { allowedTools: ['Read', 'mcp__happier__*'], unlistedTools: 'deny' }, child: { allowedTools: ['Read', 'Bash'] },
     run: { allowedTools: ['Read'], unlistedTools: 'deny' }, session: { allowedTools: ['Read'], unlistedTools: 'deny' } },
 ])('a Run with $limit cannot start anything that may do more', async ({ caller, child, run, session }) => {
-  const { runs, sessions } = await startFromRun(caller, ({ agentIdentity }, start) => [
+  const { own, runs, sessions } = await startFromRun(caller, ({ agentIdentity }, start) => [
     ['execution.run.start', { ...start, ...child }],
     ['execution.run.ensure_or_start', { start: { ...start, ...child } }],
     ['execution.run.start', { ...start, ...child, crewRowId: 'helper' }],
@@ -279,6 +285,7 @@ it.each([
       instructions: 'Change the workspace.', permissionMode: 'yolo' }],
     ['session.spawn_new', { creationKey: 'limited-session', directory: { kind: 'managed' }, ...child }],
   ]);
+  expect(own).toMatchObject('allowedTools' in run ? { ...run, allowedTools: caller.allowedTools } : run);
   expect(runs).toEqual([run, run, run, 'allowedTools' in run ? { ...run, allowedTools: caller.allowedTools } : run].map(row => expect.objectContaining(row)));
   expect(sessions).toEqual([expect.objectContaining(session)]);
 }, 180_000);

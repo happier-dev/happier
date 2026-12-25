@@ -4787,6 +4787,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ctx = { ...ctx, startedCrewRunRow: crewRun.startedCrewRow, startedCrewRunRole: crewRun.role };
           request = crewRun.input;
         }
+        // A Role opened with its Crew row is admitted as the row opened it, now and when an approved start resumes.
+        const rowRole = ctx.startedCrewRunRole;
+        const admissionContext = startContext && rowRole
+          ? { ...startContext, roles: { ...startContext.roles, [rowRole.roleId]: rowRole } } : startContext;
         const starts = resolveActionAgentStartRequestsV1({ actionId, input: request, context: ctx,
           baseline: startContext?.baseline ?? { machineId: '', directory: '' } });
         if (!starts.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, {
@@ -4827,7 +4831,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             start = { ...start, targetMachineId: target.machineId };
           }
           const frozenRole = (start.kind === 'execution_run' || start.kind === 'spawn_new') && start.roleId
-            ? startContext?.roles[start.roleId] : undefined;
+            ? admissionContext?.roles[start.roleId] : undefined;
           const frozenStamp: StampedStartV1 | undefined = admittedWorkflowLeafDepth === undefined
             || (start.kind !== 'execution_run' && start.kind !== 'spawn_new') ? undefined
             : { workDepth: admittedWorkflowLeafDepth,
@@ -4836,7 +4840,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 ...(stepLimits?.workspaceWrites ? { workspaceWrites: stepLimits.workspaceWrites } : {}),
               };
           const admission = frozenStamp ? { ok: true as const, stamped: frozenStamp }
-            : admitActionAgentStartV1(ctx, start, startContext);
+            : admitActionAgentStartV1(ctx, start, admissionContext);
           if (!admission.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, admission.error);
           if (start.kind === 'execution_run' || start.kind === 'spawn_new') {
             const reviewerIndex = reviewPositions?.[requestIndex];

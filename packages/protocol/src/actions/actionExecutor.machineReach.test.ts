@@ -551,17 +551,19 @@ describe('Machine reach through existing Session Action targets', () => {
         effectAttempted: false, details: { issues: [expect.objectContaining({ path: ['permissionMode'] })] } });
       expect(starts).toHaveLength(1);
     });
-  it('starts a row whose Preset names no permission at a read-only Agent’s own level, at once and after an approval', async () => {
+  it.each([undefined, 'builder'])('starts a row whose Preset names no permission at a read-only Agent’s own level, at once and after an approval (Session Role: %s)', async roleId => {
     const actionId = 'subagents.delegate.start';
     const starts: unknown[] = [];
     const presetId = 'b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55';
     let stored: ApprovalRequestV2 | undefined;
     let presetReads = 0;
-    const agentStartContext = { ...agent.agentStartContext!, availableAgentTargetKeys: [targetKey],
+    const builder: ResolvedRoleV1 = { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build it'),
+      runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+    const agentStartContext = { ...agent.agentStartContext!, availableAgentTargetKeys: [targetKey], roles: { builder },
       baseline: { ...agent.agentStartContext!.baseline, configuration: {
         agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
       crew: { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
-        { rowId: 'check', label: 'Checker', as: 'subagent' as const, job: 'Check the release', setup: { kind: 'preset' as const, presetId, presetName: 'Release checks' } },
+        { rowId: 'check', label: 'Checker', as: 'subagent' as const, job: 'Check the release', roleId, setup: { kind: 'preset' as const, presetId, presetName: 'Release checks' } },
       ] } };
     // The Session's own state, the person's saved Presets and approvals, and the Run host are the boundaries.
     const executor = createActionExecutor({
@@ -674,6 +676,51 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(outside).not.toMatchObject({ errorCode: 'invalid_parameters' });
     expect(starts).toHaveLength(1);
   });
+
+  it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+    'runs a Session Role as a Run through %s when its Crew row says subagent', async actionId => {
+      const starts: unknown[] = [];
+      const { agentStartContext } = agent;
+      if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+      const crewTarget = 'agent:happier.agent.claude/claude';
+      const builder: ResolvedRoleV1 = { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Build it'),
+        runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true };
+      const context: ActionExecutorContext = { ...agent, callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' }, agentStartContext: { ...agentStartContext, callerPermissionCeiling: 'yolo',
+        availableAgentTargetKeys: [targetKey, crewTarget], roles: { builder },
+        baseline: { ...agentStartContext.baseline, configuration: {
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
+        crew: { source: { kind: 'session_edit', sessionId: source }, rows: [{ rowId: 'ui', label: 'UI work', as: 'subagent', job: 'Build the screens',
+          roleId: 'builder', setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: crewTarget }) } }] },
+      } };
+      const executor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async (sessionId, request, options) => {
+          starts.push({ sessionId, request, options });
+          return { runId: 'ui-run', callId: 'ui-call', sidechainId: 'ui-call' };
+        },
+      });
+      const input = { sessionId: source, instructions: 'Build the settings page', ...(actionId === 'execution.run.start' ? {
+        intent: 'delegate', permissionMode: 'workspace_write', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } : {}) };
+
+      expect(await executor.execute(actionId, { ...input, crewRowId: 'ui' }, context)).toMatchObject({ ok: true });
+      // The Role keeps its instructions and may still not change files; only the kind of start is the row's.
+      expect(starts).toEqual([expect.objectContaining({
+        request: expect.objectContaining({ intent: 'delegate', roleId: 'builder',
+          backendTarget: expect.objectContaining({ identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) }),
+        options: expect.objectContaining({ workspaceWrites: 'deny', startedCrewRow: expect.objectContaining({ rowId: 'ui' }),
+          startedCrewRole: expect.objectContaining({ roleId: 'builder', instructions: builder.instructions, workspaceWrites: 'deny' }) }),
+      })]);
+      if (actionId === 'subagents.delegate.start') expect(starts[0]).not.toHaveProperty('request.permissionMode', 'read_only');
+
+      // Without a row the Role itself still decides that it runs as a Session.
+      expect(await executor.execute(actionId, { ...input, roleId: 'builder',
+        ...(actionId === 'execution.run.start' ? { backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }
+          : { backendTargetKeys: [targetKey] }) },
+      { ...context, agentStartContext: { ...context.agentStartContext!, crew: undefined } }))
+        .toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch' });
+      expect(starts).toHaveLength(1);
+    });
 
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
     'runs work that names nothing of its own on the whole selection of its Session through %s', async actionId => {

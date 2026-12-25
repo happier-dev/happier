@@ -527,7 +527,7 @@ function createHappierMcpToolRuntime(
               ...(actionOptions?.agentStartContext ? { agentStartContext: actionOptions.agentStartContext } : {}),
               ...(actionOptions?.workDepth !== undefined ? { agentStartWorkDepth: actionOptions.workDepth } : {}),
               ...(actionOptions?.workspaceWrites !== undefined ? { agentStartWorkspaceWrites: actionOptions.workspaceWrites } : {}),
-              ...(actionOptions?.startedCrewRow ? { startedCrewRunRow: actionOptions.startedCrewRow } : {}),
+              ...(actionOptions?.startedCrewRow ? { startedCrewRunRow: actionOptions.startedCrewRow, startedCrewRunRole: actionOptions.startedCrewRole } : {}),
               ...(actionOptions?.sessionAgentSpawnPolicyV1 !== undefined ? { sessionAgentSpawnPolicyV1: actionOptions.sessionAgentSpawnPolicyV1 } : {}),
             }
           : undefined,

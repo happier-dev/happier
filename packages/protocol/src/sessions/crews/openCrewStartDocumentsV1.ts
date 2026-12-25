@@ -133,7 +133,11 @@ export async function openCrewStartDocumentsV1(
   ]);
   if (leadRole.status === 'rejected') throw leadRole.reason;
   if (!leadRole.value.ok) return leadRole.value;
-  const launchRole = leadRole.value.role;
+  const openedRole = leadRole.value.role;
+  // The row says how its member runs (checked above); the Role only suggested it. A Role made for a Session names no kind
+  // of Run, so it does delegated work and keeps every limit of its own.
+  const launchRole: ResolvedRoleV1 | undefined = input.kind === 'subagent' && openedRole?.runsAs.kind === 'session'
+    ? { ...openedRole, runsAs: { kind: 'background_run', intent: 'delegate' } } : openedRole;
   if (recipientChoices.status === 'rejected') throw recipientChoices.reason;
   if (presetRead.status === 'rejected') throw presetRead.reason;
   const preset = presetRead.value;
