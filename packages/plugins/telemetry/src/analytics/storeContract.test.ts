@@ -263,6 +263,29 @@ function storeContract(open: () => Promise<StoreFixture>) {
         });
     });
 
+    it('computes a daily page p75 from all raw samples while preserving the deployment breakdown', async () => {
+        const { store } = fixture;
+        const day = Math.floor(start / dayMs) * dayMs;
+        const input = { ...window(), bucketMs: dayMs, path: '/shop', metric: 'LCP' as const };
+        await store.ingest(partition, [
+            ...[100, 120, 140, 160, 180, 200, 220].map((value, index) => ({
+                id: `blue-${index}`, at: start, name: '$web_vital', path: '/shop',
+                properties: { metric: 'LCP', value, deploymentId: 'blue' },
+            })),
+            { id: 'green', at: start + 1, name: '$web_vital', path: '/shop',
+                properties: { metric: 'LCP', value: 3000, deploymentId: 'green' } },
+        ]);
+
+        const page = { ...input, groupBy: 'page' as const, limit: 1 };
+        expect(await store.queryWebVitals(page)).toEqual({ hasMore: false, rows: [
+            { at: day, path: '/shop', metric: 'LCP', deploymentId: null, p75: 205, samples: 8 },
+        ] });
+        expect(await store.queryWebVitals(input)).toEqual({ hasMore: false, rows: [
+            { at: day, path: '/shop', metric: 'LCP', deploymentId: 'blue', p75: 190, samples: 7 },
+            { at: day, path: '/shop', metric: 'LCP', deploymentId: 'green', p75: 3000, samples: 1 },
+        ] });
+    });
+
     it('classifies historical and new referral hosts at read time and counts a dual-signal entry once', async () => {
         const { store } = fixture;
         const entry = (id: string, referrer?: string, utm_medium?: string, name = '$pageview') =>

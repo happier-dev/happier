@@ -199,12 +199,13 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
+            const deployment = input.groupBy === 'page' ? 'NULL' : `CASE WHEN json_type(properties, '$.deploymentId') = 'text'
+                THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END`;
             const rows = await database.query<WebVitalsRow>(`
                 WITH samples AS (
-                    SELECT at / ? * ? AS bucket, path,
+                    SELECT CAST(at / ? AS INTEGER) * ? AS bucket, path,
                         json_extract(properties, '$.metric') AS metric,
-                        CASE WHEN json_type(properties, '$.deploymentId') = 'text'
-                            THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END AS deploymentId,
+                        ${deployment} AS deploymentId,
                         json_extract(properties, '$.value') AS value
                     FROM analyticsEvents WHERE ${where}
                         AND json_type(properties, '$.value') IN ('integer', 'real')

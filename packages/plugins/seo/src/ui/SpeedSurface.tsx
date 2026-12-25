@@ -135,7 +135,7 @@ export function SeoSiteSpeed(
           for (let offset = 0; ;) {
             signal.throwIfAborted();
             const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.webVitals.result.safeParse(await read({
-              operation: 'webVitals', input: { ...address, since, until: today + DAY, bucketMs: DAY, path, offset },
+              operation: 'webVitals', input: { ...address, since, until: today + DAY, bucketMs: DAY, groupBy: 'page', path, offset },
             }));
             if (!result.success || (result.data.hasMore && result.data.rows.length === 0))
               throw new PluginError({ code: 'analytics_result_unavailable' });

@@ -60,6 +60,7 @@ const maximumAttributionPosts = (goalEvents: readonly string[]) => Math.floor(
 );
 const webVitalsInput = {
     ...address, ...time, bucketMs: positive, metric: z.optional(webVitalMetric),
+    groupBy: z.optional(z.literal('page')),
     limit: z.optional(page.limit), offset: page.offset, path: z.optional(boundedPath),
 };
 const referralAttribution = z.strictObject({

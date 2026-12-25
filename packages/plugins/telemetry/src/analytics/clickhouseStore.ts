@@ -400,13 +400,15 @@ export function createClickHouseAnalyticsStore(options: {
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
+            const deployment = input.groupBy === 'page' ? 'CAST(NULL AS Nullable(String))'
+                : "nullIf(JSONExtract(properties['deploymentId'], 'String'), '')";
             const rows = await query<WebVitalsRow>(`
                 SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
                     quantileExactInclusive(0.75)(value) AS p75
                 FROM (
                     SELECT intDiv(${millisecond}, {bucketMs:Int64}) * {bucketMs:Int64} AS bucket, path,
                         JSONExtract(properties['metric'], 'String') AS metric,
-                        nullIf(JSONExtract(properties['deploymentId'], 'String'), '') AS deploymentId,
+                        ${deployment} AS deploymentId,
                         toFloat64OrNull(properties['value']) AS value
                     FROM analytics_events FINAL WHERE ${where}
                 )

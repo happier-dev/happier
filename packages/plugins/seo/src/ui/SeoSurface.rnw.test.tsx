@@ -2241,11 +2241,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await vi.waitFor(() => expect(mounted!.text()).toContain('Goal event: subscription'));
   });
 
-  it.each(['hosted', 'machine'] as const)('shows the latest %s Analytics Web Vitals result across pages for the selected path', async (placement) => {
+  it.each(['hosted', 'machine'] as const)('shows the latest %s Analytics Web Vitals of a whole day across pages for the selected path', async (placement) => {
     const boundary = handlers(false, []);
     const site = { ...SITES[0]!, baseUrl: 'https://example.test/guide', environmentId: 'vitals-environment' };
     const day = 86_400_000;
-    const offsets: number[] = [];
+    const pages: { offset: number; groupBy?: string }[] = [];
     const executeAction = async (call: PluginUiTestkitExecuteActionInput) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.sitesList) return json({ items: [site] });
@@ -2257,8 +2257,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         expect(input).toMatchObject({
           serverId: site.serverId, environmentId: site.environmentId, path: '/guide', bucketMs: day,
         });
-        const { until, offset } = input as { until: number; offset: number };
-        offsets.push(offset);
+        const { until, offset, groupBy } = input as { until: number; offset: number; groupBy?: string };
+        pages.push({ offset, groupBy });
         const result = {
             rows: [{
               at: until - (offset === 0 ? 2 : 1) * day, metric: 'LCP', path: '/guide', deploymentId: null,
@@ -2273,7 +2273,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: site.id });
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Speed' })));
     await vi.waitFor(() => expect(mounted!.byTestId('seo-speed-value-rum')?.textContent).toContain('1.5 s'));
-    expect(offsets).toEqual([0, 1]);
+    expect(pages).toEqual([{ offset: 0, groupBy: 'page' }, { offset: 1, groupBy: 'page' }]);
     expect(mounted.text()).toContain('17 visits');
   });
 

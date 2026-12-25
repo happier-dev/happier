@@ -287,7 +287,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             }
             if (sql.includes('quantileExactInclusive')) {
                 expect(input.searchParams.get('param_filter0')).toBe('/pricing');
-                return new Response(JSON.stringify({ at: 0, metric: 'LCP', path: '/pricing', deploymentId: 'blue', p75: 55, samples: 4 }));
+                const deploymentId = sql.includes('CAST(NULL AS Nullable(String)) AS deploymentId') ? null : 'blue';
+                return new Response(JSON.stringify({ at: 0, metric: 'LCP', path: '/pricing', deploymentId, p75: 55, samples: 4 }));
             }
             if (sql.includes('GROUP BY channel')) {
                 return new Response(JSON.stringify({ channel: 'social_referrals', entries: 2 }));
@@ -341,11 +342,16 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             result: { rows: [{ at: 0, metric: 'LCP', path: '/pricing', deploymentId: 'blue', p75: 55, samples: 4 }], hasMore: false },
         },
         {
+            operation: 'webVitals',
+            selection: { bucketMs: 86_400_000, path: '/pricing', limit: 1, groupBy: 'page' },
+            result: { rows: [{ at: 0, metric: 'LCP', path: '/pricing', deploymentId: null, p75: 55, samples: 4 }], hasMore: false },
+        },
+        {
             operation: 'referralChannels',
             selection: {},
             result: { rows: [{ channel: 'social_referrals', entries: 2 }] },
         },
-    ])('serves $operation through the admitted hosted query', async ({ operation, selection, result }) => {
+    ])('serves $operation ($selection.groupBy) through the admitted hosted query', async ({ operation, selection, result }) => {
         await start();
         const owner = await fixture(false);
         const outsider = await fixture(false);
