@@ -112,7 +112,8 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
       else overrides.set(name, setting);
     }
     const loading = change.settings.loading ?? settings?.tools?.loading;
-    const tools = { default: change.settings.default ?? settings?.tools?.default ?? 'ask', overrides: Object.fromEntries(overrides),
+    const chosen = change.settings.default ?? settings?.tools?.default;
+    const tools = { ...(chosen === undefined || chosen === 'inherit' ? {} : { default: chosen }), overrides: Object.fromEntries(overrides),
       ...(loading === undefined ? {} : { loading }),
     };
     if (!server) return McpServerCatalogV1Schema.parse({ ...catalog,

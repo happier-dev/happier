@@ -1,7 +1,19 @@
 import { expect, it } from 'vitest';
 
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { McpToolApprovalSettingsSchema, projectMcpToolApprovalSettings, resolveMcpToolIdentity } from './resolveMcpToolIdentity';
+import { isOwnMcpToolCall, McpToolApprovalSettingsSchema, projectMcpToolApprovalSettings, resolveMcpToolIdentity } from './resolveMcpToolIdentity';
+
+it('counts a call as own work only for a known turn or App click of the servers\' Account', () => {
+  const persona = { serverId: 'home', sessionId: 'session' };
+  const turnOf = (accountId: string) => ({ actionRequestAttributionV1: { requestRef: 'input', persona, origin: null, requester: { serverId: 'home', accountId } } });
+  expect(isOwnMcpToolCall({ accountId: 'owner', turn: turnOf('owner') })).toBe(true);
+  expect(isOwnMcpToolCall({ accountId: 'owner', turn: {} })).toBe(true);
+  expect(isOwnMcpToolCall({ accountId: 'owner', turn: turnOf('guest') })).toBe(false);
+  expect(isOwnMcpToolCall({ accountId: 'owner', turn: null })).toBe(false);
+  expect(isOwnMcpToolCall({ accountId: null, turn: {} })).toBe(false);
+  expect(isOwnMcpToolCall({ accountId: 'owner', turn: undefined, requesterAccountId: 'owner' })).toBe(true);
+  expect(isOwnMcpToolCall({ accountId: 'owner', turn: undefined, requesterAccountId: 'guest' })).toBe(false);
+});
 
 it('projects only a known tool and keeps the decision of the whole server policy', () => {
   const tool = (name: string) => ({ name, title: `Title ${name}`, tokens: 24, annotations: { readOnlyHint: true } });

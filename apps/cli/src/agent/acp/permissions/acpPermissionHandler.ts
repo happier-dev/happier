@@ -37,6 +37,8 @@ export type AcpPermissionCallContext = Readonly<{
     permissionMode: string;
     readContext: () => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null;
     selectedTool?: import('@/mcp/runtime/resolveMcpToolIdentity').SelectedMcpToolPolicyInput;
+    /** The relay knows this call as the work of the person whose servers these are. */
+    ownWork?: boolean;
   }>;
   origin?: 'host_acp_fs_write' | 'host_acp_terminal' | 'host_occurrence_question';
   /** Request lifetime is independent of the causal turn's permission authority. */

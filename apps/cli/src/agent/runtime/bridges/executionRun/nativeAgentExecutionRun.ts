@@ -122,7 +122,8 @@ import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/re
 import { agentReceivesUserMcpServersV1 } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import { projectResolvedMcpServers } from '@/mcp/runtime/projectResolvedMcpServers';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
-import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { isOwnMcpToolCall, type McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createHappierMcpToolNamingResolver } from '@/mcp/runtime/projectMcpToolNames';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import {
@@ -603,10 +604,13 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 async authorizeTool(request, signal) {
                     const wireName = formatMcpToolWireNameV1(request.source, request.toolName);
                     const requestId = request.toolCallId ? `${request.toolCallId}:${wireName}:${randomUUID()}` : randomUUID();
+                    const turn = readActiveTurnPermissionContext({ readActiveTurnAdmissionWitness });
                     const decision = await runPermissionScope.handler.handleToolCall(requestId, wireName, request.args, {
                         signal,
-                        ...readActiveTurnPermissionContext({ readActiveTurnAdmissionWitness }),
+                        ...turn,
                         mcpToolPolicy: { permissionMode: params.permissionMode, selectedTool: request.selectedTool,
+                            ownWork: isOwnMcpToolCall({ turn: turn?.turnId ? turn : null,
+                                accountId: operationContext && readAccountIdFromToken(operationContext.credentials.token) }),
                             readContext: readMcpToolContext },
                     });
                     if (decision.decision === 'denied' || decision.decision === 'abort') {

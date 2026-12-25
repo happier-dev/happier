@@ -1,9 +1,11 @@
 import { formatMcpToolWireNameV1, parseMcpToolWireNameV1, type McpToolIdentityV1, type ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { McpToolVisibilityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolVisibilityV1';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
-import { McpServerToolPolicyV1Schema, McpToolAnnotationsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { McpServerToolPolicyV1Schema, McpToolAnnotationsV1Schema, type McpToolAnnotationsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { z } from 'zod/mini';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import type { McpServerIdentity } from './assignMcpWireNames';
@@ -26,7 +28,22 @@ export type McpToolPolicyContext = Readonly<{
 }>;
 
 /** The selected bridge already knows the exact wire key and tool name. */
-export type SelectedMcpToolPolicyInput = McpToolIdentityV1 & Readonly<{ appVisibility?: McpToolVisibilityV1 }>;
+export type SelectedMcpToolPolicyInput = McpToolIdentityV1 & Readonly<{ appVisibility?: McpToolVisibilityV1;
+  /** What the running server says about the tool now. */
+  annotations?: McpToolAnnotationsV1 }>;
+
+/**
+ * Whether a call is the work of the Account whose servers these are: its own turn, or its own click in an MCP App.
+ * Without a turn or person to name, it is not.
+ */
+export function isOwnMcpToolCall(input: Readonly<{ accountId: string | null | undefined; requesterAccountId?: string;
+  turn: Readonly<{ actionRequestAttributionV1?: ActionRequestAttributionV1 }> | null | undefined }>): boolean {
+  const { accountId, requesterAccountId, turn } = input;
+  if (!accountId) return false;
+  if (requesterAccountId !== undefined) return requesterAccountId === accountId;
+  return Boolean(turn) && !isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: accountId,
+    actionRequestAttributionV1: turn?.actionRequestAttributionV1 });
+}
 
 function readCatalogApprovalSettings(snapshot: McpServerCatalogSnapshotV1 | null, bound: McpServerIdentity) {
   if (snapshot?.status !== 'ready' || snapshot.authority !== 'active') return null;
@@ -82,7 +99,7 @@ export function prepareMcpToolCatalog(input: Readonly<{
 
 /** Resolves host-owned wire identity against the current admitted Account row. */
 export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permissionMode: AgentPermissionIntentV1;
-  context: McpToolPolicyContext | null | undefined; selectedTool?: SelectedMcpToolPolicyInput }>): ResolvedMcpToolIdentityV1 | null {
+  context: McpToolPolicyContext | null | undefined; selectedTool?: SelectedMcpToolPolicyInput; ownWork?: boolean }>): ResolvedMcpToolIdentityV1 | null {
   if (!input.context) return null;
   const selected = input.selectedTool;
   const identity = selected
@@ -100,7 +117,7 @@ export function resolveMcpToolIdentity(input: Readonly<{ toolName: string; permi
   return { ...identity, item: { serverId: bound.serverId, ...(bound.plugin ? { plugin: bound.plugin } : {}) },
     serverTitle: settings.serverTitle,
     ...(tool?.title ? { toolTitle: tool.title } : {}), ...(tool?.annotations ? { annotations: tool.annotations } : {}),
-    decision: resolveMcpToolDecisionV1({ policy: settings.policy, toolName: identity.tool, annotations: tool?.annotations,
-      permissionMode: input.permissionMode, appVisibility: selected?.appVisibility }),
+    decision: resolveMcpToolDecisionV1({ policy: settings.policy, toolName: identity.tool, annotations: selected?.annotations ?? tool?.annotations,
+      permissionMode: input.permissionMode, appVisibility: selected?.appVisibility, ownWork: input.ownWork }),
   };
 }

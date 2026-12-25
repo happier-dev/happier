@@ -27,6 +27,21 @@ describe('MCP tool policy decision', () => {
       expect(result.effectClass).toBe(input.policy?.default === 'allow_read_only' && input.readOnlyHint === true ? 'read' : 'unknown');
     });
   }
+  it.each([undefined, { overrides: { other: 'allow' } }] as const)('lets the person\'s own work read when they chose nothing for the server: %j', policy => {
+    const decide = (ownWork: boolean | undefined, readOnlyHint?: boolean) => modes.map(permissionMode => resolveMcpToolDecisionV1({
+      policy, toolName: 'tool', annotations: { readOnlyHint }, permissionMode, ownWork }).approval);
+    expect(decide(true, true)).toEqual(['allow', 'allow', 'allow', 'allow', 'allow']);
+    expect(decide(true)).toEqual(['ask', 'ask', 'deny', 'deny', 'allow']);
+    expect(decide(true, false)).toEqual(['ask', 'ask', 'deny', 'deny', 'allow']);
+    // Another person's work, or work nobody can name, keeps the question.
+    expect(decide(false, true)).toEqual(['ask', 'ask', 'deny', 'deny', 'allow']);
+    expect(decide(undefined, true)).toEqual(['ask', 'ask', 'deny', 'deny', 'allow']);
+  });
+  it('leaves an unchosen read tool to the host, which knows whose work it is', () => {
+    const snapshot = { checkedAt: 1, machineId: 'machine', tools: [{ name: 'read', annotations: { readOnlyHint: true }, tokens: 1 }, { name: 'write', tokens: 1 }] };
+    expect(projectMcpToolLaunchPolicyV1({ policy: undefined, snapshot, permissionMode: 'default' })).toEqual({ unlisted: 'ask', tools: { read: 'ask', write: 'ask' } });
+    expect(projectMcpToolLaunchPolicyV1({ policy: undefined, snapshot, permissionMode: 'read-only' })).toEqual({ unlisted: 'deny', tools: { read: 'ask', write: 'deny' } });
+  });
   it('uses only own tool overrides, including JavaScript object property names', () => {
     const policy: McpServerToolPolicyV1 = { default: 'ask', overrides: Object.create({ constructor: 'allow', tool: 'off' }) };
     for (const toolName of ['constructor', '__proto__', 'tool']) expect(resolveMcpToolDecisionV1({ policy, toolName, permissionMode: 'default' })).toMatchObject({ approval: 'ask', source: 'server_default' });

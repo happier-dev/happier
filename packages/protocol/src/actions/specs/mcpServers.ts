@@ -138,6 +138,7 @@ const mcpReviewFields: NonNullable<PreNormalizedActionSpec['inputHints']>['field
   { path: 'address', title: 'Import address', widget: 'url' },
   { path: 'default', title: 'Default tool policy', widget: 'select', options: [
     { value: 'ask', label: 'Ask' }, { value: 'allow_read_only', label: 'Allow read-only' }, { value: 'allow_all', label: 'Allow all' },
+    { value: 'inherit', label: 'Nothing chosen' },
   ] },
   { path: 'tools', title: 'Tool policy changes', widget: 'json' },
   { path: 'loading', title: 'Tool loading', widget: 'select', options: [

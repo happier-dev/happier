@@ -37,7 +37,8 @@ export function createCodeModePermissionFixture(getMcpToolContext?: () => McpToo
 
 export function codeModeStdioServer(source: string, tools: readonly (string | {
   name: string;
-  _meta: Record<string, unknown>;
+  _meta?: Record<string, unknown>;
+  annotations?: Record<string, unknown>;
 })[], logs?: Readonly<{ spawn?: string; calls?: string; resources?: string }>): McpServerCatalogEntryV1 {
   return {
     id: source, name: source, transport: 'stdio', env: {}, createdAt: 1, updatedAt: 1,

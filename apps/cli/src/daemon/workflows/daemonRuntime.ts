@@ -8,6 +8,7 @@ import type {
   ActionExecutorContext,
   WorkflowAcceptedAuthorizationV1,
 } from '@happier-dev/protocol';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 import {
   createRequesterAccountContextRetiredError,
@@ -1176,6 +1177,7 @@ export async function openWorkflowCodeModeMcpBroker(params: Readonly<{
         toolName: callInput.toolName,
         annotations: toolAnnotations,
         permissionMode,
+        ownWork: !isUnapprovedWorkForAnotherPersonV1(params.context),
         appVisibility: callInput.selectedTool.appVisibility,
       });
       if (!decision.exposed || decision.approval === 'deny') {

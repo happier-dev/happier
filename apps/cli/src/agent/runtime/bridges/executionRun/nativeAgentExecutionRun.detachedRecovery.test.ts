@@ -1462,6 +1462,58 @@ it('goes on after a usage limit when the Agent process ends while the failed tur
     } finally { await host.dispose(); }
 });
 
+it('runs a read-only MCP tool of a detached Run for the owner’s turn and asks for a guest’s', async () => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const lifetime = new AbortController();
+    onTestFinished(() => { lifetime.abort(); vi.unstubAllEnvs(); });
+    const lease = { pluginId: 'acme.detached', pluginVersion: '1.0.0', agentId: 'acme.detached/default', localAgentId: 'default',
+        occurrenceId: 'detached-read-tool', isCurrent: () => !lifetime.signal.aborted };
+    const requesterIdentity = { kind: 'isolated' as const, separationRequired: false,
+        requester: { serverId: 'home', accountId: 'owner', machineId: 'machine-1', installationId: 'installation' } };
+    const unavailable = createUnavailablePluginServices();
+    const exec = createStablePluginExecService({ signal: lifetime.signal, isOccurrenceCurrent: lease.isCurrent,
+        agentIsolation: { requesterIdentity, read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        async resolveExecutable() { throw new Error('No provider process is launched by this host boundary fixture'); },
+        async resolvePath() { throw new Error('No filesystem Action is used'); },
+    });
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const records = codeModeStdioServer('records', [{ name: 'read', annotations: { readOnlyHint: true } }, 'unmarked']);
+    const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+        settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        savedSecretCatalogState: 'ready', savedSecretResources: [],
+        mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog: { v: 1, servers: [records],
+            bindings: [{ id: 'binding', serverId: records.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } } };
+    const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+        isCurrent: async () => true });
+    const resolveAccountSettingsSnapshot: AccountSettingsSnapshotResolver = Object.assign(async () => operation.readSnapshot(), {
+        readOperationContext: () => operation,
+        readAgentExecutionContext: async () => ({ requesterIdentity, isolationEnabled: false }),
+    });
+    const factory = createNativeAgentExecutionRunContextLeaseFactory({ lease, runId: 'detached-read-tool', controllerOccurrenceId: 'controller',
+        callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null, directory: detachedMcpProjectCwd, machineId: 'machine-1',
+        accountSettings: null, resolveAccountSettingsSnapshot, permissionMode: 'default', start: { intent: 'delegate' },
+        agent: { catalogEntry: { toolDelivery: 'native_mcp' } } as never,
+        createInvocationServices: async () => ({ ...unavailable, exec }),
+    });
+    let sender = 'owner';
+    const bound = await factory({ services: unavailable, signal: lifetime.signal, readActiveTurnAdmissionWitness: () => ({
+        turnId: `turn-${sender}`, inputId: `input-${sender}`, userMessageSeq: null, userMessageSeqs: [], callerPermissionMode: 'default',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+        actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: `input-${sender}`, origin: null,
+            requester: { serverId: 'home', accountId: sender }, persona: { serverId: 'home', sessionId: 'session' } }),
+    }) });
+    onTestFinished(() => bound.dispose());
+    const config = bound.mcpServers!.records;
+    const client = new Client({ name: 'detached-native-agent', version: '1' });
+    onTestFinished(() => client.close());
+    await client.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env: config.env }));
+    await expect(client.callTool({ name: 'read', arguments: { key: 'mine' } })).resolves.toMatchObject({ structuredContent: { received: { key: 'mine' } } });
+    // This background Run has nobody to answer, so a question ends as a refusal.
+    await expect(client.callTool({ name: 'unmarked', arguments: {} })).resolves.toMatchObject({ isError: true });
+    sender = 'guest';
+    await expect(client.callTool({ name: 'read', arguments: { key: 'theirs' } })).resolves.toMatchObject({ isError: true });
+});
+
 it.each([
     { operation: 'the custodian’s admission', accountId: 'owner', machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner' }, custodian: true },
     { operation: 'a guest’s admission', accountId: 'guest', machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner' }, custodian: false },

@@ -153,6 +153,8 @@ Happier's managed credential paths avoid exposing secret values in Agent argv, a
 
 Use **Test** to obtain the server's tool list, then open **Tools**. The server default is **Ask**, **Allow read-only** or **Allow all**; each tool can follow that default or have an explicit setting.
 
+Until you choose one, **Allow read-only** applies to your own work: a tool the server marks as read-only runs without asking, also inside a script you allowed, and every other tool asks. When someone else works in your Session, such as a person you shared it with, your servers' tools ask until you choose a default yourself. Changing a single tool doesn't choose a default for the server.
+
 | Setting | Effect where the Agent supports enforcement |
 | --- | --- |
 | **Off** | Hide the tool at launch, or reject its call through the live approval handler. |
@@ -163,7 +165,7 @@ In 0.3 development, a tool set to **Ask** prompts even when it appears on the
 allowed tools list. An eligible existing approval can still answer the request.
 A Run that cannot ask for an answer declines the call.
 
-Read/write/destructive annotations help describe tools and inform defaults; they are claims from the server, not an independent safety audit. Read-only automatic permission also requires the server's explicit read-only opt-in.
+Read/write/destructive annotations help describe tools and inform defaults; they are claims from the server, not an independent safety audit. A tool the server doesn't mark as read-only counts as one that may write.
 
 The detail names Agents where **Tool settings don't apply to &lt;Agent&gt;**. Happier uses an Agent's native controls or its validated live approval path; there is no permission proxy for unsupported Agents. When Off hides a tool from the Agent at launch, turning it back on requires the later launch stated by the page. A blocked-at-call tool can remain visible while its calls are refused.
 

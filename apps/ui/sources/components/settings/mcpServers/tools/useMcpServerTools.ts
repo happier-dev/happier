@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { z } from 'zod/mini';
 import { MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
-import { projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1, type McpToolLoadingV1, type McpServerToolSettingsPatchV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1, projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1, type McpToolLoadingV1, type McpServerToolSettingsPatchV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -50,7 +50,7 @@ export type McpServerTools = Readonly<{
 function applyPatch(list: McpServerToolsList, patch: McpServerToolSettingsPatchV1): McpServerToolsList {
     const settings = {
         ...list.settings,
-        default: patch.default ?? list.settings.default,
+        default: patch.default === 'inherit' ? UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1 : patch.default ?? list.settings.default,
     };
     const promptDelivery = patch.loading === undefined ? null : projectMcpToolPromptDeliveryV1(patch.loading, list.tokens);
     const delivery = promptDelivery === null ? {} : {

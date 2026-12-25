@@ -757,6 +757,7 @@ export function registerSessionClientRuntimeHandlers(
                 let runSkills: RunnerSkillsResult | null = null;
                 const parentMcpSession = applyRunnerMcpSessionContext({
                     sessionId: parentSessionForTools.sessionId,
+                    ownAccountId: parentSessionForTools.ownAccountId,
                     rpcHandlerManager: params.rpcHandlerManager,
                     updateMetadata: (updater) => parentSessionForTools.updateMetadata(updater),
                     enqueueSessionEventCommitted: (...args) => parentSessionForTools.enqueueSessionEventCommitted(...args),

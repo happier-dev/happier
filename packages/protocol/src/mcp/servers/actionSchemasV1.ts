@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ConnectedAccountPublicOAuthScopesV1Schema } from '../../features/payload/capabilities/connectedServicesCapabilities.js';
 import { McpOAuthClientRegistrationV1Schema } from '../oauth/mcpOAuthClientIdentityV1.js';
-import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOverrideV1Schema, McpServerToolPolicyV1Schema, McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema, McpPluginItemMetadataV1Schema } from './settingsV1.js';
+import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOverrideV1Schema, McpServerToolDefaultV1Schema, McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema, McpPluginItemMetadataV1Schema } from './settingsV1.js';
 import { McpServerPluginSettingsV1Schema } from './settingsV1.js';
 import { McpToolLoadingV1Schema } from './settingsV1.js';
 import { ReachRulesChangeV1Schema } from '../../reach/reachRulesChangeV1.js';
@@ -72,7 +72,7 @@ const readResult = lazyZodSchema(() => z.union([
 const toolsListResult = lazyZodSchema(() => z.strictObject({
   serverId: identity, revision: catalogRevision, snapshot: z.optional(McpServerToolsSnapshotV1Schema),
   ...promptDelivery.shape,
-  settings: z.strictObject({ default: McpServerToolPolicyV1Schema.shape.default,
+  settings: z.strictObject({ default: McpServerToolDefaultV1Schema,
     tools: McpToolSettingsV1Schema }),
   tools: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(McpServerToolsSnapshotV1Schema.shape.tools._zod.def.element, {
     setting: z.union([McpToolSettingV1Schema, z.literal('inherit')]), source: z.enum(['tool', 'server_default']),

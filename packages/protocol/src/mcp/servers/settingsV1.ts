@@ -49,8 +49,12 @@ const McpToolSettingsPatchV1Schema: z.ZodMiniType<Readonly<Record<string, McpToo
 export const McpToolLoadingV1Schema = lazyZodSchema(() => z.enum(['every_turn', 'on_demand']));
 export type McpToolLoadingV1 = z.infer<typeof McpToolLoadingV1Schema>;
 
+export const McpServerToolDefaultV1Schema = lazyZodSchema(() => z.enum(['ask', 'allow_read_only', 'allow_all']));
+/** What applies to the work of the person whose server it is while they chose nothing. Another person's work asks. */
+export const UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1 = 'allow_read_only';
 export const McpServerToolPolicyV1Schema = lazyZodSchema(() => z.strictObject({
-  default: z.enum(['ask', 'allow_read_only', 'allow_all']), overrides: McpToolSettingsV1Schema,
+  /** Absent until somebody chooses one, so setting a single tool doesn't also choose for the server. */
+  default: z.optional(McpServerToolDefaultV1Schema), overrides: McpToolSettingsV1Schema,
   loading: z.optional(McpToolLoadingV1Schema),
 }));
 export type McpServerToolPolicyV1 = z.infer<typeof McpServerToolPolicyV1Schema>;
@@ -68,7 +72,8 @@ export function projectMcpToolPromptDeliveryV1(loading: McpToolLoadingV1, baseli
 }
 
 export const McpServerToolSettingsPatchV1Schema = lazyZodSchema(() => z.strictObject({
-  default: z.optional(McpServerToolPolicyV1Schema.shape.default),
+  /** `inherit` takes the choice for the server back, so Undo returns to "nothing chosen". */
+  default: z.optional(z.union([McpServerToolDefaultV1Schema, z.literal('inherit')])),
   loading: McpServerToolPolicyV1Schema.shape.loading,
   tools: zMini.optional(McpToolSettingsPatchV1Schema),
 }));

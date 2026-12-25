@@ -80,6 +80,8 @@ export type HappyMcpSessionClient = {
     getCurrentWorkspaceWrites?(): 'allow' | 'deny' | undefined;
     prepareWorkspaceWritesPolicy?: import('@/mcp/runtime/applyRunnerMcpSessionContext').RunnerMcpSessionContextAccessors['prepareWorkspaceWritesPolicy'];
     sessionId: string;
+    /** The Account this Session belongs to. */
+    ownAccountId?: string | null;
     getServerBinding(): SessionClientServerBinding;
     /** False when another person started this Session without a sign-in on this Machine. */
     hasOwnerMetadataAuthority?: import('@/api/session/sessionClient').ApiSessionClient['hasOwnerMetadataAuthority'];

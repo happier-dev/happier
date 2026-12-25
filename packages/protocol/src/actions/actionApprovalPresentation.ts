@@ -54,6 +54,7 @@ import {
 import { ReachPlaceV1Schema } from '../reach/reachPlaceV1.js';
 import { ReachRuleDraftV1Schema } from '../reach/reachRuleV1.js';
 import { ReachRulesChangeV1Schema } from '../reach/reachRulesChangeV1.js';
+import { UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1 } from '../mcp/servers/settingsV1.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { TeamUpdateInputV1Schema } from '../teams/team.js';
 import { TEAM_GROUP_UPDATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1, TEAM_SETUP_RUN_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
@@ -576,7 +577,8 @@ function describeMcpReviewConfiguration(value: unknown): readonly ApprovalStruct
   if (isRecord(toolPolicy)) {
     const defaults: Readonly<Record<string, string>> = { ask: 'Ask', allow_read_only: 'Allow read-only', allow_all: 'Allow all' };
     const settings: Readonly<Record<string, string>> = { off: 'Off', ask: 'Ask', allow: 'Allow' };
-    entries.push({ label: 'Default tool policy', value: defaults[String(toolPolicy.default)] ?? String(toolPolicy.default), depth: 0 });
+    const chosen = String(toolPolicy.default ?? UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1);
+    entries.push({ label: 'Default tool policy', value: defaults[chosen] ?? chosen, depth: 0 });
     entries.push(...Object.entries(isRecord(toolPolicy.overrides) ? toolPolicy.overrides : {}).map(([name, setting]) => ({
       label: name, value: settings[String(setting)] ?? String(setting), depth: 0,
     })));

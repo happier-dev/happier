@@ -607,7 +607,8 @@ describe('MCP servers collection and tools', () => {
         await vi.waitFor(() => expect(readPresentationNotice()?.undo, JSON.stringify({ lastError, error: screen.findByTestId('tools:error')?.props.diagnosticCode })).toBeDefined());
         await act(async () => { readPresentationNotice()!.undo!.run(); });
         await vi.waitFor(() => expect(settingsState.value.servers[0]!.tools?.overrides).toEqual({}));
-        expect(settingsState.value.servers[0]!.tools?.default).toBe('ask');
+        // Nobody chose a rule for the whole server, so none may be saved in passing.
+        expect(settingsState.value.servers[0]!.tools?.default).toBeUndefined();
         const { Modal } = await import('@/modal');
         expect(Modal.confirm).not.toHaveBeenCalled();
     });

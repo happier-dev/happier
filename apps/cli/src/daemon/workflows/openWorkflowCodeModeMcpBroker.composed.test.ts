@@ -705,6 +705,22 @@ describe('openWorkflowCodeModeMcpBroker production Ask & live policy (W1)', () =
     expect(publishDuringConnect).toBeUndefined();
     expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied' });
     expect(toolCalls).toBe(1);
+
+    // Nothing chosen for the server: a tool it marks read-only runs for the person's own Workflow, and asks for another person's.
+    currentSnapshot = makeSnapshot({ scopeKey, revision: 5, catalog: { ...catalog,
+      servers: catalog.servers.map(server => server.id === selected.id ? { ...server, tools: undefined,
+        toolsSnapshot: { checkedAt: 1, machineId: 'machine-1', tools: [{ name: 'echo', annotations: { readOnlyHint: true }, tokens: 1 }] } } : server) } });
+    const own = await openWorkflowCodeModeMcpBroker(brokerInput);
+    cleanups.push(() => own.close());
+    await expect(own.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'own' } }, controller.signal))
+      .resolves.toMatchObject({ ok: true });
+    const others = await openWorkflowCodeModeMcpBroker({ ...brokerInput, context: { ...brokerInput.context,
+      actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'server-1', accountId: 'acct-guest' },
+        persona: { serverId: 'server-1', sessionId: 'session-1' }, origin: null } } });
+    cleanups.push(() => others.close());
+    await expect(others.bridge.call({ source: 'fixture-source', toolName: 'echo', args: { text: 'other' } }, controller.signal))
+      .resolves.toMatchObject({ ok: false, errorCode: 'approval_required' });
+    expect(toolCalls).toBe(2);
   });
 
   it('refuses cross-person fallback when requester differs from installed Account without a live requester context', async () => {

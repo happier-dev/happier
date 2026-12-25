@@ -396,6 +396,33 @@ describe('canonical MCP Action owner', () => {
       .toMatchObject({ ok: true, result: { tools: [], tokens: null } });
   });
 
+  it('keeps "nothing chosen" when only one tool is set, and shows the default that applies', async () => {
+    let catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [{ id: 'server', name: 'server', transport: 'http',
+      remote: { url: 'https://example.test/mcp', headers: {} }, env: {}, createdAt: 1, updatedAt: 1 }] };
+    let revision = 1;
+    const execute = createMcpServerActionExecuteV1({
+      readCatalog: () => loadMcpServerCatalogV1({ mode: 'plain', material: null,
+        readRow: async () => ({ status: 'present', revision, content: { t: 'plain', v: catalog } }) }),
+      mutate: change => commitMcpServerCatalogMutationV1({ catalog, revision, change, scope: null,
+        writeCatalog: async candidate => { catalog = candidate.catalog; return { status: 'updated', revision: ++revision, cursor: revision }; } }),
+      machine: async () => { throw new Error('Tool settings are Account-owned'); },
+    });
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const shown = () => execute({ actionId: 'mcp.servers.tools.list', input: { serverId: 'server' }, context });
+    await expect(shown()).resolves.toMatchObject({ ok: true, result: { settings: { default: 'allow_read_only' } } });
+    await expect(execute({ actionId: 'mcp.servers.tools.set', input: { serverId: 'server', tools: { write: 'allow' } }, context }))
+      .resolves.toMatchObject({ ok: true });
+    expect(catalog.servers[0]?.tools).toEqual({ overrides: { write: 'allow' } });
+    await expect(shown()).resolves.toMatchObject({ ok: true, result: { settings: { default: 'allow_read_only', tools: { write: 'allow' } } } });
+    const asked = await execute({ actionId: 'mcp.servers.tools.set', input: { serverId: 'server', default: 'ask' }, context });
+    expect(catalog.servers[0]?.tools).toEqual({ default: 'ask', overrides: { write: 'allow' } });
+    if (!asked.ok) throw new Error('Default update refused');
+    // Undo must not turn "nothing chosen" into a choice: that would also count for another person's work.
+    const { previous } = MCP_SERVER_ACTION_OUTPUT_SCHEMAS_V1['mcp.servers.tools.set'].parse(asked.result);
+    await execute({ actionId: 'mcp.servers.tools.set', input: { serverId: 'server', ...previous }, context });
+    expect(catalog.servers[0]?.tools).toEqual({ overrides: { write: 'allow' } });
+  });
+
   it('patches tool settings through the catalog CAS and resends its previous patch for Undo', async () => {
     expect(MCP_SERVER_ACTION_SPECS_V1.some(spec => spec.id === 'mcp.servers.tools.set')).toBe(true);
     let catalog: McpServerCatalogV1 = { v: 1, bindings: [], servers: [{ id: 'server', name: 'server', transport: 'http',

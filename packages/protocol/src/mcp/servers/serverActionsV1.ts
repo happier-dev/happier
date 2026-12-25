@@ -11,7 +11,7 @@ import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1 as signInService } from '../../co
 import { canonicalMcpOAuthResourceUrlV1 } from '../oauth/mcpOAuthResourceV1.js';
 import { MCP_OAUTH_CLIENT_METADATA_URL_V1, McpOAuthClientRegistrationV1Schema } from '../oauth/mcpOAuthClientIdentityV1.js';
 import { McpServerRuleV1Schema, McpServerCatalogEntryV1Schema, McpServerConfigOverrideV1Schema,
-  McpServerToolPolicyV1Schema, McpServerToolSettingsPatchV1Schema, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema,
+  McpServerToolPolicyV1Schema, McpServerToolSettingsPatchV1Schema, UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1, McpServerToolsSnapshotV1Schema, McpToolSettingV1Schema, McpToolSettingsV1Schema,
   type McpPluginItemMetadataV1, type McpServerCatalogEntryV1 } from './settingsV1.js';
 import { isMcpPluginItemIdV1, projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1 } from './settingsV1.js';
 import { McpServerPluginSettingsV1Schema } from './settingsV1.js';
@@ -300,7 +300,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
           return sum + (decision.exposed ? tool.tokens : 0);
         }, 0) ?? null : null;
         result = { serverId, revision: catalog.revision, snapshot: server.toolsSnapshot, ...delivery,
-          settings: { default: server.tools?.default ?? 'ask', tools: overrides },
+          settings: { default: server.tools?.default ?? UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1, tools: overrides },
           tools: (server.toolsSnapshot?.tools ?? []).map(tool => {
             const own = Object.hasOwn(overrides, tool.name);
             return { ...tool, setting: own ? overrides[tool.name] : 'inherit', source: own ? 'tool' : 'server_default' };
@@ -331,7 +331,7 @@ export function createMcpServerActionExecuteV1(ports: McpServerActionPortsV1) {
         if (!server) return { ok: false, errorCode: 'mcp_server_not_found', error: 'mcp_server_not_found' };
         const overrides: z.infer<typeof McpToolSettingsV1Schema> = server.tools?.overrides ?? {};
         const previous = {
-          ...(settings.default === undefined ? {} : { default: server.tools?.default ?? 'ask' }),
+          ...(settings.default === undefined ? {} : { default: server.tools?.default ?? 'inherit' }),
           ...(settings.loading === undefined ? {} : { loading: resolveMcpToolLoadingV1(server.tools) }),
           tools: Object.fromEntries(Object.keys(settings.tools ?? {}).map(name => [name,
             Object.hasOwn(overrides, name) ? overrides[name] : 'inherit'])),

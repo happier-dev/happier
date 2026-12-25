@@ -1,5 +1,5 @@
 import type { AgentPermissionIntentV1 } from '../../../runtime/permissionIntentV1.js';
-import type { McpServerToolPolicyV1, McpServerToolsSnapshotV1, McpToolAnnotationsV1 } from '../settingsV1.js';
+import { UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1, type McpServerToolPolicyV1, type McpServerToolsSnapshotV1, type McpToolAnnotationsV1 } from '../settingsV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '../../../plugins/actions/protocolComposableSchema.js';
@@ -24,8 +24,10 @@ export const McpToolLaunchPoliciesV1Schema: z.ZodMiniType<Readonly<Record<string
   policy: 'additive-open/preserve', additionalProperties: McpToolLaunchPolicyV1Definition,
 }));
 
-export function resolveMcpToolDecisionV1(input: Readonly<{ policy: McpServerToolPolicyV1 | undefined; toolName: string; annotations?: McpToolAnnotationsV1; permissionMode: AgentPermissionIntentV1; appVisibility?: McpToolVisibilityV1 }>): McpToolDecisionV1 {
-  const defaultSetting = input.policy?.default ?? 'ask';
+export function resolveMcpToolDecisionV1(input: Readonly<{ policy: McpServerToolPolicyV1 | undefined; toolName: string; annotations?: McpToolAnnotationsV1; permissionMode: AgentPermissionIntentV1; appVisibility?: McpToolVisibilityV1;
+  /** The host knows this call as the work of the person whose server it is. Without it, an unchosen server asks. */
+  ownWork?: boolean }>): McpToolDecisionV1 {
+  const defaultSetting = input.policy?.default ?? (input.ownWork ? UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1 : 'ask');
   const override = input.policy && Object.hasOwn(input.policy.overrides, input.toolName)
     ? input.policy.overrides[input.toolName] : undefined;
   const effectClass = defaultSetting === 'allow_read_only' && input.annotations?.readOnlyHint === true ? 'read' : 'unknown';
@@ -43,29 +45,25 @@ export function projectMcpToolLaunchPolicyV1(input: Readonly<{ policy: McpServer
   // Tool names come from the server, so `__proto__` must stay an ordinary entry.
   const tools = new Map<string, 'off' | 'allow' | 'ask' | 'deny'>();
   const snapshotTools = input.snapshot?.tools;
+  // A launch serves everybody's turns. What only the person's own work may do is left to the host's answer per call.
+  const decide = (tool: Readonly<{ toolName: string; annotations?: McpToolAnnotationsV1 }>) => {
+    const { policy, permissionMode } = input;
+    const decision = resolveMcpToolDecisionV1({ policy, permissionMode, ...tool });
+    if (!decision.exposed) return 'off';
+    return decision.approval === 'deny' && resolveMcpToolDecisionV1({ policy, permissionMode, ...tool, ownWork: true }).approval === 'allow'
+      ? 'ask' : decision.approval;
+  };
   if (snapshotTools) {
     for (let i = 0; i < snapshotTools.length; i += 1) {
       const tool = snapshotTools[i]!;
-      const decision = resolveMcpToolDecisionV1({
-        policy: input.policy,
-        toolName: tool.name,
-        annotations: tool.annotations,
-        permissionMode: input.permissionMode,
-      });
-      tools.set(tool.name, decision.exposed ? decision.approval : 'off');
+      tools.set(tool.name, decide({ toolName: tool.name, annotations: tool.annotations }));
     }
   }
   const overrides = input.policy?.overrides;
   if (overrides) {
     for (const toolName in overrides) {
       if (!Object.prototype.hasOwnProperty.call(overrides, toolName) || tools.has(toolName)) continue;
-      const decision = resolveMcpToolDecisionV1({
-        policy: input.policy,
-        toolName,
-        annotations: undefined,
-        permissionMode: input.permissionMode,
-      });
-      tools.set(toolName, decision.exposed ? decision.approval : 'off');
+      tools.set(toolName, decide({ toolName }));
     }
   }
   const unlisted = resolveMcpToolDecisionV1({ policy: input.policy ? { default: input.policy.default, overrides: {} } : undefined,

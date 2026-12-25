@@ -18,7 +18,8 @@ import { createSessionMcpCustomToolsBridge, type ManagedSessionMcpToolsBridge, t
 import { createSessionCustomMcpClientPool } from '@/agent/tools/happierTools/customMcp/sessionCustomMcpClientPool';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SESSION_MCP_ADMITTED_TURN_META_KEY, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, supportsSessionMcpLocalTransport } from './sessionMcpLocalContext';
-import { McpToolApprovalSettingsSchema } from './resolveMcpToolIdentity';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { isOwnMcpToolCall, McpToolApprovalSettingsSchema } from './resolveMcpToolIdentity';
 import { createMcpPermissionChoices } from './mcpPermissionChoices';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1, McpAppResourceReadInputV1Schema, McpAppToolCallInputV1Schema } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
@@ -1109,7 +1110,10 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
           ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId, lifetime: 'occurrence' } : {}),
           ...(witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority ?? null } : {}),
           callerPermissionMode: mode,
-          mcpToolPolicy: { permissionMode: mode, selectedTool: input.selectedTool, readContext: () => ({
+          mcpToolPolicy: { permissionMode: mode, selectedTool: input.selectedTool,
+            ownWork: isOwnMcpToolCall({ requesterAccountId: input.requesterAccountId, turn: witness,
+              accountId: (operationContext && readAccountIdFromToken(operationContext.credentials.token)) ?? params.session.ownAccountId }),
+            readContext: () => ({
             mcpServerIdentities: customIdentities,
             ...(admittedApprovalSettings ? { admittedApprovalSettings } : {}),
             catalog: (operationContext ? operationContext.readSnapshot() : accountSnapshot)?.mcpServerCatalog ?? null,

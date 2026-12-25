@@ -11,7 +11,7 @@ import { supportsSessionPermissionPersistence } from '@/sync/ops/sessionPermissi
 export type McpPermissionPromptFacts = Readonly<{
     serverId: string; toolName: string; title: string; serverTitle: string;
     badges: readonly ('destructive' | 'read_only' | 'idempotent' | 'open_world')[];
-    serverDefault: McpServerToolPolicyV1['default'] | null;
+    serverDefault: NonNullable<McpServerToolPolicyV1['default']> | null;
     decision: McpToolDecisionV1;
     argumentFacts: readonly Readonly<{ key: string; label: string; value: string }>[];
     canAlwaysAllow: boolean;

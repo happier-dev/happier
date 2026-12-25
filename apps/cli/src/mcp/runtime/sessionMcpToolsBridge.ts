@@ -247,7 +247,8 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     };
     const admission = await input.authorize({ ...request, source: server.source, requesterAccountId,
       execute: () => execute(),
-      selectedTool: { server: server.source, tool: tool.name, ...(model ? {} : { appVisibility: tool.visibility }) },
+      selectedTool: { server: server.source, tool: tool.name,
+        ...(tool.annotations ? { annotations: tool.annotations } : {}), ...(model ? {} : { appVisibility: tool.visibility }) },
     }, active, entry.client);
     if (!admission.ok) return admission;
     if ('result' in admission) return { ok: true, result: CallToolResultSchema.parse(admission.result) };

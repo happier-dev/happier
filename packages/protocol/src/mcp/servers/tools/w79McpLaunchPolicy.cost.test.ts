@@ -28,7 +28,8 @@ describe("W79 MCP launch policy projection cost contract", () => {
       expect(res.tools.tool_2).toBe("off");
       expect(res.tools.tool_3).toBe("ask");
       expect(res.tools.extra_override).toBe("deny");
-      expect(fromEntriesSpy).toHaveBeenCalledTimes(0);
+      // Once, for the result itself: tool names come from the server, so `__proto__` must stay an entry.
+      expect(fromEntriesSpy).toHaveBeenCalledTimes(1);
     } finally {
       fromEntriesSpy.mockRestore();
     }

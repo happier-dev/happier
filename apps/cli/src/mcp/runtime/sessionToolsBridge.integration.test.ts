@@ -166,6 +166,48 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
     }
   });
 
+  it.each([
+    { who: 'the owner', tool: 'read', asks: false },
+    { who: 'the owner', tool: 'write', asks: true },
+    { who: 'the owner', tool: 'unmarked', asks: true },
+    { who: 'the owner', tool: 'read', chosen: 'ask', asks: true },
+    { who: 'another person', tool: 'read', asks: true },
+    { who: 'an Embed visitor', tool: 'read', asks: true },
+    { who: 'another person', tool: 'read', chosen: 'allow_read_only', asks: false },
+  ] as const)('$tool for $who with $chosen chosen asks: $asks', async ({ who, tool, asks, ...choice }) => {
+    vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
+    const { permission, permissionSession, getActiveTurnAdmissionWitness } = createCodeModePermissionFixture();
+    const persona = { serverId: 'code-mode-home', sessionId: 'code-mode-session' };
+    const added = codeModeStdioServer('records', [
+      { name: 'read', annotations: { readOnlyHint: true } }, { name: 'write', annotations: { readOnlyHint: false } }, 'unmarked']);
+    const fixture = await openCodeModeMcpFixture({ featureEnabled: true,
+      servers: [{ ...added, tools: { ...('chosen' in choice ? { default: choice.chosen } : {}), overrides: {}, loading: 'on_demand' } }],
+      profile: { mcpPermissionHandler: permission },
+      session: { ownAccountId: 'owner', getActiveTurnAdmissionWitness: () => ({ ...getActiveTurnAdmissionWitness()!,
+        actionRequestAttributionV1: { requestRef: 'input-1', persona, origin: null,
+          requester: who === 'an Embed visitor' ? null
+            : { serverId: 'code-mode-home', accountId: who === 'the owner' ? 'owner' : 'guest' },
+          ...(who === 'an Embed visitor' ? { fromAnotherPerson: true as const } : {}) } }) },
+    });
+    const connection = await connectSessionMcpClient(fixture.profile.sessionMcpContext!);
+    try {
+      const called = connection.client.callTool({ name: 'tools_call', arguments: { source: 'records', tool } });
+      const asked = vi.waitFor(() => {
+        expect(Object.values(permissionSession.__getAgentState().requests ?? {})).toMatchObject([{ mcpTool: { tool } }]);
+        return 'asked';
+      }, { timeout: 20_000 });
+      const first = await Promise.race([called.then(result => result.structuredContent), asked]);
+      if (asks) expect(first).toBe('asked');
+      else expect(first).toMatchObject({ ok: true });
+      asked.catch(() => undefined);
+      await permission.reset();
+      await called;
+    } finally {
+      await connection.close();
+      await fixture.close();
+    }
+  });
+
   it('leases and redacts HTTP credentials in process and protects the lease on refusal', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-session-code-mode-remote-'));
     const tls = await createEphemeralTlsServerFixture();

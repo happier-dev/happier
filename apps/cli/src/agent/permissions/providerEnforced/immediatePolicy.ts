@@ -90,7 +90,7 @@ export function readToolPermissionFacts(input: Readonly<{
   const mcpMode = permissionMode && mcpPolicy ? constrainedMode(mcpPolicy.permissionMode, permissionMode) : null;
   const mcpTool = permissionMode && !managedTransport
     ? resolveMcpToolIdentity({ toolName: input.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
-        permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
+        ownWork: mcpPolicy?.ownWork, permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
     : null;
   return { effective, runMode, sessionModeKind: input.sessionModeKind ?? (input.currentMode === 'plan' ? 'plan' : null), mcpContext, mcpTool, managedTransport };
 }

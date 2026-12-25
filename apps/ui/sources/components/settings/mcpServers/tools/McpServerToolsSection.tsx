@@ -2,10 +2,11 @@ import * as React from 'react';
 import { formatHappierCapabilityCount as formatCapabilityCount } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type {
-  McpServerToolSettingsPatchV1,
-  McpToolLoadingV1,
-  McpToolSettingV1,
+import {
+  UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1,
+  type McpServerToolSettingsPatchV1,
+  type McpToolLoadingV1,
+  type McpToolSettingV1,
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { resolveMcpToolDecisionV1 } from '@happier-dev/protocol/mcp/servers/tools/resolveMcpToolDecisionV1';
 
@@ -120,7 +121,7 @@ export const McpServerToolsSection = React.memo(function McpServerToolsSection(
   const [failure, setFailure] = React.useState<string | null>(null);
   const list = props.list;
   const tools = list?.tools ?? EMPTY_TOOLS;
-  const serverDefault: ServerDefault = list?.settings.default ?? 'ask';
+  const serverDefault: ServerDefault = list?.settings.default ?? UNCHOSEN_MCP_SERVER_TOOL_DEFAULT_V1;
   const editable = props.readOnly !== true && !props.stale && list !== null;
 
   const counts = React.useMemo(() => {
