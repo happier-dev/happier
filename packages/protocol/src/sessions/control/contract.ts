@@ -46,7 +46,7 @@ import { ExternalSessionStorageStateV1Schema } from '../external/operationV1.js'
 import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '../pending/pendingActivationAuthorizationV1.js';
 import { SessionModelSelectionSchema } from '../../providers/selection/schemas.js';
 import { SubAgentRunResultV2Schema } from '../../tools/v2/schemas.js';
-import { SessionStopProcessFailureSchema, StopSessionIncompleteReasonSchema } from '../../sessionStop.js';
+import { SessionStopProcessFailureSchema, StopSessionIncompleteReasonSchema, type StopSessionResult } from '../../sessionStop.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { ACCOUNT_ENCRYPTION_MATERIAL_TYPES, AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { ActionDefinitionIdV1Schema, ActionDefinitionSummaryV1Schema } from '../../actions/actionDefinitionV1.js';
@@ -809,6 +809,28 @@ export const SessionStopOutcomeSchema = lazyZodSchema(() => z.discriminatedUnion
   }),
 ]));
 export type SessionStopOutcome = z.infer<typeof SessionStopOutcomeSchema>;
+
+/** What a computer's answer to Stop means when it isn't `stopped`. `sessionInactive` is the Home's own record of the Session. */
+export function projectSessionStopOutcomeV1(input: Readonly<{
+  result: Exclude<StopSessionResult, { status: 'stopped' }>
+    | Readonly<{ status: 'incomplete'; reason: 'transport_ambiguous' | 'marker_fallback_failed' | 'target_daemon_unavailable' }>;
+  sessionInactive: boolean;
+  notFoundReason: 'target_session_not_found' | 'local_session_not_found';
+}>): SessionStopOutcome {
+  const { result } = input;
+  if (result.status === 'incomplete') {
+    const cleanupReason = SessionStopCleanupIncompleteReasonSchema.safeParse(result.reason);
+    return SessionStopOutcomeSchema.parse(cleanupReason.success
+      ? { status: 'stopped_cleanup_incomplete', reason: cleanupReason.data }
+      : { status: 'physical_stop_unconfirmed', reason: result.reason,
+        ...('processFailure' in result && result.processFailure ? { processFailure: result.processFailure } : {}) });
+  }
+  // Nothing was found to stop. A Session the Home also records as inactive is stopped: there is nothing left to signal.
+  if (result.status === 'not_found') return input.sessionInactive
+    ? { status: 'already_stopped', reason: 'no_runtime_session_inactive' }
+    : { status: 'physical_stop_unconfirmed', reason: input.notFoundReason };
+  return { status: 'physical_stop_unconfirmed', reason: 'daemon_stop_requested' };
+}
 
 const SessionStopResultBaseSchema = lazyZodSchema(() => z.object({
   sessionId: z.string().check(z.minLength(1)),

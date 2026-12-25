@@ -119,8 +119,12 @@ after a start don't run for it. Name the folder and the full Agent key: short na
 such as `codex` can't be looked up there. A start that names a Preset, Role, Crew or
 another placement than the computer itself is refused with the name of that field.
 Your saved defaults aren't used; name a model with `modelSelection`. Revoking the
-token doesn't end a running Session. To end it, stop it in the app, or sign out
-**Your work on another person's computer** in your sign-ins.
+token doesn't end a running Session. To end it, use `session.stop` with a token that
+includes it, stop it in the app, or sign out
+**Your work on another person's computer** in your sign-ins. A token can't stop it when
+stopping needs an approval or a check of yours first. After a stop with a token, a
+message sent automatically can still start a Session again that you began in the app;
+stop it in the app to prevent that.
 
 In 0.3 development builds, a full-access token can also start a Review on your own
 computer or in one of your Sessions, and its findings are saved with the Review it

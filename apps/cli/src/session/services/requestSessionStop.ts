@@ -8,7 +8,7 @@ import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistr
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
 import { createStopSession } from '@/daemon/sessions/stopSession';
-import { SessionStopCleanupIncompleteReasonSchema, SessionStopOutcomeSchema, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { projectSessionStopOutcomeV1, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import type { SessionStopOutcome, SessionStopResult as SessionStopCommandResult } from '@happier-dev/protocol';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
@@ -112,45 +112,11 @@ async function stopOutcomeFromAttemptResult(params: Parameters<typeof readSessio
   targetKind?: 'caller_local' | 'owning_machine';
 }>): Promise<SessionStopOutcome> {
   const { result } = params;
-  if (result.status === 'incomplete') {
-    const cleanupReason = SessionStopCleanupIncompleteReasonSchema.safeParse(result.reason);
-    if (cleanupReason.success) {
-      return SessionStopOutcomeSchema.parse({
-        status: 'stopped_cleanup_incomplete',
-        reason: cleanupReason.data,
-      });
-    }
-    return SessionStopOutcomeSchema.parse({ status: 'physical_stop_unconfirmed', reason: result.reason,
-      ...('processFailure' in result && result.processFailure ? { processFailure: result.processFailure } : {}) });
-  }
-  if (result.status === 'not_found') {
-    // Nothing was found to stop. That is either PROOF that no runtime exists or
-    // a failure to determine it, and the fact that separates them is the one
-    // this owner already accepts as a confirmed stop after signalling a runtime:
-    // the canonical Session row reporting inactive. A Session the addressed
-    // daemon does not track AND the server reports inactive is stopped — a cold
-    // Session cannot otherwise satisfy any consumer that requires a confirmed
-    // stop, because there is nothing left to signal.
-    const inactive = await readSessionInactive(params);
-    if (inactive === true) {
-      return SessionStopOutcomeSchema.parse({
-        status: 'already_stopped',
-        reason: 'no_runtime_session_inactive',
-      });
-    }
-    return SessionStopOutcomeSchema.parse({
-      status: 'physical_stop_unconfirmed',
-      reason: params.targetKind === 'owning_machine'
-        ? 'target_session_not_found'
-        : 'local_session_not_found',
-    });
-  }
-  return SessionStopOutcomeSchema.parse({
-    status: 'physical_stop_unconfirmed',
-    reason: 'daemon_stop_requested',
+  return projectSessionStopOutcomeV1({ result,
+    sessionInactive: result.status === 'not_found' && await readSessionInactive(params) === true,
+    notFoundReason: params.targetKind === 'owning_machine' ? 'target_session_not_found' : 'local_session_not_found',
   });
 }
-
 
 async function stopSessionOnOwningMachine(params: Readonly<{
   credentials: StoredCredentials;

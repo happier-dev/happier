@@ -114,7 +114,7 @@ import type {
 } from "@/app/presence/sessionPublisherPresence";
 import { readSessionPublisherAuthorityProjection } from "@/app/presence/sessionPublisherPresence";
 import { projectAdmittedExternalActionMachineFromRow, readAdmittedExternalActionHandoffMachineInTx } from '@/app/auth/externalActionHandoffAdmission';
-import { publishSessionPublisherClose } from "@/app/presence/publishSessionPublisherClose";
+import { settleExplicitMachineStop } from "@/app/presence/settleExplicitMachineStop";
 import {
     authorizeSessionFollowSourceKeyPreparation,
     authorizeSessionFollowSourceKeyPreparer,
@@ -2949,40 +2949,18 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             if (
                 explicitMachineStopRequest
-                && explicitMachineStopCapture?.status === "captured"
+                && explicitMachineStopCapture
                 && forwarded.ok
+                && params.sessionPublisherPresence
+                && !await settleExplicitMachineStop({ presence: params.sessionPublisherPresence,
+                    captured: explicitMachineStopCapture, sessionId: explicitMachineStopRequest.sessionId,
+                    acknowledgement: forwarded.transportAcknowledgement })
             ) {
-                const didProveStopped = (
-                    forwarded.transportAcknowledgement?.kind === "session.stop"
-                    && forwarded.transportAcknowledgement.status === "stopped"
-                );
-                if (didProveStopped) {
-                    const presence = params.sessionPublisherPresence;
-                    if (!presence) {
-                        callback?.({
-                            ok: false,
-                            error: "Server explicit stop lifecycle owner unavailable",
-                        });
-                        return;
-                    }
-                    const closed = await presence.finalizeExplicitMachineStop({
-                        target: explicitMachineStopCapture.target,
-                    });
-                    if (closed.status === "closed") {
-                        await publishSessionPublisherClose({
-                            sessionId: explicitMachineStopRequest.sessionId,
-                            publisherAccountId: explicitMachineStopCapture.target.binding.accountId,
-                            closed,
-                        });
-                    } else if (closed.status !== "already_inactive" && closed.status !== "superseded") {
-                        // Superseded: the person resumed the Session meanwhile. Their Stop is done and the new runner stays.
-                        callback?.({
-                            ok: false,
-                            error: "Session stop could not be finalized safely",
-                        });
-                        return;
-                    }
-                }
+                callback?.({
+                    ok: false,
+                    error: "Session stop could not be finalized safely",
+                });
+                return;
             }
             const workspaceSyncSeedCarrier = forwarded.ok ? await mintSeedCarrier?.() : undefined;
             callback?.(forwarded.ok && ("transportAcknowledgement" in forwarded || workspaceSyncSeedCarrier)

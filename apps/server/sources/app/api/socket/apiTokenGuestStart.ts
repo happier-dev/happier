@@ -37,14 +37,25 @@ export async function readApiTokenGuestStartRefusal(input: Readonly<{
             ? `An API key must name ${missing} to start a Session on a Machine somebody else owns.`
             : `An API key can’t use ${unusable} to start a Session on a Machine somebody else owns. Start it from the Happier app.` };
     }
-    const admission = await admitHeadlessAction({ actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, actionInput, principal, surface: 'api' });
+    return readApiTokenGuestRulesRefusal({ principal, actionInput, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, surface: 'api',
+        asksFirst: 'Starting a Session must be approved first, and an API key can’t ask for that on a Machine somebody else owns. Start it from the Happier app.' });
+}
+
+/** What the person set for this Action, which the other person's Machine can't read: ask first, or a check of theirs before it. */
+export async function readApiTokenGuestRulesRefusal(input: Readonly<{
+    principal: ExternalActionServerPrincipalV1;
+    actionId: Parameters<typeof admitHeadlessAction>[0]['actionId'];
+    actionInput: unknown;
+    surface: 'api' | 'mcp';
+    asksFirst: string;
+}>): Promise<ActionExecuteFailure | null> {
+    const { principal, actionId, actionInput, surface } = input;
+    const admission = await admitHeadlessAction({ actionId, actionInput, principal, surface });
     if (!admission.ok) {
         return { ok: false, errorCode: admission.errorCode, effectAttempted: false,
-            error: admission.errorCode === 'approval_required'
-                ? 'Starting a Session must be approved first, and an API key can’t ask for that on a Machine somebody else owns. Start it from the Happier app.'
-                : admission.errorCode };
+            error: admission.errorCode === 'approval_required' ? input.asksFirst : admission.errorCode };
     }
-    const { rows } = await readAutomationActionIndex({ accountId: principal.accountId, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1 });
-    // Nobody can run the person's check before this start.
+    const { rows } = await readAutomationActionIndex({ accountId: principal.accountId, actionId });
+    // Nobody can run the person's check before this.
     return rows.some(row => 'phase' in row && row.phase === 'before') ? actionAutomationAdmissionUnavailableV1('selection_unavailable') : null;
 }

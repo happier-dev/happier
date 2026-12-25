@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -7,12 +7,12 @@ import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SY
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_SPEC_GET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STOP_ACTION_ID_V1, isSessionUsageLimitDaemonControlActionIdV1, SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { findActionSpec, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { supportsMachineOperationProtocolCapabilityV1, supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { type SocketRpcContinuationReturnV1, ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { type SocketRpcContinuationReturnV1, ACTION_API_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExternalActionApprovalDecisionEnvelopeAdmissionV1,
     projectExternalActionPresetPreparationEnvelopeAdmissionV1,
@@ -25,6 +25,9 @@ import { projectExternalActionPendingResetStartEnvelopeAdmissionV1, projectExter
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
+import { projectSessionStopOutcomeV1, type SessionStopResult } from '@happier-dev/protocol/sessions/control/contract';
+import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import type { Server } from "socket.io";
 
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -48,7 +51,7 @@ import {
 import { db } from "@/storage/db";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { resolveMachineAdmission, type MachineAdmissionInput } from "@/app/machines/machineAccess";
-import { readApiTokenGuestStartRefusal } from "./apiTokenGuestStart";
+import { readApiTokenGuestRulesRefusal, readApiTokenGuestStartRefusal } from "./apiTokenGuestStart";
 import { ADMITTED_EXTERNAL_ACTION_MACHINE_SELECT, projectAdmittedExternalActionHandoffMachineFromRow,
     projectAdmittedExternalActionMachineFromRow } from '@/app/auth/externalActionHandoffAdmission';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -75,6 +78,7 @@ import { ExternalActionSubmittedUnknownCauseV1Schema, type ExternalActionSubmitt
 import { forwardRpcCall, type RpcForwardResult } from "./rpc/forwardRpcCall";
 import type { RpcAckResponseEmitter } from "./rpc/_types";
 import { readSocketRoomSnapshot } from './socketRoomDiscovery';
+import { settleExplicitMachineStop } from '@/app/presence/settleExplicitMachineStop';
 
 /**
  * Reserved to the server's external Action bridge. The corresponding daemon
@@ -183,7 +187,7 @@ type MintExecutionAuthorization = (
 type SessionPublisherPresenceForExternalAction = Pick<
     ReturnType<typeof createSessionPublisherPresence>,
     "resolveProjectedCurrentPublisher"
->;
+> & Partial<Pick<ReturnType<typeof createSessionPublisherPresence>, 'captureExplicitMachineStop' | 'finalizeExplicitMachineStop'>>;
 
 type SocketDataCarrier = Readonly<{ data?: unknown }>;
 
@@ -1091,6 +1095,27 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
                 actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
         }
+        // A person's own API key stops their Session on somebody else's Machine: Home sends the Stop their app would send.
+        const stopInput = request.actionId === SESSION_STOP_ACTION_ID_V1 && 'grant' in request.principal
+            && request.envelope.v === 1 && !request.executionAuthorization && !request.workflowAdmission && !request.sessionActionSource
+            && capturedMachineAdmission && capturedMachineAdmission.actorAccountId !== capturedMachineAdmission.custodianAccountId
+            ? SessionStopInputSchema.safeParse(request.envelope.input) : undefined;
+        const stopPresence = params.sessionPublisherPresence;
+        const apiTokenStop = stopInput?.success && stopInput.data.sessionId === sessionId && sessionId
+            && stopPresence?.captureExplicitMachineStop && stopPresence.finalizeExplicitMachineStop
+            ? { params: { sessionId }, capture: stopPresence.captureExplicitMachineStop, finalizeExplicitMachineStop: stopPresence.finalizeExplicitMachineStop }
+            : undefined;
+        if (apiTokenStop) {
+            const refusal = await runDispatchPhase('execution_authorization', machineId, () => readApiTokenGuestRulesRefusal({
+                principal: request.principal, actionId: SESSION_STOP_ACTION_ID_V1, actionInput: stopInput?.data,
+                surface: request.homeMcp ? 'mcp' : 'api',
+                asksFirst: 'Stopping a Session must be approved first, and an API key can’t ask for that on a Machine somebody else owns. Stop it in the Happier app.',
+            }), request.envelope.requestId);
+            if (refusal.kind === 'failed') return createPlacementError({ code: projectDispatchPhaseFailureCode(refusal),
+                refusalBranch: 'phase_exception', requestId: request.envelope.requestId, machineId, phaseFailure: refusal });
+            if (refusal.value) return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1,
+                actionId: request.actionId, requestId: request.envelope.requestId, execution: refusal.value }) };
+        }
         if (managedWakeRoot) {
             const wake = await runDispatchPhase('managed_finite_wake', machineId, async () => {
                 executionAuthorization ??= await mint();
@@ -1210,12 +1235,32 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         const operationId = operationInput && typeof operationInput === 'object'
             && 'operationId' in operationInput && typeof operationInput.operationId === 'string'
             ? operationInput.operationId : undefined;
+        const capturedStop = await apiTokenStop?.capture({ binding: { accountId: request.principal.accountId, machineId,
+            sessionId: apiTokenStop.params.sessionId } });
+        const answerApiTokenStop = async (stopped: Readonly<{ sessionId: string }>, answer: unknown): Promise<ExternalActionDaemonDispatchResult> => {
+            const stop = StopSessionResultSchema.safeParse(answer);
+            const refusal = stop.success ? undefined : ActionExecuteFailureSchema.safeParse(answer);
+            const sessionInactive = !(await db.session.findUnique({ where: { id: stopped.sessionId }, select: { active: true } }))?.active;
+            const result = stop.success ? stop.data : { status: 'incomplete' as const, reason: 'target_daemon_unavailable' as const };
+            const output: SessionStopResult = result.status !== 'stopped'
+                ? { ...stopped, stopped: false, stopOutcome: projectSessionStopOutcomeV1({ result, sessionInactive,
+                    notFoundReason: 'target_session_not_found' }) }
+                : sessionInactive ? { ...stopped, stopped: true }
+                    : { ...stopped, stopped: false, stopOutcome: { status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed' } };
+            return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({ v: 1, actionId: request.actionId,
+                requestId: request.envelope.requestId, execution: refusal?.success ? refusal.data : { ok: true, result: output } }) };
+        };
+        // The Session no longer runs on this Machine: there is nothing to send.
+        if (apiTokenStop && capturedStop?.status === 'rejected') return answerApiTokenStop(apiTokenStop.params, { status: 'not_found' });
         const relay = {
             io: params.io,
             targetUserId: currentAuthorization.binding.custodianAccountId,
-            method: `${machineId}:${options.continuation ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
+            method: `${machineId}:${apiTokenStop ? RPC_METHODS.STOP_SESSION
+                : options.continuation ? RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW : EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
             timeoutMs: null,
-            authorization: ACTION_API_SERVER_ORIGIN,
+            authorization: apiTokenStop ? { kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE,
+                sessionId: apiTokenStop.params.sessionId, authority: 'sessionOwner' as const } : ACTION_API_SERVER_ORIGIN,
+            ...(apiTokenStop ? { transportResponseEnvelopeVersion: 1 as const } : {}),
             outerRequestId: request.envelope.requestId,
             operationId,
             ...requesterContext,
@@ -1229,7 +1274,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
         try {
             forwarded = await runDispatchPhase('daemon_forward', machineId, () => forwardRpc({
                 ...relay,
-                callParams,
+                callParams: apiTokenStop?.params ?? callParams,
                 onSubmittedUnknown: () => {
                     submittedUnknown = true;
                 },
@@ -1290,6 +1335,11 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 });
         }
 
+        if (apiTokenStop && capturedStop) {
+            await settleExplicitMachineStop({ presence: apiTokenStop, captured: capturedStop, sessionId: apiTokenStop.params.sessionId,
+                acknowledgement: forwarded.value.transportAcknowledgement });
+            return answerApiTokenStop(apiTokenStop.params, forwarded.value.result);
+        }
         const result = parseDaemonResponse(forwarded.value.result, {
             v: request.envelope.v,
             actionId: request.actionId,
