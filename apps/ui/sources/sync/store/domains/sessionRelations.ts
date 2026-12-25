@@ -37,13 +37,15 @@ export function publishSessionRelations(
     const ids = changedIds ? new Set(changedIds) : new Set(previous.sessions === next.sessions ? [] : [
         ...Object.keys(previous.sessions), ...Object.keys(next.sessions),
     ]);
-    const homes = new Set([...Object.keys(previous.sessionListRowsByServerId), ...Object.keys(next.sessionListRowsByServerId),
-        ...Object.keys(baseline)].map(resolveServerProfileScopeIdForIdentifier));
+    // Matching a Home reads the saved Homes, so ask once per Home, not once per Session.
+    const homeIds = new Set([...Object.keys(previous.sessionListRowsByServerId), ...Object.keys(next.sessionListRowsByServerId),
+        ...Object.keys(baseline)]);
     for (const id of ids) {
         for (const session of [previous.sessions[id], next.sessions[id]]) {
-            if (session?.serverId?.trim()) homes.add(resolveServerProfileScopeIdForIdentifier(session.serverId));
+            if (session?.serverId?.trim()) homeIds.add(session.serverId);
         }
     }
+    const homes = new Set([...homeIds].map(id => resolveServerProfileScopeIdForIdentifier(id)));
     let result = baseline;
     for (const serverId of homes) {
         if (!serverId) continue;
@@ -58,10 +60,18 @@ export function publishSessionRelations(
         if (changedIds && !rows && previousRows) {
             for (const id of Object.keys(before)) candidates.add(id);
         }
+        const sameHome = new Map<string, boolean>();
+        const isThisHome = (id: string) => {
+            const known = sameHome.get(id);
+            if (known !== undefined) return known;
+            const same = areServerProfileIdentifiersEquivalent(id, serverId);
+            sameHome.set(id, same);
+            return same;
+        };
         let facts: Record<string, SessionRelationFact> | undefined;
         for (const id of candidates) {
             const session = next.sessions[id];
-            const base = session?.serverId && areServerProfileIdentifiersEquivalent(session.serverId, serverId) ? session : undefined;
+            const base = session?.serverId && isThisHome(session.serverId) ? session : undefined;
             const row = rows?.[id];
             const record = row ?? base;
             const fact = record ? readSessionRelationFact(row ? { record: row, baseSession: base, serverId } : record) : null;
