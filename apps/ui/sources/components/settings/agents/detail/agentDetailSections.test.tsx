@@ -288,7 +288,7 @@ it('shows registry source, pinned version and checksum and offers checking then 
     });
     const checkNow = vi.fn();
     const update = vi.fn();
-    const props = { definition, check: { checking: false, failed: false, checkedAt: null },
+    const props = { definition, check: { checking: false, failed: false, checkedAt: null, results: [] },
         onCheckNow: checkNow, onUpdate: update, updating: false, testID: 'agent-source' };
     const screen = await renderScreen(<AgentSourceAndUpdatesSection {...props} />);
     expect(screen.findByTestId('agent-source:registry')).toBeTruthy();
@@ -303,4 +303,23 @@ it('shows registry source, pinned version and checksum and offers checking then 
     await screen.pressByTestIdAsync('agent-source:update');
     expect(update).toHaveBeenCalledWith('2.0');
     expect(screen.findByTestId('agent-source:checkNow')).toBeNull();
+});
+
+it('says what the check on the page found, and calls a version the latest only when the check said so', async () => {
+    const definition = AcpBackendDefinitionV1Schema.parse({ id: 'registry-review', name: 'review', title: 'Review',
+        launch: { kind: 'npm', package: '@review/agent', version: '1.0', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+        origin: { kind: 'registry', upstream: { state: 'current' }, provenance: { sourceId: 'acp-registry', format: 'acp-registry',
+            sourceUrl: 'https://registry.example.test', itemId: 'review', ref: { kind: 'version', version: '1.0' }, importedAt: 1 } } });
+    const render = (results: React.ComponentProps<typeof AgentSourceAndUpdatesSection>['check']['results'], failed = false) => renderScreen(
+        <AgentSourceAndUpdatesSection definition={definition} check={{ checking: false, failed, checkedAt: failed ? null : 5, results }}
+            onCheckNow={() => {}} onUpdate={() => {}} updating={false} testID="agent-source" />);
+    const LATEST = 'settingsAgents.detailPage.versionLatestChecked';
+    const found = await render([{ kind: 'agent', key: 'registry-review', upstream: { state: 'update_available', latest: { kind: 'version', version: '2.0' } } }]);
+    expect(found.findByTestId('agent-source:update')).not.toBeNull();
+    expect(found.getTextContent()).not.toContain(LATEST);
+    // The check answered without this agent: nothing says its version is the latest.
+    expect((await render([])).getTextContent()).not.toContain(LATEST);
+    expect((await render([{ kind: 'agent', key: 'registry-review', upstream: { state: 'unchecked', reason: { state: 'unreachable' } } }], true))
+        .getTextContent()).toContain('settingsAgents.detailPage.versionCheckFailed');
+    expect((await render([{ kind: 'agent', key: 'registry-review', upstream: { state: 'current' } }])).getTextContent()).toContain(LATEST);
 });

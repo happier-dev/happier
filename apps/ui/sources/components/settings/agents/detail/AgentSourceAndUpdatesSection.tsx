@@ -10,6 +10,7 @@ import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 import { areAgentRegistryChecksumsPublished } from '@/agents/registry/agentRegistryChecksums';
+import type { RegistryUpdateCheckState } from '@/registries/useRegistryUpdateCheck';
 import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -22,11 +23,10 @@ import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOp
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /** What the update check knows right now, from the page's one checker (P4 `registries.updates.check`). */
-export type AgentUpdateCheckState = Readonly<{
-  checking: boolean;
-  failed: boolean;
-  checkedAt: number | null;
-}>;
+export type AgentUpdateCheckState = Pick<
+  RegistryUpdateCheckState,
+  'checking' | 'failed' | 'checkedAt' | 'results'
+>;
 
 function sourceTitle(definition: AcpBackendDefinitionV1): string {
   const provenance = definition.origin?.provenance;
@@ -82,7 +82,12 @@ export function AgentSourceAndUpdatesSection(
   const origin = definition.origin;
   if (!origin) return null;
   const version = launchVersion(definition);
-  const upstream = origin.upstream;
+  // What this page's check answered comes first: a check without a computer isn't recorded on the definition.
+  const answered = check.results.find(
+    (result) => result.kind === 'agent' && result.key === definition.id,
+  )?.upstream;
+  const upstream =
+    answered && answered.state !== 'unchecked' ? answered : origin.upstream;
   const latest =
     upstream?.state === 'update_available' &&
     upstream.latest?.kind === 'version'
@@ -100,7 +105,7 @@ export function AgentSourceAndUpdatesSection(
         ? t('settingsAgents.detailPage.versionNotListed')
         : latest
           ? t('settingsAgents.detailPage.versionAvailable', { version: latest })
-          : check.checkedAt !== null
+          : check.checkedAt !== null && answered?.state === 'current'
             ? t('settingsAgents.detailPage.versionLatestChecked', {
                 time: formatClock(check.checkedAt),
               })

@@ -140,7 +140,8 @@ export function RegistryAgentDetailScreen(
   );
 
   const { check, checkNow } = useRegistryUpdateCheck({
-    scopeKey: JSON.stringify([serverId, definition.id]),
+    // An installed update is another version: the answer about the previous one ends with it.
+    scopeKey: JSON.stringify([serverId, definition.id, origin?.provenance ?? null]),
     execute: mounted.execute,
     isCurrent: mounted.isCurrent,
     kind: 'agent',
