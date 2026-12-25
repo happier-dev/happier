@@ -387,6 +387,24 @@ it('admits retention once across unrelated edits and refuses a changed active re
         old.content.ownServer.imageArchives = [oldArchive, referencedArchive];
         pending.content.ownServer = { approvedInputBasis, stageLogs: [pendingLog.log] };
         referenced.content.ownServer = { approvedInputBasis, stageLogs: [referencedLog.log] };
+        // A database that no later deploy changed: Docker still runs it from the release that created it.
+        const unchanged = createDeploymentReceiptDetailV1();
+        unchanged.deployment = { ...unchanged.deployment, id: 'still-running', requestedAtMs: 0 };
+        const unchangedRoot = resolveDeploymentSourcePathForHost({ ...placement, deploymentId: 'still-running', materializationRole: undefined });
+        await mkdir(unchangedRoot, { recursive: true, mode: 0o700 });
+        await writeFile(join(unchangedRoot, 'compose.yaml'), 'source');
+        unchanged.content.ownServer = { approvedInputBasis, sources: [{ machineId: 'machine-a', installationId: 'installation-a',
+            deploymentId: 'still-running', role: 'runtime', manifestFingerprint: 'manifest', sharedBinds: [],
+            rootFingerprint: await computeWorkspaceSyncRootFingerprint(await realpath(unchangedRoot)),
+            manifestEntries: [file('compose.yaml', 'source')] }] };
+        const databaseImage = await tools.setImagePruneState((await tools.registerImage('app', 'database')).configDigest, { repoTags: [], repoDigests: [] });
+        await tools.setImageContainerReference(databaseImage, 'running', 'project', undefined, unchangedRoot);
+        // Somebody else's container, whose start folder no longer exists, stops nothing.
+        const foreignImage = await tools.setImagePruneState((await tools.registerImage('app', 'foreign')).configDigest, { repoTags: [], repoDigests: [] });
+        await tools.setImageContainerReference(foreignImage, 'running', 'foreign', undefined, join(root, 'gone', 'project'));
+        // Nor does one started in a folder that happens to contain every release.
+        const homeImage = await tools.setImagePruneState((await tools.registerImage('app', 'home')).configDigest, { repoTags: [], repoDigests: [] });
+        await tools.setImageContainerReference(homeImage, 'running', 'home', undefined, placement.deploymentRoot);
         let environmentBodies = 0, receiptBodies = 0, historyReads = 0, headerReads = 0;
         let advanceUnrelatedRevision = true;
         const host: OwnServerDeploymentTargetHostInput = {
@@ -403,7 +421,7 @@ it('admits retention once across unrelated edits and refuses a changed active re
             },
             async *readBuildHistory(request) {
                 historyReads++;
-                const selected = [receipt, old, older, pending, referenced];
+                const selected = [receipt, old, older, unchanged, pending, referenced];
                 if (request.liveReferences) {
                     request.liveReferences.complete = true;
                     for (const { deployment: { id } } of selected) request.liveReferences.coveredIds?.add(id);
@@ -433,7 +451,8 @@ it('admits retention once across unrelated edits and refuses a changed active re
         await expect(readdir(sourceRoot)).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(readFile(join(logRoot, '.happier/deploy.log'))).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(readdir(join(olderLog.path, '../..'))).rejects.toMatchObject({ code: 'ENOENT' });
-        await expect(readdir(join(logRoot, '..'))).resolves.toHaveLength(3);
+        await expect(readdir(join(logRoot, '..'))).resolves.toHaveLength(4);
+        await expect(readFile(join(unchangedRoot, 'compose.yaml'), 'utf8')).resolves.toBe('source');
         await expect(readFile(pendingLog.path, 'utf8')).resolves.toBe('pending');
         await expect(readFile(referencedLog.path, 'utf8')).resolves.toBe('pending-predecessor');
         await expect(readFile(oldArchive.holder.path)).rejects.toMatchObject({ code: 'ENOENT' });
@@ -442,6 +461,10 @@ it('admits retention once across unrelated edits and refuses a changed active re
         const listings = (await tools.readInvocations()).filter(value => value.args[0] === 'ps');
         expect(listings.filter(value => value.args.includes('status=exited'))).toHaveLength(1);
         expect(listings.filter(value => !value.args.includes('status=exited'))).toHaveLength(1);
+        // A later deploy replaced that container: its release follows retention again.
+        await tools.setImageContainerReference(databaseImage, null, 'project');
+        expect(await retention.retain(input)).toMatchObject({ ok: true });
+        await expect(readdir(unchangedRoot)).rejects.toMatchObject({ code: 'ENOENT' });
         await writeSources();
         await machineNativeEffectAdmission.run({ operation: { operationId: 'other-activation', kind: 'deployments.deploy' },
             keys: [{ kind: 'dockerEngine', dockerEndpoint: 's0-docker-engine' }] }, async () => {

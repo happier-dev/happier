@@ -524,12 +524,17 @@ export function createOwnServerSourceRetention(host: OwnServerDeploymentTargetHo
                             if (!absent(error)) warnings.add('image_archive_removal_failed');
                         }
                     }, { signal: input.request.context.signal });
-                    const nativeBindSources = sources.length || logs.length
-                        ? await createNativeComposeIncumbentBindReader({ projectName: '', run }).bindSources() : [];
+                    const containers = createNativeComposeIncumbentBindReader({ projectName: '', run });
+                    const nativeBindSources = sources.length || logs.length ? await containers.bindSources() : [];
+                    // A container still running from an older release needs that release's source to be followed after a restart.
+                    // Compose projects started outside this deployment root say nothing about its releases.
+                    const releasesRoot = await realpath(runtime.deploymentRoot);
+                    const sourcesInUse = sources.length ? [...nativeBindSources, ...(await containers.startDirectories())
+                        .filter(directory => directory !== releasesRoot && within(releasesRoot, directory))] : [];
                     const keptSources = new Set<OwnServerDeploymentSourceV1>();
                     const sourceResults = await mapWithConcurrency(sources, 4, async source => {
                         const result = await pruneOwnServerDeploymentSource({ deploymentRoot: runtime.deploymentRoot,
-                            environmentInstanceId, source, nativeBindSources,
+                            environmentInstanceId, source, nativeBindSources: sourcesInUse,
                             assertCurrent: runtime.assertCurrent, signal: input.request.context.signal });
                         return { source, keptCount: result.kept.length };
                     }, { signal: input.request.context.signal });

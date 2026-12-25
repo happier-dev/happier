@@ -133,6 +133,12 @@ export function createNativeComposeIncumbentBindReader(input: Readonly<{
             }
         }
         return [...new Set(await Promise.all(rawSources.map(readVisibleBindSource)))];
+    }, async startDirectories() {
+        // Compose keeps an unchanged container on the source that created it, across any number of later deploys.
+        const directories = (await read()).flatMap(row => record(row.Config) && record(row.Config.Labels)
+            && typeof row.Config.Labels['com.docker.compose.project.working_dir'] === 'string'
+            ? [row.Config.Labels['com.docker.compose.project.working_dir']] : []);
+        return [...new Set(await Promise.all(directories.map(readVisibleBindSource)))];
     }, async writers(paths: readonly string[]) {
         const [selected, rows] = await Promise.all([
             Promise.all(paths.map(path => realpathWithAbsentSuffix(path))),
