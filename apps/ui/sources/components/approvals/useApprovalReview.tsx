@@ -16,7 +16,6 @@ import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncConflictRes
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
 import { useApprovalResultResend } from './useApprovalResultResend';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { ApprovalAutomaticChecks, readApprovalAutomaticChecksCarryRefusal, readApprovalAutomaticChecksForRequest, readApprovalAutomaticChecksShown, useApprovalAutomaticChecksControls } from './ApprovalAutomaticChecks';
 import { readApprovalQuestionKey } from './approvalAutomaticChecksDecision';
 import { Modal } from '@/modal';
@@ -42,8 +41,7 @@ import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
 import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
-import { ApprovalSessionConsentRow, useApprovalSessionConsentChoice } from './ApprovalSessionConsentChoice';
-import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
+import { ApprovalSessionConsentRow, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails, demoteAskingSessionTarget } from './ActionApprovalFieldsCard';
@@ -415,13 +413,6 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const audiencePresentation = audienceAddresses[0]
     ? audience.presentationsBySessionKey.get(sessionAddressKey(audienceAddresses[0])) : null;
   const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-  // "Next time in this Session": an agent's ask from a Session this viewer owns, for an Action a Session row can change.
-  // Built-in and contributed target-Action requests alike: a contributed Action keys on its qualified id.
-  const consentActionId = React.useMemo(() => (parsed?.kind === 'built_in' || parsed?.kind === 'target')
-    && (parsed.request.createdBy.surface === 'agent' || parsed.request.createdBy.surface === 'session_agent')
-    ? readSessionApprovalConsentActionIdV1(parsed.request) : null, [parsed]);
-  const consentAddress = React.useMemo(() => approvalServerId && askingSessionId && session?.access?.role === 'owner'
-    ? { serverId: approvalServerId, sessionId: askingSessionId } : null, [approvalServerId, session?.access?.role, askingSessionId]);
   const machineId = readDisplayMachineIdForSession({
     sessionId: null,
     metadata: ownerMetadata,
@@ -498,13 +489,13 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   const automaticChecks = readApprovalAutomaticChecksForRequest(
     parsed?.kind === 'target' || parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request : null,
   );
-  const sessionConsentChoice = useApprovalSessionConsentChoice({
-    requestKey: props.artifactId,
-    actionId: consentActionId,
-    // Automatic checks put their own question here; an answer to it says nothing about the next time.
-    address: readApprovalAutomaticChecksDecision(automaticChecks) ? null : consentAddress,
-    // The Machine or Environment admission scoped this request to: the "On {Machine}" rung.
-    scope: parsed?.kind === 'built_in' && parsed.request.v === 2 ? parsed.request.approvalScope ?? null : null,
+  // "Next time in this Session", as the request's card in that Session offers it.
+  const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
+    artifactId: props.artifactId,
+    request: parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null,
+    serverId: approvalServerId,
+    askingSessionId,
+    viewerOwnsSession: session?.access?.role === 'owner',
   });
   const question = readApprovalQuestionKey(props.artifactId, automaticChecks);
   const decide = React.useCallback(
@@ -536,7 +527,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           if (!runningApproved) {
             setRecordedDecision(question, decision);
             // "Next time in this Session" is saved only once this approval ran; a refused run saves nothing.
-            const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
+            const consentSave = decision === 'approve' ? sessionConsentChoice.saveChoice() : null;
             if (consentSave) await consentSave;
           }
         } else {
@@ -561,7 +552,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
           // until its host replays the decision, so the page says the answer it recorded.
           setRecordedDecision(question, decision);
           // "Next time in this Session" follows an accepted approval; a refused one saves nothing.
-          const consentSave = decision === 'approve' ? sessionConsentChoice.saveAfterApproved() : null;
+          const consentSave = decision === 'approve' ? sessionConsentChoice.saveChoice() : null;
           if (consentSave) await consentSave;
         }
         await refreshArtifact({ joinInFlight: true, reuseLoadedAccessGrants: true });

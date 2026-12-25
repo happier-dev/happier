@@ -1,6 +1,9 @@
 import * as React from 'react';
 
 import { isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 
@@ -11,6 +14,9 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { useSessionApprovalConsents } from '@/hooks/approvals/useSessionApprovalConsents';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+
+import { readApprovalAutomaticChecksForRequest } from './ApprovalAutomaticChecks';
+import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 
 /** What happens the next time this Action asks in this Session. */
 export type ApprovalSessionConsentChoiceValue = 'ask' | 'scoped' | 'always';
@@ -36,8 +42,8 @@ export type ApprovalSessionConsentChoice = Readonly<{
   choose: (value: ApprovalSessionConsentChoiceValue) => void;
   /** One yes covers the Browser's other steps in this Session, so "Always" is the answer unless the person changes it. */
   browserSteps: boolean;
-  /** Saves the chosen rung before Approve, or null when nothing is chosen. Never rejects: a failed save still lets the call be approved once. */
-  saveAfterApproved: () => Promise<void> | null;
+  /** Saves the chosen rung with an Approve, or null when nothing is chosen. Never rejects: a failed save still lets the call be approved once. */
+  saveChoice: () => Promise<void> | null;
   saveFailed: boolean;
   ready: boolean;
   scope: ActionApprovalScopeV1 | null;
@@ -57,6 +63,37 @@ export function useApprovalSessionConsentChoice(
     offered,
     setRow,
     ready,
+  });
+}
+
+/**
+ * The choice one request offers: an agent's ask from a Session this viewer owns, for an Action a Session row can
+ * change. Built-in and contributed target-Action requests alike: a contributed Action keys on its qualified id.
+ * The approval's page and its card in the Session both read it here.
+ */
+export function useApprovalRequestSessionConsentChoice(input: Readonly<{
+  artifactId: string;
+  request: ApprovalRequest | TargetActionApprovalRequestV1 | null;
+  serverId: string | null | undefined;
+  askingSessionId: string | null | undefined;
+  viewerOwnsSession: boolean;
+}>): ApprovalSessionConsentChoice {
+  const { request, serverId, askingSessionId, viewerOwnsSession } = input;
+  const actionId = React.useMemo(() => request
+    && (request.createdBy.surface === 'agent' || request.createdBy.surface === 'session_agent')
+    ? readSessionApprovalConsentActionIdV1(request) : null, [request]);
+  const builtInV2 = request && 'v' in request && !('kind' in request) && request.v === 2 ? request : null;
+  const checks = readApprovalAutomaticChecksForRequest(request && 'kind' in request ? request : builtInV2);
+  // Automatic checks put their own question here; an answer to it says nothing about the next time.
+  const answersChecks = Boolean(readApprovalAutomaticChecksDecision(checks));
+  const address = React.useMemo(() => serverId && askingSessionId && viewerOwnsSession && !answersChecks
+    ? { serverId, sessionId: askingSessionId } : null, [answersChecks, askingSessionId, serverId, viewerOwnsSession]);
+  return useApprovalSessionConsentChoice({
+    requestKey: input.artifactId,
+    actionId,
+    address,
+    // The Machine or Environment admission scoped this request to: the "On {Machine}" rung.
+    scope: builtInV2?.approvalScope ?? null,
   });
 }
 
@@ -86,7 +123,7 @@ export function useApprovalSessionConsentChoiceState(
     },
     [requestKey],
   );
-  const saveAfterApproved = React.useCallback(() => {
+  const saveChoice = React.useCallback(() => {
     // Nothing chosen: nothing to save after the approval.
     if (!input.offered || actionId === null || value === 'ask') return null;
     setFailedKey(null);
@@ -104,14 +141,14 @@ export function useApprovalSessionConsentChoiceState(
   const serverId = input.address?.serverId ?? null;
   // One stable controller per change, so the review's decide callback is not rebuilt on every render.
   return React.useMemo(
-    () => ({ offered: input.offered, browserSteps, value, choose, saveAfterApproved, saveFailed, ready: input.ready, scope, serverId }),
-    [browserSteps, choose, input.offered, input.ready, saveAfterApproved, saveFailed, scope, serverId, value],
+    () => ({ offered: input.offered, browserSteps, value, choose, saveChoice, saveFailed, ready: input.ready, scope, serverId }),
+    [browserSteps, choose, input.offered, input.ready, saveChoice, saveFailed, scope, serverId, value],
   );
 }
 
 /**
  * "Next time in this Session": Ask again | On {Machine} | Always, with what the chosen rung means. It sits
- * right above the decision; Approve saves the choice once the approval is accepted; a refused approval and Reject save nothing.
+ * right above the decision; Approve saves the choice; Reject saves nothing.
  */
 export function ApprovalSessionConsentRow(
   props: Readonly<{
@@ -121,6 +158,8 @@ export function ApprovalSessionConsentRow(
     agentLabel: string | null;
     actionTitle: string;
     disabled?: boolean;
+    /** Inside the request's card it is a field of that card, not a page's row sheet. */
+    onCard?: boolean;
   }>,
 ) {
   const { choice } = props;
@@ -166,28 +205,32 @@ export function ApprovalSessionConsentRow(
     [agent, choice.browserSteps, props.actionTitle, targetName],
   );
   if (!choice.offered || (!props.open && !choice.saveFailed)) return null;
+  const choiceField = props.open ? (
+    <SegmentedChoiceItem
+      testID="approvals.session-consent"
+      testIDPrefix="approvals.session-consent"
+      title={t('sessionRemotePermissionGrants.consent.nextTime')}
+      options={options}
+      value={choice.value}
+      onChange={choice.choose}
+      disabled={props.disabled || !choice.ready}
+      accessoryLayout="adaptive"
+      presentation={props.onCard ? 'flow' : 'item'}
+    />
+  ) : null;
+  const saveFailure = choice.saveFailed ? (
+    <SurfaceFreshnessLine
+      testID="approvals.session-consent-failed"
+      tone="warning"
+      reason={t('sessionRemotePermissionGrants.consent.approvedOnce')}
+    />
+  ) : null;
+  if (props.onCard) return <>{choiceField}{saveFailure}</>;
   return (
     // Once answered, only the failure line stays: it stands on the page, not on a row sheet.
     <ItemGroup surface={props.open ? undefined : 'none'}>
-      {props.open ? (
-        <SegmentedChoiceItem
-          testID="approvals.session-consent"
-          testIDPrefix="approvals.session-consent"
-          title={t('sessionRemotePermissionGrants.consent.nextTime')}
-          options={options}
-          value={choice.value}
-          onChange={choice.choose}
-          disabled={props.disabled || !choice.ready}
-          accessoryLayout="adaptive"
-        />
-      ) : null}
-      {choice.saveFailed ? (
-        <SurfaceFreshnessLine
-          testID="approvals.session-consent-failed"
-          tone="warning"
-          reason={t('sessionRemotePermissionGrants.consent.approvedOnce')}
-        />
-      ) : null}
+      {choiceField}
+      {saveFailure}
     </ItemGroup>
   );
 }

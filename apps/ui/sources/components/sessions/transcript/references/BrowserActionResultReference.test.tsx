@@ -22,6 +22,13 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         return { protocolVersion: 1, views: boundary.views };
     },
 }));
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', () => ({
+    sessionRpcWithServerScope: async (input: unknown) => {
+        boundary.requests.push(input);
+        return { protocolVersion: 1, views: boundary.views, machineId: 'machine-1' };
+    },
+    sessionRpcWithServerAccountScope: async () => { throw new Error('unexpected Account-scoped read'); },
+}));
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({ translate: (key, params) => (params ? `${key}:${JSON.stringify(params)}` : key) });
@@ -31,7 +38,9 @@ vi.mock('@/sync/domains/state/storage', async () => {
     const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const storage = createStorageStoreMock({
-        sessions: { session_1: createSessionFixture({ id: 'session_1', serverId: 'server_1' }) },
+        sessions: { session_1: createSessionFixture({ id: 'session_1', serverId: 'server_1' }),
+            // Shared with this viewer: neither its folder nor its Machine is told.
+            shared_1: createSessionFixture({ id: 'shared_1', serverId: 'server_1', metadata: null, access: { role: 'viewer' } } as never) },
         machineListByServerId: { server_1: [createMachineFixture()] },
     });
     return createStorageModuleStub({ storage, getStorage: () => storage });
@@ -86,6 +95,24 @@ describe('BrowserActionResultReference', () => {
             payload: { machineId: 'machine-1', browserSessionId: 'browser_session_1' } }));
         expect(readPaneState()?.details.tabs[0]?.resource).toMatchObject({ ...view,
             target: { kind: 'streamedBrowser', streamId: 'exact-source', targetId: 'exact-source' } });
+    });
+
+    it('lets somebody the Session is shared with watch the same page', async () => {
+        const shared = { browserSessionId: 'shared_1', viewId: 'browser_view_1' };
+        const screen = await renderScreen(<BrowserActionResultReference sessionId="shared_1" serverId="server_1"
+            tool={tool({ input: { actionId: 'browser.automation.tap', input: { ...shared, actionKind: 'tap', payload: {} } } })} />);
+        await pressTestInstanceAsync(screen.findByTestId('transcript-browser-action-browser.automation.tap-watch')!);
+        expect(boundary.requests).toContainEqual(expect.objectContaining({ serverId: 'server_1', sessionId: 'shared_1' }));
+    });
+
+    it('offers nothing to watch while the open still waits for an answer', async () => {
+        const screen = await renderScreen(<BrowserActionResultReference sessionId="session_1" serverId="server_1" tool={tool({
+            input: { actionId: 'browser.view.open', input: { ...view,
+                target: { kind: 'externalUrl', targetId: 'agent-target', url: 'https://example.com' } } },
+            result: { output: '{"kind":"approval_request_created","artifactId":"a-1","actionId":"browser.view.open"}', metadata: {} },
+        })} />);
+        expect(screen.getTextContent()).toContain('browserTool.present.opened');
+        expect(screen.findByTestId('transcript-browser-action-browser.view.open-watch')).toBeNull();
     });
 
     it('says what the agent did in the page and shows the screenshot it took', async () => {

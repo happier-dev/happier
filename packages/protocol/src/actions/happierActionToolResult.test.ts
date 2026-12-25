@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readHappierActionToolFailure, readHappierActionToolName, readHappierActionToolPayload } from './happierActionToolResult.js';
+import { readHappierActionToolFailure, readHappierActionToolName, readHappierActionToolPayload, readHappierActionToolResultCandidates } from './happierActionToolResult.js';
 import { parseHappierToolsShellBridgeCommand } from '../tools/happierToolsShellBridge.js';
 
 /** The MCP text envelope an Agent's transcript stores for a first-party Action call. */
@@ -78,6 +78,12 @@ describe('readHappierActionToolFailure', () => {
     expect(readHappierActionToolFailure('mcp__happier__action_execute', input, result)).toEqual({
       code: 'unsupported_action', cause: 'target_outside_led_subtree', message: null,
     });
+  });
+
+  it('reads the receipt an OpenCode tool state keeps as its output text', () => {
+    const receipt = { kind: 'approval_request_created', artifactId: 'a-1', actionId: 'browser.view.open' };
+    expect(readHappierActionToolResultCandidates({ output: JSON.stringify(receipt), metadata: { truncated: false } }))
+      .toContainEqual(receipt);
   });
 
   it('reads the reason of a failure that names one instead of a cause', () => {

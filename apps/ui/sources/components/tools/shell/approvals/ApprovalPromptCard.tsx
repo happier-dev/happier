@@ -3,7 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isBrowserStepActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { useTargetActionApprovalPresentation } from '@/components/approvals/useTargetActionApprovalPresentation';
@@ -27,7 +27,10 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PetImportConfirmationCard } from '@/components/approvals/PetImportConfirmationCard';
 import { ApprovalPromptChrome } from './ApprovalPromptChrome';
 import { ApprovalOpenButton } from './ApprovalOpenButton';
-import { BrowserOpenApprovalProgress } from '@/components/approvals/BrowserOpenOperationStatus';
+import { BrowserOpenApprovalProgress, BrowserSandboxAllowOnCard } from '@/components/approvals/BrowserOpenOperationStatus';
+import { ApprovalSessionConsentRow, useApprovalRequestSessionConsentChoice } from '@/components/approvals/ApprovalSessionConsentChoice';
+import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
+import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
@@ -63,6 +66,7 @@ import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/derive
 import { ToolOutcomeStatus } from '../presentation/ToolOutcomeStatus';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import {
+    describeApprovalAgent,
     isApprovalAgentRequester,
     readApprovalRequesterSurface,
     readApprovalRequestViewerDecision,
@@ -477,6 +481,17 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const automaticChecks = readApprovalAutomaticChecksForRequest(props.approval.v === 2 ? props.approval : null);
     const question = readApprovalQuestionKey(props.artifact.id, automaticChecks);
     const decisionRecorded = recordedQuestion === question;
+    // One yes to the Browser covers this Session's other steps there, so the card offers that answer where the person
+    // gives it. Any other Action keeps "Next time in this Session" on the approval's page.
+    const askingSessionId = readApprovalAskingSessionIdV1(props.approval) ?? props.sessionId;
+    const ownsAskingSession = useSessionOwnedByViewer(askingSessionId, approvalHome.serverId);
+    const sessionConsentChoice = useApprovalRequestSessionConsentChoice({
+        artifactId: props.artifact.id,
+        request: isBrowserStepActionIdV1(String(props.approval.actionId)) ? props.approval : null,
+        serverId: approvalHome.serverId,
+        askingSessionId,
+        viewerOwnsSession: ownsAskingSession,
+    });
     // A refusal by a before check says its reason inside the checks block, once.
     const checksCarryRefusal = readApprovalAutomaticChecksCarryRefusal(automaticChecks);
     const { decision: checksDecision, answerConsent: onTriggerConsent, cancelChecks: onCancelChecks,
@@ -524,6 +539,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 computerChoice.chooseTarget();
                 return;
             }
+            // The card leaves with its answer, so "Always" is saved first. A save that fails still approves this once.
+            if (decision === 'approve') await sessionConsentChoice.saveChoice();
             const existingOptions = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
                 : decision === 'approve' ? { ...computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
             const ok = await decide(decision, {
@@ -543,7 +560,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, transcriptSource]);
+    }, [approvalHome.serverId, approvalWithheld, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, decisionDisabled, decide, isDeciding, proposal, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
     // Declared before the branches below return, so a card that changes branch keeps one hook order.
@@ -737,6 +754,9 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     ) : null}
                 </View>
             ) : null}
+            {failureOutcome?.code === 'sandbox_unavailable' && !decisionDisabled ? (
+                <BrowserSandboxAllowOnCard request={props.approval} serverId={approvalHome.serverId} testID="approval-prompt-allow-sandbox" />
+            ) : null}
             {computerAction ? (
                 <ComputerActionApprovalCard
                     presentation={computerAction}
@@ -783,6 +803,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {approvalRouteUnavailable ? (
                 <Text style={styles.previewText}>{t('actionConfirmations.homeUnavailable')}</Text>
             ) : null}
+            <ApprovalSessionConsentRow choice={sessionConsentChoice} onCard
+                open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled}
+                agentLabel={describeApprovalAgent(props.approval.createdBy.agentId)} actionTitle={actionTitle}
+                disabled={isDeciding || approvalWithheld} />
         </ApprovalPromptChrome>
     );
 });

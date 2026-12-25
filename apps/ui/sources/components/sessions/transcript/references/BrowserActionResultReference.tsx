@@ -9,6 +9,7 @@ import { resolveBrowserViewTargetReplacementTab } from '@/components/browser/sur
 import { SessionMediaInlineImages } from '@/components/sessions/media/SessionMediaInlineImages';
 import { SessionStoredImageThumbnail } from '@/components/sessions/media/SessionStoredImageThumbnail';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionViewerMachineId } from '@/components/sessions/viewer/useSessionViewerMachine';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -144,8 +145,8 @@ function MountedBrowserActionReference(props: Readonly<{
         role: 'output' as const,
     }] : []), [screenshot]);
     const testID = `transcript-browser-action-${reference.actionId}`;
-    // A call that failed opened nothing, so there is nothing to watch.
-    const watch = props.outcome === 'failed' ? null : reference.watch;
+    // An open that failed, or still waits for its answer, has no page yet, so there is nothing to watch.
+    const watch = props.outcome === 'failed' || (props.outcome === 'pending' && reference.verb === 'open') ? null : reference.watch;
 
     return (
         <View style={stylesheet.root} testID={testID}>
@@ -196,13 +197,13 @@ function BrowserScreenshotThumbnail(props: Readonly<{
 }>): React.ReactElement | null {
     const daemonStored = props.storage === 'daemon';
     const serverId = usePreferredServerIdForSession({ sessionId: props.sessionId, serverId: props.serverId });
-    // The managed browser's daemon is the Session's own machine.
-    const machine = useSessionMachineTarget(daemonStored ? props.sessionId : null, serverId);
+    // The managed browser's daemon is the Session's own machine, for somebody it is shared with too.
+    const machineId = useSessionViewerMachineId(daemonStored ? props.sessionId : '', serverId);
     return (
         <SessionStoredImageThumbnail
             sessionId={props.sessionId}
             serverId={props.serverId}
-            machineId={machine?.machineId ?? null}
+            machineId={machineId}
             storage={props.storage}
             media={props.media}
             mediaPreviewEnabled={props.mediaPreviewEnabled}
@@ -225,7 +226,7 @@ function BrowserActionWatchButton(props: Readonly<{
     const deviceType = useDeviceType();
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled') !== false;
     const serverId = usePreferredServerIdForSession({ sessionId: props.sessionId, serverId: props.serverId });
-    const machine = useSessionMachineTarget(props.sessionId, serverId);
+    const machineId = useSessionMachineTarget(props.sessionId, serverId)?.machineId ?? null;
     const [opening, setOpening] = React.useState(false);
     const paneScopeLayout = useOptionalAppPaneScopeLayout();
     const scopeId = useDestinationPaneScopeId(createSessionPaneScopeId(props.sessionId, serverId ?? undefined));
@@ -238,7 +239,7 @@ function BrowserActionWatchButton(props: Readonly<{
     });
     const { watch } = props;
     const lifetime = React.useMemo(() => ({ current: true, controller: null as AbortController | null }),
-        [detailsAvailable, machine?.machineId, serverId, watch.browserSessionId, watch.viewId]);
+        [detailsAvailable, machineId, serverId, watch.browserSessionId, watch.viewId]);
     React.useEffect(() => {
         lifetime.current = true;
         setOpening(false);
@@ -257,9 +258,10 @@ function BrowserActionWatchButton(props: Readonly<{
             const localView = readRegisteredBrowserRuntimeControlAdapter(watch.browserSessionId)?.readState()?.viewsById[watch.viewId];
             let target = localView?.browserSessionId === watch.browserSessionId && !isDaemonAuthoritativeBrowserView(localView)
                 ? localView.target : null;
-            if (!target && machine && serverId) {
+            if (!target && serverId) {
                 const result = await listBrowserDaemonViewsViaMachineRpc({
-                    machineId: machine.machineId, serverId, browserSessionId: watch.browserSessionId,
+                    // Somebody the Session is shared with reaches its page through the Session, as the Browser pane does.
+                    ...(machineId ? { machineId } : { sessionId: props.sessionId }), serverId, browserSessionId: watch.browserSessionId,
                     signal: controller.signal,
                 });
                 if (controller.signal.aborted || !lifetime.current) return;
@@ -277,7 +279,7 @@ function BrowserActionWatchButton(props: Readonly<{
         } finally {
             if (lifetime.current && lifetime.controller === controller) setOpening(false);
         }
-    }, [detailsAvailable, lifetime, machine, openDetailsTab, serverId, watch]);
+    }, [detailsAvailable, lifetime, machineId, openDetailsTab, props.sessionId, serverId, watch]);
     if (!detailsAvailable) return null;
     return (
         <RoundButton

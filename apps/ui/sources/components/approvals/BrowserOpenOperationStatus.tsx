@@ -1,10 +1,14 @@
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
 import { useBoundBrowserOpenOperation } from '@/components/browser/streamed/useBrowserOpenFirstUse';
 import { describeBrowserSandboxAllowance, useBrowserSandboxAllowance } from '@/components/browser/streamed/useBrowserSandboxAllowance';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
+import { ToolOutcomeStatus } from '@/components/tools/shell/presentation/ToolOutcomeStatus';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { allowBrowserSandbox, readBrowserOpenAcceptance, type BrowserOpenFirstUseScope, type BrowserOpenOperationState } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -18,6 +22,8 @@ import { describeActionOperationStatusLabel, resolveActionOperationStatus } from
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
+
+import { describeApprovalAgent } from './approvalRequesterLabels';
 
 /** The shared content of the approval status row and the transcript card. */
 export function describeBrowserOpenOperation(state: BrowserOpenOperationState): Readonly<{
@@ -91,6 +97,28 @@ function BrowserSandboxAllowRow(props: Readonly<{ scope: BrowserOpenFirstUseScop
             {settled?.technicalDetails?.length ? <TechnicalDetailsDisclosure testID={`${props.testID}-technical-details`}
                 title={t('approvals.technicalDetails')} lines={settled.technicalDetails} /> : null}
         </>
+    );
+}
+
+/** That press on the card of an open the Machine's security settings refused, so the person needn't look for it. */
+export function BrowserSandboxAllowOnCard(props: Readonly<{ request: ApprovalRequest; serverId: string | null; testID: string }>): React.ReactElement | null {
+    const { scope } = useBrowserOpenOperationOfRequest(props.request, props.serverId);
+    const onAllow = React.useMemo(() => (scope ? () => allowBrowserSandbox(executeSandboxInstall, scope) : undefined), [scope]);
+    const { allowance, allow } = useBrowserSandboxAllowance(onAllow);
+    const settled = allowance.kind === 'settled' ? describeBrowserSandboxAllowance(allowance.outcome,
+        describeApprovalAgent(props.request.createdBy.agentId) ?? undefined) : null;
+    if (!allow) return null;
+    return (
+        <View style={styles.sandboxOnCard}>
+            {settled ? <ToolOutcomeStatus testID={`${props.testID}-outcome`} label={settled.reason || settled.title}
+                glyph={settled.kind === 'success' ? 'check' : 'warning-circle'} tone="quiet" /> : null}
+            {settled?.kind === 'success' ? null : (
+                <RoundButton testID={props.testID} size="small" display="secondary" title={t('browserPresence.stream.sandboxAllow')}
+                    loading={allowance.kind === 'working'} disabled={allowance.kind === 'working'} onPress={() => { void allow(); }} />
+            )}
+            {settled?.technicalDetails?.length ? <TechnicalDetailsDisclosure testID={`${props.testID}-technical-details`}
+                title={t('approvals.technicalDetails')} lines={settled.technicalDetails} /> : null}
+        </View>
     );
 }
 
@@ -209,3 +237,11 @@ export function BrowserOpenApprovalProgress(props: Readonly<{
         </ApprovalPromptChrome>
     );
 }
+
+const styles = StyleSheet.create((theme) => ({
+    sandboxOnCard: {
+        alignItems: 'flex-start',
+        gap: theme.space.s6,
+        marginBottom: theme.space.s8,
+    },
+}));

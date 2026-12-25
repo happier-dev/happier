@@ -44,15 +44,15 @@ function SheetRow(props: Readonly<{ scoped?: boolean; failed?: boolean }>) {
     setRow: props.failed ? REFUSED : SAVED,
     ready: true,
   });
-  const { choose, saveAfterApproved } = choice;
+  const { choose, saveChoice } = choice;
   React.useEffect(() => {
     if (props.failed) {
       choose('always');
     }
   }, [choose, props.failed]);
   React.useEffect(() => {
-    if (props.failed && choice.value === 'always') void saveAfterApproved();
-  }, [choice.value, props.failed, saveAfterApproved]);
+    if (props.failed && choice.value === 'always') void saveChoice();
+  }, [choice.value, props.failed, saveChoice]);
   return (
     <ApprovalSessionConsentRow
       choice={choice}

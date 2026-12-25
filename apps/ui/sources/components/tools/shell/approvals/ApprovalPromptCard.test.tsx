@@ -884,6 +884,31 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
+    describe('an Agent asking for the Browser', () => {
+        const openPage = (over: Partial<ApprovalRequestV1> = {}): ApprovalRequestV1 => ({
+            ...approvalRequest(),
+            createdBy: { surface: 'session_agent', agentId: 'claude', sessionId: 'session-1' },
+            actionId: 'browser.view.open',
+            actionArgs: { kind: 'openView', commandId: 'c1', browserSessionId: 'session-1', viewId: 'v1', platform: 'web',
+                target: { kind: 'externalUrl', targetId: 't1', url: 'http://127.0.0.1:3000/' } },
+            ...over,
+        });
+        const inSessionOf = (role: 'owner' | 'editor') => storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: { role } } as never) } });
+
+        it('offers one yes for this Session where the person answers', async () => {
+            inSessionOf('owner');
+            const screen = await renderCard(openPage(), { chrome: 'inline' });
+            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('approvals.session-consent');
+        });
+
+        it('offers it to nobody but the Session owner', async () => {
+            inSessionOf('editor');
+            const screen = await renderCard(openPage(), { chrome: 'inline' });
+            expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('approvals.session-consent');
+        });
+    });
+
     describe('a first Computer click at Ask (lab computer CS)', () => {
         function computerClickApproval(captureMedia: boolean): ApprovalRequestV1 {
             return {
