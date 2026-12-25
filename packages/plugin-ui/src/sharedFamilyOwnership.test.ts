@@ -157,7 +157,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   'EntityFlatReorderList', 'HorizontalScrollEdgeMask', 'ModalCardFooterActions', 'PageLoadingRows',
   'PlanChecklistCard', 'RegistryShelf', 'RegistryShelfAddControl', 'RegistrySourcesUnavailable',
   'HappierDisclosureCaret', 'HappierReviewRoundChanges', 'PassiveDocument', 'PropertyListRow',
-  'PullRequestPreviewSection', 'SurfaceChrome', 'WidgetSummary', 'WorkflowRunsForSubject',
+  'PullRequestPreviewSection', 'WidgetSummary', 'WorkflowRunsForSubject',
 ] as const;
 
 // These author-barrel values build or describe presentation models without mounting UI.
@@ -3912,22 +3912,6 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     declarative: { kind: 'not-applicable', reason: 'V2 has no pull request preview node; the source plugin supplies the admitted previews.' },
   },
   {
-    publicName: 'SurfaceChrome',
-    propTypeName: 'ComponentProps<typeof SurfaceChrome>',
-    family: 'Surface chrome',
-    disposition: 'required',
-    proofTier: 'behavior-owning',
-    phase: 'in-progress',
-    publiclyExported: true,
-    sharedModule: 'presentation/layout/Surface.tsx',
-    sharedSymbol: 'HappierSurface',
-    pluginOwner: { module: 'components/Surface.tsx', symbol: 'SurfaceChrome' },
-    // No consumer outside this package: only its FlowSheet draws it. Public because the barrel exports all of Surface.tsx.
-    coreConsumers: [],
-    devMountSymbols: [],
-    declarative: { kind: 'not-applicable', reason: 'V2 has no generic surface node.' },
-  },
-  {
     publicName: 'WidgetSummary',
     propTypeName: 'WidgetSummaryProps',
     family: 'Widget summary',
@@ -4821,7 +4805,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'SetupBlockTile', 'SetupBlockGrid', 'VoiceMarkArt',
       'VoicePresence', 'VoiceMark', 'VoiceStatusLine', 'VoiceTransport', 'VoiceCompactTranscript', 'StatusCell', 'DictationButton',
       'HappierDisclosureCaret', 'HappierReviewRoundChanges', 'PassiveDocument', 'PropertyListRow',
-      'PullRequestPreviewSection', 'SurfaceChrome', 'WidgetSummary', 'WorkflowRunsForSubject',
+      'PullRequestPreviewSection', 'WidgetSummary', 'WorkflowRunsForSubject',
     ]);
   });
 

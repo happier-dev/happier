@@ -253,7 +253,7 @@ export * from './Status.js';
 export * from './Step.js';
 export * from './Setup.js';
 export * from './Voice.js';
-export * from './Surface.js';
+export { Card, Surface, type CardProps, type SurfacePadding, type SurfaceProps, type SurfaceTone } from './Surface.js';
 export * from './Tabs.js';
 export { Timeline, type TimelineProps, type TimelineItemContent } from './Timeline.js';
 export { ThreadMessage, type ThreadMessageProps } from './ThreadMessage.js';

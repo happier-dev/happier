@@ -73,7 +73,6 @@ export {
   HappierColumnLeadContext,
   HappierColumnScrollHeadContext,
   renderHappierColumnHeadListHeader,
-  useClaimHappierColumnOffer,
   useHappierColumnOfferClaims,
   useHappierColumnScrollHead,
   type HappierColumnOffer,
@@ -83,7 +82,6 @@ export {
 export {
   CollectionFoldedSearchContext,
   useHappierSearchDisclosure,
-  happierSearchBlurLeftContainer,
   type HappierSearchDisclosure,
 } from './collection/searchDisclosure.js';
 // Host-only: how a shrink-wrapping container (a popover, a capture window) places a sized state.
@@ -91,8 +89,8 @@ export { HappierSurfaceStateFit } from './state/InfoState.js';
 // Host-only: custom controls such as the Bots rail share the discrete press feedback of plugin buttons.
 export { happierDiscretePressStyle } from './interaction/pressFeedback.js';
 // Host-only: the hover fill's timing (in at once, out over `hoverMs`) for core rows drawn on React Native's own
-// Pressable, and a control's press timing composed with it.
-export { HAPPIER_PAINT_FADE_DURATION_CSS, happierHoverPaintTransitionStyle, happierInteractionTransitionStyle } from './interaction/pressFeedback.js';
+// Pressable.
+export { HAPPIER_PAINT_FADE_DURATION_CSS, happierHoverPaintTransitionStyle } from './interaction/pressFeedback.js';
 // Host-only: an icon button's unpainted press frame, shared per disabled state (core IconButton's press host).
 export { resolveHappierIconButtonFrame } from './interaction/iconButtonChrome.js';
 // Host-only: a tab bar shows the pressed tab before its owner builds the new surface (P03-TAB-SWITCH). Core bars and
