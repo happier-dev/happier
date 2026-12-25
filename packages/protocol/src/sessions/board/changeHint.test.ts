@@ -73,6 +73,13 @@ describe('Session record change routing', () => {
       { runtimeActivityRevision: 5 },
       { latestTurnStatusObservedAt: 0 },
       { latestReadyEventSeq: 0, latestReadyEventAt: 0 },
+      { pendingVersion: 1, pendingCount: 0 },
+      {
+        pendingVersion: 2, pendingCount: 1, pendingBlockedCount: 0, meaningfulActivityAt: 1_700_000_000_000,
+        pendingActivationRequestId: 'req-1',
+        pendingActivationHint: { requestId: 'req-1', pendingVersion: 2, afterCursor: 3 },
+        transcriptSeq: 5,
+      },
       {
         lastMessageSeq: 3,
         pendingActivationHint: { requestId: 'req-1', pendingVersion: 0, afterCursor: 1 },
@@ -140,7 +147,15 @@ describe('Session record change routing', () => {
       { lastMessageSeq: 1, pendingActivationHint: { requestId: 'r', pendingVersion: 0, afterCursor: 1, extra: true } },
       { lastMessageSeq: 1, pendingActivationHint: { requestId: 'r', pendingVersion: 0, afterCursor: 1, extra: undefined } },
       { lastMessageSeq: 1, pendingActivationHint: [] },
-      { pendingVersion: 1, pendingCount: 0 },
+      { pendingVersion: 1 },
+      { pendingCount: 0 },
+      { pendingVersion: 1, pendingCount: -1 },
+      { pendingVersion: 1, pendingCount: 0, pendingBlockedCount: -1 },
+      { pendingVersion: 1, pendingCount: 0, meaningfulActivityAt: '100' },
+      { pendingVersion: 1, pendingCount: 0, pendingActivationRequestId: 1 },
+      { pendingVersion: 1, pendingCount: 0, sessionRecords: {} },
+      { pendingVersion: 1, pendingCount: 0, lastMessageSeq: 1 },
+      { lastMessageSeq: 1, meaningfulActivityAt: 100 },
     ];
     for (const invalid of invalidCases) {
       expect(isSessionSystemRecordUnchangedHintV1(invalid), String(invalid)).toBe(false);

@@ -97,18 +97,6 @@ const sessionUpdatedMessageHintFacts = {
 };
 /** The keys a stored durable row-revision hint may carry, before row-fact enrichment. */
 export const SESSION_UPDATED_MESSAGE_HINT_KEYS: readonly string[] = Object.keys(sessionUpdatedMessageHintFacts);
-const SessionRowOnlyHintSchema = z.union([
-  z.strictObject({ lastMessageSeq: sequence, lastMessageId: z.optional(z.string()), ...rowHintFacts }),
-  z.strictObject({ ...sessionUpdatedMessageHintFacts, ...rowHintFacts }),
-  z.strictObject({ sharedMetadataVersion: sequence, ...rowHintFacts }),
-  z.strictObject({ lastViewedSessionSeq: sequence, ...rowHintFacts }),
-  z.strictObject({ metadataVersion: sequence, agentStateVersion: z.optional(sequence), ...rowHintFacts }),
-  z.strictObject({ agentStateVersion: sequence, ...rowHintFacts }),
-  z.strictObject({ runtimeActivityRevision: sequence, ...rowHintFacts }),
-  z.strictObject({ latestTurnStatusObservedAt: sequence, ...rowHintFacts }),
-  z.strictObject({ latestReadyEventSeq: sequence, latestReadyEventAt: sequence, ...rowHintFacts }),
-]);
-
 const pendingSessionRowHintFacts = {
   pendingVersion: sequence,
   pendingCount: sequence,
@@ -119,10 +107,22 @@ const pendingSessionRowHintFacts = {
 const PendingSessionRowChangeHintV1Schema = z.strictObject(pendingSessionRowHintFacts);
 export type PendingSessionRowChangeHintV1 = z.infer<typeof PendingSessionRowChangeHintV1Schema>;
 
+const SessionRowOnlyHintSchema = z.union([
+  z.strictObject({ lastMessageSeq: sequence, lastMessageId: z.optional(z.string()), ...rowHintFacts }),
+  z.strictObject({ ...sessionUpdatedMessageHintFacts, ...rowHintFacts }),
+  z.strictObject({ sharedMetadataVersion: sequence, ...rowHintFacts }),
+  z.strictObject({ lastViewedSessionSeq: sequence, ...rowHintFacts }),
+  z.strictObject({ metadataVersion: sequence, agentStateVersion: z.optional(sequence), ...rowHintFacts }),
+  z.strictObject({ agentStateVersion: sequence, ...rowHintFacts }),
+  z.strictObject({ runtimeActivityRevision: sequence, ...rowHintFacts }),
+  z.strictObject({ latestTurnStatusObservedAt: sequence, ...rowHintFacts }),
+  z.strictObject({ latestReadyEventSeq: sequence, latestReadyEventAt: sequence, ...rowHintFacts }),
+  z.strictObject({ ...pendingSessionRowHintFacts, ...rowHintFacts }),
+]);
+
 /** Session list projection keys. The record-specific proof below remains shape-based. */
 export const SESSION_ROW_ONLY_HINT_KEYS: ReadonlySet<string> = new Set([
   ...SessionRowOnlyHintSchema.def.options.flatMap((option) => Object.keys(option.def.shape)),
-  ...Object.keys(pendingSessionRowHintFacts),
   // The exact Session row carries storage membership even when record availability changes.
   'archivedAt',
   // Version and Discussion keys previously accepted by the Session list planner.
@@ -165,7 +165,7 @@ function isValidPendingActivationHint(value: unknown): boolean {
   return keyCount === 3;
 }
 
-// Bitmask for SessionRowOnlyHintSchema's 9 strict union arms:
+// Bitmask for SessionRowOnlyHintSchema's 10 strict union arms:
 // Arm 1: lastMessageSeq (1) [| lastMessageId (2)]
 // Arm 2: updatedMessageSeq (4) [| updatedMessageId (8)] [| updatedMessageUpdatedAt (16)]
 // Arm 3: sharedMetadataVersion (32)
@@ -175,6 +175,7 @@ function isValidPendingActivationHint(value: unknown): boolean {
 // Arm 7: runtimeActivityRevision (512)
 // Arm 8: latestTurnStatusObservedAt (1024)
 // Arm 9: latestReadyEventSeq (2048) | latestReadyEventAt (4096)
+// Arm 10: pendingVersion (8192) | pendingCount (16384) [| Pending details (32768)]
 const ARM_LAST_MESSAGE_SEQ = 1;
 const ARM_LAST_MESSAGE_ID = 2;
 const ARM_UPDATED_MESSAGE_SEQ = 4;
@@ -188,6 +189,9 @@ const ARM_RUNTIME_ACTIVITY_REVISION = 512;
 const ARM_LATEST_TURN_STATUS_OBSERVED_AT = 1024;
 const ARM_LATEST_READY_EVENT_SEQ = 2048;
 const ARM_LATEST_READY_EVENT_AT = 4096;
+const ARM_PENDING_VERSION = 8192;
+const ARM_PENDING_COUNT = 16384;
+const ARM_PENDING_DETAIL = 32768;
 
 /** Unknown and legacy hints remain conservative; only known row facts exclude record changes. */
 export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
@@ -257,6 +261,24 @@ export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
         armMask |= ARM_LATEST_READY_EVENT_AT;
         break;
 
+      case 'pendingVersion':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_PENDING_VERSION;
+        break;
+      case 'pendingCount':
+        if (!isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_PENDING_COUNT;
+        break;
+      case 'pendingBlockedCount':
+      case 'meaningfulActivityAt':
+        if (value !== undefined && !isNonNegativeSafeInt(value)) return false;
+        armMask |= ARM_PENDING_DETAIL;
+        break;
+      case 'pendingActivationRequestId':
+        if (value !== undefined && typeof value !== 'string') return false;
+        armMask |= ARM_PENDING_DETAIL;
+        break;
+
       // Shared optional rowHintFacts keys
       case 'pendingActivationHint':
         if (value !== undefined && !isValidPendingActivationHint(value)) return false;
@@ -311,6 +333,8 @@ export function isSessionSystemRecordUnchangedHintV1(hint: unknown): boolean {
     case ARM_RUNTIME_ACTIVITY_REVISION:
     case ARM_LATEST_TURN_STATUS_OBSERVED_AT:
     case ARM_LATEST_READY_EVENT_SEQ | ARM_LATEST_READY_EVENT_AT:
+    case ARM_PENDING_VERSION | ARM_PENDING_COUNT:
+    case ARM_PENDING_VERSION | ARM_PENDING_COUNT | ARM_PENDING_DETAIL:
       return true;
     case ARM_AGENT_STATE_VERSION:
       return agentStateVersionDefined;

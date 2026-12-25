@@ -10,7 +10,14 @@ import { db, initDbPglite, shutdownDbPglite } from "@/storage/db";
 import { inTx, transactionResult } from "@/storage/inTx";
 import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
 import { createPresentUserSessionAccessAuthentication } from "./access/sessionAccessAuthentication.testkit";
+import { deleteSessionAccessGrantInTx } from "./access/sessionAccessGrantService";
+import { mutateSessionBoard } from "./board/service";
+import {
+    initializeSessionSystemRecordsProtocolV1Activation,
+    resetSessionSystemRecordsProtocolV1ActivationForTests,
+} from "./systemRecords/sessionSystemRecordProtocolContract";
 import { applySessionTurnMutation, updateSessionMetadata } from "./sessionWriteService";
+import { applyPendingSessionStateChange } from "./pending/applyPendingSessionStateChange";
 import { isSessionSystemRecordUnchangedHintV1 } from "@happier-dev/protocol/sessions/board/changeHint";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -35,6 +42,7 @@ describe("Session and Account publication on PGlite", () => {
             await database.close();
         }
         applyEnvValues({
+            HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: "1",
             HAPPIER_DB_PROVIDER: "pglite",
             HAPPY_DB_PROVIDER: "pglite",
             HAPPIER_SERVER_LIGHT_DB_DIR: databaseDir,
@@ -43,9 +51,11 @@ describe("Session and Account publication on PGlite", () => {
         await initDbPglite();
         initialized = true;
         await db.$connect();
+        await expect(initializeSessionSystemRecordsProtocolV1Activation(db)).resolves.toBe(true);
     }, 120_000);
 
     afterAll(async () => {
+        resetSessionSystemRecordsProtocolV1ActivationForTests();
         try {
             if (initialized) await shutdownDbPglite();
         } finally {
@@ -139,10 +149,14 @@ describe("Session and Account publication on PGlite", () => {
         });
     });
 
-    it("keeps ordinary Session row writes out of record invalidation in the wake and enriched changes read", async () => {
+    it("invalidates Board records for edits and access loss during a turn, with no invalidation for ordinary Session row writes", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const session = await db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } });
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.sessionGrant.create({ data: {
+            principalKind: "account", sessionId: session.id, createdByAccountId: account.id, accountId: editor.id, accessLevel: "edit",
         } });
         const updates: unknown[] = [];
         // Socket.IO and HTTP authentication are the external boundaries; writes, cursors,
@@ -159,15 +173,25 @@ describe("Session and Account publication on PGlite", () => {
                     authentication: createPresentUserSessionAccessAuthentication(), mutation: {
                         v: 1, sessionId: session.id, mutationId: randomUUID(), turnId: randomUUID(), action: "begin", observedAt: 100,
                     } }),
+                async () => {
+                    const pending = await inTx(tx => applyPendingSessionStateChange({
+                        tx, sessionId: session.id, pendingCountDelta: 1,
+                        meaningfulActivityAt: new Date(200),
+                        activationTarget: { accountId: account.id, requestId: "pending-request" },
+                    }));
+                    expect(pending).toMatchObject({ pendingVersion: 1, pendingCount: 1 });
+                    return { ok: true };
+                },
             ];
             for (const operation of operations) {
                 updates.length = 0;
                 expect(await operation()).toMatchObject({ ok: true });
+                const wakes = updates.map(update => UpdateContainerSchema.parse(update).body)
+                    .filter(body => body.t === "account-change");
+                expect(wakes.length).toBeGreaterThan(0);
+                for (const wake of wakes) expect(wake.sessionSystemRecords).toEqual([]);
                 const change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, kind: "session", entityId: session.id } });
                 expect(isSessionSystemRecordUnchangedHintV1(change.hint)).toBe(true);
-                expect(updates.map(update => UpdateContainerSchema.parse(update).body)).toContainEqual(expect.objectContaining({
-                    t: "account-change", sessionSystemRecords: [],
-                }));
                 const response = await app.inject({ method: "GET", url: `/v2/changes?after=0&sessionId=${session.id}`,
                     headers: { "x-test-user-id": account.id } });
                 expect(response.statusCode).toBe(200);
@@ -176,6 +200,33 @@ describe("Session and Account publication on PGlite", () => {
                 expect(body.changes[0].hint.pendingExecutionRunIds).toEqual([]);
                 expect(isSessionSystemRecordUnchangedHintV1(body.changes[0].hint)).toBe(true);
             }
+
+            updates.length = 0;
+            const edited = await mutateSessionBoard({
+                actorUserId: editor.id, sessionId: session.id,
+                authentication: createPresentUserSessionAccessAuthentication(),
+                mutation: {
+                    operation: "update_layout", expectedLayoutRevision: null,
+                    layoutContent: { t: "plain", v: { v: 1, tabs: [] } },
+                },
+            });
+            expect(edited.ok, JSON.stringify(edited)).toBe(true);
+            expect(updates.map(update => UpdateContainerSchema.parse(update).body)).toContainEqual(expect.objectContaining({
+                t: "account-change", sessionSystemRecords: [{
+                    sessionId: session.id, address: { owner: "host", namespace: "surface", kind: "layout.v1", localId: "layout" },
+                }],
+            }));
+
+            updates.length = 0;
+            expect(await inTx(tx => deleteSessionAccessGrantInTx(tx, {
+                actorAccountId: account.id, sessionId: session.id, subject: { kind: "account", accountId: editor.id },
+                authentication: createPresentUserSessionAccessAuthentication(),
+            }))).toMatchObject({ ok: true, changed: true });
+            const accessWakes = updates.map(update => UpdateContainerSchema.parse(update).body)
+                .filter(body => body.t === "account-change");
+            expect(accessWakes).toContainEqual(expect.objectContaining({
+                sessionSystemRecords: [{ sessionId: session.id }],
+            }));
         } finally {
             eventRouter.clearIo();
             await app.close();
