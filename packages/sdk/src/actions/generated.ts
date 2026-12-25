@@ -486,7 +486,6 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.local.service.start",
   "machines.local.service.stop",
   "machines.local.service.update",
-  "machines.localHistory.cleanup.set",
   "machines.localHistory.keep",
   "machines.localHistory.letGo",
   "machines.localHistory.retention.set",
@@ -2660,10 +2659,6 @@ export type GeneratedActions = Readonly<{
       }> ;
     }> ;
     readonly localHistory: Readonly<{
-      readonly cleanup: Readonly<{
-        readonly preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.cleanup.preview">>;
-        readonly set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.cleanup.set">>;
-      }> ;
       readonly due: Readonly<{
         readonly list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.due.list">>;
       }> ;
@@ -6372,10 +6367,6 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
         },
         localHistory: {
-          cleanup: {
-            preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.preview", input, options),
-            set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.set", input, options),
-          },
           due: {
             list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.due.list", input, options),
           },

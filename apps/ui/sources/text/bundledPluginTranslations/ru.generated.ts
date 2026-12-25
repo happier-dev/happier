@@ -10278,7 +10278,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.prWatch.stopPullRequest": "Прекратить отслеживание · {pullRequest}",
   "plugins.triage.prWatch.theAgent": "агент",
   "plugins.triage.prWatch.unlink": "Отвязать от этой сессии",
-  "plugins.triage.publication.answers": "Публикуется в ветке этого замечания на GitHub, а если её нет, в сводке ревью: {comments}",
+  "plugins.triage.publication.answers": "Публикуется в ветке этого замечания в {forge}, если она есть: {comments}",
   "plugins.triage.publication.canceled": "Публикация отменена",
   "plugins.triage.publication.canceled.description": "В {forge} ничего не отправлено.",
   "plugins.triage.publication.clearSummary": "Очистить итог ревью",

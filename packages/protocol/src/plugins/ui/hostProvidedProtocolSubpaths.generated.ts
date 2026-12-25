@@ -2906,6 +2906,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/board/idsV1',
     '@happier-dev/protocol/sessions/board/index',
     '@happier-dev/protocol/sessions/board/item',
+    '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1',
     '@happier-dev/protocol/sessions/board/layout',
     '@happier-dev/protocol/sessions/board/layoutOperations',
     '@happier-dev/protocol/sessions/board/mutations',

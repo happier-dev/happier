@@ -187,19 +187,6 @@ export type MachineStorageActionInputById = {
         pageSize?: number | undefined;
         serverId?: string | undefined;
     };
-    readonly "machines.localHistory.cleanup.preview": {
-        agentId: string;
-        olderThanDays: number;
-        machineId: string;
-        serverId?: string | undefined;
-    };
-    readonly "machines.localHistory.cleanup.set": {
-        agentId: string;
-        olderThanDays: null | number;
-        machineId: string;
-        expectedCurrentDays?: null | number | undefined;
-        serverId?: string | undefined;
-    };
     readonly "machines.localHistory.keep": ActionDtoShape_579696e66731ef3c;
     readonly "machines.localHistory.letGo": ActionDtoShape_579696e66731ef3c;
     readonly "machines.localHistory.retention.set": {
@@ -406,15 +393,6 @@ export type MachineStorageActionResultById = {
             code: string;
             retryable: boolean;
         }[];
-    };
-    readonly "machines.localHistory.cleanup.preview": {
-        count: number;
-        bytes: number;
-        annotationsIncomplete?: boolean | undefined;
-    };
-    readonly "machines.localHistory.cleanup.set": {
-        olderThanDays: null | number;
-        applied: null | ActionDtoShape_9ef6223807f3bc49;
     };
     readonly "machines.localHistory.keep": {
         changed: number;

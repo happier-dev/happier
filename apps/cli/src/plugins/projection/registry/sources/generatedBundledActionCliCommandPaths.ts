@@ -505,8 +505,6 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"machines.localHistory.status.get","path":["machines","local-history","status","get"],"visibility":"canonical","pattern":["machines","local-history","status","get"]},
   {"actionId":"machines.localHistory.due.list","path":["machines","local-history","due","list"],"visibility":"canonical","pattern":["machines","local-history","due","list"]},
   {"actionId":"machines.localHistory.sessions.list","path":["machines","local-history","sessions","list"],"visibility":"canonical","pattern":["machines","local-history","sessions","list"]},
-  {"actionId":"machines.localHistory.cleanup.preview","path":["machines","local-history","cleanup","preview"],"visibility":"canonical","pattern":["machines","local-history","cleanup","preview"]},
-  {"actionId":"machines.localHistory.cleanup.set","path":["machines","local-history","cleanup","set"],"visibility":"canonical","pattern":["machines","local-history","cleanup","set"]},
   {"actionId":"machines.localHistory.keep","path":["machines","local-history","keep"],"visibility":"canonical","pattern":["machines","local-history","keep"]},
   {"actionId":"machines.localHistory.letGo","path":["machines","local-history","let-go"],"visibility":"canonical","pattern":["machines","local-history","let-go"]},
   {"actionId":"machines.localHistory.retention.set","path":["machines","local-history","retention","set"],"visibility":"canonical","pattern":["machines","local-history","retention","set"]},

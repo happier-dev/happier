@@ -394,10 +394,10 @@ export type ExecutionRunControlActionResultById = {
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
                 resetAtMs: null | number;
                 maxAttempts: number;
+                attemptCount: number;
                 issueFingerprint: string;
                 armedAtMs: number;
                 nextCheckAtMs: null | number;
-                attemptCount: number;
                 lastProbeError: null | string;
             };
             usageLimitResetAtMs?: null | number | undefined;
