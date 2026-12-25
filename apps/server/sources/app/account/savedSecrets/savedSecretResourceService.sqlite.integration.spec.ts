@@ -76,6 +76,7 @@ import {
     projectManagedMachinePresetForRecipientV1,
     rewriteManagedMachinePresetSavedSecretReferencesV1,
     sealManagedMachinePresetContentV1,
+    type ManagedMachinePresetContentV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from '@/app/machines/managed/managedMachineProjection';
 const ACCEPTED_EMAIL_PASSWORD = { kind: "home_method" as const, methodId: "email_password" };
