@@ -139,6 +139,7 @@ export type IntentStartActionInputById = {
         reviewer?: ActionDtoShape_79717953e3818194;
         scope?: 'all_changes' | 'new_commits' | undefined;
         costConsent?: boolean | undefined;
+        continuedReviewId?: string | undefined;
     } | {
         runId: string;
         target: {
@@ -148,6 +149,7 @@ export type IntentStartActionInputById = {
         reviewer?: ActionDtoShape_79717953e3818194;
         scope?: 'all_changes' | 'new_commits' | undefined;
         costConsent?: boolean | undefined;
+        continuedReviewId?: string | undefined;
     };
     readonly "review.start": ActionDtoShape_3c4d851932b5cdbe;
     readonly "review.import": {
