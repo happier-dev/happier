@@ -1114,6 +1114,7 @@
 | `./agents/runtime` | `ACP_HAPPIER_MCP_BRIDGE_STATIC_APPROVAL_TOOL_NAMES` | value | daemon |
 | `./agents/runtime` | `ACP_WRITE_LIKE_PERMISSION_KINDS` | value | daemon |
 | `./agents/runtime` | `AGENT_CONNECTED_ACCOUNT_RUNTIME_AUTH_FAILURE_KINDS` | value | daemon |
+| `./agents/runtime` | `AGENT_SESSION_MCP_CONTEXT_FILE_ENV` | value | daemon |
 | `./agents/runtime` | `AGENT_STARTUP_FAILURE_PREVIEWS` | value | daemon |
 | `./agents/runtime` | `AcpForkSessionRequestV1` | type | daemon |
 | `./agents/runtime` | `AcpForkSessionResultV1` | type | daemon |

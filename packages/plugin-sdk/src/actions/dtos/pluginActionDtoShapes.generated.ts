@@ -8302,15 +8302,6 @@ export type ActionDtoShape_215df872769d04ba = [
         outcome: ActionDtoShape_4317074c7d49f7c1;
     }
 ][0];
-export type ActionDtoShape_215e1185dde9f684 = [
-    {
-        v: 1;
-        sessionId: string;
-        connectionId: string;
-        previousBindingSecurityFingerprint: string;
-        nextBindingSecurityFingerprint: string;
-    }
-][0];
 export type ActionDtoShape_2160c47fcdd2e3d7 = [
     {
         id: string;
