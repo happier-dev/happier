@@ -175,7 +175,7 @@ import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { enqueueExecutionRunMarkerWrite, writeExecutionRunActivityMarker, type ExecutionRunActivityMarkerOptions } from './activityMarkers';
-import type { ExecutionRunHostBridgeContract, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
+import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason, ExecutionRunIngressStartParams, ExecutionRunRequestedStartParams, ExecutionRunTaskCallerConstraints } from './executionRunBridgeContract';
 import { resolveExecutionRunRequester, readExecutionRunWorkAuthority } from './takeExecutionRunInput';
 import type { ExecutionRunRequestedBy } from './executionRunTypes';
 import { EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX, isExecutionRunResultSettled, type RetainedExecutionRunRecord } from './retainedState';
@@ -4971,6 +4971,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
     return await stopExecutionRun({
       runId,
+      intent,
       runs: this.runs,
       controllers: this.controllers,
       terminalMarkerWritePromises: this.terminalMarkerWritePromises,
@@ -4997,7 +4998,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     });
   }
 
-  async dispose(): Promise<void> {
+  async dispose(reason: ExecutionRunHostDisposeReason = 'host_shutdown'): Promise<void> {
     if (this.disposePromise) {
       return await this.disposePromise;
     }
@@ -5034,7 +5035,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             { output: run.latestToolResult }, run.structuredMeta);
           return;
         }
-        await this.stopWithIntent(runId, 'dispose');
+        await this.stopWithIntent(runId, reason === 'session_closed' ? 'explicit_stop' : 'dispose');
       }));
 
       const remainingControllers = [...this.controllers.entries()];

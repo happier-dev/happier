@@ -453,7 +453,23 @@ export async function startRun(
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },
     } } } : {}),
     getPermissionRequestStore: () => asks.store });
-  return Object.assign(converse(host, written), { readRun: () => host.getPublic(runId) });
+  return Object.assign(converse(host, written), { readRun: () => host.getPublic(runId),
+    stopRun: () => host.stop(runId),
+    reopenAfterHostExit: async (message: string) => {
+      await host.dispose();
+      const rows: unknown[] = [];
+      const next = openHost(rows);
+      await next.recoverRetainedRuns();
+      const reopened = converse(next, rows);
+      try {
+        await reopened.send(message);
+        return reopened;
+      } catch (error) {
+        await reopened.dispose();
+        throw error;
+      }
+    },
+  });
 
   function converse(host: ExecutionRunHostBridge, written: readonly unknown[]): EngineConversation {
     const send = async (message: string, options: Partial<Parameters<typeof host.send>[1]> = { localInputId: nextInput() }) => {

@@ -129,7 +129,7 @@ import { createCommittedExecutionRunTranscriptPublisher } from '@/agent/runtime/
 import { resolveReviewCommentAgentActor } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { isProtectedSessionContributorRun } from '@/agent/runtime/bridges/executionRun/requesterScope';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
-import type { ExecutionRunHostBridgeContract } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
+import type { ExecutionRunHostBridgeContract, ExecutionRunHostDisposeReason } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAdmittedActionRequesterAccountId, RequesterWorkAttributionV1Schema, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -245,7 +245,7 @@ export function registerSessionClientRuntimeHandlers(
     }>,
 ): ReturnType<typeof registerSessionHandlers> & Readonly<{
     refreshDemandedMcpCatalog(signal?: AbortSignal): Promise<void>;
-    disposeExecutionRuns(): Promise<void>;
+    disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void>;
 }> {
     if (params.session) {
         registerDiscussionAgentPublisher({ rpcHandlerManager: params.rpcHandlerManager, serverId: params.serverId,
@@ -1658,10 +1658,10 @@ export function registerSessionClientRuntimeHandlers(
         }),
     });
     let executionRunsDisposal: Promise<void> | null = null;
-    const disposeExecutionRuns = (): Promise<void> => {
+    const disposeExecutionRuns = (reason?: ExecutionRunHostDisposeReason): Promise<void> => {
         disposed = true;
         runtimeControlsLifetime.abort();
-        executionRunsDisposal ??= Promise.resolve().then(() => executionRunManager?.dispose?.());
+        executionRunsDisposal ??= Promise.resolve().then(() => executionRunManager?.dispose?.(reason));
         return executionRunsDisposal;
     };
     let disposePromise: Promise<void> | null = null;

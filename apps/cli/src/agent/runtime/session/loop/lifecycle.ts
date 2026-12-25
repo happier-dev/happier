@@ -1284,7 +1284,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       // A mode handoff/recovery retains the Session's independent child work.
       const outcomes = await Promise.allSettled([
         ...(reason === 'host_shutdown' || reason === 'session_closed'
-          ? [Promise.resolve().then(() => params.session.disposeExecutionRuns())]
+          ? [Promise.resolve().then(() => params.session.disposeExecutionRuns(reason))]
           : []),
         Promise.resolve().then(() => runtimeForPromptLoop.resetOrDisposeRuntime(reason)),
       ]);
@@ -1577,8 +1577,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
     onTerminate: (event, outcome) => {
       const cleanProcessExit = outcome.exitCode === 0 && !runtimeEndedWithoutCleanExit;
       const work = (async () => {
-        runtimeDisposeReason = resolveRunnerRuntimeDisposalReason(event);
         const stoppedByPerson = event.kind === 'signal' && (event.stoppedByPerson || params.session.wasStoppedByPerson?.());
+        runtimeDisposeReason = stoppedByPerson ? 'session_closed' : resolveRunnerRuntimeDisposalReason(event);
         if (stoppedByPerson) turnStoppedByPerson = activeRuntimeTranscriptTurnId;
         shouldExit = true;
         try {

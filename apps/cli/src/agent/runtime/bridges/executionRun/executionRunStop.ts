@@ -4,6 +4,7 @@ import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import type { FinishExecutionRun } from './executionRunFinishRun';
 import { isExecutionRunControllerCurrent, releaseExecutionRunSessionInput, requestExecutionRunOwnedProcessStop, settleExecutionRunController } from './settleExecutionRunController';
+import { projectInterruptedExecutionRun } from './retainedState';
 import { endExecutionRunHomeDeliveryWait } from './executionRunTranscriptPublisher';
 import { readExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExecutionRunOccurrenceWitnessRegistry, projectExecutionRunInputTurn, projectExecutionRunInputTurns } from './runOccurrenceWitness';
@@ -45,6 +46,7 @@ export async function joinFinishedTurnPublication(controller: ExecutionRunBacken
 
 export async function stopExecutionRun(args: Readonly<{
   runId: string;
+  intent?: 'explicit_stop' | 'dispose';
   runs: Map<string, ExecutionRunState>;
   controllers: Map<string, ExecutionRunController>;
   terminalMarkerWritePromises?: ReadonlyMap<string, Promise<void>>;
@@ -83,9 +85,11 @@ export async function stopExecutionRun(args: Readonly<{
     return await verifyStoppedRunProcesses(readStoppedRunResult(run, 'already_finished'),
       args.controllers.get(args.runId) === ctrl ? stopOwnedProcesses(ctrl) : undefined);
   }
+  const interrupted = args.intent === 'dispose' ? projectInterruptedExecutionRun(run, args.getNowMs()) : null;
+  const turnState = interrupted ? 'failed' : 'cancelled';
   if (ctrl) {
     // Read the exact-input occurrence before cancellation revokes a retained
-    // Run's live witness; it labels the cancelled turn retained below.
+    // Run's live witness; it labels the terminal turn retained below.
     const occurrenceId = projectExecutionRunInputTurns({
       runId: args.runId,
       retained: run.inputTurns,
@@ -96,7 +100,7 @@ export async function stopExecutionRun(args: Readonly<{
     ctrl.cancelled = true;
     if (ctrl.kind === 'backend') ctrl.heldChildJobs?.close();
     if (ctrl.kind === 'backend' && ctrl.currentInputTurn) {
-      ctrl.lastInputTurn = { ...ctrl.currentInputTurn, state: 'cancelled' };
+      ctrl.lastInputTurn = { ...ctrl.currentInputTurn, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) };
       // Retain the exact interaction binding until controller settlement
       // unregisters its responder and aborts the runtime's pending permissions.
       // Native detached runtimes resolve the durable store through this field.
@@ -125,16 +129,15 @@ export async function stopExecutionRun(args: Readonly<{
       // Best effort: synchronous throws and async rejections are absorbed here.
     });
   } else if (run.inputTurns?.current?.state === 'active') {
-    // A retained Run can outlive its controller. Stop is the host's terminal
-    // fact for that input too; otherwise the saved active witness survives the
-    // cancelled Run and its Workflow keeps waiting for a turn that cannot run.
+    // A retained Run can outlive its controller. Settle the saved active input
+    // so its Workflow does not keep waiting for a turn that cannot run.
     const { current, ...turns } = run.inputTurns;
     args.runs.set(args.runId, { ...run, inputTurns: {
-      ...turns, last: { ...current, state: 'cancelled' },
+      ...turns, last: { ...current, state: turnState, ...(interrupted ? { error: interrupted.error } : {}) },
     } });
   }
 
-  const finishedAtMs = args.getNowMs();
+  const finishedAtMs = interrupted?.finishedAtMs ?? args.getNowMs();
   const output = {
     status: 'cancelled',
     summary: 'Cancelled',
@@ -159,7 +162,12 @@ export async function stopExecutionRun(args: Readonly<{
       // What an ended turn could not store is told where it failed. The Run ends all the same.
       if (pendingWorkflowFacts) await pendingWorkflowFacts.catch(() => undefined);
     }
-    await args.finishRun(args.runId, { status: 'cancelled', summary: 'Cancelled', finishedAtMs }, { output });
+    if (interrupted) {
+      const { latestToolResult, ...next } = interrupted;
+      await args.finishRun(args.runId, next, { output: latestToolResult, isError: true });
+    } else {
+      await args.finishRun(args.runId, { status: 'cancelled', summary: 'Cancelled', finishedAtMs }, { output });
+    }
   } finally {
     if (ctrl) {
       const settlement = settleExecutionRunController({

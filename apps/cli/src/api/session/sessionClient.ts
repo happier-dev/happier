@@ -135,6 +135,7 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import {
     registerSessionClientRuntimeHandlers,
 } from './client/executionRuns/registerSessionClientRuntimeHandlers';
+import type { ExecutionRunHostDisposeReason } from '@/agent/runtime/bridges/executionRun/executionRunBridgeContract';
 import type { BrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
 import type { BrowserContextRoutes } from '@/daemon/browser/context/routes';
 import type { BrowserAutomationRoutes } from '@/daemon/browser/automation/routes';
@@ -6199,8 +6200,8 @@ export class ApiSessionClient extends EventEmitter {
         }
     }
 
-    async disposeExecutionRuns(): Promise<void> {
-        await this.sessionHandlersRegistration.disposeExecutionRuns();
+    async disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void> {
+        await this.sessionHandlersRegistration.disposeExecutionRuns(reason);
     }
 
     /**

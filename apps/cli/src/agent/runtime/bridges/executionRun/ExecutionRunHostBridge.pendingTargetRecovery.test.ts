@@ -413,6 +413,53 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.blockExecutionRunPendingDelivery.mock.calls).toEqual([['run-1', 'never-taken']]);
   });
 
+  it.each([
+    { ending: 'person-stop', status: 'cancelled' },
+    { ending: 'person-stop-signal', status: 'cancelled' },
+    { ending: 'idle-exit', status: 'failed' },
+    { ending: 'host-signal', status: 'failed' },
+  ] as const)('settles a working child Run on $ending as $status', async ({ ending, status }) => {
+    const { manager, runs } = createHarness();
+    runs.set('run-1', runState({}));
+    const base = createLifecycleParams();
+    const session = Object.assign(base.session, {
+      wasStoppedByPerson: () => ending === 'person-stop-signal',
+      disposeExecutionRuns: manager.dispose.bind(manager),
+    });
+    let stop: (() => Promise<void>) | undefined;
+    let termination: ReturnType<typeof registerRunnerTerminationHandlers> | undefined;
+    let releaseLoop: () => void = () => undefined;
+    const promptLoop = new Promise<void>(resolve => { releaseLoop = resolve; });
+    const running = runSessionLoopLifecycle({ ...base, session, runtimeDirectory: directory,
+      config: { ...base.config, onRuntimeStopReady: value => { stop = value; } },
+      deps: { ...base.deps, runPermissionModePromptLoopFn: async () => { await promptLoop; },
+        registerRunnerTerminationHandlersFn: options => {
+          termination = registerRunnerTerminationHandlers({ ...options, processLifecycleOwnership: 'caller',
+            sessionExitReport: null, exit: releaseLoop });
+          return termination;
+        },
+      },
+    });
+    try {
+      await vi.waitFor(() => expect(stop).toBeTypeOf('function'));
+      if (!stop || !termination) throw new Error('Expected the runner Stop controls');
+      if (ending === 'person-stop') await stop();
+      else {
+        termination.requestTermination(ending === 'idle-exit' ? { kind: 'exit', code: 0 } : { kind: 'signal', signal: 'SIGTERM' });
+        await termination.whenTerminated;
+      }
+      expect(manager.getPublic('run-1')).toMatchObject({ status });
+      if (status === 'failed') {
+        expect(manager.getPublic('run-1')?.error?.code).toBe('execution_run_host_lost');
+      } else {
+        expect(manager.getPublic('run-1')?.error).toBeUndefined();
+      }
+    } finally {
+      releaseLoop();
+      await running;
+    }
+  });
+
   it('retains a typed pre-effect refusal for explicit recovery of an unavailable bounded Run', async () => {
     const harness = createHarness();
     harness.runs.set('run-1', runState({ runClass: 'bounded', status: 'failed', resumeHandle: null,

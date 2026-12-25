@@ -143,10 +143,19 @@ export function isExecutionRunResultSettled(
     && run.latestToolResult !== undefined && !isFailedTurnResult(run);
 }
 
+export function projectInterruptedExecutionRun(run: Pick<ExecutionRunState, 'runId' | 'callId' | 'sidechainId'>, finishedAtMs: number) {
+  const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
+  const code = 'execution_run_host_lost';
+  return {
+    status: 'failed' as const, finishedAtMs, summary, error: { code, message: summary },
+    // A prior successful result is not the result of the interrupted turn.
+    latestToolResult: { status: 'failed', runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, errorCode: code, summary },
+  };
+}
+
 export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, nowMs: number): RetainedExecutionRunRecord {
   const run = record.state;
   if (run.status !== 'running') return record;
-  const summary = 'Execution host lost; output may be partial. Resume this run if recovery is available.';
   const current = run.inputTurns?.current;
   const terminalOccurrenceId = `${EXECUTION_RUN_HOST_LOSS_OCCURRENCE_PREFIX}${run.runId}:${record.ownerProcessStartTimeMs ?? record.ownerPid}:${run.inputTurns?.occurrenceId ?? run.startedAtMs}`;
   if (run.finishedAtMs !== undefined) {
@@ -166,10 +175,7 @@ export function projectExecutionRunHostLoss(record: RetainedExecutionRunRecord, 
     // loss is a different observation even before it admits another input.
     terminalEventId: terminalOccurrenceId,
     state: {
-      ...run, status: 'failed', finishedAtMs: nowMs, summary, terminalOccurrenceId,
-      error: { code: 'execution_run_host_lost', message: summary },
-      // A prior successful result is not the result of the interrupted turn.
-      latestToolResult: { status: 'failed', runId: run.runId, callId: run.callId, sidechainId: run.sidechainId, errorCode: 'execution_run_host_lost', summary },
+      ...run, ...projectInterruptedExecutionRun(run, nowMs), terminalOccurrenceId,
       ...(current?.state === 'active' ? { inputTurns: { ...run.inputTurns!, current: { ...current, state: 'failed', result: undefined } } } : {}),
     },
   };

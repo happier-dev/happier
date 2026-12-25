@@ -8,6 +8,10 @@ import type {
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
+export type ExecutionRunHostDisposeReason = Extract<
+  import('@happier-dev/agent-session-host/runtimeTurnOperations').RuntimeTurnDisposeReason, 'session_closed' | 'host_shutdown'
+>;
+
 export type ExecutionRunObservedInputTurn = Readonly<{
   occurrenceId: string;
   turn: ExecutionRunInputTurnV1;
@@ -172,7 +176,7 @@ export interface ExecutionRunHostBridgeContract {
   ): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
   stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun>;
   cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
-  dispose?(): Promise<void>;
+  dispose?(reason?: ExecutionRunHostDisposeReason): Promise<void>;
   respondToPermissionRequest(
     runId: string,
     params: Readonly<{

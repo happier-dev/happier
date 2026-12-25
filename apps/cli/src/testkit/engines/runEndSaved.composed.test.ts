@@ -81,3 +81,43 @@ it('keeps the first answer of a Run whose host ends before the start is noted on
       .toEqual([{ status: 'succeeded', answer: 'Hello' }]);
   });
 });
+
+it('saves an interrupted Run as host loss and resumes its vendor conversation', async () => {
+  await withCodexEngine(async engine => {
+    const conversation = await startRun(engine, 'First message');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    await engine.vendor.say('Partial answer');
+    await vi.waitFor(async () => expect((await readRetainedExecutionRunRecords())[0]?.state.resumeHandle).toBeTruthy());
+    const resumeHandle = (await readRetainedExecutionRunRecords())[0]?.state.resumeHandle;
+    await conversation.dispose();
+    expect((await readRetainedExecutionRunRecords())[0]?.state).toMatchObject({
+      status: 'failed',
+      error: { code: 'execution_run_host_lost' },
+      resumeHandle,
+    });
+
+    const reopened = await conversation.reopenAfterHostExit('Continue the work');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 5_000 });
+      expect(engine.vendor.prompts[1]?.resumed).toBe(engine.vendor.prompts[0]?.conversation);
+      await engine.vendor.say('Resumed answer');
+      await engine.vendor.finishTurn();
+      expect((await reopened.outcome()).status).toBe('completed');
+    } finally {
+      await reopened.dispose();
+    }
+  });
+});
+
+it('saves an explicitly stopped working Run as cancelled', async () => {
+  await withCodexEngine(async engine => {
+    const conversation = await startRun(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      expect(await conversation.stopRun()).toMatchObject({ ok: true, status: 'cancelled' });
+      expect((await readRetainedExecutionRunRecords())[0]?.state.status).toBe('cancelled');
+    } finally {
+      await conversation.dispose();
+    }
+  });
+});
