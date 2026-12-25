@@ -5,8 +5,9 @@ import {
     executeSessionSectionActionV1, type SessionSectionActionIdV1, type SessionSectionFolderV1,
 } from "@happier-dev/protocol/actions/sessionFolders";
 import {
-    parseSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1,
+    projectSessionOwnerCompatibilityViewV1,
 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1";
+import type { V2SessionRecord } from "@happier-dev/protocol/sessions/control/contract";
 import { API_TOKEN_PRESENT_USER_REFUSAL } from "@happier-dev/protocol/auth/accountApiTokenCredentialV1";
 import { readSessionOrganizationBatchResponseV1 } from "@happier-dev/protocol/sessions/organization/batch";
 import { openSessionOrganizationDisplayEnvelopeV1 } from "@happier-dev/protocol/sessions/organization/content";
@@ -36,14 +37,12 @@ function openFolder(folder: SessionOrganizationFolder): SessionSectionFolderV1 {
         : openSessionOrganizationDisplayEnvelopeV1({ envelope: folder.display }) };
 }
 
-function readPlainProjectMetadata(session: Readonly<{
-    encryptionMode: string; metadata: string; metadataLayoutVersion?: number; ownerMetadata?: string | null;
-}>): unknown {
+function readPlainProjectMetadata(session: Pick<V2SessionRecord, "encryptionMode" | "metadata" | "metadataLayoutVersion" | "ownerMetadata">): unknown {
     if (session.encryptionMode !== "plain") return null;
     try {
         const metadata: unknown = JSON.parse(session.metadata);
         if (!session.metadataLayoutVersion) return metadata;
-        const owner = session.ownerMetadata ? parseSessionOwnerMetadataEnvelopeV1(session.ownerMetadata) : null;
+        const owner = session.ownerMetadata;
         return owner?.t === "plain"
             ? projectSessionOwnerCompatibilityViewV1({ sharedMetadata: metadata, ownerMetadata: owner.v })
             : null;

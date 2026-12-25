@@ -50,7 +50,7 @@ import {
     type ExternalActionDaemonDispatcher,
 } from "@/app/api/socket/externalActionDispatcher";
 import { buildRpcMethodRoom } from "@/app/api/socket/rpc/rpcMethodRoom";
-import { qualifyCurrentAccountStoredContentSocket } from "@/app/api/testkit/accountStoredContentCompatibility";
+import { currentAccountStoredContentCompatibilityHeaders, qualifyCurrentAccountStoredContentSocket } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
 import { createDiscussion } from "@/app/discussions/mutations";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -759,6 +759,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: false,
                 metadata: "{}", projectKey: "folder-project" },
         });
+        const checkoutSession = await db.session.create({
+            data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: false,
+                metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+                ownerMetadata: JSON.stringify({ t: "plain", v: { v: 1, workspace: { machineId: "machine", path: "/checkout" } } }) },
+        });
         const activeSession = await db.session.create({
             data: { accountId: account.id, tag: crypto.randomUUID(), encryptionMode: "plain", active: true, metadata: "{}" },
         });
@@ -777,7 +782,7 @@ describe("registerRemoteMcpRoutes (integration)", () => {
         registerExternalActionRoutes(app);
         async function call(actionId: string, input: object, token = pat.token) {
             const response = await app.inject(remoteMcpTestRequest({
-                method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
+                method: "POST", url: "/mcp", headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: surface === "generic MCP"
                     ? { name: "action_execute", arguments: { actionId, input } }
                     : { name: findMcpToolNameForActionId(actionId), arguments: input } },
@@ -802,6 +807,11 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 .toEqual({ results: [{ sessionId: projectSession.id, ok: true, folderId: parentId, previousFolderId: childId }] });
             expect(await call("session.folders.update", { folderId: childId, name: "Renamed" }))
                 .toMatchObject({ folder: { displayState: { status: "available", value: { name: "Renamed" } } } });
+            const checkoutProject = { t: "workspaceScope", serverId: "srv_mcp_test", machineId: "machine", rootPath: "/checkout" };
+            const checkout = await call("session.folders.create", { name: "Checkout", project: checkoutProject });
+            expect(checkout).toMatchObject({ folder: { folderId: expect.any(String), project: checkoutProject } });
+            expect(await call("session.folder.set", { sessionIds: [checkoutSession.id], folderId: checkout.folder.folderId }))
+                .toEqual({ results: [{ sessionId: checkoutSession.id, ok: true, folderId: checkout.folder.folderId, previousFolderId: null }] });
             const section = await call("session.folders.create", { name: "Section" });
             const sectionId = section.folder.folderId;
             const nestedSection = await call("session.folders.create", { name: "Nested", parentId: sectionId });
