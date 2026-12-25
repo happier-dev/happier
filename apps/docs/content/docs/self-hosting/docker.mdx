@@ -56,8 +56,8 @@ from 0.2 waits until then, and then goes on by itself.
 - **MySQL:** an interrupted upgrade can't go on, so you need a backup:
   1. Stop all Happier servers.
   2. Make a backup of the database.
-  3. Update and start one 0.3 server. The upgrade can take several minutes. Don't
-     stop the server or the database before it finishes.
+  3. Update and start one 0.3 server. The upgrade can take several minutes, about
+     ten on a slow disk. Don't stop the server or the database before it finishes.
   4. If it was stopped anyway, restore the backup and start 0.3 again.
 
 ## Updates
