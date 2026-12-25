@@ -11,7 +11,9 @@ export function useCustomThemeCss(draft: string | undefined, presented: boolean)
     const value = draft ?? css;
     const { prepared, error, retry } = usePreparedThemeCss(value, presented, 'personal');
     const execute = useThemeActionExecution();
-    const save = React.useCallback((css: string) => execute(THEME_ACTION_IDS.setCustomCss, { css }), [execute]);
+    // Saving a stylesheet is the person's yes to it: it applies at once. An emptied one has nothing to apply.
+    const save = React.useCallback((css: string) => execute(THEME_ACTION_IDS.setCustomCss,
+        css.trim() ? { css, enabled: true } : { css }), [execute]);
     const toggle = React.useCallback((enabled: boolean) => execute(THEME_ACTION_IDS.setCustomCss, { enabled }), [execute]);
     return {
         enabled, css, recovering: themeCssLaunch.recovering, reloadWithCss: themeCssLaunch.reloadWithCss,

@@ -458,6 +458,21 @@ describe('theme profile library Action ingress', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
 
+    it.each([['a stylesheet', '[data-surface="composer"] { border-radius: 4px; }', true], ['an emptied editor', '', false]] as const)(
+        'applies what the person saves without a second switch (%s)', async (_case, css, enabled) => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ customThemeCss: { enabled: false, css: '/* old */' } }) });
+        try {
+            const screen = await renderSettingsView(React.createElement(CustomThemeCssSection));
+            await act(async () => { screen.findByProps({ testID: 'settings-appearance-customCss-edit' }).props.onPress(); });
+            await act(async () => { screen.findAllByProps({ testID: 'settings-appearance-customCss-editor' })
+                .find(node => typeof node.props.onChange === 'function')!.props.onChange(css); });
+            const save = screen.findAllByProps({ testID: 'settings-appearance-customCss-save' })
+                .find(node => typeof node.props.onPress === 'function')!;
+            await act(async () => { save.props.onPress(); });
+            await vi.waitFor(() => expect(storage.getState().settings.customThemeCss).toEqual({ enabled, css }));
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
     it('lists the surfaces Custom CSS can address and appends a selector for the one pressed', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ customThemeCss: { enabled: true, css: '' } }) });
         try {
