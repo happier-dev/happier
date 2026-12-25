@@ -22420,7 +22420,7 @@ const ru: VoiceSettingsPagesCopy = {
       startTitle: 'Когда начинается разговор',
       startDescription: 'Что голосовой сервис может прочитать о вашей работе.',
       screenTitle: 'Что на вашем экране',
-      screenDescription: 'Какую сессию или страницу вы смотрите.',
+      screenDescription: 'Какую сессию или страницу вы смотрите. «Всегда» само отправляет только это, но не содержимое.',
       screenNever: 'Никогда',
       screenWhenAsked: 'По запросу',
       screenAlways: 'Всегда',

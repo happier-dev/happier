@@ -91,7 +91,7 @@ const VoicePrivacySchema = z.object({
   // Current UI context has an independent disclosure policy. It must not be
   // coupled to transcript-update settings because it governs a different
   // client-local source.
-  currentUiContextMode: z._default(z.enum(['off', 'on_demand', 'automatic']), 'on_demand'),
+  currentUiContextMode: z._default(z.enum(['off', 'on_demand', 'automatic']), 'automatic'),
 });
 
 /** Reads only the canonical privacy fields, retaining tolerant stored-value recovery. */
@@ -126,6 +126,9 @@ export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['pri
       .safeParse(p.currentUiContextMode);
     if (currentUiContextMode.success) {
       privacy.currentUiContextMode = currentUiContextMode.data;
+    } else if (p.currentUiContextMode !== undefined) {
+      // An unreadable choice is still a choice: send nothing by itself.
+      privacy.currentUiContextMode = 'on_demand';
     }
   }
 

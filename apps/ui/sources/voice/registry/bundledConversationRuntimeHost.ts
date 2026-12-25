@@ -116,7 +116,7 @@ import {
 import { acquireBundledConversationRuntimeGeneration } from './bundledConversationRuntimeGeneration';
 import { createDefaultRealtimeToolBarrier } from '@/voice/tools/defaultRealtimeToolBarrier';
 import { hasRequiredVoiceCurrentUiPort } from '@/voice/tools/handlers';
-import type { VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
+import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from '@/voice/tools/currentUiContextToolPort';
 import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import {
   isVoiceActionAvailableInState,
@@ -565,7 +565,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
     const publishCurrentSnapshot = (): void => {
       generation.runIfCurrent(() => {
         if (currentUiContextSubscription !== subscription) return;
-        const snapshot = port.readCurrentUiContext();
+        const snapshot = describeVoiceCurrentUi(port, port.readCurrentUiContext());
         voiceHooks.onCurrentUiContextChanged(sessionId, snapshot, automaticUpdateProjector);
       });
     };

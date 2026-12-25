@@ -22,6 +22,7 @@ import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/execut
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
   PluginUiJsonValueV1Schema,
+  type CurrentUiContextReadResultV1,
   type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -57,7 +58,7 @@ import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoice
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { resolveVoiceActionSessionReference } from './actionImpl/resolveVoiceActionSessionReference';
 import { acquireAdmittedSessionReferenceCorpusOptions } from './actionImpl/admittedSessionReferenceCorpus';
-import type { VoiceCurrentUiToolPort } from './currentUiContextToolPort';
+import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { t } from '@/text';
@@ -806,22 +807,27 @@ export function createVoiceToolHandlers(
         }).then(requireActionSuccess), { tag: 'VoiceTools.openCreatedSession' });
       }
     }
+    const awareness = !canonicalResult && res.ok && actionId === 'session.list' ? parseSessionAwarenessListResultV1(res.result) : null;
+    // Where Voice looks for "this", it also hears which Session is open. It is only named, never acted on.
+    const screen = (res.ok ? actionId === 'session.list' : res.errorCode === 'session_not_selected')
+      && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID) ? readInvocationUiContext(ctx) : undefined;
+    const openSession = screen && describeVoiceCurrentUi(screen, screen.readCurrentUiContext())?.session;
+    if (openSession) res = res.ok ? { ...res, result: { ...asPlainObject(res.result), openSession } }
+      : { ...res, details: { ...asPlainObject(res.details), openSession } };
     const spawnFailure = actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(res) : null;
     const alternativeAgent = spawnFailure?.code === 'spawn_failed' && spawnSelection
       ? await readVoiceSpawnAlternative(spawnSelection, actionExecute, ctx?.signal) : undefined;
     const resultOptions = { canonicalResult, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
     if (canonicalResult) return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
-    if (res.ok && actionId === 'session.list') {
-      const awareness = parseSessionAwarenessListResultV1(res.result);
-      if (awareness) {
-        return jsonOk({
-          ...awareness,
-          sessions: awareness.sessions.map((session) => ({
-            ...session,
-            address: normalizeSessionAddress(serverId, session.sessionId),
-          })),
-        });
-      }
+    if (awareness) {
+      return jsonOk({
+        ...awareness,
+        ...(openSession ? { openSession } : {}),
+        sessions: awareness.sessions.map((session) => ({
+          ...session,
+          address: normalizeSessionAddress(serverId, session.sessionId),
+        })),
+      });
     }
     return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
   };
@@ -939,7 +945,7 @@ export function createVoiceToolHandlers(
     parameters: unknown,
     context?: VoiceToolInvocationContext,
   ): Promise<string> => {
-    const parsed = CurrentUiContextReadInputSchema.safeParse(parameters ?? {});
+    const parsed = CurrentUiContextReadInputSchema.safeParse(withoutClientActionInput(parameters ?? {}));
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
     if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
     const currentUiContext = readInvocationUiContext(context);
@@ -955,7 +961,7 @@ export function createVoiceToolHandlers(
     if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
     // The provider owns this descriptor-only DTO. In particular, do not
     // resolve or serialize its private semantic command payload here.
-    return JSON.stringify(snapshot);
+    return JSON.stringify(describeVoiceCurrentUi(currentUiContext, snapshot as CurrentUiContextReadResultV1));
   };
 
   const invokeCurrentUiCommand = async (

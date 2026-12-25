@@ -354,13 +354,13 @@ bounded semantic entity/detail data and contextual commands for only its
 mount lifetime; retirement removes that enrichment synchronously.
 
 Voice's independent `currentUiContextMode` privacy setting defaults to
-`on_demand` and has three source contract values:
+`automatic` and has three source contract values:
 
 | Mode | Disclosure contract |
 | --- | --- |
 | `off` | Expose no current-UI read or command tool, and send no automatic updates. |
-| `on_demand` | Advertise an explicit current-UI read; send no automatic updates. |
-| `automatic` | Keep that explicit read, add best-effort metadata-only navigation transitions, and announce the session the user opens on this client. |
+| `on_demand` | Advertise an explicit current-UI read. It names the open Session, and so do the Session list and a tool refused for want of a Session; send no automatic updates. |
+| `automatic` | Keep that explicit read, and send the page and the open Session (its id, and its name while Session summaries are shared) each time the user moves. Nothing of its content. |
 
 Disclosure and command availability are separate. A read can disclose opaque
 contextual-command descriptors, but the `invokeCurrentUiCommand` tool is
@@ -370,18 +370,17 @@ weaken that capability gate.
 
 Automatic transitions contain admitted navigation metadata such as area,
 screen, presentation, and a title supplied by the host's canonical navigation
-owner. A title published by a mounted plugin remains plugin-provided semantic
+owner. While a Session is open they add its id, and its name if the person shares
+Session summaries. A title published by a mounted plugin remains plugin-provided semantic
 content and is disclosed only by an explicit current-UI read, alongside entity
 summaries, detail, form content, and command payloads. Automatic updates are
 ephemeral: they are not persisted, synchronized, replayed across restarts, or
 ordered across clients.
 
-Opening a session on this client is the same kind of observation — nothing but
-the user navigating here produces it — so the session-focus announcement
-answers to this mode rather than to a second switch. `off` and `on_demand` send
-no announcement at all; under `automatic` the announcement carries only the
-session context the Voice sharing settings already permit, and a session whose
-update level is `none` still contributes nothing.
+A conversation started without a Session takes "this" and "it" from the screen:
+from the latest automatic update, or under `on_demand` from a read Voice makes
+first. Under `off`, or with no Session open, Voice asks which one is meant. What
+is in the Session is read only when the person asks for it.
 
 Contextual command ids are opaque and scoped to the current snapshot. The
 invoking client resolves them again immediately before execution, then

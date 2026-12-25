@@ -185,8 +185,7 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
       expect(lifecycle.getSnapshot().status).toBe('connected');
       expect(lifecycle.getSnapshot().adapterId).toBe(entry.providerId);
       const received = () => sdk.sendContextualUpdate.mock.calls.map(([value]) => value);
-      await waitForTestEvent(subscribeContext, () => expect(received().at(-1)).toBe('CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"session/:id","presentation":"screen"}}'));
-      expect(received().join('\n')).not.toContain('private session title');
+      await waitForTestEvent(subscribeContext, () => expect(received().at(-1)).toBe(`CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"session/:id","presentation":"screen"},"session":{"sessionId":"${target.id}","title":"private session title"}}`));
       route.segments = ['(app)', 'settings', 'voice'];
       route.pathname = '/settings/voice';
       const firstListener = subscribe.mock.calls[0]?.[0];
@@ -200,7 +199,7 @@ describe('bundled conversation runtime host current UI lifecycle', () => {
           navigation: { area: 'settings', screen: 'settings/voice', presentation: 'screen', title: expect.any(String) },
         });
       });
-      expect(received().join('\n')).not.toContain('private session title');
+      expect(received().at(-1)).not.toContain('private session title');
       const delivered = received().length;
       firstListener();
       expect(received()).toHaveLength(delivered);

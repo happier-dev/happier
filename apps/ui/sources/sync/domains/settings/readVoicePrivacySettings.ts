@@ -24,7 +24,7 @@ export function readVoicePrivacySettings(settings: unknown): VoiceSettings['priv
         ...privacy,
         // The settings parser recovers malformed input for UI editing, but a
         // present value that did not survive parsing must not authorize
-        // provider disclosure. Missing predecessor data retains on-demand.
+        // provider disclosure. Missing predecessor data follows the default.
         currentUiContextMode,
         // These values are consumed at provider boundaries. A malformed or
         // partial payload must never inherit the account schema's UI defaults.

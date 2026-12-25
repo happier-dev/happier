@@ -104,8 +104,8 @@ describe('voiceSettings', () => {
     },
   );
 
-  it('defaults an absent or malformed current UI context privacy mode to on demand', () => {
-    expect(voiceSettingsParse({}).privacy.currentUiContextMode).toBe('on_demand');
+  it('shares which Session is open by default, and never more than asked for after an unknown choice', () => {
+    expect(voiceSettingsParse({}).privacy.currentUiContextMode).toBe('automatic');
     expect(voiceSettingsParse({
       privacy: { currentUiContextMode: 'always' },
     }).privacy.currentUiContextMode).toBe('on_demand');

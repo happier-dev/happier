@@ -22317,7 +22317,7 @@ const ja: VoiceSettingsPagesCopy = {
       startTitle: '会話の開始時',
       startDescription: '音声サービスがあなたの作業について読み取れる内容。',
       screenTitle: '画面に表示されているもの',
-      screenDescription: '見ているセッションやページ。',
+      screenDescription: '見ているセッションやページ。「常に」が自動で送るのはこれだけで、内容は送りません。',
       screenNever: 'しない',
       screenWhenAsked: '頼んだとき',
       screenAlways: '常に',

@@ -1295,6 +1295,43 @@ describe('voice tool handlers', () => {
     expect(JSON.stringify(snapshot)).not.toContain('acme/widgets');
   });
 
+  it('names the Session the person is looking at in the screen read', async () => {
+    const current = await mountCurrentUiContext();
+    const { createVoiceToolHandlers } = await import('./handlers');
+    let open: string | null = 's1';
+    const tools = createVoiceToolHandlers({
+      resolveSessionId: () => null,
+      currentUiContext: { ...current.port, readCurrentSessionId: () => open },
+    });
+
+    expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's1' } });
+    open = 's2';
+    expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's2' } });
+    // A client id is made up: the call knows no other device.
+    expect(JSON.parse(await tools.readCurrentUiContext({ clientId: 'voice' }))).toMatchObject({ session: { sessionId: 's2' } });
+    // The list says which one is open, both as the direct tool and through action_execute; Voice hears exactly that.
+    const { redactVoiceToolResultValue } = await import('@/voice/context/redactVoiceToolResult');
+    const lists = async () => [JSON.parse(await tools.listSessions!({ limit: 1 })),
+      JSON.parse(await tools.action_execute!({ actionId: 'session.list', input: { limit: 1 } })).result]
+      .map(result => redactVoiceToolResultValue(result, { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }));
+    const named = await lists();
+    for (const list of named) expect(list).toMatchObject({ sessions: expect.any(Array), openSession: { sessionId: 's2' } });
+    expect(named[0].sessions[0]).toHaveProperty('address');
+    // A tool that needs a Session and was given none says which one is open, so Voice can go on.
+    const commit = () => tools.action_execute!({ actionId: 'scm.commit.create', input: { message: 'Commit changes', scope: { kind: 'all-pending' } } })
+      .then(result => JSON.parse(result));
+    expect(await commit()).toMatchObject({ ok: false, errorCode: 'session_not_selected', details: { openSession: { sessionId: 's2' } } });
+    account.replaceVoice({ ...storage.getState().settings.voice,
+      privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'off' } });
+    expect(JSON.stringify(await commit())).not.toContain('s2');
+    for (const list of await lists()) expect(list).not.toHaveProperty('openSession');
+    account.replaceVoice({ ...storage.getState().settings.voice,
+      privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'on_demand' } });
+    open = null;
+    expect(JSON.parse(await tools.readCurrentUiContext({}))).not.toHaveProperty('session');
+    expect(await commit()).not.toHaveProperty('details.openSession');
+  });
+
   it('does not expose current UI read or command tools when UI context sharing is off', async () => {
     const current = await mountCurrentUiContext();
     account.replaceVoice({ ...storage.getState().settings.voice,

@@ -483,7 +483,7 @@ export const en: VoiceSettingsPagesCopy = {
       startTitle: 'When a conversation starts',
       startDescription: 'What the voice service can read about your work.',
       screenTitle: 'What’s on your screen',
-      screenDescription: 'Which session or page you’re looking at.',
+      screenDescription: 'Which session or page you’re looking at. “Always” sends only that by itself, never what is in it.',
       screenNever: 'Never',
       screenWhenAsked: 'When asked',
       screenAlways: 'Always',

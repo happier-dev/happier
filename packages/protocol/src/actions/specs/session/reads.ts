@@ -344,6 +344,7 @@ function createSessionReadActionSpecs() {
     description: 'Read a semantic transcript page, or select one committed message by messageId, with optional tool/reasoning/event flags.',
     safety: 'safe',
     placements: ['voice_panel'],
+    prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'getSessionTranscript', mcpToolName: 'session_transcript_get' },
     examples: {
       mcp: { argsExample: '{"sessionId":"{{sessionId}}","limit":20,"cursor":null,"direction":"before","roles":["user","assistant"],"maxCharsPerMessage":null}' },

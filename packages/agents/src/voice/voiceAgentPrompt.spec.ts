@@ -152,6 +152,15 @@ describe('voiceAgentPrompt', () => {
     expect(buildVoiceClientToolAgentPrompt({ ...input, availableToolNames: ['readCurrentUiContext'] }))
       .not.toContain('action_execute');
   });
+  it('takes "this" for the bound Session or the open one, and asks when there is neither', () => {
+    const specs = listVoiceToolActionSpecs();
+    const { instructions } = buildVoiceRealtimeAttemptPolicy({ actionSpecs: specs, availableToolNames: specs.map(spec => spec.bindings!.voiceClientToolName!),
+      welcome: { enabled: false, mode: 'immediate' } });
+    expect(instructions.split('\n').find(line => line.includes('"this"'))).toMatch(/bound to.*open on their screen.*ask which/);
+  });
+  it('offers the conversation of a Session as a direct tool', () => {
+    expect(isVoicePromptHotPathSpec(getActionSpec('session.transcript.get'))).toBe(true);
+  });
   it('uses the admitted memory decision for the existing recall guidance in both realtime builders', () => {
     const guidance = buildMemoryRecallGuidanceBlockV1('voice');
     for (const memoryRecallGuidanceEnabled of [true, false]) {

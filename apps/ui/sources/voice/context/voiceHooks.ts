@@ -25,7 +25,7 @@ import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { readSessionIncludedInVoiceFromState, resolveVoiceSessionUpdatePolicy, type VoiceSessionUpdatePolicy } from '@/voice/runtime/voiceUpdatePolicy';
 import type { AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
-import type { CurrentUiContextSnapshotV1 } from '@happier-dev/protocol/plugins/ui';
+import type { VoiceCurrentUiContext } from '@/voice/tools/currentUiContextToolPort';
 import type { HostAuthoredContextClass, VoiceHostAuthoredContextScope, VoiceHostTextNow } from '@/voice/session/types';
 import { resolveVoiceInitialContext } from '@/voice/context/buildVoiceInitialContext';
 import { areSessionAddressesEqual, normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -156,14 +156,13 @@ function reportContextualUpdate(
 
 /**
  * Automatic UI updates intentionally contain only the provider-composed
- * navigation projection. Mounted entity/detail records and opaque command
+ * navigation projection and which Session is open. Mounted entity/detail records and opaque command
  * descriptors remain on-demand tool data, never ambient voice context.
  */
-function formatCurrentUiNavigationUpdate(snapshot: CurrentUiContextSnapshotV1): string {
+function formatCurrentUiNavigationUpdate(snapshot: VoiceCurrentUiContext): string {
   const navigation = snapshot.navigation;
-  // Session titles can contain session summaries or path-derived fallback
-  // text, and machine titles are device identity. They remain available to an
-  // explicit current-UI read, but are never ambient automatic metadata.
+  // A Session is named under `session`, with its id. Machine titles are device
+  // identity: available to an explicit current-UI read, never sent by themselves.
   const hasAutomaticSafeTitle = navigation.title !== undefined
     && navigation.area !== 'plugin'
     && navigation.screen !== 'settings.plugin_page'
@@ -178,7 +177,7 @@ function formatCurrentUiNavigationUpdate(snapshot: CurrentUiContextSnapshotV1): 
     // The composer preserves external plugin Settings title provenance through
     // this host-owned semantic screen without exposing page identity or text.
     ...(hasAutomaticSafeTitle ? { title: navigation.title } : {}),
-  } })}`;
+  }, ...(snapshot.session ? { session: snapshot.session } : {}) })}`;
 }
 
 /**
@@ -188,7 +187,7 @@ function formatCurrentUiNavigationUpdate(snapshot: CurrentUiContextSnapshotV1): 
  * prior attempt's context, and retirement is an ordinary one-shot transition.
  */
 export type CurrentUiContextAutomaticUpdateProjector = Readonly<{
-  project: (snapshot: CurrentUiContextSnapshotV1 | null) => string | null;
+  project: (snapshot: VoiceCurrentUiContext | null) => string | null;
   markDelivered: (update: string) => void;
 }>;
 
@@ -304,7 +303,7 @@ function canInterruptForAssistantReply(
 export const voiceHooks = {
   onCurrentUiContextChanged(
     sessionId: string,
-    snapshot: CurrentUiContextSnapshotV1 | null,
+    snapshot: VoiceCurrentUiContext | null,
     automaticUpdateProjector: CurrentUiContextAutomaticUpdateProjector,
   ) {
     if (!isAmbientCurrentUiDisclosureEnabled()) return;

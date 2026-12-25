@@ -21898,7 +21898,7 @@ const de: VoiceSettingsPagesCopy = {
       startTitle: 'Wenn ein Gespräch beginnt',
       startDescription: 'Was der Sprachdienst über deine Arbeit lesen kann.',
       screenTitle: 'Was auf deinem Bildschirm ist',
-      screenDescription: 'Welche Session oder Seite du gerade ansiehst.',
+      screenDescription: 'Welche Session oder Seite du gerade ansiehst. „Immer“ sendet von selbst nur das, nie den Inhalt.',
       screenNever: 'Nie',
       screenWhenAsked: 'Auf Nachfrage',
       screenAlways: 'Immer',

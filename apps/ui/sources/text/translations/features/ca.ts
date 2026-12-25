@@ -22394,7 +22394,7 @@ const ca: VoiceSettingsPagesCopy = {
       startTitle: 'Quan comença una conversa',
       startDescription: 'Què pot llegir de la teva feina el servei de veu.',
       screenTitle: 'Què hi ha a la pantalla',
-      screenDescription: 'Quina sessió o pàgina estàs mirant.',
+      screenDescription: 'Quina sessió o pàgina estàs mirant. «Sempre» només envia això per si sol, mai el contingut.',
       screenNever: 'Mai',
       screenWhenAsked: 'Quan ho demani',
       screenAlways: 'Sempre',

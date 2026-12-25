@@ -787,6 +787,26 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     expect(fakeSink.sendContextualUpdate).toHaveBeenCalledTimes(2);
   });
 
+  it('sends the open Session by id and shared name, and follows to the next one', () => {
+    storage.setState((state: any) => ({
+      ...state,
+      settings: { ...state.settings, voice: { ...state.settings.voice,
+        privacy: { ...state.settings.voice.privacy, currentUiContextMode: 'automatic' } } },
+    }));
+    const projector = createCurrentUiContextAutomaticUpdateProjector();
+    const show = (session: { sessionId: string; title?: string }) => voiceHooks.onCurrentUiContextChanged('s1', {
+      navigation: { area: 'session', screen: 'overview' }, detail: { payload: 'PRIVATE DETAIL' }, commands: [], session,
+    }, projector);
+
+    show({ sessionId: 'open-1', title: 'Harbour list' });
+    show({ sessionId: 'open-2' });
+
+    expect(fakeSink.sendContextualUpdate.mock.calls.map(([update]: [string]) => update)).toEqual([
+      'CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"overview"},"session":{"sessionId":"open-1","title":"Harbour list"}}',
+      'CURRENT UI CONTEXT\n\n{"navigation":{"area":"session","screen":"overview"},"session":{"sessionId":"open-2"}}',
+    ]);
+  });
+
   it('sends one metadata-only retirement after a delivered automatic UI context', () => {
     storage.setState((state: any) => ({
       ...state,

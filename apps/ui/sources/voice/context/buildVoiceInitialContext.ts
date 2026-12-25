@@ -4,6 +4,7 @@ import { formatSessionFull } from '@/voice/context/contextFormatters';
 import { formatVoiceWithheldContentNotice } from '@/voice/context/redactVoiceToolResult';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import type { VoiceHostAuthoredContextScope } from '@/voice/session/types';
 import { resolveVoiceContextSessionFromState } from './resolveVoiceContextSession';
@@ -37,6 +38,13 @@ export type VoiceInitialContextResolution =
       initialContext: string;
     }>;
 
+/** How a call that is bound to no Session learns which one is open, as far as the person shares the screen. */
+const OPEN_SESSION_GUIDANCE = {
+  automatic: 'The latest CURRENT UI CONTEXT names it under session: use that sessionId. If there is none yet, call readCurrentUiContext with {}.',
+  on_demand: 'Before you answer or do anything about it, call readCurrentUiContext with {} and use its session.sessionId, every time, because they move around.',
+  off: 'You cannot see the screen, so ask which Session they mean.',
+} as const;
+
 /**
  * Canonical initial-context resolver for both direct/local Voice startup and
  * realtime attempt startup. It owns session selection and formatting, while
@@ -61,12 +69,14 @@ export function resolveVoiceInitialContext(
         '<voice_execution_target>',
         JSON.stringify({ serverId: getAppliedActiveServerSnapshot().serverId, machineId: voiceMachine.machineId }),
         '</voice_execution_target>',
-        'This is the configured Voice Machine and its Home. For a new Session, use this object as executionTarget unless the person explicitly chooses another Machine or Home. When asked to use the Voice Machine, do not ask which Machine or server: use this target directly with spawnSession (session.spawn_new).',
+        'This is the configured Voice Machine and its Home. Only when the person asks for a new Session, use this object as executionTarget unless the person explicitly chooses another Machine or Home. When asked to use the Voice Machine, do not ask which Machine or server: use this target directly with spawnSession (session.spawn_new).',
         '',
       ].join('\n')
     : '';
-  const preface = executionContext + formatVoiceWithheldContentNotice(readVoicePrivacySettings(state.settings));
-  const requestedSessionId = normalizeNonEmptyString(sessionId);
+  const privacy = readVoicePrivacySettings(state.settings);
+  const preface = executionContext + formatVoiceWithheldContentNotice(privacy);
+  // The global Voice id names the call itself, never a Session the person works in.
+  const requestedSessionId = sessionId === VOICE_AGENT_GLOBAL_SESSION_ID ? null : normalizeNonEmptyString(sessionId);
   const requestedSessionAddress = requestedSessionId
     ? resolveVoiceSessionRef(requestedSessionId, state, {
         activeServerId: getActiveServerSnapshot().serverId,
@@ -91,7 +101,9 @@ export function resolveVoiceInitialContext(
         preface +
         'VOICE SESSION STARTED\n\n' +
         '<session_context>none</session_context>\n' +
-        'No session is currently tracked. For actions on an existing Session, use tools to discover and select a sessionId. Creating a new Session does not require an existing sessionId.',
+        'This conversation is not bound to a Session. When the person says "this", "it" or "here" without a name, they mean the Session open on their screen. '
+        + OPEN_SESSION_GUIDANCE[privacy.currentUiContextMode]
+        + ' "Tell it ..." is a message to that Session through sendSessionMessage, never a new Session. If no Session is open there, ask which one they mean; never pick one from a list.',
     };
   }
 

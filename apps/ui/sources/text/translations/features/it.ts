@@ -22381,7 +22381,7 @@ const it: VoiceSettingsPagesCopy = {
       startTitle: 'All’inizio di una conversazione',
       startDescription: 'Cosa può leggere del tuo lavoro il servizio vocale.',
       screenTitle: 'Cosa c’è sul tuo schermo',
-      screenDescription: 'Quale sessione o pagina stai guardando.',
+      screenDescription: 'Quale sessione o pagina stai guardando. «Sempre» invia da solo soltanto questo, mai il contenuto.',
       screenNever: 'Mai',
       screenWhenAsked: 'Su richiesta',
       screenAlways: 'Sempre',

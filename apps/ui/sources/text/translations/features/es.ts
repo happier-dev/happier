@@ -22316,7 +22316,7 @@ const es: VoiceSettingsPagesCopy = {
       startTitle: 'Al empezar una conversación',
       startDescription: 'Lo que el servicio de voz puede leer de tu trabajo.',
       screenTitle: 'Lo que hay en tu pantalla',
-      screenDescription: 'Qué sesión o página estás mirando.',
+      screenDescription: 'Qué sesión o página estás mirando. «Siempre» solo envía eso por sí mismo, nunca el contenido.',
       screenNever: 'Nunca',
       screenWhenAsked: 'Cuando lo pida',
       screenAlways: 'Siempre',

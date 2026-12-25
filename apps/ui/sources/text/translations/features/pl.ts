@@ -22409,7 +22409,7 @@ const pl: VoiceSettingsPagesCopy = {
       startTitle: 'Gdy zaczyna się rozmowa',
       startDescription: 'Co usługa głosowa może przeczytać o twojej pracy.',
       screenTitle: 'Co jest na ekranie',
-      screenDescription: 'Którą sesję lub stronę oglądasz.',
+      screenDescription: 'Którą sesję lub stronę oglądasz. „Zawsze” samo wysyła tylko to, nigdy zawartość.',
       screenNever: 'Nigdy',
       screenWhenAsked: 'Na prośbę',
       screenAlways: 'Zawsze',

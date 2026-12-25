@@ -61,9 +61,9 @@ describe('readVoicePrivacySettings', () => {
         expect(privacy.shareRecentMessages).toBe(false);
     });
 
-    it('defaults a missing current UI context mode to on demand', () => {
+    it('names the open Session to Voice while the person has made no choice', () => {
         expect(readVoicePrivacySettings({ voice: { privacy: {} } }).currentUiContextMode)
-            .toBe('on_demand');
+            .toBe('automatic');
     });
 
     it('fails malformed present modes and share bits closed while retaining valid independent fields', () => {

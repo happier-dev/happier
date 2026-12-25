@@ -173,6 +173,9 @@ function buildVoiceAgentBaseText(params?: Readonly<{
       ? ['', buildMemoryRecallGuidanceBlockV1(params.memoryRecallGuidanceVariant ?? 'voice')] : []),
     '',
     'Session semantics:',
+    '- When the person says "this", "it" or "here" without a name, and you were not just talking about another Session, they mean the Session this conversation is bound to, or else the Session open on their screen. "Tell it ..." is a message to that Session, never a new one. If neither is there, ask which one they mean; never pick one from a list.',
+    ...(hasTool('getSessionTranscript')
+      ? ['- To say what a Session is about or what happened in it, read its latest messages with getSessionTranscript (limit 10) and answer from its messages, not from its title or status.'] : []),
     ...VOICE_AGENT_SESSION_CREATION_RULES.map(rule => `- ${rule}`),
     '- You can talk with the user freely.',
     '- Only write into the active coding session when the user clearly wants you to send something to the coding assistant.',

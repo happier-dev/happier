@@ -5,6 +5,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
+import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
@@ -99,6 +100,19 @@ describe('buildVoiceInitialContext', () => {
       initialContext: expect.stringContaining('<session_context>none</session_context>'),
     });
     expect(buildVoiceInitialContext('')).toContain('<session_context>none</session_context>');
+
+    // A call from the top bar has no Session of its own; that is no missing Session.
+    expect(resolveVoiceInitialContext(VOICE_AGENT_GLOBAL_SESSION_ID, { scope: 'session_context' }))
+      .toEqual(resolveVoiceInitialContext('', { scope: 'session_context' }));
+
+    // Such a call starts with what "this" means and how to learn it, as far as the person shares the screen.
+    for (const [currentUiContextMode, says] of [['automatic', /CURRENT UI CONTEXT/], ['on_demand', /readCurrentUiContext/], ['off', /cannot see/]] as const) {
+      storage.setState(state => ({ ...state, settings: { ...state.settings, voice: { ...state.settings.voice,
+        privacy: { ...state.settings.voice.privacy, currentUiContextMode } } } }));
+      const start = buildVoiceInitialContext('');
+      expect(start).toMatch(says);
+      expect(start.includes('readCurrentUiContext')).toBe(currentUiContextMode !== 'off');
+    }
 
     expect(resolveVoiceInitialContext('missing_session', { scope: 'session_context' })).toEqual({
       kind: 'missing_session',

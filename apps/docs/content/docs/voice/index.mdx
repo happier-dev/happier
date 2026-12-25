@@ -331,8 +331,8 @@ the rendered screen, or observe another Happier client.
 | Setting | What Voice receives |
 | --- | --- |
 | **Off** | No current-UI read, contextual-command tool, or automatic navigation update. |
-| **On demand** | A bounded current-UI read only when requested; no automatic navigation updates. |
-| **Automatic** | The same on-demand read, plus best-effort automatic navigation metadata such as the admitted area, screen, host-owned title, and presentation. Detailed semantic context remains on demand. |
+| **On demand** | A bounded current-UI read only when requested, for example when you say "this". It names the open Session, and so does the list of Sessions when Voice looks one up. No automatic navigation updates. |
+| **Automatic** (default) | The same on-demand read, plus, each time you move, the page and the open Session: its id, and its name while Session summaries are shared, never its content. Detailed semantic context remains on demand. |
 
 Context disclosure and effects are separate. **On demand** and **Automatic**
 do not by themselves enable contextual commands: the active Voice provider and

@@ -91,6 +91,7 @@ import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl } from './sendVoiceTextTurn';
 import {
   bindCurrentUiContextVoiceToolPortToAdmission,
+  describeVoiceCurrentUi,
   type VoiceCurrentUiToolPort,
 } from '@/voice/tools/currentUiContextToolPort';
 import {
@@ -391,7 +392,7 @@ function beginAutomaticCurrentUiContextUpdates(controlSessionId: string): void {
 
   const publishCurrentSnapshot = (): void => {
     if (!isCaptureCurrentUiContextAdmissionCurrent(admission)) return;
-    const snapshot = port.readCurrentUiContext();
+    const snapshot = describeVoiceCurrentUi(port, port.readCurrentUiContext());
     voiceHooks.onCurrentUiContextChanged(controlSessionId, snapshot, automaticUpdateProjector);
   };
   const unsubscribe = port.subscribe(publishCurrentSnapshot);

@@ -22277,7 +22277,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       startTitle: '對話開始時',
       startDescription: '語音服務能讀取你工作中的哪些內容。',
       screenTitle: '螢幕上的內容',
-      screenDescription: '你正在查看的工作階段或頁面。',
+      screenDescription: '你正在查看的工作階段或頁面。「一律」只會自動傳送這一項，不會傳送內容。',
       screenNever: '從不',
       screenWhenAsked: '被要求時',
       screenAlways: '一律',

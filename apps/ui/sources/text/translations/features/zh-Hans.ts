@@ -22257,7 +22257,7 @@ const zhHans: VoiceSettingsPagesCopy = {
       startTitle: '对话开始时',
       startDescription: '语音服务能读取你工作中的哪些内容。',
       screenTitle: '屏幕上的内容',
-      screenDescription: '你正在查看的会话或页面。',
+      screenDescription: '你正在查看的会话或页面。“始终”只会自动发送这一项，不会发送内容。',
       screenNever: '从不',
       screenWhenAsked: '被要求时',
       screenAlways: '始终',
