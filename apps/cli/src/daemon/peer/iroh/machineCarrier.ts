@@ -31,11 +31,12 @@ export function machineCarrierUnavailableError(): MachineCarrierError {
 /** Both Machines are up, but no connection between them came about. Only without a relay does asking for one help. */
 export const MACHINES_UNREACHABLE_CODES: ReadonlySet<unknown> = new Set(['machines_unreachable', 'machines_unreachable_no_relay']);
 
-export function machinesUnreachableError(remote: Readonly<{ relayUrls?: readonly string[] }>, cause: unknown): MachineCarrierError {
-    return Object.assign(new MachineCarrierError(
-        remote.relayUrls?.length ? 'machines_unreachable' : 'machines_unreachable_no_relay',
-        'These Machines cannot reach each other',
-    ), { cause });
+/** The native dial's own word for "no way there", or the broker's deadline for opening it (`expired_request`). */
+const DIAL_UNREACHABLE_CODES: ReadonlySet<unknown> = new Set(['transport_timeout', 'home_unreachable', 'expired_request']);
+
+export function readMachinesUnreachableCode(remote: Readonly<{ relayUrls?: readonly string[] }>, error: unknown): string | null {
+    if (!(error instanceof Error && 'code' in error && DIAL_UNREACHABLE_CODES.has(error.code))) return null;
+    return remote.relayUrls?.length ? 'machines_unreachable' : 'machines_unreachable_no_relay';
 }
 
 export function machineCarrierRouteMismatchError(): MachineCarrierError {

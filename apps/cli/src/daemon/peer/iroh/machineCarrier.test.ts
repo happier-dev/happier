@@ -146,7 +146,7 @@ describe('machine/1 carrier lifecycle', () => {
             'awaitMachineCarrierTunnelOpen',
             'machineCarrierRouteMismatchError',
             'machineCarrierUnavailableError',
-            'machinesUnreachableError',
+            'readMachinesUnreachableCode',
             'verifyMachineCarrierHandshakeV1',
         ].sort());
         expect(machineCarrierModule.MACHINE_CARRIER_ALPN_V1).toBe('happier/machine/1');

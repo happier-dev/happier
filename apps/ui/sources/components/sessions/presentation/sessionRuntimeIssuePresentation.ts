@@ -204,6 +204,9 @@ function resolveSessionStartupFailureCause(
         if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing') {
             return t('teams.credentials.errors.brokerInitiatorUnavailable');
         }
+        // The Home just reached the broker, so it isn't away; the two computers found no way to each other.
+        if (failureCause?.actionCause?.errorCode === 'machines_unreachable') return t('workspaceSync.error.machinesUnreachable');
+        if (failureCause?.actionCause?.errorCode === 'machines_unreachable_no_relay') return t('workspaceSync.error.machinesUnreachableNoRelay');
         if (failureCause?.actionCause?.nativeErrorReason === 'incompatible') {
             const presented = presentProviderError('provider_incompatible_with_agent');
             return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;

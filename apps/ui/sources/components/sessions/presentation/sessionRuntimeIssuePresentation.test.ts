@@ -609,6 +609,18 @@ describe('closed startup-failure recovery copy', () => {
         }
     });
 
+    it.each([
+        ['machines_unreachable', 'workspaceSync.error.machinesUnreachable'],
+        ['machines_unreachable_no_relay', 'workspaceSync.error.machinesUnreachableNoRelay'],
+    ] as const)('says that the two computers cannot connect, not that the broker is away: %s', async (errorCode, key) => {
+        await useLanguage('en');
+        const failureCause = { phase: 'authentication' as const, failureReason: 'unknown' as const, actionCause: {
+            phase: 'providers.team_credential.tunnel_start', errorClass: 'Error' as const, errorCode, httpStatus: null,
+            nativeErrorCode: 'transport_timeout',
+        } };
+        expect(presentSessionRuntimeIssue(issue({ code: 'broker_unavailable', failureCause })).message).toBe(t(key));
+    });
+
     it('presents the signed Team credential incompatibility on Session start and in the retained issue', async () => {
         await useLanguage('en');
         const code = 'broker_unavailable';

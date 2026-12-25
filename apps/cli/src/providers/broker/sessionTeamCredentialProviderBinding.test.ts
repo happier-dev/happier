@@ -25,6 +25,7 @@ import { PROVIDER_BROKER_TEAM_POLICY_REFUSAL_PHASE, ProviderBrokerOpenResponseV1
 import { createProviderBrokerMachineCarrierTunnelOpen } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import type { DaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
+import { IrohNativeOperationError } from '@happier-dev/iroh-native/node';
 import {
   normalizeSessionTeamCredentialLaunch,
   readSessionTeamCredentialResourceCatalog,
@@ -161,6 +162,27 @@ describe('Session Team credential Provider binding', () => {
       failureCause: { code: 'broker_unavailable', actionCause: {
         phase: 'providers.team_credential.tunnel_start', errorCode: 'native_runtime_absent',
       } },
+    });
+  });
+
+  it.each([
+    { relayUrls: ['https://relay.home.example/'], nativeCode: 'transport_timeout', errorCode: 'machines_unreachable' },
+    { relayUrls: undefined, nativeCode: 'home-unreachable', errorCode: 'machines_unreachable_no_relay' },
+    { relayUrls: undefined, nativeCode: 'endpoint-identity-mismatch', errorCode: null },
+  ])('names $errorCode when the broker the Home just reached answers this computer with $nativeCode', async ({ relayUrls, nativeCode, errorCode }) => {
+    await expect(openExactSessionTeamCredentialProviderBinding({
+      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
+        sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
+      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
+      materializationBaseDir: '/tmp/happier-team-unreachable', signal: new AbortController().signal,
+      openBroker: async () => ({ ok: true, authority, target: { custodianAccountId: 'account-2',
+        brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1,
+        endpoint: { endpointId: 'b'.repeat(64), ...(relayUrls ? { relayUrls } : {}) } } }),
+      openTunnel: async () => { throw new IrohNativeOperationError(nativeCode, 'native dial failed'); },
+    })).rejects.toMatchObject({
+      code: 'broker_unavailable',
+      failureCause: { actionCause: { phase: 'providers.team_credential.tunnel_start', errorCode, nativeErrorCode: nativeCode } },
     });
   });
 

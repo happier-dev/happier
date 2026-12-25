@@ -19,7 +19,7 @@ import {
   awaitMachineCarrierTunnelOpen,
   MachineCarrierError,
   machineCarrierUnavailableError,
-  machinesUnreachableError,
+  readMachinesUnreachableCode,
   verifyMachineCarrierHandshakeV1,
 } from './machineCarrier';
 import type { DaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
@@ -44,9 +44,6 @@ async function requireExpectedRemoteEndpoint<T extends Readonly<{
   );
 }
 
-/** The native dial's own word for "no way there", or the broker's deadline for opening it (`expired_request`). */
-const DIAL_UNREACHABLE_CODES: ReadonlySet<unknown> = new Set(['transport_timeout', 'home_unreachable', 'expired_request']);
-
 async function dialMachine<T extends Readonly<{ close(): Promise<void> }>>(
   dial: Promise<T>,
   remote: Readonly<{ relayUrls?: readonly string[] }>,
@@ -55,7 +52,8 @@ async function dialMachine<T extends Readonly<{ close(): Promise<void> }>>(
   try {
     return await awaitMachineCarrierTunnelOpen(dial, signal);
   } catch (error) {
-    if (error instanceof Error && 'code' in error && DIAL_UNREACHABLE_CODES.has(error.code)) throw machinesUnreachableError(remote, error);
+    const code = readMachinesUnreachableCode(remote, error);
+    if (code) throw Object.assign(new MachineCarrierError(code, 'These Machines cannot reach each other'), { cause: error });
     throw error;
   }
 }

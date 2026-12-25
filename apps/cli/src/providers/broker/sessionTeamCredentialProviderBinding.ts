@@ -27,6 +27,7 @@ import { composeProviderBindingMaterialization } from '@/providers/spawn/compose
 import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/runtimeCredential';
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
 import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
+import { readMachinesUnreachableCode } from '@/daemon/peer/iroh/machineCarrier';
 import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import {
   encodeProviderBrokerModelIdHeaders,
@@ -315,7 +316,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
         failureCause: {
           phase: 'providers.team_credential.tunnel_start',
           errorClass: 'Error',
-          errorCode: null,
+          errorCode: readMachinesUnreachableCode(opened.target.endpoint, error),
           nativeErrorCode: error.nativeCode,
           ...(error.nativeReason ? { nativeErrorReason: error.nativeReason } : {}),
           httpStatus: null,
