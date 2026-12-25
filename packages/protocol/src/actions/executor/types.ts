@@ -1022,6 +1022,8 @@ export type ActionExecutorContext = Readonly<{
    * it is never Action input and never inferred from a client-provided surface.
    */
   authority?: ActionRequiredAuthority;
+  /** Host-stamped: the person typed this command, and their terminal sign-in carried it here. It raises no authority. */
+  typedTerminalCommand?: true;
   /** Exact Session of a host-admitted person press spent by the built-in plugin Send. */
   presentUserSessionSend?: string;
   /** Host-stamped scope for an Account Action declaration's presentUserUi default. */

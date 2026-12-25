@@ -53,6 +53,27 @@ describe('profile and admitted target inputs at the approval router', () => {
     expect(start('danger')).toBe(true);
   });
 
+  it('takes a command typed in a terminal as the yes only for exactly that Action', () => {
+    const typedId = 'machines.managed.exec' as const;
+    const signed = (change: object = {}) => ({ externalActionExecutionAuthorization: { token: 'signed', binding: { actionId: typedId,
+      authentication: { kind: 'terminal', principalId: 'account', credentialId: 'terminal' }, ...change } } });
+    const route = (context: object, settings?: unknown, actionId: ActionId = typedId) => resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+      settings: normalizeActionsSettingsV1(settings), context: { surface: 'cli', authority: 'account_automation', actionCaller: { kind: 'host' },
+        typedTerminalCommand: true, ...signed(), ...context } as never }).required;
+    expect(route({})).toBe(false);
+    // Nobody said that a person typed it.
+    expect(route({ typedTerminalCommand: undefined })).toBe(true);
+    // A step of the typed Action, and what an Agent or a Workflow does, isn't what the person typed.
+    expect(route(signed({ actionId: 'action.invoke' }))).toBe(true);
+    expect(route(signed({ sessionActionOrigin: { sessionId: 'session' } }))).toBe(true);
+    expect(route(signed({ workflowActionOrigin: { runId: 'run' } }))).toBe(true);
+    expect(route({ actionCaller: { kind: 'session', sessionId: 'session' } })).toBe(true);
+    // The person's own Ask, and what can't be undone, still ask.
+    expect(route({}, { v: 1, actions: { [typedId]: { approvalRequiredSurfaces: ['cli'] } } })).toBe(true);
+    const sharing = 'session.public_link.create' as const;
+    expect(route(signed({ actionId: sharing }), undefined, sharing)).toBe(true);
+  });
+
   it('applies an admitted database Ask after a permissive profile', () => {
     const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
     expect(resolveActionApprovalRouting({ actionId, spec, settings, context,

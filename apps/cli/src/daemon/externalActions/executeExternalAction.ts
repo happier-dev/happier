@@ -1547,6 +1547,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ? resolveExternalActionRootInvocationAuthority(admittedAuthorization,
           accountPrincipal?.authentication.kind === 'terminal' ? accountPrincipal.authority : undefined)
         : input.principal.authority,
+    // Home keeps a terminal below its person's authority. Who typed the command arrives in their signed request.
+    ...(accountPrincipal?.authentication.kind === 'terminal' && actionSurface === 'cli' && !pluginCaller
+      && requesterContext?.invocation?.caller.kind === 'host' && requesterContext.invocation.authority === 'present_user'
+      ? { typedTerminalCommand: true as const } : {}),
     actionCaller: pluginCaller ?? sessionActionOrigin?.caller ?? invocation?.caller ?? { kind: 'host' },
     ...(selectedCarrier && mountedCaller.status === 'available' ? { mountedSelectedActionInput: {
       carrier: selectedCarrier, isMountedCallerCurrent: mountedCaller.isMountedCallerCurrent,

@@ -312,6 +312,36 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(h.spawned).toHaveLength(0);
     } finally { await h.close(); }
   });
+  it.each([
+    { signIn: 'terminal', authority: 'present_user', approval: 'default', asks: false },
+    { signIn: 'account', authority: 'present_user', approval: 'default', asks: false },
+    { signIn: 'terminal', authority: 'account_automation', approval: 'default', asks: true },
+    { signIn: 'terminal', authority: 'present_user', approval: 'ask', asks: true },
+  ] as const)('takes a typed command as the yes with a $signIn sign-in: $authority, $approval asks $asks', async ({ signIn, authority, approval, asks }) => {
+    const h = await createHarness('machines.terminal.open', approval, false, 'srv_n2', undefined, false, false, { authentication: signIn });
+    try {
+      const result = await h.runOriginalCli({ serverId: 'srv_n2', machineId: 'machine', terminalKey: 'typed-terminal' },
+        'machines.terminal.open', { serverId: 'srv_n2', authority });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
+        result: asks ? { kind: 'approval_request_created' } : { ok: true, terminalId: expect.any(String) } });
+      expect(h.spawned).toHaveLength(asks ? 0 : 1);
+    } finally { await h.close(); }
+  });
+  it.each(['terminal', 'account'] as const)('shows what a typed restart starts before it stops the service, with a %s sign-in', async signIn => {
+    const h = await createHarness('localServices.actions.restartManaged', 'default', false, 'srv_n2', undefined, false, false, { authentication: signIn });
+    try {
+      const seeded = await h.seedMoveService('http://127.0.0.1:31415', createProjectServiceDeclarationTargetIdV1(h.ref, { kind: 'manifest', name: 'web' }));
+      seeded.finishStop();
+      const request = { requestId: `restart-${signIn}`, action: 'restart_managed' as const, target: seeded.request.currentTarget, force: false };
+      const result = await h.runOriginalCli({ ...request, confirmationNonce: createLocalServiceActionConfirmationNonceV1(request) },
+        'localServices.actions.restartManaged', { serverId: 'srv_n2', authority: 'present_user' });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      expect(seeded.stopCalls()).toBe(0);
+    } finally {
+      await Promise.all(h.serviceInstances().map(service => service.stop()));
+      await h.close();
+    }
+  });
   it('does not elevate an automation terminal proposal when a person approves it', async () => {
     const h = await createHarness('machines.terminal.open', 'ask');
     try {

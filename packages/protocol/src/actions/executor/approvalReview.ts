@@ -3,7 +3,7 @@ import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionExecutorContext } from './types.js';
-import { isPresentUserHostInvocation, isHomeAdmittedPresentUserHostInvocation, pluginActionInvokeConfirmationMismatchV1, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
+import { isPresentUserHostInvocation, isStandaloneTerminalCliInvocation, isHomeAdmittedPresentUserHostInvocation, pluginActionInvokeConfirmationMismatchV1, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import { isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 import { isProjectFiniteActionIdV1 } from '../projectActionIdsV1.js';
@@ -78,14 +78,6 @@ export function readCurrentIntentMismatchFieldV1(value: unknown): CurrentIntentM
   return currentIntentMismatchFields.find(field => field === value);
 }
 
-/** A terminal keeps its automation floor while spending its exact in-flow confirmation. */
-function isStandaloneTerminalCliConfirmation(context: ActionExecutorContext): boolean {
-  const binding = context.externalActionExecutionAuthorization?.binding;
-  return context.surface === 'cli' && !!binding && 'authentication' in binding
-    && binding.authentication.kind === 'terminal' && !binding.sessionActionOrigin
-    && !binding.workflowActionOrigin && !binding.nativeCredentialSpawnChild;
-}
-
 function confirmationMismatch(actionId: ActionId, input: unknown, context: ActionExecutorContext,
   inputDigest?: string): CurrentIntentMismatchV1 | null {
   const confirmation = context.presentUserConfirmation;
@@ -95,7 +87,7 @@ function confirmationMismatch(actionId: ActionId, input: unknown, context: Actio
     || binding && binding.accountId !== context.runtimeAccountId) return { field: 'account' };
   if (context.externalActionCredential || context.rpcSessionAuthorization
     || binding && !((readExternalActionBindingAuthority(binding) === 'present_user'
-        || isStandaloneTerminalCliConfirmation(context))
+        || isStandaloneTerminalCliInvocation(context))
       && binding.requestId === context.actionRequestId
       && binding.actionId === actionId && sameStrictJsonValue(binding.target, context.externalActionTarget))
     || !context.actionRequestId || confirmation.requestId !== context.actionRequestId
@@ -109,8 +101,9 @@ function confirmationMismatch(actionId: ActionId, input: unknown, context: Actio
 export function admitPresentUserConfirmationV1(actionId: ActionId, input: unknown,
   invocation: ActionExecutorContext): NonNullable<ActionExecutorContext['presentUserApproval']> | null {
   const context = isHomeAdmittedPresentUserHostInvocation(invocation, actionId) ? readHomeDeliveredContextV1(invocation) : invocation;
+  // A terminal keeps its automation floor while spending its exact in-flow confirmation.
   if ((!isPresentUserHostInvocation({ ...context, externalActionExecutionAuthorization: undefined })
-      && !isStandaloneTerminalCliConfirmation(context))
+      && !isStandaloneTerminalCliInvocation(context))
     || context.actionCaller?.kind !== 'host' || confirmationMismatch(actionId, input, context)) return null;
   consumedConfirmations.add(context.presentUserConfirmation!);
   return recordPresentUserApprovalV1({ actionId, input, requestId: context.actionRequestId!,

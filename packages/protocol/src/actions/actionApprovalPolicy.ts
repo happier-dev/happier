@@ -38,7 +38,7 @@ import { delegatesApprovalClassificationToResolvedAction } from './executor/acti
 import { isApiTokenActionAskChosenV1, isApiTokenActionNamedV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { WorkflowApprovedOperationV1 } from '../workflows/workflowDefinitionV1.js';
 import { inheritsPersonDecisionV1, isHostAdmittedReviewedChildPolicyV1 } from './executor/deploymentRoleChild.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readInitiatingActionCallerV1 } from './invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, isTypedTerminalCommand, readInitiatingActionCallerV1 } from './invocationAuthority.js';
 import { readExplicitActionApprovalPreferenceFromSettingsV1 } from './actionApprovalPreference.js';
 import { APPROVAL_PROFILE_CHOICE_FIELDS_V1 } from './approvalProfileIdV1.js';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
@@ -101,7 +101,7 @@ export function consumeApprovedEnvironmentApprovalScopeV1(
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'approvalProfileId' | 'approvalProfile' | 'approvalProfileTeamOrGroupDerived' | 'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'
-  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId'>;
+  | 'mountedHostedUiEffect' | 'sideChatUiRouteV1' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'typedTerminalCommand'>;
 
 /**
  * Who already said yes to this call. `named_token`: it is made with a token that names this Action, or the Action whose
@@ -114,7 +114,8 @@ export function readPersonsYesV1(ctx: ApprovalInvocationContext | null | undefin
   // A profile that this call names and that can't be found leaves the question to the settings: its rules are unknown.
   if (ctx?.approvalProfileId && !(ctx.approvalProfile === undefined
     ? getBuiltInApprovalProfileV1(ctx.approvalProfileId) : ctx.approvalProfile?.profile)) return null;
-  if (ctx?.surface === 'cli' && isOwnPersonInvocation(actionId, ctx) && !asksDespiteTypedCommandV1(actionId)) return 'typed_command';
+  if (ctx?.surface === 'cli' && (isOwnPersonInvocation(actionId, ctx) || isTypedTerminalCommand(ctx, actionId))
+    && !asksDespiteTypedCommandV1(actionId)) return 'typed_command';
   const grant = ctx?.externalActionCredential?.grant;
   if (!ctx || !grant || ctx.surface !== 'api' && ctx.surface !== 'mcp' || ctx.actionCaller && ctx.actionCaller.kind !== 'host'
     || ctx.approvalProfileTeamOrGroupDerived || isExternalRestrictedApprovalProfileIdV1(ctx.approvalProfileId)

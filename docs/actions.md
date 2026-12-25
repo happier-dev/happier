@@ -1792,7 +1792,9 @@ their reason: Actions that let others in, Actions that Home takes only from the 
 sign-in, and Actions whose question shows what the host found. Irreversible Actions,
 Actions with `cli` in `requiredSurfaces`, a saved Ask and a Team's or profile's Ask still ask. So does a command
 whose chosen Approval Profile can't be found, and one where the host finds a danger that the person didn't type, such as a
-Session folder that has to be created. An API token, an
+Session folder that has to be created. A command that goes through the daemon carries the same fact in the person's signed
+request. With a terminal sign-in (`happier auth login` through the App) the daemon stamps it as `typedTerminalCommand` for
+exactly that Action; the call keeps the terminal's authority. An API token, an
 automation or a Session caller on the CLI surface keeps the default.
 
 A command in an Agent's shell isn't typed by the person. `executeAgentShellAction` in

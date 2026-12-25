@@ -106,6 +106,27 @@ export function isHomeAdmittedPresentUserHostInvocation(
   );
 }
 
+/** A terminal sign-in's own CLI call: no Session, Workflow or started Agent stands behind it. */
+export function isStandaloneTerminalCliInvocation(
+  ctx: Pick<ActionExecutorContext, 'surface' | 'externalActionExecutionAuthorization'>,
+): boolean {
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  return ctx.surface === 'cli' && !!binding && 'authentication' in binding
+    && binding.authentication.kind === 'terminal' && !binding.sessionActionOrigin
+    && !binding.workflowActionOrigin && !binding.nativeCredentialSpawnChild;
+}
+
+/** The person typed exactly this Action. It answers the default question; the call keeps the terminal's authority. */
+export function isTypedTerminalCommand(
+  ctx: Pick<ActionExecutorContext, 'surface' | 'externalActionExecutionAuthorization' | 'typedTerminalCommand' | 'externalActionCredential' | 'rpcSessionAuthorization'>
+    & Readonly<{ actionCaller?: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller'] }>,
+  actionId: string,
+): boolean {
+  return ctx.typedTerminalCommand === true && isStandaloneTerminalCliInvocation(ctx)
+    && ctx.externalActionExecutionAuthorization?.binding.actionId === actionId
+    && ctx.actionCaller?.kind === 'host' && !ctx.externalActionCredential && !ctx.rpcSessionAuthorization;
+}
+
 /** The sole producer of invocation authority from verified credential provenance. */
 export function resolveInvocationAuthority(
   input: Readonly<{
