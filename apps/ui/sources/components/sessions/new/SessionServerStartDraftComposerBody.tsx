@@ -9,6 +9,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
@@ -198,9 +199,12 @@ function ComposerFields(props: Readonly<{
         // A form wherever it is hosted (a sheet, the composer's To menu): the narrow host's page anatomy (flat
         // sections, one inset, bordered fields), never the menu's grouped look or cards inside a popover.
         <SidePaneInspectorSections>
+        {/* One form: every field is its label above a field on the same edge, at one step (lab flows `sel`). */}
+        <FieldCardRowsContext.Provider value>
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
             {/* Who runs it first, then where (lab flows `sel`): the agent's fields lead the recipe. */}
             <ItemGroup>
+                <View style={styles.form}>
                 {agentsReady ? (
                     <SessionAuthoringControls
                         presentation="fields"
@@ -213,10 +217,8 @@ function ComposerFields(props: Readonly<{
                         testIDPrefix="server-start-draft-control"
                     />
                 ) : <RecipeAgentChoiceState model={props.model} machineCatalogReason={props.machineCatalogReason} loadingRows={2} />}
-            </ItemGroup>
             {/* Where the recipe runs: a form row of New Session's Machine and folder fields, as Agent and model
                 is one (owner rulings 2026-11-13); a saved project may move the Machine. */}
-            <ItemGroup>
                 <SessionPlacementChips
                     presentation="fields"
                     title={t('workflows.page.sections.whereTitle')}
@@ -229,6 +231,7 @@ function ComposerFields(props: Readonly<{
                     onSelectNoFolder={clearDirectory}
                     {...(placementCandidates ? { placementCandidates } : {})}
                 />
+                </View>
             </ItemGroup>
             {/* Where its sessions are listed (the Session organization folder, not the working folder). */}
             {showFolder ? <ItemGroup>
@@ -312,12 +315,14 @@ function ComposerFields(props: Readonly<{
                 </Text>
             ) : null}
         </ScrollView>
+        </FieldCardRowsContext.Provider>
         </SidePaneInspectorSections>
     );
 }
 
 const styles = StyleSheet.create((theme) => ({
     content: { paddingBottom: theme.space.s16 },
+    form: { gap: theme.space.s12 },
     chips: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s6, paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
     authoringChips: { maxWidth: '100%' },
     note: { ...Typography.variant('meta'), color: theme.colors.text.secondary },

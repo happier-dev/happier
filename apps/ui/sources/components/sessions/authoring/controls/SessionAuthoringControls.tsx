@@ -23,6 +23,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Item } from '@/components/ui/lists/Item';
+import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { useProviderConnectionModelName } from '@/providers/hooks/useProviderConnectionModelName';
 import { Typography } from '@/constants/Typography';
@@ -90,6 +91,10 @@ const styles = StyleSheet.create((theme) => ({
     },
     fields: {
         alignSelf: 'stretch',
+    },
+    /** A form card's rows add no space of their own (`FieldCardRowsContext`): the set keeps the card's step between fields. */
+    fieldsInCard: {
+        gap: theme.space.s12,
     },
     fieldTrigger: {
         alignSelf: 'stretch',
@@ -749,6 +754,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
     const chipRenderContext = useSessionAuthoringChipRenderContext(overlayAnchorRef);
 
     const presentation = props.presentation ?? 'chips';
+    const formCard = React.useContext(FieldCardRowsContext) && presentation === 'fields';
     const isChanged = (field: SessionAuthoringFieldId) => props.overriddenFields === 'all'
         || (props.overriddenFields?.has(field) ?? false);
     // Controls without an option picker still need the same way back to inheritance.
@@ -796,7 +802,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
         <View
             ref={overlayAnchorRef}
             testID={testIDPrefix}
-            style={presentation === 'fields' || props.renderFieldRow !== undefined ? styles.fields
+            style={presentation === 'fields' || props.renderFieldRow !== undefined ? [styles.fields, formCard ? styles.fieldsInCard : null]
                 : presentation === 'chips' ? [styles.root, styles.chipsFlow] : styles.root}
         >
             {props.fields.map((field) => {
