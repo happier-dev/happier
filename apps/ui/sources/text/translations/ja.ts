@@ -22338,8 +22338,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} は承認待ちです`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} は待機中です`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-            ? `より新しい push に置き換えられたため、${sha} をスキップしました。`
-            : "より新しい push に置き換えられたため、スキップしました。",
+            ? `より新しいデプロイに置き換えられたため、${sha} をスキップしました。`
+            : "より新しいデプロイに置き換えられたため、スキップしました。",
         headlineCancelled: ({ sha }: { sha: string }) => `${sha} のデプロイをキャンセルしました`,
         headlineUnknown: ({ sha }: { sha: string }) => `${sha} を確認できませんでした`,
         waitingBody: "誰かが受信トレイで承認するまで何も実行されません。",

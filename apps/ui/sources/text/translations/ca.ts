@@ -21293,8 +21293,8 @@ La meva pregunta: `,
             headlineWaiting: ({ sha }: { sha: string }) => `${sha} espera aprovació`,
             headlineQueued: ({ sha }: { sha: string }) => `${sha} és a la cua`,
             headlineSkipped: ({ sha }: { sha: string }) => sha
-              ? `Desplegament de ${sha} omès. Un push més recent l’ha substituït.`
-              : 'Desplegament omès. Un push més recent l’ha substituït.',
+              ? `Desplegament de ${sha} omès. Un desplegament més recent l’ha substituït.`
+              : 'Desplegament omès. Un desplegament més recent l’ha substituït.',
             headlineCancelled: ({ sha }: { sha: string }) => `Desplegament de ${sha} cancel·lat`,
             headlineUnknown: ({ sha }: { sha: string }) => `No s’ha pogut confirmar ${sha}`,
             waitingBody: "No s’executa res fins que algú ho aprovi a la safata d’entrada.",

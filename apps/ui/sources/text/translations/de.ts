@@ -22526,8 +22526,8 @@ settingsSession: {
             headlineWaiting: ({ sha }: { sha: string }) => `${sha} wartet auf Freigabe`,
             headlineQueued: ({ sha }: { sha: string }) => `${sha} ist in der Warteschlange`,
             headlineSkipped: ({ sha }: { sha: string }) => sha
-              ? `Deployment von ${sha} übersprungen. Ein neuerer Push hat es ersetzt.`
-              : 'Deployment übersprungen. Ein neuerer Push hat es ersetzt.',
+              ? `Deployment von ${sha} übersprungen. Ein neueres Deployment hat es ersetzt.`
+              : 'Deployment übersprungen. Ein neueres Deployment hat es ersetzt.',
             headlineCancelled: ({ sha }: { sha: string }) => `Deployment von ${sha} abgebrochen`,
             headlineUnknown: ({ sha }: { sha: string }) => `${sha} konnte nicht bestätigt werden`,
             waitingBody: "Nichts läuft, bis jemand es in der Inbox freigibt.",

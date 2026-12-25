@@ -73,7 +73,7 @@ export const DEPLOYMENT_RECEIPT_HEADLINE_COPY_EN = {
     'projects.deployments.headlineQueued': ({ sha }) => `${sha} is queued`,
     'projects.deployments.headlineUnknown': ({ sha }) => `Couldn’t confirm ${sha}`,
     'projects.deployments.headlineSkipped': ({ sha }) => sha
-        ? `Skipped ${sha}. A newer push replaced it.` : 'Skipped. A newer push replaced it.',
+        ? `Skipped ${sha}. A newer deployment replaced it.` : 'Skipped. A newer deployment replaced it.',
 } satisfies Record<HeadlineKey, (params: TitleParams) => string>;
 
 export const DEPLOYMENT_RECEIPT_STATE_COPY_EN = {

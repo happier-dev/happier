@@ -22521,8 +22521,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} aguarda aprovação`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} está na fila`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-            ? `A implantação de ${sha} foi ignorada porque um push mais recente a substituiu.`
-            : "A implantação foi ignorada porque um push mais recente a substituiu.",
+            ? `A implantação de ${sha} foi ignorada porque uma implantação mais recente a substituiu.`
+            : "A implantação foi ignorada porque uma implantação mais recente a substituiu.",
         headlineCancelled: ({ sha }: { sha: string }) => `Implantação de ${sha} cancelada`,
         headlineUnknown: ({ sha }: { sha: string }) => `Não foi possível confirmar ${sha}`,
         waitingBody: "Nada roda até que alguém aprove na Caixa de entrada.",

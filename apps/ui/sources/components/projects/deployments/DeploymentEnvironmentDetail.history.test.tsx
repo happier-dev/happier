@@ -236,7 +236,7 @@ describe('Environment → History', () => {
       expect(deploy.title).toContain('ccccccc');
       expect(rollback.title).not.toBe(deploy.title);
       expect(rollback.accessibilityRole).toBe('button');
-      expect(row('receipt-skipped').props.title).toMatch(/skipped bbbbbbb.*newer push replaced/i);
+      expect(row('receipt-skipped').props.title).toMatch(/skipped bbbbbbb.*newer deployment replaced/i);
       // Two days, two groups, newest first.
       const groups = screen.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.startsWith('project-deployments.environment.history.day.') && typeof node.props.title === 'string');

@@ -22049,8 +22049,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} 正在等待批准`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} 正在排队`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-            ? `已跳过 ${sha} 的部署，因为有更新的推送取代了它。`
-            : "已跳过此次部署，因为有更新的推送取代了它。",
+            ? `已跳过 ${sha} 的部署，因为有更新的部署取代了它。`
+            : "已跳过此次部署，因为有更新的部署取代了它。",
         headlineCancelled: ({ sha }: { sha: string }) => `已取消 ${sha} 的部署`,
         headlineUnknown: ({ sha }: { sha: string }) => `无法确认 ${sha}`,
         waitingBody: "在有人于收件箱中批准之前，不会运行任何内容。",

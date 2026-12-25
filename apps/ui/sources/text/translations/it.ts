@@ -22425,8 +22425,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} attende l’approvazione`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} è in coda`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-          ? `Deployment di ${sha} saltato. Un push più recente l’ha sostituito.`
-          : 'Deployment saltato. Un push più recente l’ha sostituito.',
+          ? `Deployment di ${sha} saltato. Un deployment più recente l’ha sostituito.`
+          : 'Deployment saltato. Un deployment più recente l’ha sostituito.',
         headlineCancelled: ({ sha }: { sha: string }) => `Deployment di ${sha} annullato`,
         headlineUnknown: ({ sha }: { sha: string }) => `Impossibile confermare ${sha}`,
         waitingBody: "Nulla viene eseguito finché qualcuno non lo approva nella posta in arrivo.",

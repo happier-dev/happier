@@ -22238,8 +22238,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} czeka na zatwierdzenie`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} jest w kolejce`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-            ? `Pominięto wdrożenie ${sha}. Zastąpił je nowszy push.`
-            : "Pominięto wdrożenie. Zastąpił je nowszy push.",
+            ? `Pominięto wdrożenie ${sha}. Zastąpiło je nowsze wdrożenie.`
+            : "Pominięto wdrożenie. Zastąpiło je nowsze wdrożenie.",
         headlineCancelled: ({ sha }: { sha: string }) => `Anulowano wdrożenie ${sha}`,
         headlineUnknown: ({ sha }: { sha: string }) => `Nie udało się potwierdzić ${sha}`,
         waitingBody: "Nic nie zostanie uruchomione, dopóki ktoś tego nie zatwierdzi w skrzynce.",

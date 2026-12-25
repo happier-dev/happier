@@ -22420,8 +22420,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} espera aprobación`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} está en cola`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-          ? `Despliegue de ${sha} omitido. Un push más reciente lo sustituyó.`
-          : 'Despliegue omitido. Un push más reciente lo sustituyó.',
+          ? `Despliegue de ${sha} omitido. Un despliegue más reciente lo sustituyó.`
+          : 'Despliegue omitido. Un despliegue más reciente lo sustituyó.',
         headlineCancelled: ({ sha }: { sha: string }) => `Despliegue de ${sha} cancelado`,
         headlineUnknown: ({ sha }: { sha: string }) => `No se pudo confirmar ${sha}`,
         waitingBody: "Nada se ejecuta hasta que alguien lo apruebe en la bandeja de entrada.",

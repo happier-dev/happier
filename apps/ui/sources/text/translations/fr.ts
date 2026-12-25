@@ -22302,8 +22302,8 @@ settingsSession: {
         headlineWaiting: ({ sha }: { sha: string }) => `${sha} attend une approbation`,
         headlineQueued: ({ sha }: { sha: string }) => `${sha} est en file d’attente`,
         headlineSkipped: ({ sha }: { sha: string }) => sha
-          ? `Déploiement de ${sha} ignoré. Un push plus récent l’a remplacé.`
-          : 'Déploiement ignoré. Un push plus récent l’a remplacé.',
+          ? `Déploiement de ${sha} ignoré. Un déploiement plus récent l’a remplacé.`
+          : 'Déploiement ignoré. Un déploiement plus récent l’a remplacé.',
         headlineCancelled: ({ sha }: { sha: string }) => `Déploiement de ${sha} annulé`,
         headlineUnknown: ({ sha }: { sha: string }) => `Impossible de confirmer ${sha}`,
         waitingBody: "Rien ne s’exécute tant que quelqu’un ne l’approuve pas dans la boîte de réception.",
