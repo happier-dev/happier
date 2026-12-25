@@ -967,7 +967,7 @@ export const en = {
         pausePending: 'Finishing current work, then pausing.',
         paused: 'No new work starts until you resume.',
         resume: 'Resume',
-        runAgain: 'Run workflow again',
+        runAgain: 'Run again',
         retryStep: 'Retry step',
         attempt: ({ attempt }: { attempt: string }) => `Attempt ${attempt}`,
         attemptOfTotal: ({ attempt, total }: { attempt: string; total: string }) => `Attempt ${attempt} of ${total}`,

@@ -9,7 +9,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -280,6 +280,22 @@ describe('external channel provenance', () => {
     });
 });
 
+describe('answeredWithoutLaterDiscussionMessages', () => {
+    it('is worth a line only when something was said between the question and its answer', () => {
+        const answer = (question: string | null, workflow = false) => ({
+            replyTarget: question ? { kind: 'message' as const, messageId: question } : null,
+            producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'worker', replyReturn: { serverId: 'home', requestLocalId: 'request', outcome: 'answer' as const,
+                ...(workflow ? { workflow: { runId: 'run', invocationRecordId: 'record', invocationAttempt: '0' } } : {}) } },
+        });
+        expect(answeredWithoutLaterDiscussionMessages(answer('question'), { id: 'question' })).toBe(false);
+        expect(answeredWithoutLaterDiscussionMessages(answer('question'), { id: 'another-answer' })).toBe(true);
+        expect(answeredWithoutLaterDiscussionMessages(answer('question'), undefined)).toBe(false);
+        // A pattern's answers read what their round gives them; the Run says so once.
+        expect(answeredWithoutLaterDiscussionMessages(answer('question', true), { id: 'another-answer' })).toBe(false);
+        expect(answeredWithoutLaterDiscussionMessages({ replyTarget: null, producerV1: null }, { id: 'another' })).toBe(false);
+    });
+});
+
 describe('resolveDiscussionReplyAttributionLine', () => {
     const persona = { serverId: 'home', sessionId: 'release-bot' };
     const viewer = { serverId: 'home', accountId: 'viewer' };
@@ -331,6 +347,11 @@ describe('resolveDiscussionReplyAttributionLine', () => {
         expect(resolveDiscussionReplyAttributionLine(reply(null, null), viewer)).toBeNull();
         expect(resolveDiscussionReplyAttributionLine({ producerV1: { v: 1, kind: 'agent', sessionId: 'release-bot' }, requesterAccountActor: null }, viewer)).toBeNull();
         expect(resolveDiscussionReplyAttributionLine({ producerV1: null }, viewer)).toBeNull();
+        // The question quoted above the answer already says who asked; another person's request is still named.
+        const question = (authorAccountId: string) => ({ producerV1: null, authorAccountId, content: { v: 1 as const, parts: [] } });
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, question('viewer'))).toBeNull();
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, { ...question('viewer'), content: null })).not.toBeNull();
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, question('bob'))).not.toBeNull();
     });
 });
 

@@ -25517,7 +25517,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         pausePending: '完成当前工作后暂停。',
         paused: '在你继续之前不会开始新的工作。',
         resume: '继续',
-        runAgain: '再次运行这个工作流',
+        runAgain: '再次运行',
         retryStep: '重试这个步骤',
         attempt: ({ attempt }) => `第 ${attempt} 次尝试`,
         attemptOfTotal: ({ attempt, total }) => `第 ${attempt} 次尝试，共 ${total} 次`,

@@ -13,6 +13,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
+import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -215,6 +216,19 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
       onPress={savePattern}
     />
   ) : null;
+  // A phone row has room for one named step: the likeliest stays (Another round, else Run again) and the rest wait in ⋯.
+  const folded: readonly PageHeaderMenuAction[] = !phone ? [] : [
+    ...(runAgain && another ? [{ id: 'run-again', testID: `discussion-workflow-run-again:${runId}`, title: t('workflows.run.runAgain'),
+      icon: 'arrow-clockwise' as const, disabled: operationPending, onSelect: () => void runAgain() }] : []),
+    ...(canSavePattern && (another || replay) ? [{ id: 'save-pattern', testID: `discussion-workflow-run-save-pattern:${runId}`,
+      title: t('workflows.start.capture.title'), icon: 'bookmark' as const, onSelect: savePattern }] : []),
+  ];
+  const nextSteps = <>
+    {folded.some(action => action.id === 'run-again') ? null : replay}
+    {another}
+    {folded.some(action => action.id === 'save-pattern') ? null : save}
+    {folded.length > 0 ? <PageHeaderMenu triggerTestID={`discussion-workflow-run-more:${runId}`} actions={folded} /> : null}
+  </>;
   const startRefusal = controls.replayStart.refusal ?? controls.start.refusal;
   const refusal = controls.controlError ? (
     <SurfaceStateCard
@@ -236,9 +250,9 @@ function DiscussionWorkflowRunWithControls(props: DiscussionWorkflowRunProps & R
   ) : null;
   if (props.placement === 'header') {
     return <DiscussionWorkflowRunHeader {...props} cancelRequested={controls.cancelRequested}
-      actions={pause || resume || stop || replay || another || save ? <>{pause}{resume}{stop}{replay}{another}{save}</> : null} refusal={refusal} />;
+      actions={pause || resume || stop || replay || another || save ? <>{pause}{resume}{stop}{nextSteps}</> : null} refusal={refusal} />;
   }
-  return <DiscussionWorkflowRunEnd {...props} actions={<>{replay}{another}{save}</>} refusal={refusal} />;
+  return <DiscussionWorkflowRunEnd {...props} actions={nextSteps} refusal={refusal} />;
 }
 
 function DiscussionWorkflowRunHeader(props: DiscussionWorkflowRunProps & Readonly<{
@@ -340,6 +354,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   endActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: theme.space.s8,
   },

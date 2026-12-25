@@ -133,7 +133,10 @@ export function buildDiscussionRowAccessibilityLabel(input: Readonly<{
     return `${input.title}. ${facts.join(', ')}`;
 }
 
-function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1, sessionName: (sessionId: string) => string | null = () => null): string {
+/** Who wrote last; null for an Agent this device can't name, whose words then stand alone instead of behind a kind word. */
+function readLatestSpeakerName(discussion: DiscussionOpenedSummaryV1, sessionName: (sessionId: string) => string | null = () => null): string | null {
+    const producer = discussion.latestMessage.producerV1;
+    if (producer?.kind === 'agent' && sessionName(producer.sessionId) === null) return null;
     return resolveDiscussionMessageSpeakerLabel(discussion.latestMessage, {
         session: sessionName,
         workflowRun: () => null,
@@ -174,7 +177,7 @@ function readLatestPreview(discussion: DiscussionOpenedSummaryV1, viewerAccountI
     const text = readDiscussionMessagePreview(quoted?.remark ?? content, { account: accountName, session: sessionName });
     if (text === null) return null;
     const author = quoted && !quoted.remark
-        ? sessionName?.(quoted.sessionId) ?? t('session.collaboration.discussion.heldParticipant')
+        ? sessionName?.(quoted.sessionId) ?? null
         : discussion.latestMessage.producerV1 === null
         && discussion.latestMessage.authorAccountId === viewerAccountId
         ? rowLabels.you
@@ -193,7 +196,7 @@ function DiscussionSessionNamePreview(props: Readonly<{
     fallback: string;
     addresses: ReadonlyArray<Readonly<{ sessionId: string; serverId: string }>>;
 }>): string {
-    const names = useSessionDisplayNameProjections(props.addresses, useDiscussionSessionLabelProjection());
+    const names = useSessionDisplayNameProjections(props.addresses, useDiscussionSessionLabelProjection(true));
     const preview = readLatestPreview(props.discussion, props.viewerAccountId, (sessionId) => {
         const index = props.addresses.findIndex((address) => address.sessionId === sessionId);
         return names[index] ?? null;

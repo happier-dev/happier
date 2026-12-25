@@ -25537,7 +25537,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         pausePending: '完成目前的工作後暫停。',
         paused: '在你繼續之前不會開始新的工作。',
         resume: '繼續',
-        runAgain: '再次執行這個工作流程',
+        runAgain: '再次執行',
         retryStep: '重試這個步驟',
         attempt: ({ attempt }) => `第 ${attempt} 次嘗試`,
         attemptOfTotal: ({ attempt, total }) => `第 ${attempt} 次嘗試，共 ${total} 次`,

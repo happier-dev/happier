@@ -25658,7 +25658,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         pausePending: 'Acaba la feina en curs i després es posa en pausa.',
         paused: 'No comença cap feina nova fins que reprenguis.',
         resume: 'Reprèn',
-        runAgain: 'Torna a executar el flux de treball',
+        runAgain: 'Torna-ho a executar',
         retryStep: 'Torna a provar el pas',
         attempt: ({ attempt }) => `Intent ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Intent ${attempt} de ${total}`,

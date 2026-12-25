@@ -356,4 +356,13 @@ it('keeps a finished run\'s header to its state and Open run, and closes it with
     expect(end.findHostByTestId('workflow-run-fold-open:run-a')).toBeNull();
     await end.pressByTestIdAsync('discussion-workflow-run-save-pattern:run-a');
     expect(save).toHaveBeenCalledWith(['answer-a', 'answer-b']);
+    await standardCleanup();
+
+    // A phone keeps Another round in reach and holds the rarer step in the row's ⋯, so nothing runs off the edge.
+    viewport.width = 390;
+    viewport.height = 844;
+    const phone = await renderScreen(<DiscussionWorkflowRunEndRow {...props} replyTextInset={0} />);
+    expect(phone.findHostByTestId('discussion-workflow-run-another-round:run-a')).not.toBeNull();
+    expect(phone.findHostByTestId('discussion-workflow-run-save-pattern:run-a')).toBeNull();
+    expect(phone.findHostByTestId('discussion-workflow-run-more:run-a')).not.toBeNull();
 });

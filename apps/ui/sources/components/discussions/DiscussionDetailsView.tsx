@@ -145,6 +145,7 @@ import { Typography } from '@/constants/Typography';
 import type { SessionHumanPresenceViewer } from '@/sync/domains/session/humanPresence/sessionHumanPresenceStore';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { readableSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { useDiscussionSessionLabelProjection, useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -157,7 +158,7 @@ import { DiscussionWorkflowRoundRow, DiscussionWorkflowRunEndRow, DiscussionWork
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import { useDiscussionManagedWorkflowRuns } from '@/components/discussions/useDiscussionManagedWorkflowRuns';
 import { useDiscussionRunChips } from '@/components/discussions/useDiscussionRunChips';
-import { buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, resolveReadableVisibleDiscussionSeqs, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, readDiscussionExternalSource, readDiscussionPublicGuest, readDiscussionQuotedAnswer, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionReplyPresentation, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, startsDiscussionMessageGroup, type DiscussionTimelineItem, placeDiscussionRequesterApprovals } from '@/components/discussions/discussionTimelineProjection';
 import { DiscussionWorkflowInvocationRetry, DiscussionWorkflowResult } from '@/components/discussions/DiscussionWorkflowResult';
 import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/components/workflows/presentation/workflowRunDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
@@ -212,7 +213,10 @@ const styles = StyleSheet.create((theme) => ({
     // A thread that could not be read has no list to host its state: it sits in the middle of the column, header and composer kept.
     readFailure: { flex: 1, justifyContent: 'center' },
     // A speaker mark stands on its own in the avatar's square (identity marks take no tile).
-    messageAuthor: {  color: theme.colors.text.primary, ...Typography.variant('label', 'semiBold') },
+    // Who speaks is one line: a long Session title gives way, the Agent's name and the time stay whole.
+    attributionLine: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s8, width: '100%', minWidth: 0 },
+    messageAuthor: {  color: theme.colors.text.primary, flexShrink: 1, ...Typography.variant('label', 'semiBold') },
+    attributionFact: { flexShrink: 0 },
     // A body reads at the Session transcript's step (one reading size across conversations).
     messageText: { ...Typography.default(), color: theme.colors.text.primary },
     reference: { marginLeft: 46, marginRight: theme.space.s16, marginTop: theme.space.s6 },
@@ -845,7 +849,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const summaryParticipants = React.useMemo(() => ({
         accountIds: [...new Set([...(discussion?.ownerAccountId ? [discussion.ownerAccountId] : []),
             ...(discussion?.participantAccounts ?? []).filter(actor => actor.accessibility === 'current').map(actor => actor.accountId)])],
-        agents: (discussion?.participantSessionIds ?? []).map(() => 'session' as const),
+        sessionIds: discussion?.participantSessionIds ?? [],
     }), [discussion?.ownerAccountId, discussion?.participantAccounts, discussion?.participantSessionIds]);
     // The viewer's own unacknowledged message is authored with their scoped profile, not "Collaborator".
     const viewerProfile = useShareViewerProfile(props.scope);
@@ -1007,10 +1011,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // CL-B's row owns the send and its receipt; this page only says where and which reply.
     const replySendSessionId = discussion?.capabilities.sendToSession === true && props.source?.canSendToSession === true
         ? props.source.address.sessionId : null;
-    const renderReplySend = React.useCallback((message: DiscussionDisplayMessage) => {
-        if (!discussionId || !replySendSessionId || message.producerV1?.kind !== 'agent' || message.producerV1.sessionId === replySendSessionId) return null;
+    const renderReplySend = React.useCallback((message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; sendRequested: boolean }>) => {
+        if (!discussionId || !replySendSessionId || !canSendDiscussionReply(message, replySendSessionId)) return null;
         return <DiscussionReplySendToSession scope={props.scope} sessionId={replySendSessionId} sessionName={anchorTitle}
-            discussionId={discussionId} messageId={message.id}
+            discussionId={discussionId} messageId={message.id} {...placement}
             prepare={() => {
                 const selected = selectableMessages.find((candidate) => candidate.id === message.id);
                 return selected ? prepareSelection([selected]) : null;
@@ -1330,6 +1334,21 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         return repeated;
     }, [messageTimelineItems]);
+    // An answer that was given without what was said after its question: the only one that says what it read.
+    const answersBeforeLaterMessages = React.useMemo(() => {
+        const answers = new Set<string>();
+        let previous: DiscussionDisplayMessage | undefined;
+        for (const item of messageTimelineItems) {
+            if (item.kind !== 'human_message') continue;
+            if (answeredWithoutLaterDiscussionMessages(item.message, previous)) answers.add(item.message.id);
+            previous = item.message;
+        }
+        return answers;
+    }, [messageTimelineItems]);
+    // "Send to <Session>" stands under the newest answer only; every other answer keeps it in its ⋯.
+    const newestSendableAnswerId = React.useMemo(() => messageTimelineItems.reduce<string | null>((newest, item) =>
+        item.kind === 'human_message' && canSendDiscussionReply(item.message, replySendSessionId) ? item.message.id : newest, null),
+    [messageTimelineItems, replySendSessionId]);
     // A suggestion a later one in this thread replaced is history: it no longer asks its author to redo it.
     const supersededProposals = React.useMemo(() => {
         const proposals = messageTimelineItems.flatMap(item => item.kind === 'human_message' && item.message.content
@@ -1500,11 +1519,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         workflowInvocationFacts: workflowInvocations.byInvocationId,
         canReply: discussion?.archivedAt === null && discussion.capabilities.postMessages,
         viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, clockEnabled: threadViewed && !accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve,
+        openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve, newestSendableAnswerId,
     }), [requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, props.source, mentionedSessionTitles, mentionedSessionAgentIds, threadViewed, accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve]);
+        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
     const rowContextVersion = React.useRef({ context: rowContext, revision: 0 });
@@ -1712,10 +1731,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             proposalDocRead={item.message.content && isDiscussionDocEditProposalContentV1(item.message.content)
                 ? readProposalDoc(item.message.content.proposal.target.ref.artifactId) : LOADING_PROPOSAL_DOC}
             viewerAccountId={props.scope.accountId}
-            attributionLine={resolveDiscussionReplyAttributionLine(item.message, props.scope, { account: labels.account })}
+            attributionLine={resolveDiscussionReplyAttributionLine(item.message, props.scope, { account: labels.account }, parentMessage)}
+            readUpToQuestion={answersBeforeLaterMessages.has(item.message.id)}
             requesterApprovals={requesterApprovalsByMessage.get(item.message.id)}
             returnHref={discussionReturnHref}
-            renderReplySend={replySendSessionId ? renderReplySend : undefined}
+            renderReplySend={canSendDiscussionReply(item.message, replySendSessionId) ? renderReplySend : undefined}
+            replySendShown={item.message.id === newestSendableAnswerId}
+            replySendLabel={anchorTitle ? t('session.collaboration.discussion.secondOpinion.sendTo', { name: anchorTitle }) : t('session.collaboration.discussion.secondOpinion.sendToSession')}
             pendingMutation={pendingMutation}
             onRetryMutation={repository.retry}
             onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
@@ -1838,6 +1860,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     ];
                 })() : [...presenceFact, ...(anchorFact ? [anchorFact] : [])]}
                 // With the rail, Save as pattern (from Details) hangs from the header's actions instead of a ⋯ menu.
+                // Invite keeps its place beside the name from the first paint; the line's last facts give way.
+                actionsFit="compact"
                 actions={headerActions}
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
                 metaLeadingKind="mark"
@@ -2035,7 +2059,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     message: DiscussionDisplayMessage;
     workflowRetry?: React.ReactNode;
     /** P3: the page's Send-to-Session row for a finished agent reply (CL-B owns it); absent where it can't send. */
-    renderReplySend?: (message: DiscussionDisplayMessage) => React.ReactNode;
+    renderReplySend?: (message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; sendRequested: boolean }>) => React.ReactNode;
+    /** The newest answer carries the button; an older one offers the same send in its ⋯. */
+    replySendShown: boolean;
+    replySendLabel: string;
     parentMessage?: DiscussionDisplayMessage;
     parentAuthorLabel: string | null;
     /** Only for the first message, which may open with a Session's answer: what it is about and that Session's name. */
@@ -2069,8 +2096,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     proposalClient: ArtifactActionsClient;
     proposalDocRead: AdmittedDocRead;
     viewerAccountId: string;
-    /** "Asked by … · answered by …" from the reply's stamped cause; null when no person asked. */
+    /** "Asked by …" from the reply's stamped cause; null when no person asked or the quoted question already says so. */
     attributionLine: string | null;
+    /** Others wrote between the question and this answer, so it says what it read. */
+    readUpToQuestion: boolean;
     requesterApprovals: ReadonlyArray<ReturnType<typeof useDiscussionRequesterApprovals>[number]> | undefined;
     returnHref: string;
     pendingMutation: DiscussionRepositoryMutation | null;
@@ -2106,6 +2135,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const [decisionOpen, setDecisionOpen] = React.useState(false);
     const [decisionSaved, setDecisionSaved] = React.useState(false);
     const [menuOpen, setMenuOpen] = React.useState(false);
+    const [sendRequested, setSendRequested] = React.useState(false);
     const decisionSource = props.selectable && message.messageRef && message.content
         && !isDiscussionDocEditProposalContentV1(message.content) ? message.messageRef : null;
     const contentWidth = useLayoutMaxWidthStyle();
@@ -2114,7 +2144,6 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const { onOpenGuestPassage } = props;
     // A Workflow speaks as its Run, never as a Session; its outcome is the one its publisher stamped.
     const workflow = resolveDiscussionWorkflowAttribution(message);
-    const agentOutcome = resolveDiscussionReplyOutcome(message);
     const presentation = resolveDiscussionReplyPresentation(message);
     const notice = presentation.kind === 'notice' ? presentation.outcome : null;
     const stopped = presentation.kind === 'message' && presentation.stopped;
@@ -2122,6 +2151,10 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     // self-chosen name shows with the channel mark and where it came from, never a member's face.
     const external = readDiscussionExternalSource(message);
     const speaker = props.speakerLabel;
+    // Which Agent speaks for that Session; an untitled Session already reads as its Agent.
+    const agentName = props.agentId ? resolveAgentCatalogTitle(props.agentId) : t('session.collaboration.discussion.viaAgent');
+    const producerLabel = message.producerV1?.kind === 'agent' ? agentName === speaker ? null : agentName
+        : message.producerV1 && props.workflowRunNamed ? t('workflows.start.workflow') : null;
     const quotedAnswer = readDiscussionQuotedAnswer(props.anchor, message);
     const renderContent = (shown: React.ComponentProps<typeof DiscussionMessageContent>['message']) => <DiscussionMessageContent
         message={shown} serverId={props.serverId} attachmentsBelow={committedAttachments}
@@ -2157,11 +2190,13 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         if (id === 'reply') onReply?.(message.id);
         else if (id === 'react') setQuickReactOpen(true);
         else if (id === 'reactions') setReactorsTab({ key: null });
+        else if (id === 'send') setSendRequested(true);
         else if (id === 'saveDecision') setDecisionOpen(true);
         else toggleSelection();
     }, [message.id, onReply, toggleSelection]);
     const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
         <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker} select={actions}
+            sendLabel={props.renderReplySend && !props.replySendShown && !sendRequested ? props.replySendLabel : null}
             saveDecision={decisionSource !== null && !decisionSaved} reply={phoneActions && onReply !== undefined}
             react={phoneActions && reactable} reactions={reactionPills.length > 0}
             open={menuOpen} onOpenChange={setMenuOpen} onSelect={chooseMenuItem} />
@@ -2180,21 +2215,21 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     agentId={props.agentId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
                     testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />
                 : null}
-        attribution={props.startsGroup ? <>
-                <Text testID={`session-discussion-message-actor-${message.id}`} style={styles.messageAuthor}>{speaker}</Text>
+        attribution={props.startsGroup ? <View style={styles.attributionLine}>
+                <Text testID={`session-discussion-message-actor-${message.id}`} style={styles.messageAuthor} numberOfLines={1}>{speaker}</Text>
                 {/* An unnamed Run already reads "Workflow run"; the tag would only repeat it. */}
-                {message.producerV1 && (message.producerV1.kind === 'agent' || props.workflowRunNamed) ? <Text testID={`session-discussion-message-producer-${message.id}`} style={styles.meta}>
-                    {message.producerV1.kind === 'agent' ? t('session.collaboration.discussion.viaAgent') : t('workflows.start.workflow')}</Text> : null}
+                {producerLabel ? <Text testID={`session-discussion-message-producer-${message.id}`} style={[styles.meta, styles.attributionFact]} numberOfLines={1}>
+                    {producerLabel}</Text> : null}
                 {/* A guest without a name already reads "Guest". */}
-                {readDiscussionPublicGuest(message)?.name ? <Text testID={`session-discussion-message-guest-${message.id}`} style={styles.meta}>
+                {readDiscussionPublicGuest(message)?.name ? <Text testID={`session-discussion-message-guest-${message.id}`} style={[styles.meta, styles.attributionFact]}>
                     {t('teams.role.guest')}</Text> : null}
-                {external ? <Text testID={`session-discussion-message-external-${message.id}`} style={styles.meta}>
+                {external ? <Text testID={`session-discussion-message-external-${message.id}`} style={[styles.meta, styles.outcomeText]} numberOfLines={1}>
                     {t('session.collaboration.discussion.viaExternal', { conversation: external.conversationDisplayName })}</Text> : null}
                 {pendingMutation && isTransientMutationStatus(pendingMutation)
                     ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{mutationStatusLabel(pendingMutation)}</Text>
                     : message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
                 {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
-        </> : null}
+        </View> : null}
         trailing={answerable && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
             {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
             {selection.isSelectionMode
@@ -2284,17 +2319,16 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 (a Session's answer in a round is that Session's words; a Workflow's result is its message). */}
             {workflow && message.producerV1?.kind === 'workflow' ? <DiscussionWorkflowResult messageId={message.id}
                 detail={readDiscussionWorkflowResultDetail(message.content)} /> : null}
-            {/* One quiet line under an answer (lab T2-A): who asked, and that it read the conversation only up to
-                that question (C3 cutoff). Explicit and final-return replies share it. */}
-            {props.attributionLine || agentOutcome === 'answer' || stopped ? <Text style={styles.meta}>
+            {/* One quiet line under an answer (lab T2-A), only for what the thread doesn't already show: who asked when no
+                quoted question says it, and that it read only up to its question when more was said since (C3 cutoff). */}
+            {props.attributionLine || props.readUpToQuestion || stopped ? <Text style={styles.meta}>
                 {props.attributionLine ? <Text testID={`session-discussion-message-attribution-${message.id}`}>{props.attributionLine}</Text> : null}
-                {props.attributionLine && (agentOutcome === 'answer' || stopped) ? ' · ' : null}
-                {agentOutcome === 'answer' ? <Text testID={`session-discussion-message-cutoff-${message.id}`}>{t('session.collaboration.discussion.reply.readUpTo')}</Text> : null}
+                {props.attributionLine && (props.readUpToQuestion || stopped) ? ' · ' : null}
+                {props.readUpToQuestion ? <Text testID={`session-discussion-message-cutoff-${message.id}`}>{t('session.collaboration.discussion.reply.readUpTo')}</Text> : null}
                 {/* DISC-19: the kept partial stays a readable answer; this says only that it isn't finished. */}
                 {stopped ? <Text testID={`session-discussion-message-stopped-${message.id}`}>{t('session.collaboration.discussion.reply.stopped')}</Text> : null}
             </Text> : null}
-            {props.renderReplySend && agentOutcome === 'answer' && !stopped && isCommittedDisplayMessage(message)
-                ? props.renderReplySend(message) : null}
+            {props.renderReplySend ? props.renderReplySend(message, { shown: props.replySendShown, sendRequested }) : null}
             {isCommittedDisplayMessage(message) ? <DiscussionDeliveryNotice message={message} resolveSessionLabel={props.resolveSessionLabel}
                 onRetry={props.onRetryDelivery ? () => props.onRetryDelivery!(message.discussionId, message.id) : undefined}
                 textStyle={styles.meta} errorStyle={styles.error} retryStyle={styles.retry} retryTextStyle={styles.retryText} /> : null}
@@ -2338,6 +2372,12 @@ function extractDiscussionTimelineItemKey(item: DiscussionTimelineItem<Discussio
         case 'participant_reply': return `participant:${item.message.id}\u0000${item.sessionId}`;
         default: return `run:${item.entry.runId ?? item.subagent.id}`;
     }
+}
+
+/** An agent's finished answer can go to the Session this Discussion is about, unless that Session wrote it itself. */
+function canSendDiscussionReply(message: DiscussionDisplayMessage, sessionId: string | null): boolean {
+    return sessionId !== null && message.producerV1?.kind === 'agent' && message.producerV1.sessionId !== sessionId
+        && resolveDiscussionReplyOutcome(message) === 'answer' && isCommittedDisplayMessage(message);
 }
 
 const DiscussionMessageTimestamp = React.memo(function DiscussionMessageTimestamp(props: Readonly<{ messageId: string; createdAt: number; enabled: boolean }>) {

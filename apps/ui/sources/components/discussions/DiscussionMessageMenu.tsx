@@ -9,7 +9,7 @@ import {
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
-export type DiscussionMessageMenuItemId = 'reply' | 'react' | 'reactions' | 'saveDecision' | 'select';
+export type DiscussionMessageMenuItemId = 'reply' | 'react' | 'reactions' | 'send' | 'saveDecision' | 'select';
 
 /**
  * A Discussion message's one ⋯ (CR5): everything a message offers beyond Reply waits here, so a row
@@ -22,6 +22,8 @@ export function DiscussionMessageMenu(
     /** Who said the message, so each row's ⋯ has its own spoken name. */
     speakerLabel: string;
     saveDecision: boolean;
+    /** "Send to <Session>" for an answer that can go to the Session this Discussion is about; absent otherwise. */
+    sendLabel?: string | null;
     /** Whether the message can be chosen for the transcript's selection. */
     select: boolean;
     /** A phone row keeps no Reply button beside the message, so Reply leads its ⋯. */
@@ -69,6 +71,16 @@ export function DiscussionMessageMenu(
             },
           ]
         : []),
+      ...(props.sendLabel
+        ? [
+            {
+              id: 'send',
+              testID: `session-discussion-message-menu-${props.messageId}:send`,
+              title: props.sendLabel,
+              icon: <Icon name="paper-plane-tilt" size={ICON_SIZE.xs} color={iconColor} />,
+            },
+          ]
+        : []),
       ...(props.saveDecision
         ? [
             {
@@ -96,13 +108,13 @@ export function DiscussionMessageMenu(
           ]
         : []),
     ],
-    [iconColor, props.messageId, props.react, props.reactions, props.reply, props.saveDecision, props.select],
+    [iconColor, props.messageId, props.react, props.reactions, props.reply, props.saveDecision, props.select, props.sendLabel],
   );
   const { onOpenChange, onSelect } = props;
   const select = React.useCallback(
     (id: string) => {
       onOpenChange(false);
-      if (id === 'reply' || id === 'react' || id === 'reactions' || id === 'saveDecision' || id === 'select') onSelect(id);
+      if (id === 'reply' || id === 'react' || id === 'reactions' || id === 'send' || id === 'saveDecision' || id === 'select') onSelect(id);
     },
     [onOpenChange, onSelect],
   );

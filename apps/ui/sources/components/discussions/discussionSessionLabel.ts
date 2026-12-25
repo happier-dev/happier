@@ -6,7 +6,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import type { SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
-import { isUntitledSessionName } from '@/utils/sessions/sessionUtils';
+import { isUntitledSessionName, readLockedSessionName } from '@/utils/sessions/sessionUtils';
 
 /**
  * A Session as a Discussion names it (an answer's byline, a mention, a hold, who is waiting): its title, or for
@@ -20,12 +20,13 @@ function resolveDiscussionSessionLabel(source: SessionDisplayNameSource | null):
 }
 
 /**
- * Who a waiting line names: the Session's own title or its Agent, never the generic untitled word, which would
- * name no one ("Untitled session needs approval"). Null keeps the generic line.
+ * Who a waiting line or a list preview names: the Session's own title or its Agent, never the generic word for an
+ * untitled or locked one, which would name no one ("Untitled session needs approval"). Null keeps the generic line.
  */
 function resolveDiscussionWaitingSessionName(source: SessionDisplayNameSource | null): string | null {
     const label = resolveDiscussionSessionLabel(source);
-    return label === null || isUntitledSessionName(label) || label === t('session.folderless.untitledChat') ? null : label;
+    return label === null || isUntitledSessionName(label) || label === t('session.folderless.untitledChat')
+        || label === readLockedSessionName() ? null : label;
 }
 
 /** Incidental references retain their target while capture privacy withholds identity. */

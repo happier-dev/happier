@@ -50,7 +50,8 @@ import { useActivityPersonalSessionMembership } from '@/activity/source/activity
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readComposerSessionSuggestionDisplay } from '@/sync/domains/input/suggestionSession';
-import { useMachineListForServer } from '@/sync/domains/state/storage';
+import { useDiscussionSessionAgentIdProjection } from './discussionSessionLabel';
+import { useMachineListForServer, useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import {
   DiscussionParticipantOperationLine,
@@ -174,12 +175,18 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
     serverId: string;
   }> & (
     | Readonly<{ roster: DiscussionParticipantRoster; members?: undefined }>
-    /** A New Discussion's chosen people and agents, before any roster exists. */
-    | Readonly<{ roster?: undefined; members: Readonly<{ accountIds: readonly string[]; agents: readonly ('session' | 'model')[] }> }>
+    /** Who the Discussion's summary names, before its roster is read. */
+    | Readonly<{ roster?: undefined; members: Readonly<{ accountIds: readonly string[]; sessionIds: readonly string[] }> }>
   ),
 ) {
   const { roster, members } = props;
   const isSessionVisible = useSessionRecordingVisibility();
+  // A Session that loads after the roster still gives its Agent's mark.
+  const sessionAddresses = React.useMemo(() => (roster ? roster.participants.map((participant) =>
+    (participant.participant.kind === 'session' ? participant.participant.sessionId
+      : 'sessionId' in participant ? participant.sessionId : null) ?? '') : members!.sessionIds)
+    .map((sessionId) => ({ serverId: props.serverId, sessionId })), [members, props.serverId, roster]);
+  const sessionAgentIds = useSessionDisplayNameProjections(sessionAddresses, useDiscussionSessionAgentIdProjection());
   const entries = React.useMemo(() => {
     const ordered = roster
       ? collectDiscussionRosterPeopleAccountIds(roster.ownerAccountId, roster.grants, props.viewerAccountId)
@@ -193,19 +200,19 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
     // Each agent wears its own Agent's mark, as its rows and answers do; one not yet born (or not on this
     // device) keeps the neutral kind glyph.
     const agentMarks = roster
-      ? roster.participants.map((participant) => {
+      ? roster.participants.map((participant, index) => {
         const sessionId = participant.participant.kind === 'session' ? participant.participant.sessionId
           : 'sessionId' in participant ? participant.sessionId : null;
         const privateSession = Boolean(sessionId && !isSessionVisible({ serverId: props.serverId, sessionId }));
         const display = sessionId && props.serverId && !privateSession ? readComposerSessionSuggestionDisplay({ serverId: props.serverId, sessionId }) : null;
         const launch = !privateSession && 'launch' in participant ? participant.launch : null;
         return {
-          agentId: display?.agentId ?? (launch ? resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity) : null),
+          agentId: display?.agentId ?? sessionAgentIds[index] ?? (launch ? resolveBundledAgentIdFromContributionIdentity(launch.agentTarget.identity) : null),
           machineId: display?.machineId ?? launch?.executionTarget.machineId ?? null,
           serverId: display?.serverId ?? props.serverId ?? null,
         };
       })
-      : members!.agents.map(() => ({ agentId: null, machineId: null, serverId: null }));
+      : members!.sessionIds.map((_, index) => ({ agentId: sessionAgentIds[index] ?? null, machineId: null, serverId: props.serverId }));
     const agents: AvatarStackEntry[] = agentMarks.map((mark, index) => ({
       key: `agent:${index}`,
       avatar: false,
@@ -214,7 +221,7 @@ export const DiscussionRosterFaces = React.memo(function DiscussionRosterFaces(
       </View>,
     }));
     return [...faces, ...agents].slice(0, ROSTER_FACE_LIMIT);
-  }, [isSessionVisible, members, props.accountActors, props.serverId, props.viewerAccountId, roster]);
+  }, [isSessionVisible, members, props.accountActors, props.serverId, props.viewerAccountId, roster, sessionAgentIds]);
   return <AvatarStack testID="session-discussion-roster-faces" size={ROSTER_FACE_PX} entries={entries} accessibilityLabel={props.accessibilityLabel} />;
 });
 

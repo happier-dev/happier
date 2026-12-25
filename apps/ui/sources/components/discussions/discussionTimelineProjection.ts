@@ -466,13 +466,15 @@ export function resolveDiscussionMessageSpeakerLabel(
  * speaker already names the Bot that answered, so the byline does not repeat it. The requester's
  * name comes only from the sanitized projection for that exact Account; an unprojected or mismatched requester stays "another person", never the Bot's owner or poster. No
  * person cause (autonomous or older replies) says nothing. "Using <account>" is not offered: the reply
- * custody carries no exact outward-operation actor.
+ * custody carries no exact outward-operation actor. A readable question quoted above the answer already
+ * shows who asked, so the line says it only when that isn't the person who asked.
  */
 export function resolveDiscussionReplyAttributionLine(
   message: Pick<DiscussionOpenedMessageV1, 'producerV1'> &
     Partial<Pick<DiscussionOpenedMessageV1, 'requesterAccountActor'>>,
   viewer: Readonly<{ serverId: string; accountId: string }>,
   labels?: Pick<DiscussionMessageSpeakerLabelResolvers, 'account'>,
+  question?: Pick<DiscussionOpenedMessageV1, 'producerV1' | 'authorAccountId' | 'content'> | null,
 ): string | null {
   const producer = message.producerV1;
   const requester =
@@ -480,6 +482,7 @@ export function resolveDiscussionReplyAttributionLine(
       ? producer.actionRequestAttributionV1?.requester
       : undefined;
   if (!requester) return null;
+  if (question?.content && question.producerV1 === null && question.authorAccountId === requester.accountId) return null;
   const actor = message.requesterAccountActor;
   const name =
     requester.accountId === viewer.accountId &&
@@ -530,6 +533,22 @@ export function resolveDiscussionReplyOutcome(
   return producer?.kind === 'agent'
     ? projectReplyOutcome(producer.replyReturn?.outcome)
     : null;
+}
+
+/**
+ * Whether an answer was given without the messages that came between its question and it: the one case in
+ * which "it read the discussion up to the question" tells the reader something. A pattern's answers read what
+ * their round gives them, so the line never stands under those.
+ */
+export function answeredWithoutLaterDiscussionMessages(
+  message: Pick<DiscussionOpenedMessageV1, 'producerV1' | 'replyTarget'>,
+  previous: Readonly<{ id: string }> | undefined,
+): boolean {
+  return previous !== undefined
+    && resolveDiscussionReplyOutcome(message) === 'answer'
+    && resolveDiscussionWorkflowAttribution(message) === null
+    && message.replyTarget?.kind === 'message'
+    && message.replyTarget.messageId !== previous.id;
 }
 
 /**

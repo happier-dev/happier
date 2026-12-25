@@ -48,6 +48,10 @@ export function DiscussionReplySendToSession(
     messageId: string;
     /** The reply as the selection handoff formats it; null when it can't be read. */
     prepare: () => PreparedReply | null;
+    /** Whether the button stands under the reply (the newest answer); an older one is sent from its ⋯ and shows only what became of it. */
+    shown?: boolean;
+    /** The person chose Send in the reply's ⋯: it is sent once, as the button would. */
+    sendRequested?: boolean;
     /** Invite another model or Session into this Discussion through its existing invite step. */
     onAskAnother?: () => void;
   }>,
@@ -100,7 +104,14 @@ export function DiscussionReplySendToSession(
     template,
   ]);
 
+  const requested = props.sendRequested === true;
+  React.useEffect(() => {
+    if (requested && !attempts.has(key)) void send();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one press sends once; `send` changing is not a press
+  }, [key, requested]);
+
   const receipt = attempt?.receipt ?? null;
+  if (props.shown === false && !requested && receipt === null && !sending) return null;
   const testID = `discussion-reply-send:${props.messageId}`;
   return (
     <View style={styles.row} testID={testID}>

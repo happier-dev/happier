@@ -44,6 +44,21 @@ const sentLocalIds = () =>
   execute.mock.calls.map((call) => (call[1] as { localId: string }).localId);
 
 describe('DiscussionReplySendToSession', () => {
+  it('stays out of an older answer until its menu sends it, then shows what became of it', async () => {
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'accepted', localId: 'x' } });
+    const quiet = await renderScreen(React.cloneElement(row('reply-old'), { shown: false }));
+    expect(quiet.findByTestId('discussion-reply-send:reply-old')).toBeNull();
+    const sent = await renderScreen(React.cloneElement(row('reply-old'), { shown: false, sendRequested: true }));
+    await act(async () => {});
+    expect(sentLocalIds()).toHaveLength(1);
+    expect(sent.findByTestId('discussion-reply-send:reply-old:receipt')).not.toBeNull();
+    // Scrolled away and back: the receipt stays and nothing is sent twice.
+    const again = await renderScreen(React.cloneElement(row('reply-old'), { shown: false, sendRequested: true }));
+    await act(async () => {});
+    expect(sentLocalIds()).toHaveLength(1);
+    expect(again.findByTestId('discussion-reply-send:reply-old:receipt')).not.toBeNull();
+  });
+
   it('settles in place, and Retry sends the exact same message again', async () => {
     execute
       .mockResolvedValueOnce({

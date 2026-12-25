@@ -25718,7 +25718,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         pausePending: 'Termine le travail en cours, puis se met en pause.',
         paused: 'Aucun nouveau travail ne démarre avant la reprise.',
         resume: 'Reprendre',
-        runAgain: 'Réexécuter le flux de travail',
+        runAgain: 'Relancer',
         retryStep: 'Réessayer l’étape',
         attempt: ({ attempt }) => `Tentative ${attempt}`,
         attemptOfTotal: ({ attempt, total }) => `Tentative ${attempt} sur ${total}`,

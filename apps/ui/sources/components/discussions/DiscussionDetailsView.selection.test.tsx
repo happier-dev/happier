@@ -2249,10 +2249,10 @@ describe('DiscussionDetailsView selection', () => {
       expect(
         screen.findByTestId('session-discussion-workflow-open-message-agent'),
       ).toBeNull();
-      // The answer still says what it read.
+      // The Run stands for what its answers read; none of them repeats a line about it.
       expect(
         screen.findByTestId('session-discussion-message-cutoff-message-agent'),
-      ).not.toBeNull();
+      ).toBeNull();
     } finally {
       messages.pop();
       messages[1] = agent;

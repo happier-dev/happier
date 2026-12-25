@@ -346,6 +346,18 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
         expect(text(word)).toContain('approvalPending');
     });
 
+    it('shows an Agent\'s words alone when this device can\'t name its Session, never a kind word in its place', async () => {
+        const base = discussionFixture();
+        const screen = await renderScreen(React.createElement(DiscussionRow, { viewerAccountId: 'viewer', serverId: 'home', onOpenDiscussion: () => undefined,
+            geometry: 'column', attentionReason: null, attentionType: null, discussion: { ...base, unreadCount: 0, latestMessage: { ...base.latestMessage,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'unseen-session' } as never,
+            content: { v: 1, parts: [{ t: 'text', text: 'Yes, 03:00 holds.' }] } } } }));
+        const subtitle = screen.getTextContent();
+        expect(subtitle).toContain('Yes, 03:00 holds.');
+        expect(subtitle).not.toContain('heldParticipant');
+        expect(subtitle).not.toContain('Session participant');
+    });
+
     it('falls back to the last message when a Doc has no open comments (an archived Discussion projects zero)', async () => {
         const archived = { ...discussionFixture(), unreadCount: 0, anchor: { kind: 'doc', doc: {} } as never, openCommentCount: 0, archivedAt: 5 };
         expect((await renderColumn(archived)).subtitle).not.toContain('open comments');
