@@ -158,7 +158,7 @@ export const SPECIMEN_TEMPLATE_DRAFT: BotTemplateDraftV1 = {
   state: 'draft',
   sourceSessionRef: SPECIMEN_SOURCE_SESSION,
   releaseArtifactId: '00000000-0000-4000-8000-0000000000b2',
-  content: { ...SPECIMEN_TEMPLATE_CONTENT, memoryRules: [], skills: [] },
+  content: { ...SPECIMEN_TEMPLATE_CONTENT, memoryRules: [] },
   candidates: {
     memoryRules: [
       ...SPECIMEN_TEMPLATE_CONTENT.memoryRules.map((rule) => ({

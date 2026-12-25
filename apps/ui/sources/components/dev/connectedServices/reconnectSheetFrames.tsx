@@ -145,7 +145,7 @@ function ReconnectSheet(props: CustomModalInjectedProps & Readonly<{ initial: 'o
 
 function ReconnectSheetFrame(props: Readonly<{ initial: 'oauth' | 'token' }>) {
     const open = React.useCallback(() => {
-        Modal.show({ component: ReconnectSheet as never, props: { initial: props.initial },
+        Modal.show({ component: ReconnectSheet, props: { initial: props.initial },
             chrome: createConnectSheetChrome({ title: t('connectedServicesSettings.setupReconnectTitle', { service: SERVICE }), testID: 'connect-sheet' }),
             closeOnBackdrop: true, webPlacement: 'top' });
     }, [props.initial]);

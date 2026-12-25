@@ -59,7 +59,6 @@ function createSpecimenController(): ApiTokenSettingsController {
         captureDestructiveTarget: () => null,
         revokeToken: async () => false,
         revokeAllTokens: async () => null,
-        signOutEverywhere: async () => false,
         beginAccessEdit: (tokenId) => {
             publish({ ...state, accessEdit: { tokenId, grant: TOKEN.grant, pending: false, error: null, signsOutEmbeddedCredentials: false } });
             return true;

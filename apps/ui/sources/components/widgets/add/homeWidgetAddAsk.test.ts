@@ -27,8 +27,8 @@ describe('Ask the agent from Add to Home', () => {
         const ask = buildHomeWidgetAddAsk({ scope, isCurrent: () => true, createDraftId: () => draftId, navigateToNewSession: navigate });
         expect(ask.draft.length).toBeGreaterThan(0);
         expect(navigate).not.toHaveBeenCalled();
-        await ask.onPick();
-        expect(navigate).toHaveBeenCalledTimes(1);
+        ask.onPick();
+        await vi.waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
         expect(navigate.mock.calls[0]![0]).toMatchObject({ draftId });
         const opened = navigate.mock.results[0];
         expect(opened?.type === 'return' ? opened.value?.input : undefined).toBe(ask.draft);

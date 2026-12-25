@@ -14,8 +14,7 @@ const githubAccounts = [{ accountLabel: 'Maya', repositories: [{ id: 'api', labe
     source: { ...source, repository: { nameWithOwner: 'acme/api', defaultBranch: 'develop' } }, branch: 'develop' }] }];
 const folders: CloudCodeFolderChoice[] = [{ id: 'notes', label: 'Notes', subtitle: '/Users/maya/Notes',
     source: { target: { serverId: 'home', machineId: 'laptop' }, directory: '/Users/maya/Notes' },
-    workspaceRef: { id: 'notes', serverId: 'home', machineId: 'laptop', rootPath: '/Users/maya/Notes',
-        label: 'Notes', createdAtMs: 1 } }];
+    workspaceRef: { id: 'notes', serverId: 'home', machineId: 'laptop', rootPath: '/Users/maya/Notes' } }];
 
 /** Real picker states in a stable dev shell for wide and phone visual review. */
 export function CloudCodeSpecimen() {

@@ -79,7 +79,8 @@ function CallTargets() {
     languageServer: {
       sync: async () => ({ status: 'ok', generation: 'specimen', version: 1,
         servers: [{ serverId: 'typescript', label: 'TypeScript', state: 'ready', loading: false, generation: 'specimen' }],
-        capabilities: { callHierarchy: true } }),
+        capabilities: { callHierarchy: true, hover: false, definition: false, references: false, documentSymbol: false,
+          diagnostics: 'none', acceptsExternalChanges: false } }),
       watch: (_input, signal) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
       restart: async () => ({ status: 'unavailable', reason: 'no_capable_server' }),
       query: async () => ({ status: 'ok', kind: 'callHierarchy', direction: 'prepare', calls: [],

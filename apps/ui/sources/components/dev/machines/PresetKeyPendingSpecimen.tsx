@@ -87,7 +87,7 @@ const SECTIONS: readonly MachinePresetCollectionSection[] = [
     key: SERVER_ID,
     serverId: SERVER_ID,
     title: null,
-    status: 'online',
+    status: 'idle',
     archivedRows: [],
     rows: [
       row(PRESETS[0]!, 'Build box', 'Yours'),

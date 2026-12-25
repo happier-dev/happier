@@ -389,6 +389,7 @@ function controller(frame: string): ProjectScriptsController {
   const noop = async () => {};
   return {
     accountId: 'specimen',
+    operationLifetime: null,
     environmentBindings: { scope: null, bindings: undefined, available: false, status: 'unavailable',
       pendingName: null, error: null, choose: noop, remove: noop },
     ready: true,
@@ -417,7 +418,7 @@ function controller(frame: string): ProjectScriptsController {
     dismissConsent: () => {},
     setupOperation: null,
     // A specimen never stops anything: the Stop control reads as idle.
-    setupStop: { pending: false, feedback: null, failureCode: null, stopRequested: false,
+    setupStop: { pending: false, feedback: null, failure: null, failureCode: null, failureReason: null, stopRequested: false,
       retryUnconfirmedStop: false, requestStop: () => {}, pendingApproval: null },
     setupReviewOpen: frame === 'SETUP',
     openSetupReview: () => {},

@@ -97,6 +97,8 @@ export function BotTemplatesSpecimen(
                 serverId,
                 artifactId: '00000000-0000-4000-8000-0000000000b3',
               },
+              installedRole: { id: 'specimen-role', revision: { headerVersion: 1, bodyVersion: 1 } },
+              installedPreset: { id: 'specimen-preset', revision: 1 },
               skillIds: {},
               mcpServerIds: {},
               follow: true,

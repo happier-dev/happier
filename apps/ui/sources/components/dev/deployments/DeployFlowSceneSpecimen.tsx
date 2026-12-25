@@ -7,7 +7,7 @@ import {
   projectDeploymentReceiptHistoryPageV1,
   type DeploymentReadTransportV1,
 } from '@happier-dev/deployments';
-import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import {
   createDeploymentEnvironmentDetailV1,
   createDeploymentReceiptDetailV1,
@@ -512,11 +512,12 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
     settledAtMs,
     ...(config.canceling ? { cancelRequestedAtMs: now } : {}),
   });
+  if (!hasDeploymentReceiptContentV1(receiptHeader)) throw new Error('Expected a receipt with content');
 
   const stageLogEntry = {
     machineId: MACHINE_ID,
     installationId: INSTALLATION_ID,
-    relativePath: '.happier/deploy.log',
+    relativePath: '.happier/deploy.log' as const,
     steps: [{ ref: config.activeLogStepId, range: { start: 0, end: null } }],
   };
 
@@ -524,7 +525,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
     ? baseReceipt.content.sourceIntent
     : undefined;
 
-  const receiptContent = isPlatform
+  const receiptContent: DeploymentReceiptDetailV1['content'] = isPlatform
     ? {
         sourceMethod: 'gitIntegration' as const,
         sourceIntent: {
@@ -582,7 +583,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
           projectSourceId: PROJECT_SOURCE_ID,
           sourceRevision: 1,
           sha: COMMIT_SHA,
-          ...(baseRepositoryIntent?.compose ? { compose: baseRepositoryIntent.compose } : {}),
+          compose: baseRepositoryIntent?.compose ?? { path: 'compose.yaml', profiles: [], services: ['web'] },
         },
         commitSubject: COMMIT_SUBJECT,
         actor: { actorKind: 'person' as const, accountId: ACCOUNT_ID },
@@ -601,7 +602,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
               projectSourceId: PROJECT_SOURCE_ID,
               sourceRevision: 1,
               sha: COMMIT_SHA,
-              ...(baseRepositoryIntent?.compose ? { compose: baseRepositoryIntent.compose } : {}),
+              compose: baseRepositoryIntent?.compose ?? { path: 'compose.yaml', profiles: [], services: ['web'] },
             },
             manifestFingerprint: 'specimen-manifest',
             configInputDigests: [],
@@ -642,19 +643,17 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
     content: receiptContent,
   });
 
-  const historyPage = hasDeploymentReceiptContentV1(receiptHeader)
-    ? projectDeploymentReceiptHistoryPageV1({ items: [receiptHeader], nextCursor: null }, [
-        {
-          artifactId: receiptHeader.contentArtifactId,
-          header: createDeploymentReceiptArtifactHeaderV1('Deploy main', receiptDetail.content),
-          revision: {
-            headerVersion: receiptHeader.contentHeaderVersion,
-            bodyVersion: receiptHeader.contentBodyVersion,
-          },
-          body: JSON.stringify(receiptDetail.content),
-        },
-      ])
-    : { ok: true as const, items: [receiptHeader], nextCursor: null };
+  const historyPage = projectDeploymentReceiptHistoryPageV1({ items: [receiptHeader], nextCursor: null }, [
+    {
+      artifactId: receiptHeader.contentArtifactId,
+      header: createDeploymentReceiptArtifactHeaderV1('Deploy main', receiptDetail.content),
+      revision: {
+        headerVersion: receiptHeader.contentHeaderVersion,
+        bodyVersion: receiptHeader.contentBodyVersion,
+      },
+      body: JSON.stringify(receiptDetail.content),
+    },
+  ]);
 
   const domains: DomainListItem[] = config.pendingDomain
     ? [
@@ -1414,17 +1413,17 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
       recognized: {
         status: 'ready',
         facts: {
-          rootFiles: ['package.json', 'next.config.ts'],
-          environmentExample: null,
+          rootFiles: { dockerfile: 'absent', compose: 'absent' },
+          environmentExample: 'absent',
           healthPath: '/healthz',
-          staticOutputDirectory: null,
           partial: false,
           applications: [
             {
               file: 'package.json',
               framework: 'Next.js 15',
-              runtime: 'node',
-              start: { kind: 'script', target: 'pnpm start' },
+              runtime: { name: 'node', version: '22' },
+              build: null,
+              start: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'start' },
               port: 3000,
             },
           ],
@@ -1511,13 +1510,14 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
     NonNullable<React.ComponentProps<typeof DeploymentEnvironmentDraft>['actions']>
   >(
     () => ({
-      prepareCreate: async () => ({
+      prepareCreate: async (input) => ({
+        input: { ...input, serverId: SERVER_ID, requestKey: 'specimen' },
         review: null,
-        run: async () => ({ ok: false as const, error: 'specimen_noop' }),
+        run: async () => { throw new Error('specimen_noop'); },
       }),
-      checkPlatformTarget: async () => ({ ok: false as const, error: 'specimen_noop' }),
-      inspectPlatformTarget: async () => ({ ok: false as const, error: 'specimen_noop' }),
-      link: async () => ({ ok: false as const, error: 'specimen_noop' }),
+      checkPlatformTarget: async () => { throw new Error('specimen_noop'); },
+      inspectPlatformTarget: async () => ({ ok: false as const, code: 'specimen_noop' }),
+      link: async () => { throw new Error('specimen_noop'); },
     }),
     [],
   );
@@ -1699,7 +1699,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.space.s12,
     paddingVertical: 0,
-    backgroundColor: theme.colors.surface.primary,
+    backgroundColor: theme.colors.surface.base,
   },
   machineSelectLeft: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, flex: 1, minWidth: 0 },
   machineSelectName: { color: theme.colors.text.primary },

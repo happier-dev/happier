@@ -105,6 +105,7 @@ export function MachineSignInsSpecimen(
         rows={ROWS}
         editable
         onSignIn={warn}
+        onUseConnected={warn}
       />
     </ItemList>
   );

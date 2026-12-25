@@ -28,6 +28,7 @@ export const VOICE_PRESENCE_FIXTURE_STATES: readonly VoicePresenceFixtureState[]
 ];
 
 const NOOP = (): void => {};
+const SPECIMEN_SERVICE = { service: 'OpenAI Realtime' };
 const SPECIMEN_STARTED_AT = Date.now() - 134_000;
 
 const SURFACE_STATE: Readonly<Record<VoicePresenceFixtureState, VoiceSurfaceState>> = {
@@ -92,7 +93,7 @@ export function buildVoicePresenceFixture(state: VoicePresenceFixtureState): Voi
     // The projection's own failure captions: how to unblock, or the runtime's reason (a lost transport).
     const captionLabel = state === 'blocked'
         ? t('voicePresence.captions.blocked')
-        : state === 'failed' ? t(resolveVoiceMachineErrorTranslationKey('transport_disconnect')) : state === 'stop_failed' ? t(STOP_FAILED_COPY_KEY) : state === 'start_failed' ? translateVoiceReadiness(START_FAILED_COPY_KEY, { service: 'Local voice' }) : state === 'live' ? t('voiceSurface.a11y.microphoneInactive') : '';
+        : state === 'failed' ? translateVoiceReadiness(resolveVoiceMachineErrorTranslationKey('transport_disconnect'), SPECIMEN_SERVICE) : state === 'stop_failed' ? translateVoiceReadiness(STOP_FAILED_COPY_KEY, SPECIMEN_SERVICE) : state === 'start_failed' ? translateVoiceReadiness(START_FAILED_COPY_KEY, { service: 'Local voice' }) : state === 'live' ? t('voiceSurface.a11y.microphoneInactive') : '';
     return {
         ...control,
         statusCell: state === 'working' || state === 'needs_you' ? state : control.statusCell,
@@ -154,7 +155,7 @@ export function buildVoicePresenceSurfaceFixture(state: VoicePresenceFixtureStat
         providerLabel: 'OpenAI Realtime',
         startStopLabel: '',
         status: attemptControl.live ? 'connected' : 'disconnected',
-        subtitle: state === 'failed' ? 'OpenAI Realtime isn’t set up on this device' : state === 'stop_failed' ? t(STOP_FAILED_COPY_KEY) : null,
+        subtitle: state === 'failed' ? 'OpenAI Realtime isn’t set up on this device' : state === 'stop_failed' ? translateVoiceReadiness(STOP_FAILED_COPY_KEY, SPECIMEN_SERVICE) : null,
         targetLabel: null,
         toggleActivityLabel: '',
         transcriptEntries: SPECIMEN_TURNS,

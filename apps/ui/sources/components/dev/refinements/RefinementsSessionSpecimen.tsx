@@ -103,7 +103,7 @@ export function RefinementsSessionSpecimen(props: Readonly<{ frame: string | nul
             <Text variant="meta" style={styles.caption}>MCP App · cannot show here</Text>
             <HostedHtmlMcpAppSurface title="show_funnel" testID="specimen-mcp" fallback={<CodeView code={'Checkout funnel, Nov 24 – Nov 30: biggest drop Shipping → Payment (−42%).'} />}
                 mcpApp={{ mountKey: 'specimen', html: '<p>Checkout funnel</p>', csp: {}, input: {}, result: {},
-                    callTool: async () => ({ ok: false, code: 'specimen' }) }} />
+                    callTool: async () => ({ ok: false, errorCode: 'specimen', error: 'specimen' }) }} />
         </View> : null}
     </ScrollView>;
 }

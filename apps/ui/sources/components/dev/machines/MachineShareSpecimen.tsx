@@ -162,7 +162,7 @@ function readController(id: StateId): Controller {
     grantCount: 3,
     accessClass: {
       own: null, reason: null, restrictedChoiceEnabled: true, canChooseRestrictedForMe: false, restrictedForMe: false,
-      toggleOperation: { kind: 'idle' }, setRestrictedForMe: noop, machineRestricted: false, setGrantAccessClass: noop,
+      toggleOperation: { kind: 'idle' }, setRestrictedForMe: noop, machineRestricted: false, setGrantAccessClass: noop, forAdding: null, setForAdding: noop,
     },
     loading: false,
     issue: undefined,

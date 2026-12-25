@@ -21,7 +21,8 @@ export type MachineAdminAccessSpecimenState =
   | 'reading'
   | 'failed'
   | 'allowed'
-  | 'none';
+  | 'none'
+  | 'before';
 
 type Observation = NonNullable<MachineAuthorityInputV1['observation']>;
 const observation = (

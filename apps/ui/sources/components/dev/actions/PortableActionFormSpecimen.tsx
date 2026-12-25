@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 
 import { createActionInputForm } from '@/components/plugins/actions/actionInputForm';
 import { presentActionInputForm } from '@/components/plugins/actions/presentActionInputForm';
@@ -36,7 +37,7 @@ const DECLARATION = {
     required: ['note'],
     additionalProperties: false,
   },
-} as const;
+} satisfies { title: string; description: string; inputSchema: PluginJsonSchemaV2 };
 
 const FAILED_OUTCOME = {
   ok: false,

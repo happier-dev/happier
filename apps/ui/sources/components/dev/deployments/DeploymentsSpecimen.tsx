@@ -392,7 +392,7 @@ const specimenDnsComparison = { expectedIpv4: '192.0.2.10', answered: { A: ['192
 // `dns-mismatch-long`: the name answers several records of both families, the longest answer a row has to hold.
 const specimenLongDnsComparison = { expectedIpv4: '192.0.2.10',
   answered: { A: ['192.0.2.20', '192.0.2.21'], AAAA: ['2001:db8:85a3::8a2e:370:7334'] } };
-const dnsMismatchTabs = (tabs: string) => tabs === 'dns-mismatch' || tabs === 'dns-mismatch-long';
+const dnsMismatchTabs = (tabs: string | undefined) => tabs === 'dns-mismatch' || tabs === 'dns-mismatch-long';
 const specimenDnsHealth = {
   status: 'down' as const,
   cause: { kind: 'dns' as const, reason: 'dns_mismatch', vantage: 'sameMachine' as const, observerMachineId: 'machine-a' },

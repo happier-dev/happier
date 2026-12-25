@@ -240,9 +240,9 @@ export function StorageSpecimen(
   const items = React.useMemo(() => {
     const artifacts = labArtifacts(now, props.state === 'unknown');
     // The lab's page as the storage read owner reports it: largest first, an Artifact's old versions and a Discussion file among them.
-    const page: StorageInventoryItemV1[] = [
-      ...artifacts.map((artifact) => ({ id: artifact.id, kind: 'artifacts' as const, storedSizeBytes: artifact.storedSizeBytes ?? null,
-        createdAt: artifact.updatedAt, location: { kind: 'artifact' as const, artifactId: artifact.id } })),
+    const entries: StorageInventoryItemV1[] = [
+      ...artifacts.map((artifact): StorageInventoryItemV1 => ({ id: artifact.id, kind: 'artifacts', storedSizeBytes: artifact.storedSizeBytes ?? null,
+        createdAt: artifact.updatedAt, location: { kind: 'artifact', artifactId: artifact.id } })),
       { id: 's2', kind: 'artifactOldVersions', storedSizeBytes: 186 * MB, createdAt: now - 2 * DAY, viewerMayTrim: true,
         trimPreviewBytes: 186 * MB,
         location: { kind: 'artifact', artifactId: 's2' } },
@@ -250,7 +250,8 @@ export function StorageSpecimen(
         location: { kind: 'discussion', discussionId: 'specimen-discussion', messageId: 'specimen-message', attachmentId: 'blob-repro' } },
       { id: 'blob-trace', kind: 'discussionAttachments', storedSizeBytes: 18.6 * MB, createdAt: now - 13 * DAY, viewerMayRemove: true,
         location: { kind: 'discussion', discussionId: 'specimen-planning', messageId: 'specimen-trace', attachmentId: 'blob-trace' } },
-    ].sort((left, right) => (right.storedSizeBytes ?? -1) - (left.storedSizeBytes ?? -1));
+    ];
+    const page = entries.sort((left, right) => (right.storedSizeBytes ?? -1) - (left.storedSizeBytes ?? -1));
     // The page's one exact message read, as the binding's would settle it.
     const exact = new Map([
       [discussionStorageMessageKey('specimen-discussion', 'specimen-message'),

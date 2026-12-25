@@ -46,7 +46,8 @@ export function buildHomeWidgetAddAsk(input: Omit<Parameters<typeof openSessionA
         title: t('widgetAdd.askTitle'),
         draft,
         note: t('widgetAdd.askNote'),
-        onPick: () => openSessionAuthoringSeed({ ...input, seed: { prompt: draft } }),
+        // The seed's owner shows every outcome other than an opened draft itself.
+        onPick: () => { void openSessionAuthoringSeed({ ...input, seed: { prompt: draft } }); },
     };
 }
 

@@ -143,7 +143,6 @@ function reviewFor(
 export function MachineNetworkReviewSpecimen(
   props: Readonly<{ state: MachineNetworkReviewSpecimenState }>,
 ) {
-  const reviewing = props.state === 'review' || props.state === 'applying';
   return (
     <ItemList>
       <PageHeader
@@ -163,11 +162,9 @@ export function MachineNetworkReviewSpecimen(
         controls={{
           review: reviewFor(props.state),
           draft: null,
-          observed: reviewing,
           onDraft: noop,
           onPrepare: noop,
           onPrepareChange: noop,
-          onPrepareObserved: noop,
           onApply: noop,
           onCancel: noop,
           onOpenApproval: noop,

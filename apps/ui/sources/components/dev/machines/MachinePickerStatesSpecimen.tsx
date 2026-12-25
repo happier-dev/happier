@@ -155,14 +155,14 @@ const PRESETS = [
 const own = (hours: number) => ({ includedMillicredits: 30_000, availableMillicredits: hours * 1_000 });
 const team = (id: string, name: string, hours: number) => ({ team: { id, name }, ...own(hours) });
 const CLOUD_SOURCES: Readonly<Record<string, Parameters<typeof buildCloudComputerOffers>[0]['offer']>> = {
-  'cloud-1': { sizes: ['small'], sources: [own(24.5)] },
-  'cloud-2': { sizes: ['small'], sources: [own(24.5), team('fathom', 'Fathom', 30)] },
-  'cloud-4': { sizes: ['small'], sources: [own(24.5), team('fathom', 'Fathom', 30), team('northwind', 'Northwind Trading Company', 3.2), team('studio', 'Studio', 12)] },
-  'cloud-none': { sizes: ['small'], sources: [own(0), team('fathom', 'Fathom', 30)] },
-  'cloud-encrypted': { sizes: ['small'], sources: [own(30)], encrypted: true },
-  'cloud-team': { sizes: ['small'], sources: [team('fathom', 'Fathom', 30)] },
-  'cloud-all-none': { sizes: ['small'], sources: [own(0), team('fathom', 'Fathom', 0)] },
-  'cloud-first': { sizes: ['small'], sources: [own(30)] },
+  'cloud-1': { sizes: ['small'], encrypted: false, sources: [own(24.5)] },
+  'cloud-2': { sizes: ['small'], encrypted: false, sources: [own(24.5), team('fathom', 'Fathom', 30)] },
+  'cloud-4': { sizes: ['small'], encrypted: false, sources: [own(24.5), team('fathom', 'Fathom', 30), team('northwind', 'Northwind Trading Company', 3.2), team('studio', 'Studio', 12)] },
+  'cloud-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 30)] },
+  'cloud-encrypted': { sizes: ['small'], encrypted: true, sources: [own(30)] },
+  'cloud-team': { sizes: ['small'], encrypted: false, sources: [team('fathom', 'Fathom', 30)] },
+  'cloud-all-none': { sizes: ['small'], encrypted: false, sources: [own(0), team('fathom', 'Fathom', 0)] },
+  'cloud-first': { sizes: ['small'], encrypted: false, sources: [own(30)] },
 };
 
 /** The place of a schedule as its window shows it (`TriggerRunsOnRow`, `value`), on this specimen's machines. */

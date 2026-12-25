@@ -124,13 +124,17 @@ export function FreshCopyStatesSpecimen(
           kind: 'failed',
           text: t('projectWorkers.removeFailed'),
           reason: t('workspaceSync.error.dependenciesUnavailable'),
-          errorCode: 'workspace_sync_dependencies_unavailable',
-          failureCause: {
-            phase: 'workspace_sync.retirement.dependencies',
-            errorClass: 'Error',
+          failure: {
+            ok: false,
             errorCode: 'workspace_sync_dependencies_unavailable',
-            httpStatus: null,
-            nativeErrorCode: 'RPC_FORBIDDEN',
+            error: 'workspace_sync_dependencies_unavailable',
+            failureCause: {
+              phase: 'workspace_sync.retirement.dependencies',
+              errorClass: 'Error',
+              errorCode: 'workspace_sync_dependencies_unavailable',
+              httpStatus: null,
+              nativeErrorCode: 'RPC_FORBIDDEN',
+            },
           },
         }
       : props.state === 'inUse'
@@ -139,7 +143,7 @@ export function FreshCopyStatesSpecimen(
             targetRootPath: copy.target.rootPath,
             kind: 'in_use',
             text: t('projectWorkers.removeInUse'),
-            errorCode: 'workspace_sync_relationship_in_use',
+            failure: { ok: false, errorCode: 'workspace_sync_relationship_in_use', error: 'workspace_sync_relationship_in_use' },
             dependencies: [
               {
                 operationId: 'specimen-run',

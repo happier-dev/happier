@@ -223,7 +223,7 @@ const WORK_GROUPS = groupWorkByState(
 
 const NEEDS_YOU_TITLE = WORK_STATE_SECTIONS.find((section) => section.key === 'needsYou')!.title;
 const NO_TITLE_TAILS: ReadonlyMap<string, number> = new Map();
-const NO_ROWS: ReadonlyMap<never, never> = new Map();
+const NO_ROWS: ReadonlyMap<never, never> = new Map<never, never>();
 
 function useSpecimenServerId(): string {
   const accountScope = useActiveServerAccountScope();

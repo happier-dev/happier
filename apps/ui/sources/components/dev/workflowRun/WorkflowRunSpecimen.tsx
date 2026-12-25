@@ -76,7 +76,7 @@ const definition = createWorkflowDefinitionFixture({
  * Every Run has one root invocation; its steps are its members. Without it each step projects
  * as the Run itself and every Activity row reads "Untitled run".
  */
-function rootInvocation(lifecycle: 'completed' | 'failed' | 'running') {
+function rootInvocation(lifecycle: 'completed' | 'failed' | 'running' | 'needs_attention') {
   return createWorkflowInvocationIndexFixture({
     id: 'inv-root',
     sequence: '0',

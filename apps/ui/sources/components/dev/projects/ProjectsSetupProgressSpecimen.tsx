@@ -75,6 +75,7 @@ export function ProjectsSetupProgressSpecimen() {
             id: 'acme-web-specimen',
             revision: 1,
             name: 'acme/web',
+            owner: { kind: 'account', accountId: scope.accountId },
             audience: [],
             createdByAccountId: scope.accountId,
           },

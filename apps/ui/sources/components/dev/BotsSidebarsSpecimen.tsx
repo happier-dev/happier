@@ -42,14 +42,12 @@ const AUTOMATION_ROWS: readonly Readonly<{
 function AutomationsSpecimen() {
     const [paused, setPaused] = React.useState(false);
     const [suggestions, setSuggestions] = React.useState(false);
-    const addAnchor = React.useRef<View>(null);
-    const linkAnchor = React.useRef<View>(null);
     return <SessionAutomationsPaneContent summary={{ enabledCount: 4, failedCount: 1 }}
         bot={{ title: 'Release captain', pause: { value: paused, change: setPaused }, suggestions: { value: suggestions, change: setSuggestions } }}>
         <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} page
             title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.info')}
             controls={{ automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
-                link: null, addAnchor, linkAnchor, onAutomate: noop }}
+                link: null, addAnchor: noop, linkAnchor: noop, onAutomate: noop }}
             rows={AUTOMATION_ROWS.map(row => <TriggerRow key={row.title} testID={row.title} title={row.title}
                 qualifier={row.qualifier} enabled={!row.off} glyph={row.glyph} onToggle={noop} onPress={noop}
                 menuActions={ROW_MENU} outcome={row.outcome ?? null} {...(row.failed ? { outcomeAction: OPEN_RUN } : {})} />)}

@@ -54,7 +54,9 @@ import { useBotTemplatePublicationSeed } from './useBotTemplatePublicationSeed';
 
 type TextField = { [K in keyof PluginPublishFields]: PluginPublishFields[K] extends string ? K : never }[keyof PluginPublishFields];
 type CopyKey = Parameters<typeof t>[0];
-const copy = (key: keyof typeof import('@/text/translations/pluginPublishTranslations').pluginPublishTranslations.en) =>
+type PublishCopy = typeof import('@/text/translations/pluginPublishTranslations').pluginPublishTranslations.en;
+/** The page's words without values to fill in; those go through `t` with their values. */
+const copy = (key: { [K in keyof PublishCopy]: PublishCopy[K] extends string ? K : never }[keyof PublishCopy]) =>
     t(`settingsPlugins.publish.${key}`);
 /** Everything on the page runs on the chosen Machine, so with none chosen that is the one blocker named. */
 const chooseMachineReason = () => copy('machineRequired');

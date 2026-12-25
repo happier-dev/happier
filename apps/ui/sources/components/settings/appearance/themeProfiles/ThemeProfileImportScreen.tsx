@@ -61,7 +61,7 @@ export const ThemeProfileImportScreen = React.memo(function ThemeProfileImportSc
             } } : {}),
         });
         if (!result.ok) {
-            setError('resourceId' in result && result.error !== 'invalid_theme'
+            setError(result.error === 'include_unavailable' || result.error === 'include_cycle'
                 ? t(`settingsAppearance.themeProfiles.importErrors.${result.error}`, { path: result.relativePath ?? result.resourceId })
                 : t(`settingsAppearance.themeProfiles.importErrors.${result.error}`));
             setWarnings(0);

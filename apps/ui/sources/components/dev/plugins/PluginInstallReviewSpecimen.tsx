@@ -270,7 +270,7 @@ export function PluginInstallReviewSpecimen(
     }).catch(error => { if (!controller.signal.aborted) throw error; });
     return () => { controller.abort(); dispose?.(); };
   }, [accountId, machineId, serverId, serverIdentityId, state]);
-  if (!ready) return <ItemList presentation="page" />;
+  if (!ready) return <ItemList presentation="page">{null}</ItemList>;
   return state === 'single' ? <SingleReview machineId={machineId} /> : <CombinedReview state={state} />;
 }
 
@@ -379,5 +379,5 @@ function SingleReview(props: Readonly<{ machineId: string }>) {
     approvalPending: true,
     serverId: scope?.serverId ?? null,
   });
-  return <ItemList presentation="page" />;
+  return <ItemList presentation="page">{null}</ItemList>;
 }

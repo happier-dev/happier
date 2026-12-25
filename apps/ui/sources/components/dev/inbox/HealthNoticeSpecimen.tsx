@@ -1,6 +1,5 @@
 import * as React from 'react';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
+import type { FailureActionOutcome } from '@happier-dev/protocol/plugins/contributions/ui/failureActionPresentation';
 
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { InboxNoticeDetail } from '@/components/inbox/detail/InboxItemDetail';
@@ -14,28 +13,24 @@ import type { BoundHealthNoticeInvestigation } from '@/components/inbox/detail/h
  * `?eligible=0` an alert whose stored evidence cannot start an investigation. It proves composition
  * only; the loaded notice is judged on real health data.
  */
-const SELECTION: TriageSessionHandoffSelectionV1 = {
-  configuredActionId: 'investigate', sessionChoice: { kind: 'configured' },
-  agentChoice: { kind: 'configured' }, delivery: 'configured',
+const HANDOFFS: Record<string, FailureActionOutcome> = {
+  approval: { kind: 'approval', artifactId: 'approval-specimen' },
+  selection: { kind: 'selectionRequired', fields: ['agentChoice'] },
+  uncertain: { kind: 'uncertain' },
+  unavailable: { kind: 'unavailable', code: 'targetUnavailable' },
+  notSetUp: { kind: 'unavailable', code: 'configuredActionUnavailable', configuredActionId: 'investigate', recovery: 'configure' },
 };
-const HANDOFFS: Record<string, ActionExecuteResult> = {
-  approval: { ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-specimen', actionId: 'action.invoke' } },
-  selection: { ok: true, result: { v: 1, handoff: { kind: 'selectionRequired', fields: ['agentChoice'] } } },
-  uncertain: { ok: true, result: { v: 1, handoff: { kind: 'uncertain', phase: 'create', session: null } } },
-  unavailable: { ok: true, result: { v: 1, handoff: { kind: 'unavailable', reason: 'targetUnavailable' } } },
-  notSetUp: { ok: true, result: { v: 1, handoff: { kind: 'unavailable', reason: 'configuredActionUnavailable' } } },
-};
-const OPENED: ActionExecuteResult = { ok: true, result: { v: 1, handoff: { kind: 'composed', destination: { kind: 'newSessionDraft' } } } };
-function placementChoice(machineId: string): ActionExecuteResult {
+const OPENED: FailureActionOutcome = { kind: 'started' };
+function placementChoice(machineId: string): FailureActionOutcome {
   const folder = (rootPath: string, workspaceId: string) => ({ serverId: 'specimen', workspaceId, machineId, rootPath });
-  return { ok: true, result: { v: 1, handoff: { kind: 'placement_choice_required', reason: 'ambiguous_workspace', candidates: [
+  return { kind: 'placement_choice_required', reason: 'ambiguous_workspace', candidates: [
     { machine: { serverId: 'specimen', machineId }, workspace: folder('~/srv/checkout-api', 'ws-checkout'), reachable: true },
     { machine: { serverId: 'specimen', machineId }, workspace: folder('~/srv/checkout-api-staging', 'ws-staging'), reachable: true },
     { machine: { serverId: 'specimen', machineId: 'specimen-offline' }, reachable: false },
   ], agents: [
     { targetKey: 'agent:happier.agent.claude/claude', label: 'Claude Code' },
     { targetKey: 'agent:happier.agent.codex/codex', label: 'Codex' },
-  ] } } };
+  ] };
 }
 const CREATED_AT = Date.now() - 12 * 60_000;
 const dismiss = async () => {};
@@ -43,9 +38,8 @@ const dismiss = async () => {};
 export function HealthNoticeSpecimen(props: Readonly<{ outcome: string; recovered: boolean; machineId: string;
   kind?: 'service' | 'sentry'; eligible?: boolean }>) {
   const investigation = React.useMemo<BoundHealthNoticeInvestigation>(() => ({
-    readChoices: async () => ({ v: 1, kind: 'choices', defaultActionId: 'investigate', actions: [{ label: 'Investigate', selection: SELECTION }] }),
-    resume: () => null,
-    run: async (_selection, options) => {
+    readAgentActions: async () => [{ actionId: 'investigate', label: 'Investigate', launchMode: 'start', startable: true }],
+    launch: async (_intent, options) => {
       await new Promise((resolve) => setTimeout(resolve, 700));
       // A placement choice answers once; the chosen Machine and folder open the draft.
       if (props.outcome === 'placement') return options.placement ? OPENED : placementChoice(props.machineId);

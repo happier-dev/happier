@@ -3,6 +3,8 @@ import { View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { Href } from 'expo-router';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/actionExecutor';
@@ -299,7 +301,7 @@ function deliveryRequests(scope: ServerAccountScope): readonly OpenApprovalAtten
     } as unknown as ApprovalRequest;
     return { artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-delivery-${id}`,
       serverId: scope.serverId, actionId: approval.actionId, title: approval.summary }),
-      header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval) }, approval };
+      header: buildApprovalRequestArtifactHeaderV1(approval) }, approval };
   };
   return [
     settled('held', { status: 'held', localId: 'approval-result:dev-held', code: 'session_input_target_unavailable',
@@ -316,7 +318,7 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
   const entry = (id: string, approval: ApprovalRequest): OpenApprovalAttentionArtifactForSession => ({
     artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${id}`,
       serverId: scope.serverId, actionId: approval.actionId, title: approval.summary }),
-      header: buildApprovalRequestArtifactHeaderV1(approval), body: JSON.stringify(approval) },
+      header: buildApprovalRequestArtifactHeaderV1(approval) },
     approval,
   });
   if (scene === 'question') return [];
@@ -407,12 +409,12 @@ export function ApprovalCardSpecimen(
   React.useEffect(() => {
     // `workflowReasonUnnamed` leaves its Run unread, as on a device that can't open it.
     if (REASON_SOURCES[props.scene] === undefined || props.scene === 'workflowReasonUnnamed' || !scope) return;
-    storage.getState().applyWorkflowRunListPage({ windowId: 'dev-approval-card', mode: 'replace', nextCursor: null, metadataByRunId: {},
+    storage.getState().applyWorkflowRunListPage({ windowId: 'account:dev-approval-card', mode: 'replace', nextCursor: null, metadataByRunId: {},
       runs: [createWorkflowRunSummaryFixture({ id: REASON_RUN_ID, state: 'running',
         ownerAccountId: props.scene === 'workflowReasonViewer' ? 'dev-other-account' : scope.accountId,
         origin: { kind: 'automation', automationId: 'dev-automation', cause: { kind: 'conversation',
-          triggerId: 'dev-trigger',
-          occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });
+          triggerId: AutomationTriggerIdSchema.parse('dev-trigger'),
+          occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1_800_000_000_000 } } })] });
   }, [props.scene, scope]);
   const requests = React.useMemo<
     readonly OpenApprovalAttentionArtifactForSession[]

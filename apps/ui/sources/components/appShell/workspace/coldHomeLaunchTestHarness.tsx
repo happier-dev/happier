@@ -13,6 +13,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials, createLegacyAc
 import type { BrowserIrohHomeCarrier, BrowserIrohHomeCarrierRequest } from '@/sync/runtime/browserIroh/homeCarrier/browserHomeCarrier';
 import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getHomeHubDefaultLayoutV1, homeHubDefaultWidgetInstanceId } from '@happier-dev/protocol/home';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
@@ -158,8 +159,8 @@ export async function expectColdHomeLaunch(
                 ? createAccountTokenForTests(accountId, { currentAccount: true, signInId: 'recovery-key-device' }) : token,
             secret: Buffer.alloc(32, 7).toString('base64url'),
             ...(typeof connection === 'object' && connection.activeKey ? {} : { custody: 'historical' as const }) };
-    const target = destination === 'home' ? { kind: 'home' as const, params: {} }
-        : { kind: 'session' as const, params: { id: 'uncached-session' } };
+    const target: Readonly<{ kind: 'home' | 'session'; params: Readonly<Record<string, string>> }> = destination === 'home'
+        ? { kind: 'home', params: {} } : { kind: 'session', params: { id: 'uncached-session' } };
     // This Home offers no sign-in with a recovery key, so a refused one can't be renewed.
     const keySignInUnavailable = connection === 'refused-key-login-off' || connection === 'refused-no-challenge';
     const refusedSignIn = connection === 'refused-paired' || connection === 'refused-0.2' || isRefusedKey || keySignInUnavailable;
@@ -206,7 +207,9 @@ export async function expectColdHomeLaunch(
                     if (path === '/v1/features' || path === '/v1/features/authenticated') {
                         return Response.json(createRootLayoutFeaturesResponse());
                     }
-                    return createEmptyAccountBootstrapHttpResponse(path, init);
+                    const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
+                    if (!bootstrap) throw new Error(`The fixture Home has no answer for ${path}`);
+                    return bootstrap;
                 },
                 createWebSocket() { throw new Error('The test ends at the first identity read'); },
                 release: async () => {},
@@ -614,8 +617,8 @@ export async function expectColdHomeLaunch(
                     const { settings } = storage.getState();
                     try {
                         await act(async () => {
-                            storage.setState({ settings: { ...settings, actionsSettingsV1: { v: 1,
-                                actions: { 'links.openExternal': { enabled: false } } } } });
+                            storage.setState({ settings: { ...settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                                actions: { 'links.openExternal': { enabled: false } } }) } });
                         });
                         open.mockClear();
                         await pressUpdates();
