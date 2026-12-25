@@ -1310,7 +1310,7 @@ describe('machine/1 Iroh admission route', () => {
     }
   });
 
-  it('rejects a finite-transfer target that attempts to add a local capability layer', async () => {
+  it.each([['c'.repeat(64), 204], ['not-a-capability', 403]] as const)('passes on a finite transfer\'s own local capability only when it is one (%s)', async (localCapability, statusCode) => {
     const app = createPeerMediationLoopbackApp({
       nowMs: () => 2_000,
       expected: {
@@ -1324,7 +1324,7 @@ describe('machine/1 Iroh admission route', () => {
         allowedFlows: ['finite_transfer'],
         resolveApplicationTarget: () => ({
           port: 46_001,
-          localCapability: 'c'.repeat(64),
+          localCapability,
         }),
       },
     });
@@ -1336,9 +1336,9 @@ describe('machine/1 Iroh admission route', () => {
       payload: createIrohMachineHandshake(),
     });
 
-    expect(response.statusCode).toBe(403);
-    expect(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]).toBeUndefined();
-    expect(response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]).toBeUndefined();
+    expect(response.statusCode).toBe(statusCode);
+    expect(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]).toBe(statusCode === 204 ? '46001' : undefined);
+    expect(response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]).toBe(statusCode === 204 ? localCapability : undefined);
     await app.close();
   });
 
