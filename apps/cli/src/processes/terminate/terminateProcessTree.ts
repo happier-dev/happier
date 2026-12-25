@@ -90,6 +90,7 @@ type ProcessTreeModule = {
     terminateProcessTree(proc: ProcessTreeRoot, opts?: ProcessTreeOptions): Promise<void>;
     terminateTargets(input: ProcessTreeTerminationInput): Promise<ProcessTreeTerminationResult>;
     captureTargets(root: Readonly<{ pid: number; start?: ProcessStartIdentity }>): Promise<ProcessTreeCapture>;
+    captureEndedGroup(pgid: number): Promise<readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]>;
   };
 };
 
@@ -127,6 +128,11 @@ function getDefaultOwner() {
 /** Observation-only native identities, for existing root/owner lifecycle retention. */
 export async function captureProcessTree(root: Readonly<{ pid: number; start?: ProcessStartIdentity }>): Promise<ProcessTreeCapture> {
   return await getDefaultOwner().captureTargets(root);
+}
+
+/** The programs a root that has just ended left in the group it led (POSIX). */
+export async function captureEndedProcessGroup(pgid: number): Promise<readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]> {
+  return await getDefaultOwner().captureEndedGroup(pgid);
 }
 
 /** Let an owned root finish its shutdown before its captured descendants are stopped. */

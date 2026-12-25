@@ -453,6 +453,28 @@ describe('spawnSupervisedPluginProcess', () => {
         }
     });
 
+    it.skipIf(process.platform === 'win32')('ends the silent program a service command left behind when it ended', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'happier-left-behind-'));
+        const pidPath = join(directory, 'pid');
+        const supervised = spawnSupervisedPluginProcess({
+            command: '/bin/sh',
+            args: ['-c', `sleep 300 >/dev/null 2>&1 & echo "$!" > '${pidPath}'`],
+            env: { PATH: process.env.PATH ?? '' },
+            spawnOptions: { detached: true }, endsWholeProcessGroup: true,
+        });
+        await supervised.handle.wait();
+        const left = Number(readFileSync(pidPath, 'utf8'));
+        try {
+            expect(isPidAlive(left)).toBe(true);
+            await supervised.dispose('caller');
+            await expect(supervised.waitForSettlement()).resolves.toEqual({ status: 'ended' });
+            expect(isPidAlive(left)).toBe(false);
+        } finally {
+            if (isPidAlive(left)) { process.kill(left, 'SIGKILL'); await waitForProcessExit(left); }
+            rmSync(directory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps process identity host-private without narrowing semantic handle operations', async () => {
         const supervised = spawnSupervisedPluginProcess({
             command: process.execPath,

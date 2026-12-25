@@ -14838,6 +14838,7 @@ const enLocalServices = {
         : 'The action outcome is unknown. Check this service on the selected machine before trying again.',
       portInUse: ({ port }: { port: number }) => `Port ${port} is already in use. Stop the existing service or choose another port.`,
       portInUseSameProject: ({ port }: { port: number }) => `Port ${port} is already in use by this project. Use the running service or choose another port.`,
+      programLeftInBackground: 'The command ended and left its program running in the background, so Happier stopped it. Run the program in the foreground, without “&”.',
       processExit: ({ code }: { code: string }) => `The service exited with code ${code}. Check Details before trying again.`,
       portsUnavailable: 'Happier couldn’t assign ports for this workspace. Try again, or choose new ports.',
       openRunning: ({ service }: { service: string }) => `Open running ${service}`,

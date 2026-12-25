@@ -69,6 +69,14 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         return { status: 'ok', capturedAtMs: table.snapshot.capturedAtMs,
             capturedTargets: rows.map(member => ({ pid: member.pid, start: member.start })) };
     }
+    /** Who is still in the group of a root that has just ended. Asked at that exit: a group keeps its number while it has members. */
+    async function captureEndedGroup(pgid) {
+        if (probeProcessGroupLiveness?.(pgid) === 'absent') return [];
+        const table = await census(undefined, undefined, []);
+        // The number names a running process again: that is somebody else's group.
+        if (!table || present(table.index.byPid.get(pgid))) return [];
+        return membersOfPgid(table.index, pgid).filter(present).map(member => ({ pid: member.pid, start: member.start }));
+    }
     async function terminateTargets(input, options = {}) {
         let signalAuthorityRefused = false;
         const captured = new Map();
@@ -396,7 +404,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             ...(options?.endsWholeProcessGroup ? { containment: { kind: 'process_group', pgid: proc.pid } } : {}) }, options);
         if (result.status !== 'complete') throw incomplete(result);
     }
-    return { terminateProcessTree, terminateTargets, captureTargets };
+    return { terminateProcessTree, terminateTargets, captureTargets, captureEndedGroup };
 }
 
 // Hosts pass their own census and process tools as adapters, so this file stays free of

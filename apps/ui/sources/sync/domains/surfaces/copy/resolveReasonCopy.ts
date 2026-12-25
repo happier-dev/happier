@@ -1201,6 +1201,7 @@ export function resolveReasonCopy(input: Readonly<{
         ? t(observation.code === 'EACCES' || observation.code === 'EPERM' ? 'localServices.inventory.scanCause.rootDenied'
             : observation.code === 'ENOENT' ? 'localServices.inventory.scanCause.rootMissing'
             : 'localServices.inventory.scanCause.rootUnreadable', { path: observation.root })
+        : failure?.cause === 'program_left_in_background' ? t('localServices.actions.failure.programLeftInBackground')
         : startFailed && input.serviceName
         ? t('localServices.actions.failure.namedStartFailed', { service: input.serviceName })
         : (input.kind === 'browserFrame' || input.kind === 'browserStatus')

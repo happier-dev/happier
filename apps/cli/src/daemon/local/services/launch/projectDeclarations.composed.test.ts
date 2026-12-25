@@ -487,6 +487,24 @@ describe('accepted Project Service declaration starter', () => {
         expect((await row())?.actions).toContain('start');
     });
 
+    it.skipIf(process.platform === 'win32')('ends a program its command left in the background, and says so', async () => {
+        const h = await fixture(false, undefined, true, undefined, 'home', 'home', undefined, undefined, false, false, true);
+        const pidPath = join(h.root, 'pid');
+        const server = join(h.root, 'server.cjs');
+        await writeFile(server, `require('node:http').createServer((request, response) => response.end('ok')).listen(45_552, '127.0.0.1');
+require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`);
+        await writeFile(join(h.root, '.happier/project.json'), JSON.stringify({ ...h.manifest, services: { worker: { port: 45_552,
+            source: { kind: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(server)} > dev.log 2>&1 & while [ ! -s ${JSON.stringify(pidPath)} ]; do sleep 0.05; done` } } } }));
+        const review = await h.selectStart();
+        const result = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+        const pid = Number(await readFile(pidPath, 'utf8'));
+        try {
+            expect(() => process.kill(pid, 0)).toThrow();
+            expect(result).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
+                establishmentFailure: { cause: 'program_left_in_background', exitCode: 0 } });
+        } finally { try { process.kill(pid, 'SIGKILL'); } catch { /* already ended */ } }
+    });
+
     it('starts with required Project Saved Secret bindings', async () => {
         const h = await fixture();
         const marker = join(h.targetRoot, 'secret-matched');
@@ -3306,9 +3324,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
                     || !('childPid' in pids) || typeof pids.childPid !== 'number') throw new Error('Expected actual OS tree identities');
                 const parentPid = pids.parentPid;
                 const childPid = pids.childPid;
-                // The canonical identity-safe owner cannot discover survivors
-                // from a departed numeric root. Retain exact fixture identities
-                // before injecting that unexpected root exit for explicit cleanup.
+                // Retain exact fixture identities before injecting the unexpected root exit.
                 const captured = await processTreeBoundary.captureProcessTree({ pid: parentPid });
                 expect(captured).toMatchObject({ status: 'ok', capturedTargets: expect.arrayContaining([expect.objectContaining({ pid: childPid })]) });
                 if (captured.status !== 'ok') throw new Error('Expected observed fixture tree before root exit');
@@ -3325,14 +3341,11 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             expect(environmentObservation.signal?.aborted).toBe(false);
         } finally { terminate.mockRestore(); }
         if (capturedTree) {
-            // Restoring the OS adapter cannot manufacture custody. The real
-            // Service Stop must still retain the environment while this known
-            // survivor exists; settle only the fixture's captured generations.
-            await expect(handle.stop()).rejects.toMatchObject({ code: 'plugin_managed_server_termination_incomplete' });
-            expect(h.owner.listProjectServices()).toEqual([handle]);
-            expect(environmentObservation.signal?.aborted).toBe(false);
-            expect(await processTreeBoundary.terminateProcessTree({ targets: capturedTree.capturedTargets, tree: false }))
-                .toMatchObject({ status: 'complete' });
+            // The next Stop ends what the root left in the group this Service owns.
+            await expect(handle.stop()).resolves.toEqual({ status: 'stopped' });
+            const survivors = capturedTree.capturedTargets.filter(({ pid }) => { try { process.kill(pid, 0); return true; } catch { return false; } });
+            expect(await processTreeBoundary.terminateProcessTree({ targets: survivors, tree: false })).toMatchObject({ status: 'complete' });
+            expect(survivors).toEqual([]);
         }
         await handle?.stop();
         expect(h.owner.listProjectServices()).toEqual([]);

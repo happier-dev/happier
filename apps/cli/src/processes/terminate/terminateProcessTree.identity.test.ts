@@ -367,6 +367,13 @@ describe('process-tree generation safety', () => {
         await fixture(rows).terminateProcessTree({ pid: 4100 }, { graceMs: 1, ownedProcessGroup: true, endsWholeProcessGroup: true });
         expect(rows.has(4102)).toBe(true);
     });
+    it('names who a root that has just ended left in its group, and nobody once the number is another process', async () => {
+        vi.spyOn(process, 'kill').mockImplementation(() => true);
+        const rows = new Map([[process.pid, { parent: 1, start: 10 }], [4101, { parent: 1, start: 21, group: 4100 }], [5100, { parent: 1, start: 22, group: 5100 }]]);
+        expect((await fixture(rows).captureEndedGroup(4100)).map(member => member.pid)).toEqual([4101]);
+        rows.set(4100, { parent: 1, start: 90, group: 4100 });
+        expect(await fixture(rows).captureEndedGroup(4100)).toEqual([]);
+    });
     it('confirms an exited owned group from the group probe without reading unrelated processes', async () => {
         const rows = new Map<number, { parent: number; start: number; group?: number }>([[process.pid, { parent: 1, start: 10 }]]);
         for (let pid = 5000; pid < 5200; pid++) rows.set(pid, { parent: 1, start: pid });

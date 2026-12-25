@@ -309,7 +309,8 @@ export type LocalServiceNativePrerequisiteV1 = z.infer<typeof LocalServiceNative
 
 /** Sanitized process evidence for the existing establishment-failure family. */
 export const LocalServiceEstablishmentFailureV1Schema = lazyZodSchema(() => z.strictObject({
-  cause: z.enum(['process_exited', 'port_in_use', 'runtime_unavailable']),
+  /** `program_left_in_background`: the command ended and its program ran on without it, so Happier ended that too. */
+  cause: z.enum(['process_exited', 'program_left_in_background', 'port_in_use', 'runtime_unavailable']),
   reason: z.optional(WorktreePortsUnavailableV1Schema.shape.reason),
   causeCode: WorktreePortsUnavailableV1Schema.shape.causeCode,
   exitCode: z.optional(z.number().check(z.int())),

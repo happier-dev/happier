@@ -11488,6 +11488,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                   : '操作結果未知。重試前，請在所選機器上檢查此服務。',
       portInUse: ({ port }: { port: number }) => `連接埠 ${port} 已被佔用。請停止現有服務或選擇其他連接埠。`,
       portInUseSameProject: ({ port }: { port: number }) => `此專案已在使用連接埠 ${port}。請使用正在執行的服務或選擇其他連接埠。`,
+      programLeftInBackground: '該命令將程式留在背景後就結束了，因此 Happier 停止了該程式。請在前景執行程式，不要加「&」。',
       processExit: ({ code }: { code: string }) => `服務已結束，代碼為 ${code}。重試前請查看詳細資料。`,
       portsUnavailable: 'Happier 無法為此工作區分配連接埠。請重試，或選擇新的連接埠。',
       openRunning: ({ service }: { service: string }) => `開啟執行中的 ${service}`,

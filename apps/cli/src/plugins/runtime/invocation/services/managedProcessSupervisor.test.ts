@@ -913,17 +913,21 @@ describe('createManagedServiceProcessSupervisorHost', () => {
                     expect(() => process.kill(childPid, 0)).not.toThrow();
                     restoreTerminationBoundary();
                     const retry = { ...request, requestId: `retry-${mode}` };
-                    const unconfirmed = await routes.execute({ ...retry, confirmationNonce: createLocalServiceActionConfirmationNonceV1(retry) });
-                    expect(unconfirmed).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_server_termination_incomplete' });
-                    expect(release).not.toHaveBeenCalled();
-                    expect(owner.resolveProjectService(target)).toMatchObject({ status: 'found', handle });
-                    expect(() => process.kill(childPid, 0)).not.toThrow();
-                    // Restoring the OS adapter is not physical settlement. Only
-                    // explicit test cleanup of those observed identities is.
-                    expect(await terminateTree({ targets: capturedTree.capturedTargets, tree: false }))
-                        .toMatchObject({ status: 'complete' });
+                    // A Service owns its whole group: the next Stop ends what its root left there.
+                    if (mode === 'native') {
+                        const unconfirmed = await routes.execute({ ...retry, confirmationNonce: createLocalServiceActionConfirmationNonceV1(retry) });
+                        expect(unconfirmed).toMatchObject({ status: 'failed', reasonCode: 'plugin_managed_server_termination_incomplete' });
+                        expect(release).not.toHaveBeenCalled();
+                        expect(owner.resolveProjectService(target)).toMatchObject({ status: 'found', handle });
+                        expect(() => process.kill(childPid, 0)).not.toThrow();
+                        // Restoring the OS adapter is not physical settlement. Only
+                        // explicit test cleanup of those observed identities is.
+                        expect(await terminateTree({ targets: capturedTree.capturedTargets, tree: false }))
+                            .toMatchObject({ status: 'complete' });
+                    }
                     const retried = await routes.execute({ ...retry, confirmationNonce: createLocalServiceActionConfirmationNonceV1(retry) });
                     expect(retried.reasonCode ?? retried.status).toBe('succeeded');
+                    expect(() => process.kill(childPid, 0)).toThrow();
                     await handle.dispose();
                     expect(release).toHaveBeenCalledOnce();
                     cleanupComplete = true;

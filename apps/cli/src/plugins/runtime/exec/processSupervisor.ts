@@ -13,7 +13,7 @@ import type {
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { readProcessCensus } from '@/processes/census/processCensus';
-import { captureProcessTree, createProcessTreeTerminator, terminateProcessTree, waitForGracefulRootExitBeforeTreeStop, type ProcessTreeCapture } from '@/processes/terminate/terminateProcessTree';
+import { captureEndedProcessGroup, captureProcessTree, createProcessTreeTerminator, terminateProcessTree, waitForGracefulRootExitBeforeTreeStop, type ProcessTreeCapture } from '@/processes/terminate/terminateProcessTree';
 import {
     removeProcessCustodyHandshakeFile,
     waitForProcessCustodyHandshake,
@@ -308,6 +308,10 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         }
     };
     let rootExitObservation: Promise<unknown> | undefined;
+    // A launch that owns its whole group also owns the programs its root leaves behind there.
+    const ownsWholeGroup = input.endsWholeProcessGroup === true && process.platform !== 'win32' && input.spawnOptions?.detached === true
+        && !input.terminateProcessTree && !input.processCustody;
+    let leftInGroup: ReturnType<typeof captureEndedProcessGroup> | undefined;
     const outputListeners = new Set<(chunk: PluginProcessOutput) => void>();
     let stdoutChunks: readonly Buffer[] = [];
     let stderrChunks: readonly Buffer[] = [];
@@ -479,6 +483,10 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
     });
     child.once('exit', (exitCode, signal) => {
         freezeObserved(observedTermination(exitCode, signal));
+        if (ownsWholeGroup && child.pid) {
+            leftInGroup = captureEndedProcessGroup(child.pid);
+            void leftInGroup.catch(() => undefined);
+        }
         if (input.rootExitObservation) {
             const lifecycle = input.rootExitObservation;
             rootExitObservation = Promise.resolve(rootExitCapture).then(capture => lifecycle.ownerRemainder.observeEnd(lifecycle.owner, capture));
@@ -552,6 +560,12 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                     if (result.status !== 'complete') throw terminationIncompleteError();
                     return;
                 }
+                const left = await leftInGroup;
+                if (left?.length && child.pid) {
+                    const result = await terminateProcessTree({ targets: left,
+                        containment: { kind: 'process_group', pgid: child.pid }, ...terminationOptions(graceElapsed) });
+                    if (result.status !== 'complete') throw terminationIncompleteError();
+                }
                 const ownedProcessGroup = process.platform !== 'win32' && input.spawnOptions?.detached === true;
                 await terminateProcessTree(target, {
                     ...terminationOptions(graceElapsed),
@@ -566,7 +580,7 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
                 }
                 if (!holderOwnsStop && observed && observed.kind !== 'failed' && sharedOwner
                     && !input.terminateProcessTree && !input.processCustody
-                    && !input.waitForGracefulRootExitBeforeTreeStop) {
+                    && !input.waitForGracefulRootExitBeforeTreeStop && !(await leftInGroup)?.length) {
                     const captured = await capturedTreeOnOutput;
                     if (!captured || captured.status !== 'ok') {
                         // The original root ended, but no subtree is known. A

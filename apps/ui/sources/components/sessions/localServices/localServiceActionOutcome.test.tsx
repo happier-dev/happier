@@ -322,6 +322,13 @@ describe('useLocalServiceActionRunner', () => {
         expect(value.current?.pendingId).toBeNull();
         expect(modalSpies.alert).not.toHaveBeenCalled();
         // The plain headline must not discard a known port conflict's actionable detail.
+        // What to change in the command is the headline, not a detail.
+        await act(async () => {
+            await value.current?.run({ id: 'open-again', failureTitle: 'Open again', serviceName: 'Lumen web', serviceTarget,
+                action: async () => ({ status: 'failed', reasonCode: 'plugin_managed_service_establishment_failed',
+                    establishmentFailure: { cause: 'program_left_in_background', exitCode: 0 } }) });
+        });
+        expect(value.current?.failure?.body).toBe(t('localServices.actions.failure.programLeftInBackground'));
         const portFailure = { cause: 'port_in_use' as const, port: 5173, sameProject: true };
         await act(async () => {
             await value.current?.run({ id: 'open-again', failureTitle: 'Open again', serviceName: 'Lumen web', serviceTarget,
@@ -628,6 +635,7 @@ describe('describeRetainedLocalServiceStartFailure', () => {
         ['port_in_use', { cause: 'port_in_use', port: 33239, lastStderrLine: 'OSError: [Errno 98] Address already in use' }, '33239'],
         ['process_exited', { cause: 'process_exited', exitCode: 3 }, '3'],
         ['runtime_unavailable', { cause: 'runtime_unavailable', reason: 'port_selection_failed' }, null],
+        ['program_left_in_background', { cause: 'program_left_in_background', exitCode: 0 }, '&'],
     ])('says the %s cause in words from the operation\'s details, with the code kept under Details', (_cause, establishmentFailure, fact) => {
         const presented = describeRetainedLocalServiceStartFailure(retained(establishmentFailure));
         expect(presented).not.toBeNull();

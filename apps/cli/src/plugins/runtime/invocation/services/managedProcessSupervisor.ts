@@ -1,6 +1,7 @@
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
+import { probeProcessGroupLiveness } from '@happier-dev/cli-common/process';
 import { fetchWithCredentialRedirectRefusal, CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { toPluginHttpRedirectFailure } from '../../fetch/redirect';
 import { isAbsolute } from 'node:path';
@@ -1441,7 +1442,12 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                     // Optional listener provenance cannot erase retained exit evidence.
                 }
             }
-            return { cause: port !== undefined && (collision || !result) ? 'port_in_use' : 'process_exited',
+            // Asked before the failed Start's cleanup ends what is left in the group.
+            const rootPid = process ? readSupervisedPluginProcessIdForHost(process) : null;
+            const leftInBackground = observed?.kind === 'exit' && observed.exitCode === 0 && hostPlatform !== 'win32'
+                && rootPid !== null && probeProcessGroupLiveness(rootPid) === 'alive';
+            return { cause: port !== undefined && (collision || !result) ? 'port_in_use'
+                : leftInBackground ? 'program_left_in_background' : 'process_exited',
                 ...(observed?.kind === 'exit' ? { exitCode: observed.exitCode } : {}),
                 ...(observed?.kind === 'signal' ? { signal: observed.signal } : {}),
                 ...(lastStderrLine ? { lastStderrLine } : {}),
