@@ -250,21 +250,16 @@ describe('inactive Session in the admitted frame realm', () => {
                 expect(resumeAndSendActions()).toHaveLength(0);
                 return;
             }
-            // Send retains its composer independently of Open. Only a frame
-            // credential granted Open may offer the status line's Resume.
-            if (controls === 'send-only') expect(inputs()[0]!.props.connectionStatus?.action).toBeUndefined();
-            else expect(inputs()[0]!.props.connectionStatus?.action).toMatchObject({
-                label: 'session.pendingActivation.actions.resume', onPress: expect.any(Function),
-            });
+            // The visitor's own message starts the chat. A bare Resume would fail after the owner stopped it, and the
+            // frame can't read that, so no visitor is offered one; the owner's prompt library stays out too.
+            expect(inputs()[0]!.props.connectionStatus?.action).toBeUndefined();
+            expect(inputs()[0]!.props.promptLibrary).toBe('none');
             expect(storage.getState().machines).toEqual({});
             await act(async () => { inputs()[0]!.props.onChangeText('Continue this conversation'); });
             expect(readComposerText(inputs()[0]!)).toBe('Continue this conversation');
             // Revocation can happen after the last admitted capability projection.
             revoked = controls === 'revoked';
-            await act(async () => {
-                if (reconnectRequired || poolUnavailable || runtimeReloadRequired) await inputs()[0]!.props.connectionStatus.action.onPress();
-                else inputs()[0]!.props.onSend();
-            });
+            await act(async () => { inputs()[0]!.props.onSend(); });
             await vi.waitFor(() => expect(resumeAndSendActions().map(action => action.path)).toEqual(refusalCode
                 ? ['/v1/actions/session.open'] : ['/v1/actions/session.open', '/v1/actions/session.message.send']));
             await vi.waitFor(() => expect(inputs()[0]!.props.isSending).toBe(false));
@@ -356,12 +351,6 @@ describe('inactive Session in the admitted frame realm', () => {
             </InjectedAuthProvider> });
             await flushHookEffects();
             const input = () => screen!.tree.findByType('AgentInput' as never);
-            if (refusedAt === 'open') {
-                // Resume alone has no message to keep.
-                await act(async () => { await input().props.connectionStatus.action.onPress(); });
-                expect(modalState.current?.spies.alert).toHaveBeenCalledExactlyOnceWith('session.embedded.nobodyCanAnswer');
-                modalState.current?.spies.alert.mockReset();
-            }
             await act(async () => { input().props.onChangeText('Is anybody there?'); });
             await act(async () => { input().props.onSend(); });
             await vi.waitFor(() => expect(queue).toHaveLength(1));

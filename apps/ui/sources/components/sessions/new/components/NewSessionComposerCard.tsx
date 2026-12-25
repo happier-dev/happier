@@ -84,6 +84,10 @@ export function NewSessionComposerCard(input: Readonly<{
         atmosphereBoundary?.onFocusChange(focused);
     }, [atmosphereBoundary, props.composerDocument]);
     const reservedHeight = input.reservedHeight ?? 0;
+    const embeddedHost = useNewSessionEmbeddedHost();
+    // A host's creation profile fixes what a visitor starts: the account, tags, workflows, prompt library and
+    // composer layout are the owner's, so none of them is offered or named.
+    const offersOwnerTools = embeddedHost?.creationProfile === undefined;
     const {
         attachmentsUploadsEnabled,
         filePickerRef,
@@ -111,10 +115,10 @@ export function NewSessionComposerCard(input: Readonly<{
         isTemporaryComputer: props.isTemporaryComputer,
         selectedMachineHomeDir: props.selectedMachineHomeDir,
         selectedPath: props.selectedPath,
-        baseActionChips: [
+        baseActionChips: offersOwnerTools ? [
             ...(props.agentInputExtraActionChips ?? []),
             ...(props.composerDocument?.extraActionChips ?? []),
-        ],
+        ] : [],
         sourceContextPresentation: props.sourceContextPresentation ?? null,
         composerDocument: props.composerDocument,
     });
@@ -139,7 +143,6 @@ export function NewSessionComposerCard(input: Readonly<{
     // re-renders that leaf and nothing above it. This card follows only whether the text is empty.
     const composerEmpty = useComposerTextSelector(props.promptStore, isEmptyComposerText);
     // The host's line belongs to an empty composer: typing or the next send hands the row back.
-    const embeddedHost = useNewSessionEmbeddedHost();
     const reportComposerAgent = embeddedHost?.onComposerAgentChange;
     const { agentType, agentLabel, selectedMachineId } = props;
     React.useLayoutEffect(() => {
@@ -211,8 +214,8 @@ export function NewSessionComposerCard(input: Readonly<{
     });
 
     const extraActionChips = React.useMemo(
-        () => [workflowStart.chip, ...actionChips],
-        [workflowStart.chip, actionChips],
+        () => offersOwnerTools ? [workflowStart.chip, ...actionChips] : actionChips,
+        [offersOwnerTools, workflowStart.chip, actionChips],
     );
 
     return (
@@ -283,6 +286,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         newSessionAfterSendMode={props.automationSubmit ? undefined : props.newSessionAfterSendMode}
                         inputPresentation={input.inputPresentation}
                         {...(input.voiceAffordance === 'none' ? { voiceAffordance: 'none' as const } : {})}
+                        {...(offersOwnerTools ? {} : { promptLibrary: 'none' as const, allowPlacementCustomization: false })}
                         {...(input.controlPreset ? { controlPreset: input.controlPreset } : {})}
                         // A Side Chat is a narrow card its host sizes: its chips wrap whole, as an embedded Session's do.
                         {...(sideChat ? { hostActionBarLayout: 'wrap' as const } : {})}

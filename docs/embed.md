@@ -212,7 +212,10 @@ frame means eligibility is unknown, not that the Agent cannot restore context.
 New Embeds configured with **Send messages** also receive the explicit
 `session.open` grant. The first message can resume a chat
 that went idle, within the same Session scope. A chat someone deliberately
-stopped stays stopped until a signed-in person resumes it. The Session's computer
+stopped stays stopped until a signed-in person resumes it. The frame can't tell the two
+apart, so it shows no Resume; the visitor's message is the start. A visitor's composer also
+leaves out what belongs to the owner: the account source, tags, Workflows, the prompt
+library and the composer layout. The Session's computer
 decides that for a waiting message too: a visitor's message counts as somebody
 else's there until the owner asks for the start. A read-only Embed
 has no Open grant. Existing grants are retained, and Send alone still grants

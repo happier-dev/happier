@@ -1667,6 +1667,9 @@ export function useSessionComposerController({
     const canOpenSession = isEmbedWindowContext()
         ? hasWriteAccess && sync.canExecuteEmbedSessionAction(sessionId, 'session.open')
         : canStartSession(session);
+    // A visitor's own message starts the chat or waits with Home. A bare Resume fails after the owner stopped the
+    // chat, which the frame can't see, so an embed window offers none.
+    const offersResume = canOpenSession && !isEmbedWindowContext();
     const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
     const creationManagedRef = sessionManagedCreation && !sessionManagedCreation.ready ? sessionMachineRecord?.managedMachineRef : null;
     const creationMarkHomes = React.useMemo(() => creationManagedRef && sessionRouteServerId ? [sessionRouteServerId] : [],
@@ -6458,7 +6461,7 @@ export function useSessionComposerController({
             inactiveStatusText,
             endedReasonText,
             inactiveResumeAvailable: !inactiveUi.resumeBlockedWhileStarting && !isSessionActive && isResumable && isMachineReachable
-                && canOpenSession && !sessionMachineAccessRemoved,
+                && offersResume && !sessionMachineAccessRemoved,
             inactiveStop: messageStartsSession && inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
                 session,
                 wakeOnMessageText: t('sessionInfo.inactiveNextMessageCanRestart'),
@@ -6542,7 +6545,7 @@ export function useSessionComposerController({
             machineReachability,
             autoResumeAdmission,
             hasWriteAccess,
-            canOpenSession,
+            offersResume,
             sessionMachineAccessRemoved,
             shouldShowInput,
             bottomNotice?.body,
@@ -6849,11 +6852,11 @@ export function useSessionComposerController({
         // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start. It would
         // leave a refused message waiting: once an account was chosen, that message's own Send now is the next step.
         const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
-            && !sessionMachineAccessRemoved && canOpenSession && !offersPendingDeliverAndResume(pendingMessages, session)
+            && !sessionMachineAccessRemoved && offersResume && !offersPendingDeliverAndResume(pendingMessages, session)
             && !(startFailureChosenAccount && pendingMessages.some(message => canUseDirectPendingDeliveryActions(message, undefined, session)))
             ? { busy: sessionStatus.state === 'resuming',
                 run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }) }
-            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, canOpenSession,
+            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, offersResume,
                 pendingMessages, session, startFailureChosenAccount, sessionStatus.state, handleResumeSession]);
         const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;
@@ -7354,7 +7357,7 @@ export function useSessionComposerController({
                             accessibilityLabel: t('session.composerBanners.hideBannerAction'),
                             onPress: agentTransitionOutcomeBanner.toggle,
                         })]}
-                        {...(armedContinuationNotice.recovery === 'resumeSession' && canOpenSession
+                        {...(armedContinuationNotice.recovery === 'resumeSession' && offersResume
                             ? {
                                 actionTestID: 'session.agentTransitionOutcome.resume',
                                 actionLabel: t('session.agentContinuation.transition.resumeAction'),
@@ -7603,6 +7606,8 @@ export function useSessionComposerController({
                     engineControls: embeddedComposerControls.engineControls,
                     allowPlacementCustomization: embeddedComposerControls.allowPlacementCustomization,
                     hostActionBarLayout: embeddedComposerControls.actionBarLayout,
+                    // The library is its owner's; an app host's peek keeps it.
+                    ...(isEmbedWindowContext() ? { promptLibrary: 'none' as const } : {}),
                 } : {})}
                 // A walkthrough question is answered by the Run that wrote it (lab WT3-D1): its model is named, not
                 // chosen, and the Session's own engine, permission and mode controls do not apply to it.

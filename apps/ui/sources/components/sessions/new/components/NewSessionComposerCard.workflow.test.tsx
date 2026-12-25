@@ -6,6 +6,7 @@ import { NewSessionComposerCard } from './NewSessionComposerCard';
 import { NewSessionSimplePanel } from './NewSessionSimplePanel';
 import { ComposerKeyboardScaffold } from '@/components/sessions/keyboardAvoidance';
 import type { NewSessionSimplePanelProps } from './NewSessionSimplePanel';
+import { createConnectedServicesAuthActionChip } from '@/components/sessions/agentInput/definitions/createConnectedServicesAuthActionChip';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -283,6 +284,26 @@ describe('New workflow entry', () => {
         } finally {
             await page.unmount();
             await sideChat.unmount();
+        }
+    });
+    it('offers a visitor none of the owner\'s tools in an embed\'s new chat', async () => {
+        const host = { params: {}, setParams: () => {}, openDraft: () => {}, onHandedOff: () => {},
+            demanded: true, creationProfile: { hostBindsMachine: true } } satisfies NewSessionEmbeddedHost;
+        const card = <NewSessionComposerCard layout="embedded" attachments={false} voiceAffordance="none" panelProps={{ ...panelProps(),
+            agentInputExtraActionChips: [createConnectedServicesAuthActionChip({ label: 'Owner account', connectedCount: 1,
+                authSource: 'connected', popoverContent: () => null })] }} />;
+        const app = await renderScreen(card);
+        const visitor = await renderScreen(<NewSessionEmbeddedHostProvider host={host}>{card}</NewSessionEmbeddedHostProvider>);
+        try {
+            const owned = ['agent-input-action-menu-button', 'agent-input-prompt-library'];
+            expect(owned.filter(id => app.findByTestId(id) === null)).toEqual([]);
+            expect(owned.filter(id => visitor.findByTestId(id) !== null)).toEqual([]);
+            expect(app.findByType(AgentInput).props.extraActionChips).toHaveLength(2);
+            expect(visitor.findByType(AgentInput).props.extraActionChips).toEqual([]);
+            expect(visitor.findByTestId('new-session-composer-input')).not.toBeNull();
+        } finally {
+            await app.unmount();
+            await visitor.unmount();
         }
     });
     it('keeps ordinary Machine and Agent controls without a second prompt or Send in a creation form', async () => {
