@@ -9,6 +9,7 @@ import {
     type ManagedConnectionSupervisor,
     type ManagedProbeReportScope,
 } from '@happier-dev/connection-supervisor';
+import { closeIdleHomeConnections } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createLoopbackReadinessProbe, isInstalledAccountAuthRefusal } from '@/api/connection/createLoopbackReadinessProbe';
 import { describeConnectionState } from '@/api/connection/describeConnectionState';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
@@ -309,6 +310,7 @@ export function initializeSessionClientConnection(
             params.onSessionFollowInvalidated?.();
         },
         onDisconnected: async ({ event }) => {
+            if (!event.intentional) closeIdleHomeConnections(params.transport.serverUrl);
             logger.debug('[API] Socket disconnected:', event.reason ?? 'unknown');
             await invalidateSessionConnection();
         },

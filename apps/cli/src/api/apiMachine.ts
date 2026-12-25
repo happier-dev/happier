@@ -441,6 +441,7 @@ import {
     type ManagedConnectionSupervisor,
     type ReadinessProbeResult,
 } from '@happier-dev/connection-supervisor';
+import { closeIdleHomeConnections } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createLoopbackReadinessProbe } from '@/api/connection/createLoopbackReadinessProbe';
 import { describeConnectionState } from '@/api/connection/describeConnectionState';
 import { createMachineSocketTransport } from '@/api/machine/connection/createMachineSocketTransport';
@@ -7251,10 +7252,8 @@ export class ApiMachineClient {
                         });
                     }
                 },
-                onDisconnected: async () => {
-                    // The transport socket that actually disconnected owns teardown via its
-                    // socket-scoped disconnect handler. This avoids stale callbacks from an
-                    // older transport clearing a newer active socket.
+                onDisconnected: ({ event }) => {
+                    if (!event.intentional) closeIdleHomeConnections(this.machineRuntimeServerHttpBaseUrl);
                 },
                 onAuthFailed: async (ctx) => {
                     logger.debug('[API MACHINE] Auth failed');

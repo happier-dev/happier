@@ -13,7 +13,7 @@ import { addServerProfile } from '@/server/serverProfiles';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
-import { fetchWithConfiguredHomeTransport } from './resolveHomeTransportForUrl';
+import { closeIdleHomeConnections, fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport } from './resolveHomeTransportForUrl';
 
 it('uses replaced certificate files from the next request on and lets the request in progress finish', async () => {
   const [serverIdentity, first, second] = await Promise.all([
@@ -29,8 +29,10 @@ it('uses replaced certificate files from the next request on and lets the reques
     'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
   const trusted = getCACertificates('default');
   let held: ServerResponse | undefined;
+  const connectionPorts: number[] = [];
   const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: true }, (request, response) => {
     if (request.url === '/held') { held = response; return; }
+    if (request.socket.remotePort) connectionPorts.push(request.socket.remotePort);
     response.end((request.socket as TLSSocket).getPeerX509Certificate()?.fingerprint256);
   });
   try {
@@ -54,8 +56,18 @@ it('uses replaced certificate files from the next request on and lets the reques
       reloadConfiguration();
 
       expect((await axios.get(`${origin}/who`)).data).toBe(name(firstLeaf));
+      expect((await axios.get(`${origin}/who`)).data).toBe(name(firstLeaf));
+      expect(connectionPorts[0]).toBe(connectionPorts[1]);
+
       const inProgress = axios.get(`${origin}/held`).then(response => response.data, error => error);
       await vi.waitFor(() => expect(held).toBeDefined());
+      expect((await axios.get(`${origin}/who`)).data).toBe(name(firstLeaf));
+      expect(connectionPorts[2]).not.toBe(connectionPorts[1]);
+
+      closeIdleHomeConnections(origin);
+      expect(await (await fetchHomeConnectionObservation(`${origin}/who`)).text()).toBe(name(firstLeaf));
+      expect((await axios.get(`${origin}/who`)).data).toBe(name(firstLeaf));
+      expect(new Set(connectionPorts).size).toBe(4);
 
       await install(second);
       expect((await axios.get(`${origin}/who`)).data).toBe(name(secondLeaf));

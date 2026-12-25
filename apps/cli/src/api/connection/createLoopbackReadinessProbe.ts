@@ -16,7 +16,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readTerminalAuthHomeIdentity, TerminalAuthEnrollmentVerificationError } from '@/auth/terminalAuthEnrollmentClient';
 import { readProtectedHomeReadinessFailure } from './classifyTransportErrorToProbeResult';
-import { fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchHomeConnectionObservation, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 
 function isHomeHttpRefusal(status: number): boolean {
@@ -97,7 +97,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
       const snapshot = await observeServerFeaturesSnapshot({
         serverUrl,
         projection: 'public',
-        fetchImpl: fetchWithRecheckedHomeTransport,
+        fetchImpl: fetchHomeConnectionObservation,
         readHomeRefusal: true,
         signal: params.signal,
       });

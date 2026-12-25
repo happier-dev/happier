@@ -11310,6 +11310,15 @@ own port. Existing streams close with their retired carrier and reconnect throug
 the same origin; the existing Home identity and authenticated readiness probes
 still verify each replacement before it becomes the listener's upstream.
 
+When a Session or Machine socket unexpectedly disconnects, the Home transport
+closes idle Axios sockets for that destination. Active HTTP requests keep their
+connections. When the CLI next verifies Home identity or observes the Session's
+connection capabilities, Fetch opens a fresh connection through the selected
+direct, CONNECT proxy, or file-based client certificate route. This lets
+recovery proceed even when a computer wakes without receiving closure
+notifications for its old sockets. OS-managed client certificates go through
+their native forwarder, which owns its upstream connections.
+
 A self-restart successor waits for verified bootstrap before publishing its local
 control state. The incumbent confirms that state through authenticated local ping
 and resumes after an expired confirmation wait if it can reacquire the lifecycle

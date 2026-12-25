@@ -4,7 +4,7 @@ import type { CreateHappierSocketParams } from '@happier-dev/sync-client';
 import { getOrganizationPolicyClientCertificateSelector } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
 import {
-  createOriginBoundHttpsAgent, getDirectHttpAgents, getHttpRequestProxyAgent, getHttpsProxyAgent, resolveConnectProxyCredentials,
+  closeIdleHomeHttpAgentSockets, createOriginBoundHttpsAgent, getDirectHttpAgents, getHttpRequestProxyAgent, getHttpsProxyAgent, resolveConnectProxyCredentials,
 } from './agents';
 import { InvalidHomeProxyConfigurationError, resolveProxyForUrl, type ProxyResolution } from './resolveProxyForUrl';
 import { readHomeCarrierAdmissionHeaders } from './homeCarrierAdmission';
@@ -258,7 +258,13 @@ function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['
   routes.clear();
 }
 
-async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean) {
+export function closeIdleHomeConnections(targetUrl: string): void {
+  const target = new URL(targetUrl);
+  closeIdleHomeHttpAgentSockets(target);
+  for (const route of activeCertificate?.routes.values() ?? []) route.closeIdle(target.origin);
+}
+
+async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean, fresh = false) {
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
@@ -266,18 +272,31 @@ async function fetchWithSelectedHomeTransport(input: string | URL | Request, ini
     await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckManaged);
-  if (transport) return transport.fetch(input, init);
+  if (transport) {
+    if ('managed' in transport) return transport.fetch(input, init);
+    return transport.fetch(input, init, fresh);
+  }
+  const send: typeof fetch = fresh
+    ? (input, init) => resolveHomeTransportForUrl({ targetUrl: url, env: process.env }).fetch(input, init, true)
+    : fetch;
   const admission = readHomeCarrierAdmissionHeaders(url);
-  if (!admission) return fetch(input, init);
+  if (!admission) return send(input, init);
   const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
   for (const [name, value] of Object.entries(admission)) headers.set(name, value);
   // Fetch would repeat a private header at a redirect's destination. As on a protected route, the caller decides on it.
   const redirect = (init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === 'error' ? 'error' : 'manual';
-  return fetch(input, { ...init, headers, redirect });
+  return send(input, { ...init, headers, redirect });
 }
 
 export const fetchWithConfiguredHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, false);
 export const fetchWithRecheckedHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, true);
+
+/** A new connection must be verified even if the global Fetch pool has idle sockets from before a pause. */
+export function createHomeConnectionObservationFetch(recheckManaged: boolean): typeof fetch {
+  return (input, init) => fetchWithSelectedHomeTransport(input, init, recheckManaged, true);
+}
+
+export const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true);
 
 export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTransport?: boolean; recheck?: boolean }> = {}): typeof fetch {
   return async (input, init) => {
@@ -315,14 +334,16 @@ export function resolveHomeTransportForUrl(params: Readonly<{
     : undefined;
 
   let dispatcherPromise: Promise<import('undici/index.js').Dispatcher> | undefined;
-  function resolveFetchDispatcher() {
-    dispatcherPromise ??= loadUndici().then(({ Agent, Pool, ProxyAgent, buildConnector }) => {
+  function createFetchDispatcher() {
+    return loadUndici().then(({ Agent, Pool, ProxyAgent, buildConnector }) => {
       if (resolution.mode !== 'proxy') return new Agent({ connect: targetTls });
       const { proxy, authorization } = resolveConnectProxyCredentials(resolution.proxyUrl);
       const needsIpConnector = proxy.protocol === 'https:' && isIP(proxy.hostname.replace(/^\[|\]$/gu, '')) !== 0;
       const connectProxy = needsIpConnector ? buildConnector({}) : undefined;
       return new ProxyAgent({
         uri: proxy.href,
+        // Home HTTP checks use the same CONNECT route as credential Axios and Socket.IO.
+        proxyTunnel: true,
         ...(authorization ? { token: authorization } : {}),
         requestTls: targetTls,
         // ProxyAgent supplies the proxy host as SNI. Node rejects an IP SNI,
@@ -335,7 +356,6 @@ export function resolveHomeTransportForUrl(params: Readonly<{
         } : {}),
       });
     });
-    return dispatcherPromise;
   }
 
   return {
@@ -352,26 +372,39 @@ export function resolveHomeTransportForUrl(params: Readonly<{
       const bunVersion = process.versions.bun;
       return certificate && proxyUrl && bunVersion ? createBunHomeProxyWebSocket(certificate, proxyUrl, bunVersion) : undefined;
     },
-    fetch: async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    fetch: async (input: string | URL | Request, init?: RequestInit, fresh = false): Promise<Response> => {
       const requestUrl = new URL(input instanceof Request ? input.url : input);
       if (requestUrl.origin !== target.origin || requestUrl.username || requestUrl.password) {
         throw new HomeClientCertificateUnavailableError('invalid_configuration');
       }
-      if (!targetTls && resolution.mode !== 'proxy') return fetch(input, init);
+      const direct = resolution.mode !== 'proxy';
+      if (!targetTls && direct && !fresh) return fetch(input, init);
       const redirect = init?.redirect === 'error' ? 'error' : 'manual';
       try {
-        if (typeof process.versions.bun === 'string' && resolution.mode !== 'proxy') {
-          return await fetch(input, { ...init, redirect, tls: targetTls } as RequestInit);
+        if (typeof process.versions.bun === 'string' && direct) {
+          return await fetch(input, {
+            ...init, ...(targetTls ? { redirect, tls: targetTls } : {}), ...(fresh ? { keepalive: false } : {}),
+          } as RequestInit);
         }
-        const undici = await loadUndici();
-        const dispatcher = await resolveFetchDispatcher();
-        return await undici.fetch(
-          input as Parameters<typeof undici.fetch>[0],
-          { ...init, redirect, dispatcher } as Parameters<typeof undici.fetch>[1],
-        ) as unknown as Response;
+        const dispatcher = await (fresh ? createFetchDispatcher() : (dispatcherPromise ??= createFetchDispatcher()));
+        try {
+          const undici = await loadUndici();
+          // Node 22 and 24 bring an older undici, whose Fetch takes the package's dispatcher only through this wrapper.
+          if (!targetTls && direct) return await fetch(input, { ...init, dispatcher: new undici.Dispatcher1Wrapper(dispatcher) } as RequestInit);
+          return await undici.fetch(
+            input as Parameters<typeof undici.fetch>[0],
+            { ...init, redirect, dispatcher } as Parameters<typeof undici.fetch>[1],
+          ) as unknown as Response;
+        } finally {
+          // A graceful close lets Fetch finish streaming the response on the new connection.
+          if (fresh) void dispatcher.close().catch(() => process.emitWarning('Failed to release a Home observation connection.'));
+        }
       } catch (error) {
         throw (certificate && readProtectedHomeConnectionFailure(error)) || error;
       }
+    },
+    closeIdle(origin: string) {
+      if (target.origin === origin) bound?.closeIdle();
     },
     async close() {
       bound?.retire();

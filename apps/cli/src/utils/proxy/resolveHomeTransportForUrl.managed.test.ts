@@ -12,7 +12,7 @@ import { prepareDaemonHomeIrohTransport } from '@/daemon/peer/iroh/daemonHomeIro
 import { probeServerVersion } from '@/server/serverTest';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import {
-  fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
+  fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareHomeCertificateTrial, resolveConfiguredHomeTransportForUrl,
 } from './resolveHomeTransportForUrl';
 
 const native = vi.hoisted(() => ({
@@ -103,6 +103,9 @@ it('uses the locked native grant for prefixed HTTPS reads and a polling-to-WebSo
     const discovery = await fetchWithConfiguredHomeTransport(`${endpoint}/v1/features?view=full`);
     expect(discovery.clone().url).toBe(`${endpoint}/v1/features?view=full`);
     expect(await discovery.json()).toEqual({ path: '/home/v1/features?view=full', binding: 'home' });
+    const observation = await fetchHomeConnectionObservation(`${endpoint}/v1/features`);
+    expect(await observation.json()).toEqual({ path: '/home/v1/features', binding: 'home' });
+    expect(observation.url).toBe(`${endpoint}/v1/features`);
     const redirected = await credentialAxios.get(`${endpoint}/redirect`);
     expect(redirected.data).toEqual({ path: '/home/v1/machines', binding: 'home' });
     expect(redirected.request).toBeUndefined();

@@ -28,7 +28,7 @@ import { logger } from '@/ui/logger';
 import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, withCliInvocationHomeEndpoints } from '@/server/homeTarget';
 import { configuration } from '@/configuration';
 import { assertSavedHttpHomeAnswering, forgetSavedHttpHomeAnswer, readSavedHttpHomeIdentityIds, SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
-import { assertDaemonHomeCertificateProcessAccess, fetchWithRecheckedHomeTransport, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { assertDaemonHomeCertificateProcessAccess, fetchHomeConnectionObservation, hasConfiguredHomeCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import {
   getServerProfile,
   setServerProfileEndpointsById,
@@ -358,7 +358,7 @@ async function prepareDaemonHomeIrohTransportOnce(
       const { observeServerProfileHomeConnection } = await import('@/server/profileObservation');
       const observed = await observeServerProfileHomeConnection({
         profileId: profile.id, serverUrl, token, signal: input.signal,
-        ...(!descriptor ? { fetchImpl: fetchWithRecheckedHomeTransport } : {}),
+        ...(!descriptor ? { fetchImpl: fetchHomeConnectionObservation } : {}),
       });
       authenticatedHomeServerIdentityId = observed.serverIdentityId ?? authenticatedHomeServerIdentityId;
       if (observed.descriptorOutcome !== 'unavailable') needsHomeBinding = false;

@@ -61,6 +61,13 @@ export function resolveConnectProxyCredentials(url: string): Readonly<{ proxy: U
   return { proxy, authorization: `Basic ${Buffer.from(credentials).toString('base64')}` };
 }
 
+function closeFreeSockets(agent: HttpAgent, poolKey?: string): void {
+  const pools = poolKey === undefined ? Object.values(agent.freeSockets) : [agent.freeSockets[poolKey]];
+  for (const sockets of pools) {
+    for (const socket of sockets ?? []) socket.destroy();
+  }
+}
+
 type HomeAgentIdentity = Readonly<{ origin: string; cert: Buffer; key: Buffer }>;
 
 export function assertHomeAgentTarget(origin: string, host: string | null | undefined, port: string | number | null | undefined): void {
@@ -75,6 +82,17 @@ function createHttpAgentPool(identity?: HomeAgentIdentity) {
   const proxies = new Map<string, HttpsProxyAgent<string>>();
   const tls = identity && { cert: identity.cert, key: identity.key, rejectUnauthorized: true };
   return {
+    closeIdle(target: URL) {
+      const secureEndpoint = target.protocol === 'https:';
+      const destination = {
+        host: target.hostname.replace(/^\[|\]$/gu, ''),
+        port: target.port || (secureEndpoint ? '443' : '80'),
+        secureEndpoint,
+      };
+      const directAgent = secureEndpoint ? direct?.httpsAgent : direct?.httpAgent;
+      if (directAgent) closeFreeSockets(directAgent, directAgent.getName(destination));
+      for (const proxy of proxies.values()) closeFreeSockets(proxy, proxy.getName(destination));
+    },
     direct() {
       if (direct) return direct;
       const httpsAgent = new HttpsAgent(clientKeepAliveAgentOptions);
@@ -117,10 +135,11 @@ export function createOriginBoundHttpsAgent(
   origin: string,
   identity: Readonly<{ cert: Buffer; key: Buffer }>,
   proxyUrl: string | undefined,
-): Readonly<{ agent: HttpsAgent | HttpsProxyAgent<string>; retire(): void }> {
+): Readonly<{ agent: HttpsAgent | HttpsProxyAgent<string>; closeIdle(): void; retire(): void }> {
   const pool = createHttpAgentPool({ origin, ...identity });
   const { own, retire } = createAgentRetirement();
-  return { agent: proxyUrl ? own(pool.proxy(proxyUrl)) : own(pool.direct().httpsAgent), retire };
+  const agent = proxyUrl ? own(pool.proxy(proxyUrl)) : own(pool.direct().httpsAgent);
+  return { agent, closeIdle: () => closeFreeSockets(agent), retire };
 }
 
 const processPool = createHttpAgentPool();
@@ -145,11 +164,7 @@ function createAgentRetirement() {
     own,
     retire(): void {
       retired = true;
-      for (const agent of agents) {
-        for (const sockets of Object.values(agent.freeSockets)) {
-          for (const socket of sockets ?? []) socket.destroy();
-        }
-      }
+      for (const agent of agents) closeFreeSockets(agent);
     },
   };
 }
@@ -167,8 +182,14 @@ export function createHostedSessionHttpTransport(): HostedSessionHttpTransport {
       return pair;
     },
     proxy: url => own(pool.proxy(url)),
+    closeIdle: pool.closeIdle,
     retire,
   };
+}
+
+export function closeIdleHomeHttpAgentSockets(target: URL): void {
+  processPool.closeIdle(target);
+  readHostedSessionScope()?.httpTransport.closeIdle(target);
 }
 
 export function getDirectHttpAgents(): DirectHttpAgents {

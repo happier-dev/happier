@@ -1,4 +1,5 @@
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { createHomeConnectionObservationFetch } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, PENDING_INPUT_PROTOCOL_VERSION_V4, SESSION_SYNC_PROTOCOL_VERSION_RUNTIME_ACTIVITY } from '@happier-dev/protocol/clientCompatibility/primitives';
 import {
@@ -16,6 +17,8 @@ export type SessionSyncPendingInputServerContractMode =
     | 'released_server_v0_2_1'
     | 'indeterminate'
     | 'auth_failed';
+
+const fetchConnectedHome = createHomeConnectionObservationFetch(false);
 
 type ProbeSocket = Readonly<{ connected?: boolean }>;
 type EpochProbe = Readonly<{
@@ -178,7 +181,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
                 token: options.token,
                 projection: 'public',
                 timeoutMs,
-                ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+                fetchImpl: options.fetchImpl ?? fetchConnectedHome,
             });
             if (!isCurrent(attempt) || probe.socket.connected !== true) {
                 return answer(probe, INDETERMINATE);

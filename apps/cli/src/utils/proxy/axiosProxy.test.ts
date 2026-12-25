@@ -2,10 +2,11 @@ import { createServer, globalAgent } from 'node:http';
 import { connect, type Socket } from 'node:net';
 
 import axios from 'axios';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 
 import { getAxiosProxyOptionsForUrl } from './axiosProxy';
 import { getDirectHttpAgents, getHttpsProxyAgent } from './agents';
+import { closeIdleHomeConnections, fetchHomeConnectionObservation } from './resolveHomeTransportForUrl';
 
 async function withProxyProbe(check: (probe: {
   targetUrl: string;
@@ -15,7 +16,7 @@ async function withProxyProbe(check: (probe: {
   const sockets = new Set<Socket>();
   const authorities: string[] = [];
   const target = createServer((_request, response) => response.end('from-target'));
-  const proxy = createServer();
+  const proxy = createServer((_request, response) => response.writeHead(405).end());
   for (const server of [target, proxy]) {
     server.on('connection', (socket) => {
       sockets.add(socket);
@@ -72,6 +73,29 @@ describe('getAxiosProxyOptionsForUrl', () => {
       expect(opts.proxy).toBe(false);
       await expect(axios.get(targetUrl, { ...opts, adapter: 'http' })).resolves.toMatchObject({ data: 'from-target' });
       expect(authorities).toEqual([new URL(targetUrl).host]);
+    });
+  });
+
+  it('opens fresh Axios and Fetch connections through the configured CONNECT proxy after loss', async () => {
+    await withProxyProbe(async ({ targetUrl, proxyUrl, authorities }) => {
+      vi.stubEnv('HTTP_PROXY', proxyUrl);
+      vi.stubEnv('NO_PROXY', '');
+      vi.stubEnv('no_proxy', '');
+      try {
+        const agent = getAxiosProxyOptionsForUrl({ targetUrl, env: process.env });
+        const get = () => axios.get(targetUrl, { ...agent, adapter: 'http' });
+        expect((await get()).data).toBe('from-target');
+        expect((await get()).data).toBe('from-target');
+        const target = new URL(targetUrl);
+        expect(authorities).toEqual([target.host]);
+
+        closeIdleHomeConnections(targetUrl);
+        expect(await (await fetchHomeConnectionObservation(targetUrl)).text()).toBe('from-target');
+        expect((await get()).data).toBe('from-target');
+        expect(authorities).toEqual([target.host, target.host, target.host]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
   });
 
