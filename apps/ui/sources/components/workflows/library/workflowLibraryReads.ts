@@ -148,7 +148,7 @@ export function shouldCheckWorkflowDefinitionRevisionOnPush(event: Pick<HomeAcco
 
 function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScopeLifetime | null, addressed = false, definitionIds?: readonly string[]) {
     const definitionsCell = createCell<DefinitionsState>(INITIAL_DEFINITIONS);
-    let definitionsInFlight: { lifetime: ActiveServerAccountScopeLifetime; promise: Promise<void>; kind: 'refresh' | 'more'; refreshRequested: false | 'all' | Set<string>; deletionInvalidated: boolean; controller: AbortController } | null = null;
+    let definitionsInFlight: { lifetime: ActiveServerAccountScopeLifetime; promise: Promise<void>; kind: 'refresh' | 'more'; refreshRequested: false | 'all' | Set<string>; pluginSourcesChanged?: boolean; deletionInvalidated: boolean; controller: AbortController } | null = null;
     let definitionReaderCount = 0;
     let unsubscribeDefinitionChange: (() => void) | null = null;
     let deletionRetirement: Readonly<{ dispose(): void }> | null = null;
@@ -305,9 +305,12 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
         }
         if (read.refreshRequested && isCurrent() && definitionReaderCount > 0) {
             void refreshDefinitions(read.refreshRequested === 'all' ? undefined : [...read.refreshRequested]);
+            // The whole list reads its plugin sources itself; named rows don't.
+            if (read.pluginSourcesChanged && read.refreshRequested !== 'all') refreshPluginSources();
         }
         else if (isCurrent() && definitionReaderCount > 0 && !definitionsCell.get().loadMoreFailed
             && workflowDefinitionListCursorPhaseV1(definitionsCell.get().nextCursor) === 'plugins-start') void loadMoreDefinitions();
+        else if (read.pluginSourcesChanged && isCurrent()) refreshPluginSources();
     }
 
     /** Refresh demanded Account pages together, then discover plugins without gating saved rows. */
@@ -442,13 +445,15 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
 
     /**
      * Re-derive the plugin phase only, for as many plugin pages as are shown. A saved list still
-     * paging its Account rows reads its plugin sources when it gets there; a running read already will.
+     * paging its Account rows reads its plugin sources when it gets there. A change during a running read is
+     * read once after it, and a change after a failed plugin read tries it again.
      */
     function refreshPluginSources(): void {
-        if (definitionReaderCount === 0 || definitionIds !== undefined || definitionsInFlight !== null) return;
+        if (definitionReaderCount === 0 || definitionIds !== undefined) return;
+        if (definitionsInFlight !== null) { definitionsInFlight.pluginSourcesChanged = true; return; }
         const lifetime = captureLifetime();
         const current = definitionsCell.get();
-        if (lifetime === null || !lifetime.isCurrent() || current.status !== 'loaded' || current.loadingMore || current.loadMoreFailed
+        if (lifetime === null || !lifetime.isCurrent() || current.status !== 'loaded' || current.loadingMore
             || current.scopeKey !== serverAccountScopeKeySuffix(lifetime.scope)
             || (current.nextCursor !== null && workflowDefinitionListCursorPhaseV1(current.nextCursor) === 'artifacts')) return;
         const controller = new AbortController();
@@ -468,8 +473,8 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                 if (!isCurrent() || definitionsInFlight?.deletionInvalidated) return;
                 const latest = definitionsCell.get();
                 const pluginWorkflows = retainKeyedRows(latest.pluginWorkflows, [...plugins.values()], (row) => row.workflow);
-                if (pluginWorkflows !== latest.pluginWorkflows || nextCursor !== latest.nextCursor) {
-                    definitionsCell.set({ ...latest, pluginWorkflows, nextCursor });
+                if (pluginWorkflows !== latest.pluginWorkflows || nextCursor !== latest.nextCursor || latest.loadMoreFailed) {
+                    definitionsCell.set({ ...latest, pluginWorkflows, nextCursor, loadMoreFailed: false });
                 }
             } catch {
                 // As in a full refresh: shown sources stay and Retry continues the plugin phase.

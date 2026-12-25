@@ -96,6 +96,8 @@ import { useWorkflowLibraryView, workflowLibraryRowTitle as rowTitle, type Workf
 import { groupSessionFolderSelectionTargets, projectSessionFolderSelectionTargets, useSessionFolderProjectDisplay } from '@/components/sessions/organization/sessionFolderSelectionOptions';
 import { useWorkflowLibrarySpaceHeader } from './useWorkflowLibrarySpaceHeader';
 import { WorkflowLibraryFreshness } from './WorkflowLibraryFreshness';
+import { useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { WorkflowCollectionSelection } from './WorkflowCollectionSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { openWorkflowToRun } from '../run/workflowRunPress';
@@ -191,6 +193,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         return () => dismissWorkflowLibraryDeletionReceipt(definitionId);
     }, [focused, library.deletedDefinitionId]);
     const { libraryIsEmpty } = libraryView;
+    const homeUnavailable = useActiveHomeUnavailable();
     const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
     const addressedHome = readSessionRouteServerId(params);
     const deleted = library.deletedDefinitionId !== null;
@@ -412,6 +415,8 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         {(lent || phone) && newHuntButton ? <View style={[styles.controlLine, styles.huntActions]}>{newHuntButton}</View> : null}
     </>);
 
+    // The Account half failed: said once under the rows, never as an empty library.
+    const accountFailed = libraryView.accountWorkflows.status === 'failed' && !libraryFailed && !homeUnavailable;
     const empty = libraryFailed ? (
         // Only the saved library failed; Built-in and the examples below still work, so the failure is one
         // line where the Library rows would be (lab `nav-N5` "Couldn't load"), not a page-sized state. It sits
@@ -432,7 +437,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
             iconName="magnifying-glass"
             title={t('workflows.destination.noMatch', { query: query.trim() })}
         />
-    ) : libraryLoading ? null : inHunts ? (
+    ) : libraryLoading || accountFailed ? null : inHunts ? (
         // The Hunts view with no saved Hunt yet: what a Hunt is, and New hunt (lab hunts-empty).
         <EmptyState
             testID="workflows-home:huntsEmpty"
@@ -491,6 +496,9 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                                 empty={empty}
                             />
                         <WorkflowLibraryFreshness library={library} hasRows={library.definitions.length > 0} />
+                        {accountFailed ? <SurfaceFreshnessLine testID="workflows-home:account-failed" tone="warning"
+                            reason={t('workflows.triggers.section.accountLoadFailed')}
+                            action={{ label: t('workflows.triggers.popover.tryAgain'), onPress: libraryView.accountWorkflows.retry }} /> : null}
                         <AddressedAccountTriggersSlot anchor={libraryFrame} />
                         {repository}
                         <WorkflowBuiltinsSection isVisible={libraryView.isVisible}

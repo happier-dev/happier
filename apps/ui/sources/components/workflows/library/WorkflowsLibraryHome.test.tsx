@@ -2121,6 +2121,26 @@ describe('workflow library page anatomy', () => {
         }
     });
 
+    it('says that the Account Workflows failed to load instead of an empty library', async () => {
+        const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'unexpected' };
+        });
+        let failed = true;
+        automationDefinitionResponse = async () => failed ? Response.json({ error: 'storage_unavailable' }, { status: 503 }) : undefined;
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        try {
+            const notice = () => screen.findAllByType(SurfaceFreshnessLine).find(node => node.props.testID === 'workflows-home:account-failed');
+            await vi.waitFor(() => expect(notice()).toBeDefined());
+            expect(screen.findByTestId('workflows-home:empty')).toBeNull();
+            failed = false;
+            await act(async () => { notice()!.props.action.onPress(); });
+            await vi.waitFor(() => expect(notice()).toBeUndefined());
+        } finally { await screen.unmount(); }
+    });
+
     it('shows the settled empty library while its first-visit history is pending', async () => {
         let finishHistory!: () => void;
         const history = new Promise<void>(resolve => { finishHistory = resolve; });

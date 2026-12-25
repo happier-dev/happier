@@ -1737,6 +1737,70 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await hook.unmount();
     });
 
+    const recipeProjection = (ids: readonly string[]) => ({ protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: ids.length,
+        installedPackagesById: { 'example.recipe': { id: 'example.recipe', displayName: 'Example recipe', version: '1.2.3', enabled: true, source: { kind: 'path', locator: '/plugins/example.recipe' } } },
+        familiesById: { workflows: { family: 'workflows', entriesById: Object.fromEntries(ids.map(id => [`example.recipe/${id}`, {
+            id: `example.recipe/${id}`, pluginId: 'example.recipe', pluginVersion: '1.2.3', definition: { id, title: id, definition: content },
+        }])) } },
+    }) });
+
+    it('keeps the last plugin Workflows and offers Retry when the computer cannot be read, and recovers by itself when it changes', async () => {
+        await saved();
+        const machine = pluginMachine('failing-plugin-machine');
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        machineRpc.mockResolvedValue(recipeProjection(['review']));
+        const hook = await renderHook(() => useWorkflowDefinitionLibrary());
+        await waitForHomeGovernance(() => { expect(hook.getCurrent().pluginWorkflows).toHaveLength(1); expect(hook.getCurrent().loadingMore).toBe(false); });
+        const { definitions, pluginWorkflows } = hook.getCurrent();
+        const machineChanged = async () => await act(async () => {
+            publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId }, 'refresh');
+            publishHomeAccountChange(serverId, [machine.id], { source: 'socket', changeKinds: ['machine'] });
+        });
+        machineRpc.mockRejectedValue(new Error('computer did not answer'));
+        await machineChanged();
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ status: 'loaded', loadMoreFailed: true, hasMore: true }));
+        expect(hook.getCurrent().pluginWorkflows).toBe(pluginWorkflows);
+        expect(hook.getCurrent().definitions).toBe(definitions);
+        // Retry reads the computer again.
+        machineRpc.mockResolvedValue(recipeProjection(['check', 'review']));
+        await act(async () => { hook.getCurrent().loadMore(); });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ loadMoreFailed: false, hasMore: false }));
+        expect(hook.getCurrent().pluginWorkflows).toHaveLength(2);
+        // A later change of that computer recovers without a press.
+        machineRpc.mockRejectedValue(new Error('computer did not answer'));
+        await machineChanged();
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loadMoreFailed).toBe(true));
+        machineRpc.mockResolvedValue(recipeProjection(['review']));
+        await machineChanged();
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ loadMoreFailed: false, hasMore: false }));
+        expect(hook.getCurrent().pluginWorkflows).toHaveLength(1);
+        await hook.unmount();
+    });
+
+    it('reads plugin sources once more when they change while a read is running, without listing the saved Workflows again', async () => {
+        await saved();
+        const machine = pluginMachine('mid-read-machine');
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        machineRpc.mockResolvedValue(recipeProjection(['review']));
+        const hook = await renderHook(() => useWorkflowDefinitionLibrary());
+        await waitForHomeGovernance(() => { expect(hook.getCurrent().pluginWorkflows).toHaveLength(1); expect(hook.getCurrent().loadingMore).toBe(false); });
+        const inventoryReads = artifactInventoryReads().length;
+        const machineReads = machineRpc.mock.calls.length;
+        machineRpc.mockResolvedValue(recipeProjection(['check', 'review']));
+        await act(async () => {
+            // The exact read of the saved row starts first; the computer changes, twice, before it answers.
+            publishHomeAccountChange(serverId, [definitionId], { source: 'socket', changeKinds: ['artifact'],
+                artifactKinds: [deriveArtifactStoredKindV1({ kind: 'workflow-definition.v1' })] });
+            publishMachineContributionRegistryProjectionInvalidation({ machineId: machine.id, serverId }, 'refresh');
+            publishHomeAccountChange(serverId, [machine.id], { source: 'socket', changeKinds: ['machine'] });
+            publishHomeAccountChange(serverId, [machine.id], { source: 'socket', changeKinds: ['machine'] });
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().pluginWorkflows).toHaveLength(2));
+        expect(artifactInventoryReads()).toHaveLength(inventoryReads);
+        expect(machineRpc.mock.calls).toHaveLength(machineReads + 1);
+        await hook.unmount();
+    });
+
     it('reopens from last-good rows with zero reads and catches up only the definition that changed while closed', async () => {
         await saved();
         const definitionReads = () => home.requests.filter(request =>

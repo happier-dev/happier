@@ -465,9 +465,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const entry = await loadDaemonMergedProjectionCacheEntry({ machineId, serverId: account.serverId,
                 accountLifetime: account.accountLifetime, reuseFreshReady: true, sections: ['familiesById.workflows'] });
             account.assertCurrent();
-            // A failed/retained projection does not become a current plugin source.
-            // Account Artifacts remain readable when the serving daemon is absent.
-            if (entry?.kind !== 'ready') return [];
+            // A computer that lists no plugin Workflows has none. A failed read is not that answer: the plugin
+            // page fails, so its reader keeps the last rows and offers Retry. Saved Workflows are their own page.
+            if (entry?.kind === 'unsupported') return [];
+            if (entry?.kind !== 'ready') return targetUnavailable();
             const readText = createPluginLocalizedTextResolver({ projection: null });
             return Object.values(entry.inputs.pluginProjectionV2?.familiesById.workflows?.entriesById ?? {}).flatMap((workflow) =>
                 workflow.pluginId ? [projectWorkflowPluginSourceV1({ pluginId: workflow.pluginId,

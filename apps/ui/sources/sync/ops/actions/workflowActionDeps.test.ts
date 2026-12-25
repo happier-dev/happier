@@ -2571,7 +2571,8 @@ describe('UI Workflow Action front door', () => {
             expect(h.artifacts.size).toBe(1);
             expect(h.transport).not.toHaveBeenCalled();
             // A replaced daemon invalidates the ready projection. Its failed
-            // refresh must not promote retained inputs to a current source.
+            // refresh must neither promote retained inputs to a current source
+            // nor look like a computer without plugin Workflows.
             const replacedMachine = { ...machine, daemonStateVersion: machine.daemonStateVersion + 1,
                 daemonState: { ...machine.daemonState, pid: 18 } };
             await publishMachineInventoryForTest(h.account, [replacedMachine]);
@@ -2582,7 +2583,7 @@ describe('UI Workflow Action front door', () => {
             if (!unavailable.ok) throw new Error('Expected the saved Workflow page');
             const unavailableCursor = WorkflowDefinitionListResultV1Schema.parse(unavailable.result).nextCursor;
             expect(await h.execute('workflow.definition.list', { cursor: unavailableCursor }, h.context))
-                .toMatchObject({ ok: true, result: { definitions: [] } });
+                .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             await publishMachineInventoryForTest(h.account, []);
             await expect(h.execute('workflow.definition.list', {}, h.context)).resolves.toMatchObject({ ok: true,
                 result: { definitions: [expect.objectContaining({ definitionId })] } });
