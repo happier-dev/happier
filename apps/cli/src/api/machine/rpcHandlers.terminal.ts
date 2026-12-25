@@ -20,6 +20,9 @@ import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality
 import { projectRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
 
 import type { RpcHandlerContext, RpcHandlerRegistrar } from '../rpc/types';
+import { RpcTransportDisconnect } from '../rpc/RpcHandlerManager';
+import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { authorizeFilesystemPath } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemPathAuthorization';
 import { expandHomeDirPath, resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
@@ -1050,7 +1053,13 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
       try {
         const held = await readByteStreamHeld(manager, request, { signal: AbortSignal.any([context.signal, retirement.signal]),
           ...(context.deadlineAtMs === undefined ? {} : { endsAtMs: byteStreamHoldEndsAtMs(context.deadlineAtMs) }) });
-        if (held === 'aborted') return { ok: false, code: 'terminal_forbidden', message: 'terminal_forbidden' };
+        if (held === 'aborted') {
+          // A viewer empties its terminal for withdrawn access, and keeps it for a computer that it can't reach.
+          if (!retirement.signal.aborted && context.signal.reason instanceof RpcTransportDisconnect) {
+            throw createRpcCallError({ error: RPC_ERROR_MESSAGES.METHOD_NOT_AVAILABLE, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+          }
+          return { ok: false, code: 'terminal_forbidden', message: 'terminal_forbidden' };
+        }
         response = held;
       } finally { heldByteStreamReaders.delete(reader); }
     } else {

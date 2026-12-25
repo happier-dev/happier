@@ -34,7 +34,7 @@ import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exe
 import type { HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
 import { MACHINE_TERMINAL_PACKAGE_SCRIPT_CHILD_V1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 
-import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
+import { RpcHandlerManager, RpcTransportDisconnect } from '../rpc/RpcHandlerManager';
 import { registerMachineTerminalRpcHandlers as registerUnadmittedMachineTerminalRpcHandlers } from './rpcHandlers.terminal';
 import { authorizeMachineRpcRequest } from './machineRpcAuthorization';
 import { RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
@@ -434,6 +434,16 @@ describe('registerMachineTerminalRpcHandlers', () => {
     controller.abort();
     await waiting;
     expect(settledAfterOutput).toMatchObject({ ok: false, code: 'terminal_forbidden' });
+  });
+
+  it('answers a held read as an unreachable computer, not as withdrawn access, when Happier ends its connection', async () => {
+    const { terminalId, read } = await openHeldOutputFixture('held-until-happier-ends', false);
+    const connection = new AbortController();
+    const held = Promise.resolve(read({ terminalId, byteOffset: 0, controlCursor: 0, holdForOutput: true },
+      { ...ownerIngress(), signal: connection.signal })).catch((error: unknown) => error);
+    await settleTurn();
+    connection.abort(new RpcTransportDisconnect());
+    expect(readRpcErrorCode(await held)).toBe(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE);
   });
 
   it('answers an ordinary read and a credit-blocked read at once, and gives back an idle hold before half the RPC budget', async () => {
