@@ -423,7 +423,8 @@ export async function readDomainCaddyStartFirstLegs(input: DomainInventoryInput 
 }>): Promise<DomainCaddyStartFirstLegsResult> {
     const inventory = await readDeploymentDomainInventoryForHost(input);
     if (inventory.kind !== 'ready') return inventory;
-    const candidates = inventory.domains.filter(domain => domain.deletedAtMs === undefined).map(domain => ({
+    // A provider's address (Tailscale, Quick Tunnel) has no Caddy route to switch.
+    const candidates = inventory.domains.filter(domain => domain.deletedAtMs === undefined && !domain.provider).map(domain => ({
         domain,
         captures: domain.placements?.length
             ? domain.placements.filter(capture => capture.placement.machineId === input.machineId) : undefined,

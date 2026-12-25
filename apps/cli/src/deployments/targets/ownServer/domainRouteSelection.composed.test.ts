@@ -520,6 +520,15 @@ it.skipIf(process.platform === 'win32')('reads the complete Domain inventory int
     expect(await readDomainCaddyStartFirstLegs({ ...input, list: single([remote]), open: async () => {
         throw new Error('An explicitly remote capture cannot open local content');
     } })).toEqual({ kind: 'ready', legs: [] });
+    // A Tailscale or Quick Tunnel address of an affected service has no Caddy route, and Home keeps its content from this step.
+    const provider = { ...headers[0]!, id: 'provider', contentArtifactId: 'provider-content', placements: [], provider: true as const,
+        providerPlacement: { serverId: 'home', accountId: 'owner', environmentId: 'environment', targetLinkId: 'link', domainId: 'provider',
+            controller: { machineId: 'a', installationId: 'installed-a' }, workload: { machineId: 'a', installationId: 'installed-a' },
+            actionOperationId: 'operation', requestId: 'request' } };
+    expect(await readDomainCaddyStartFirstLegs({ ...input, list: single([provider, headers[1]!]), open: async id => {
+        if (id === 'provider-content') throw new Error('A provider address is not opened for a Caddy switch');
+        return artifacts.get(id) ?? null;
+    } })).toMatchObject({ kind: 'ready', legs: [{ route: { domainId: 'api' } }] });
     const changedApi = { ...headers[1]!, contentBodyVersion: 2, placements: headers[1]!.placements!.map(capture => ({ ...capture,
         content: { ...capture.content, contentBodyVersion: 2 } })) };
     expect(await readDomainCaddyStartFirstLegs({ ...input, list: single([headers[0]!, changedApi]), open: async id => id === 'api-content'
