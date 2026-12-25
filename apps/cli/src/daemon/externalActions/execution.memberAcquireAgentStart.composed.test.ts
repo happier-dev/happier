@@ -175,7 +175,7 @@ type AcquireCase = Readonly<{
   /** An Agent start stamps the root; without it the acquire is an ordinary unstamped Session Action. */
   agentStart?: false;
   /** The member's own Action policy for an Agent's acquire. */
-  memberPolicy: 'ask' | 'allow' | 'off' | 'ask-for-computer';
+  memberPolicy: 'ask' | 'allow' | 'off' | 'ask-for-computer' | 'allow-start';
   /** The member no longer holds a grant on the owner's controller Machine. */
   controllerGrant?: 'revoked';
   /** A Team preset whose owner delegated acquisition: the member holds no grant on its controller Machine. */
@@ -234,12 +234,13 @@ async function runMemberAcquire(acquire: AcquireCase) {
       await payload.cleanup();
     });
   }
-  const policyFor = (policy: 'ask' | 'allow' | 'off' | 'ask-for-computer') => normalizeActionsSettingsV1(policy === 'ask-for-computer'
+  const policyFor = (policy: 'ask' | 'allow' | 'off' | 'ask-for-computer' | 'allow-start') => normalizeActionsSettingsV1(policy === 'ask-for-computer'
     ? { v: 1, actions: acquire.asksInProfile ? {} : { 'machines.managed.acquire': { approvalRequiredSurfaces: ['agent'] } },
       approvalWaivedSurfaces: { [actionId]: ['agent'] } } : policy === 'off'
     ? { v: 1, actions: { [actionId]: { disabledSurfaces: ['agent'] } } } : policy === 'ask'
     ? { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }
-    : { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
+    : { v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'],
+      ...(policy === 'allow' ? { 'machines.managed.acquire': ['agent' as const] } : {}) } });
   // The owner waives Agent acquires on its own Account, so an Ask at its
   // controller can only come from the member's policy.
   const ownerSettings = { actionsSettingsV1: policyFor('allow') };
@@ -1543,6 +1544,16 @@ it("a member's Agent start with the owner's delegated Team preset waits for the 
   expectOneTeamPresetStart(run);
   expect(decided).toMatchObject({ response: { execution: { ok: true, result: { execution: { errorCode: 'provider_unavailable' } } } } });
   expect(run.approvals('requester')).toHaveLength(1);
+}, 180_000);
+
+it("asks once for an Agent's start on a new computer when only starting Sessions is Allowed, before the Home makes it", async () => {
+  const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'allow-start', homeMadePreset: true });
+  const made = () => run.homeRequests.filter(request => request.endsWith('/controller/admit')).length;
+  expect(run.outcome, JSON.stringify(run.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true,
+    result: { kind: 'approval_request_created', actionId: 'session.spawn_new' } } } });
+  expect(made()).toBe(0);
+  const decided = await run.approve(run.approvals('requester')[0]?.id);
+  expect([made(), run.spawned.length, run.approvals('requester').length], JSON.stringify(decided)).toEqual([1, 1, 1]);
 }, 180_000);
 
 it.each([['in their settings', {}], ["in the Session's approval profile", { asksInProfile: true }]] as const)(

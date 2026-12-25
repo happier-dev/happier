@@ -7,9 +7,11 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1
 import { isManagedMachineEnrollmentStepWithoutAccessV1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { readActionAccountChangeRefusalV1 } from './accountChangeRefusal.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { parseActionSurfaceKey } from './callerContext.js';
+import { resolveActionSurfaceAvailability } from '../actionSurfaceAvailability.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, readPersonsYesV1, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
-import { resolveApprovalSurface } from '../actionApprovalSurface.js';
+import { resolveApprovalSurface, sharesAgentApprovalDefault } from '../actionApprovalSurface.js';
 import { isHomeAdmittedPresentUserHostInvocation, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../sessionWorkspaceReturnActionIdsV1.js';
@@ -180,11 +182,21 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const projectFiles: Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'> | undefined = spawn
     ? await (deps.prepareSessionSpawnProjectFilesReview?.(spawn, context) ?? { children: sessionProjectFilesOpenChildrenV1(spawn) })
     : undefined;
-  // Somebody else's computer makes a new one for this start and can't ask this person, so their Ask for that step is answered here.
-  const presetCustodian = spawn && !(context.externalActionExecutionAuthorization && isDelegatedPresetStartV1(context.externalActionExecutionAuthorization.binding))
-    ? context.sessionCreationDefaults?.managedPresetControllerAccess?.custodian : undefined;
-  const newComputerChildren: HostReviewedChildrenPlanV1['children'] = !admittedStart && presetCustodian && presetCustodian.accountId !== context.runtimeAccountId
-    ? [{ action: MANAGED_ACQUIRE_ACTION_ID_V1, role: 'acquire-session-sandbox' }] : [];
+  const witness = context.presentUserApproval;
+  const retained = params.approvalReplay || witness?.actionId === actionId
+    ? context.approvedActionReplay?.hostReviewedChildren : undefined;
+  // A Preset makes a new computer for this Session or Workflow. Its question is asked here, once, before anything is made: for an Agent or
+  // an automation, and for a person whose computer comes from somebody else's, which can't ask them. The yes to it runs as
+  // the person who gave it, so the accepted review says that the question was part of it.
+  const presetDefaults = spawn && !admittedStart && !(context.externalActionExecutionAuthorization && isDelegatedPresetStartV1(context.externalActionExecutionAuthorization.binding))
+    ? context.sessionCreationDefaults : undefined;
+  const presetCustodian = presetDefaults?.managedPresetControllerAccess?.custodian;
+  const newComputerRole = presetDefaults?.managedPresetAcquisition ? 'acquire-session-sandbox' : prepared?.newComputerRole;
+  const newComputerChildren: HostReviewedChildrenPlanV1['children'] = newComputerRole
+    && (presetCustodian && presetCustodian.accountId !== context.runtimeAccountId
+      || (retained ? retained.children.some(child => child.action === MANAGED_ACQUIRE_ACTION_ID_V1 && child.role === newComputerRole)
+        : !params.approvalReplay && context.authority !== 'present_user'))
+    ? [{ action: MANAGED_ACQUIRE_ACTION_ID_V1, role: newComputerRole }] : [];
   const setup = admittedStart ? undefined : spawn?.machineSetupPlanInput;
   if (setup) {
     if (!deps.machineSetupPlan) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
@@ -201,9 +213,6 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   const declarations = prepared || projectFiles || newComputerChildren.length || declaredChildren ? {
     children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...newComputerChildren, ...(declaredChildren ?? [])],
   } : undefined;
-  const witness = context.presentUserApproval;
-  const retained = params.approvalReplay || witness?.actionId === actionId
-    ? context.approvedActionReplay?.hostReviewedChildren : undefined;
   // An admitted parent-only review still has a plan when replay returns no child effects.
   const requiresPlan = declarations && (declarations.children.length > 0 || prepared?.requiredByPolicy === true);
   const plan = requiresPlan ? readHostReviewedChildrenPlanV1(declarations)
@@ -242,6 +251,18 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     const accountChangeRefusal = typeof child.action === 'string'
       ? readActionAccountChangeRefusalV1(child.action, child.input ?? child.scopeInput, context) : null;
     if (accountChangeRefusal) return accountChangeRefusal;
+    // Turned off for this caller, making computers refuses the start before its question, not after a yes.
+    const callerSurface = !params.approvalReplay && newComputerChildren.length > 0 && child.action === MANAGED_ACQUIRE_ACTION_ID_V1 ? parseActionSurfaceKey(context.surface) : null;
+    if (callerSurface) {
+      const { actionsSettings } = readChildPolicyContext();
+      const availability = resolveActionSurfaceAvailability({ actionId: MANAGED_ACQUIRE_ACTION_ID_V1,
+        definition: getActionSpec(MANAGED_ACQUIRE_ACTION_ID_V1), surface: callerSurface, hostInternal: true,
+        ...(context.callerSurface ? { callerSurface: context.callerSurface } : {}),
+        settings: actionsSettings ? resolveProfiledActionsSettingsV1(actionsSettings, context.approvalProfileId, {
+          actionId: MANAGED_ACQUIRE_ACTION_ID_V1, boundProfile: context.approvalProfile ?? null,
+          approvalProfileTeamOrGroupDerived: context.approvalProfileTeamOrGroupDerived, context }).settings : null });
+      if (!availability.available) return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: availability };
+    }
     const qualifiedId = typeof child.action === 'string' ? null : formatQualifiedPluginActionId(child.action);
     const definition = qualifiedId && isDeploymentDomainDnsVerifyActionIdV1(actionId)
       ? deps.listContributedActionDefinitions?.({ id: qualifiedId }).find(candidate => candidate.id === qualifiedId)
@@ -273,10 +294,10 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       && readExplicitActionApprovalPreferenceV1(childId, childSettings, context, scope?.approvalScope) !== true;
     // The person chose the Project's files on the Start they just pressed, and "Bring back…" opens them only to show the
     // changes before anything is applied. Only their own Ask on opening Projects asks again.
-    // The same holds for the computer a Preset makes for this start.
+    // The same holds for the computer a Preset makes for this start, unless an Agent starts it: then the choice for new computers counts in full.
     const childContext = childId === 'projects.open'
       && (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || actionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1)
-      && context.surface === 'ui' && context.authority === 'present_user' || newComputerChildren.length > 0 && childId === MANAGED_ACQUIRE_ACTION_ID_V1
+      && context.surface === 'ui' && context.authority === 'present_user' || newComputerChildren.length > 0 && childId === MANAGED_ACQUIRE_ACTION_ID_V1 && !sharesAgentApprovalDefault(surface)
       ? { ...readChildPolicyContext(), bypassApprovals: true } : readChildPolicyContext();
     const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }

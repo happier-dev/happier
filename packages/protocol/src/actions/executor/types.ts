@@ -1851,6 +1851,8 @@ export type ActionAdmittedExecutionV1 = Readonly<{
 export type HostReviewedChildrenPreparationV1 = HostReviewedChildrenPlanV1 & Readonly<{
   /** Host-only person-review floor for this exact prepared original; never a public operand or stored policy. */
   requiredByPolicy?: true;
+  /** This work makes a new computer first, under this child role. Whether that is asked is decided where the children are. */
+  newComputerRole?: string;
   /** This preparation requires the existing durable person decision. */
   deciderRequirement?: 'person';
   /** Host-resolved operands retained in the existing approval input for replay. */

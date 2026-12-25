@@ -825,6 +825,7 @@ describe('shared Account workflow run owner', () => {
         directory: '/repo', sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } } } };
     const prepared = await owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
     expect(prepared.children).toEqual([{ action: 'machines.command.run', role: 'command', input: { command: 'echo reviewed' } }]);
+    expect(prepared.newComputerRole).toBe('acquire-workflow-placement');
     expect(workspaceEffects).toEqual([]);
     expect(storageEffects).toEqual([]);
     await expect(prepared.executeAdmittedAction!({ actionId: 'workflow.run.start', input, context,

@@ -1602,7 +1602,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ? [{ action: action.data, role: leaf.blockId, input: step.input }] : [];
       });
       const approvalPreview = await prepareWorkflowRunApprovalPreview(scope, approvalPresentationDeps ?? {}, args.context);
-      return { cloudApproval: { children, ...(approvalPreview ? { approvalPreview } : {}), executeAdmittedAction: async request => {
+      return { cloudApproval: { children, newComputerRole: 'acquire-workflow-placement', ...(approvalPreview ? { approvalPreview } : {}), executeAdmittedAction: async request => {
         deps.assertCurrent?.();
         request.context.signal?.throwIfAborted();
         if (!deps.acquireWorkflowPlacement) throw workflowError('target_unavailable');
