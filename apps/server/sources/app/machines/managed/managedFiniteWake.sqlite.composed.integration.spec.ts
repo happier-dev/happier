@@ -713,10 +713,11 @@ describe('finite managed wake original Action authority (real storage)', () => {
 
     it.each([
         { power: 'stopped', reachable: false, wakeOnAcceptedMessage: true, arms: true },
+        // A computer that answers opens the Session itself, for whoever the owner lets steer (451ba621644).
         { power: 'running', reachable: true, wakeOnAcceptedMessage: true, arms: false },
         { power: 'running', reachable: false, wakeOnAcceptedMessage: true, arms: true },
         { power: 'stopped', reachable: false, wakeOnAcceptedMessage: false, arms: false },
-    ] as const)('keeps collaborator input queued unless managed wake applies ($power, reachable=$reachable, wake=$wakeOnAcceptedMessage)', async ({ power, reachable, wakeOnAcceptedMessage, arms }) => {
+    ] as const)('keeps collaborator input queued unless the computer answers or managed wake applies ($power, reachable=$reachable, wake=$wakeOnAcceptedMessage)', async ({ power, reachable, wakeOnAcceptedMessage, arms }) => {
         const test = await setup();
         await db.managedMachine.update({ where: { id: test.row.id }, data: { wakeOnAcceptedMessage,
             observation: { observedAt: 1, availability: 'present', power, storage: 'retained' },
@@ -745,7 +746,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
         try {
             expect(await enqueuePendingMessage(input)).toMatchObject({ ok: true });
             const retained = await db.session.findUniqueOrThrow({ where: { id: session.id } });
-            expect(retained.pendingActivationRequestId).toBe(arms ? localId : null);
+            expect(retained.pendingActivationRequestId).toBe(arms || reachable ? localId : null);
             if (arms) {
                 expect(mapPendingActivationAuthorization(retained)?.managedWakeTargetV1).toMatchObject({
                     managedId: test.row.id, enrolledMachineId: test.guest.id,
@@ -771,7 +772,7 @@ describe('finite managed wake original Action authority (real storage)', () => {
             expect(await updatePendingRequestedAction({ ...input, requestedAction: { v: 1, kind: 'enqueue' },
                 resumeWhenAvailable: true })).toMatchObject({ ok: true });
             expect((await db.session.findUniqueOrThrow({ where: { id: session.id } })).pendingActivationRequestId)
-                .toBe(arms ? localId : null);
+                .toBe(arms || reachable ? localId : null);
             await expect(readManagedWakeTargets({ actorAccountId: collaborator.id, request: { homeId,
                 controller: { machineId: test.controller.id, installationId: test.controller.installationId! } } }))
                 .rejects.toMatchObject({ code: 'permission_denied' });
@@ -793,9 +794,17 @@ describe('finite managed wake original Action authority (real storage)', () => {
                 accountId: collaborator.id, accessLevel: 'edit', canApprovePermissions: false } });
             expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: test.account.id,
                 sessionId: ordinarySession.id, machineId: ordinaryGuest.id, data: 'private-key-ciphertext' }))).toMatchObject({ ok: true });
-            expect(await enqueuePendingMessage({ ...input, sessionId: ordinarySession.id,
-                targetMachineId: ordinaryGuest.id, localId: randomUUID() })).toMatchObject({ ok: true });
-            expect((await db.session.findUniqueOrThrow({ where: { id: ordinarySession.id } })).pendingActivationRequestId).toBeNull();
+            // The owner's ordinary computer is asked only while it answers.
+            const send = async (ordinaryLocalId: string) => {
+                expect(await enqueuePendingMessage({ ...input, sessionId: ordinarySession.id,
+                    targetMachineId: ordinaryGuest.id, localId: ordinaryLocalId })).toMatchObject({ ok: true });
+                return (await db.session.findUniqueOrThrow({ where: { id: ordinarySession.id } })).pendingActivationRequestId;
+            };
+            await db.machine.update({ where: { id: ordinaryGuest.id }, data: { active: false } });
+            expect(await send(randomUUID())).toBeNull();
+            await db.machine.update({ where: { id: ordinaryGuest.id }, data: { active: true } });
+            const answered = randomUUID();
+            expect(await send(answered)).toBe(answered);
         } finally { restoreEnv(envBefore); }
     });
 
