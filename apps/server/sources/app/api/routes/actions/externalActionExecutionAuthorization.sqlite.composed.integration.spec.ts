@@ -7345,6 +7345,11 @@ describe("external Action execution authorization", () => {
             principal: { kind: 'account', accountId: fixture.account.id }, level: 'view' }));
         const workerToken = await auth.createToken(custodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const directory = await mkdtemp(join(tmpdir(), 'happier-signed-service-move-'));
+        // The native output helper is a separate program that a Home checkout doesn't build. It only runs the command it is given.
+        const processCustody = await import('../../../../../../cli/src/subprocess/supervision/processCustody');
+        const outputHelper = join(directory, 'service-io.sh');
+        await writeFile(outputHelper, '#!/bin/sh\nshift 2\nexec "$@"\n', { mode: 0o755 });
+        vi.spyOn(processCustody, 'resolveProcessCustodySupportExecutable').mockReturnValue(outputHelper);
         const sourceRoot = join(directory, 'source');
         const workerRoot = join(directory, 'worker');
         await Promise.all([mkdir(join(sourceRoot, '.happier'), { recursive: true }), mkdir(workerRoot)]);
@@ -7799,7 +7804,8 @@ describe("external Action execution authorization", () => {
         const { createAdmittedPluginRuntimeFixture } = await import('../../../../../../cli/src/plugins/testkit/admittedRuntime');
         const { pluginReloadController } = await import('../../../../../../cli/src/plugins/runtime/reload/singleton');
         const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
-        onTestFinished(() => plugins.dispose());
+        // Disposing leaves an empty Agent catalog on the shared controller; shut it down so later rows read the bundled one.
+        onTestFinished(async () => { await plugins.dispose(); await pluginReloadController.shutdown(); });
         const network = await createRequesterCurrentnessSocketHarness();
         const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, routes => {
             registerAutomationActionIndexRoutes(routes);

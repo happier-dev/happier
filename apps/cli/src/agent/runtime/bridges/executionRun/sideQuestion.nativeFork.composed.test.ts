@@ -159,7 +159,8 @@ it('retains the authenticated local root when a child Run cannot reconstruct req
 });
 
 it('carries a protected encrypted requester from signed Start into the native child Run', { timeout: 75_000 }, async () => {
-  await runRequesterAttributionCase('protected child', false, { directOwner: true, parentRuntime: true, run: async fixture => {
+  // The requester isn't the computer's owner, so their Run starts in an Agent home of its own.
+  await runRequesterAttributionCase('protected child', false, { directOwner: true, parentRuntime: true, agentNativeHome: true, run: async fixture => {
     const { sessionId } = fixture.session;
     const requester = fixture.requesterWorkAttributionV1;
     const installed = { ...requester, accountId: 'installed-account' };
@@ -266,6 +267,7 @@ it('issues one OpenCode server fork through the native Run adapter without prepa
       requests.push(`${method} ${path}`);
       const response = path === '/global/health' ? Response.json({ healthy: true, version: '1.18.25' })
         : method === 'POST' && path === '/session/ses-parent/fork' ? Response.json({ id: 'ses-child' })
+          : method === 'GET' && path === '/session/ses-child' ? Response.json({ id: 'ses-child', permission: [] })
           : method === 'PATCH' && path === '/session/ses-child' ? new Response(null, { status: 204 })
             : new Response(null, { status: 404 });
       return { ok: response.ok, status: response.status, statusText: response.statusText,
