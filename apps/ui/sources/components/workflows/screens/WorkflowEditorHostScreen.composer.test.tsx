@@ -2676,7 +2676,7 @@ describe('editor workflow composer', () => {
         await act(async () => { screen.root.findByType(WorkflowRunComposer).props.onRun(inputs); });
         expect(startedId).not.toBeNull();
         expect(screen.root.findByType(WorkflowRunComposer).props).toMatchObject({ pending: false, reconciling: false,
-            startProblem: { message: 'workflows.problem.unresolvedOutcome' } });
+            startProblem: { message: 'workflows.problem.unanswered' } });
         const original = startRequests()[0];
         await act(async () => { screen.root.findByType(WorkflowRunComposer).props.onCancel(); });
         await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));

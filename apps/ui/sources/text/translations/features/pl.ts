@@ -26112,6 +26112,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         eventDeclarationNotCurrent: 'Deklaracja wtyczki konta nie pasuje już do tego zdarzenia. Zaktualizuj Happier i wtyczkę na maszynie obserwującej, uruchom tam ponownie Happier i jeszcze raz wybierz zdarzenie.',
         inputTooLarge: 'To wejście jest za duże, aby je wysłać. Nic nie zostało zmienione.',
         unresolvedOutcome: 'Happier nie może jeszcze potwierdzić, że poprzednia praca się zatrzymała, więc nie da się jej zastąpić.',
+        unanswered: 'Happier nie dostał odpowiedzi, więc to mogło już się udać. Spróbuj ponownie, aby sprawdzić.',
         interactionCapacity: 'W tej rozmowie czeka teraz zbyt wiele, aby przyjąć więcej.',
         conversationUnavailable: 'Tej rozmowy nie można kontynuować.',
         conversationChecks: {

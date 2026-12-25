@@ -25980,6 +25980,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         eventDeclarationNotCurrent: '帳戶的外掛程式宣告已與此事件不符。請更新監視機器上的 Happier 和外掛程式，在該處重新啟動 Happier，然後重新選擇事件。',
         inputTooLarge: '該輸入太大，無法送出。沒有做任何變更。',
         unresolvedOutcome: 'Happier 還無法確認先前的工作已經停止，因此不能取代它。',
+        unanswered: 'Happier 沒有收到回覆，因此可能已經完成。請重試以確認。',
         interactionCapacity: '該對話等待處理的內容太多，現在無法再接受更多。',
         conversationUnavailable: '該對話無法繼續。',
         conversationChecks: {

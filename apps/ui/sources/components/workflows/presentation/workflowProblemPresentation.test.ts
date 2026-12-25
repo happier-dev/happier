@@ -494,8 +494,13 @@ describe('workflowProblemPresentation', () => {
      * acknowledgement can bypass it, so the copy has to say what is actually
      * being waited on.
      */
+    it('says a save or start without an answer may have gone through, never that earlier work has to stop', () => {
+        expect(resolveWorkflowProblemPresentation(actionError('workflow_outcome_unresolved')))
+            .toMatchObject({ message: 'workflows.problem.unanswered', repair: 'refresh', accessibilitySemantics: 'status' });
+    });
+
     it('never exposes workflow_outcome_unresolved as a raw reason', () => {
-        const presentation = resolveWorkflowProblemPresentation(actionError('workflow_outcome_unresolved'));
+        const presentation = resolveWorkflowProblemPresentation(actionError('workflow_outcome_unresolved'), 'run');
 
         expect(presentation.message).toBe('workflows.problem.unresolvedOutcome');
         expect(presentation.repair).toBe('refresh');

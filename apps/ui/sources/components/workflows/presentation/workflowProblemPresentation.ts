@@ -420,6 +420,10 @@ function resolveWorkflowProblemCopy(
     if (scope === 'run' && code === 'currentness_conflict') {
         return present(code, { ...workflowProblemShape('currentness_conflict'), messageKey: 'workflows.problem.runMovedOn' });
     }
+    // Only a control on a Run waits for earlier work to stop; a save or a start just got no answer.
+    if (scope !== 'run' && code === 'workflow_outcome_unresolved') {
+        return present(code, { ...workflowProblemShape(code), messageKey: 'workflows.problem.unanswered' });
+    }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
         return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
             message: formatWorkflowConversationProblem(failure.details) };

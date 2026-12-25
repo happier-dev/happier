@@ -1331,6 +1331,7 @@ export const en = {
         eventDeclarationNotCurrent: 'The Account’s plugin declaration no longer matches this Event. Update Happier and the plugin on the watcher machine, restart Happier there, then choose the Event again.',
         inputTooLarge: 'That input is too large to send. Nothing was changed.',
         unresolvedOutcome: 'Happier cannot confirm yet that the previous work stopped, so it cannot be replaced.',
+        unanswered: 'Happier got no answer, so this may already have gone through. Try again to check.',
         interactionCapacity: 'This conversation has too much waiting on it to accept more right now.',
         conversationUnavailable: 'That conversation cannot be continued.',
         conversationChecks: {

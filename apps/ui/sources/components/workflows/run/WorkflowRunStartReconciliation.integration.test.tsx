@@ -383,7 +383,7 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         expect(h.readState()).toBe('idle');
         expect(h.opened).not.toHaveBeenCalled();
         expect(h.screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
-        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.problem.unresolvedOutcome');
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.problem.unanswered');
         expect(h.counts()).toEqual({ admissions: 0, reads: 1, dispatches: 2 });
     });
     it('reopens inline Another round with the same reviewed request after unmount and lost rejoin', async () => {
@@ -394,7 +394,7 @@ describe('Run start response-loss through the real composer, authenticated HTTP 
         if (original === null) throw new Error('Expected the reviewed Another round request');
         expect(h.counts()).toMatchObject({ admissions: 0, dispatches: 2 });
         await h.remount();
-        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.problem.unresolvedOutcome');
+        expect(h.screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.problem.unanswered');
         h.recoverTransport();
         await h.screen.pressByTestIdAsync('workflow-run-inputs-run');
         await act(async () => { await h.pending(); });

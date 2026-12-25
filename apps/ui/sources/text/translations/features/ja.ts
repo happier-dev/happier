@@ -26020,6 +26020,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         eventDeclarationNotCurrent: 'アカウントのプラグイン宣言がこのイベントと一致しなくなりました。監視マシンの Happier とプラグインを更新し、そこで Happier を再起動してから、イベントを選び直してください。',
         inputTooLarge: 'その入力は大きすぎて送信できません。何も変更されていません。',
         unresolvedOutcome: 'Happier は前の作業が止まったことをまだ確認できないため、置き換えられません。',
+        unanswered: 'Happier に応答が届かなかったため、すでに完了している可能性があります。もう一度試して確認してください。',
         interactionCapacity: 'この会話は待機中の処理が多すぎて、今はこれ以上受け付けられません。',
         conversationUnavailable: 'その会話は続けられません。',
         conversationChecks: {

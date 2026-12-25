@@ -25960,6 +25960,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         eventDeclarationNotCurrent: '账户的插件声明已与此事件不匹配。请更新监视机器上的 Happier 和插件，在那里重启 Happier，然后重新选择事件。',
         inputTooLarge: '该输入太大，无法发送。没有做任何更改。',
         unresolvedOutcome: 'Happier 还无法确认之前的工作已经停止，因此不能替换它。',
+        unanswered: 'Happier 没有收到答复，因此可能已经完成。请重试以确认。',
         interactionCapacity: '该对话等待处理的内容太多，现在无法再接受更多。',
         conversationUnavailable: '该对话无法继续。',
         conversationChecks: {

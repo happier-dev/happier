@@ -26101,6 +26101,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         eventDeclarationNotCurrent: 'La declaració del connector del compte ja no coincideix amb aquest esdeveniment. Actualitza Happier i el connector a la màquina observadora, reinicia Happier allà i torna a triar l’esdeveniment.',
         inputTooLarge: 'Aquesta entrada és massa gran per enviar-la. No s’ha canviat res.',
         unresolvedOutcome: 'Happier encara no pot confirmar que la feina anterior s’hagi aturat, així que no es pot substituir.',
+        unanswered: 'Happier no ha rebut resposta, així que potser ja està fet. Torna-ho a provar per comprovar-ho.',
         interactionCapacity: 'Aquesta conversa té massa coses en espera per acceptar-ne més ara mateix.',
         conversationUnavailable: 'Aquesta conversa no es pot continuar.',
         conversationChecks: {

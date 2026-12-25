@@ -26023,6 +26023,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         eventDeclarationNotCurrent: 'La declaración del plugin de la cuenta ya no coincide con este evento. Actualiza Happier y el plugin en la máquina observadora, reinicia Happier allí y vuelve a elegir el evento.',
         inputTooLarge: 'Esa entrada es demasiado grande para enviarla. No se ha cambiado nada.',
         unresolvedOutcome: 'Happier todavía no puede confirmar que el trabajo anterior se detuvo, así que no se puede reemplazar.',
+        unanswered: 'Happier no recibió respuesta, así que quizá ya esté hecho. Vuelve a intentarlo para comprobarlo.',
         interactionCapacity: 'Esta conversación tiene demasiado en espera para aceptar más ahora mismo.',
         conversationUnavailable: 'Esa conversación no se puede continuar.',
         conversationChecks: {
