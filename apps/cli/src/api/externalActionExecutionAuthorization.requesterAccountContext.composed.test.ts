@@ -3797,8 +3797,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           });
         expect(result).toEqual({ ok: true, result: ownMachineResult });
         expect(readCredentials).toHaveBeenCalledTimes(1);
+        // A Home that says "not encrypted" is also checked once against the keys this computer keeps; that read never supplies a sign-in.
         expect(credentialFileReads.mock.calls.filter(([path, flags]) => flags === 'r' && String(path) === join(configuration.serversDir, 'home', 'access.key')))
-          .toHaveLength(1);
+          .toHaveLength(mode === 'plain' ? 2 : 1);
         expect(sentAuthorizations.length).toBeGreaterThan(0);
         expect(sentAuthorizations.every(value => value === `Bearer ${credentials.token}`)).toBe(true);
         const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived()).envelope;
