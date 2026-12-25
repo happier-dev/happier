@@ -11,6 +11,7 @@ describe('OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR', () => {
           paths: { HOME: '.', USERPROFILE: '.', XDG_CONFIG_HOME: 'opencode-config' },
           values: { OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_EXTERNAL_SKILLS: '1' },
           projectFile: { environmentKey: 'OPENCODE_CONFIG', names: ['opencode.jsonc', 'opencode.json'] },
+          npmInstallFolder: 'opencode-config/opencode',
         } },
       providerSupportStatus: 'supported',
       config: {

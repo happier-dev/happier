@@ -75,7 +75,7 @@ import { resolveConnectedServiceTargetMaterializedRoot } from './resolveConnecte
 import { resolveConnectedServiceNativeHomeTarget, resolveConnectedServiceNativeHomePurposeSelection } from './resolveConnectedServiceNativeHomeTarget';
 import { observeConnectedServiceMaterializationPhase, startConnectedServiceMaterializationPhase } from './materializationPhase';
 import { ensurePrivateConnectedServiceMaterializedRoot, isCanonicalConnectedServiceMaterializedRoot } from './privateMaterializedRoot';
-import { resolveRequesterNativeHomeEnvironment, supportsConnectedServiceNativeHome } from './requesterNativeHome';
+import { resolveRequesterNativeHomeEnvironment, shareNpmDownloads, supportsConnectedServiceNativeHome } from './requesterNativeHome';
 import { assertQualifiedConnectedAccountLaunchUsesProduced, materializeQualifiedConnectedAccountLaunchUses } from './materializeQualifiedConnectedAccountLaunchUses';
 import {
   createExactV021ConnectedServiceMaterializationOwner,
@@ -696,10 +696,11 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
             ? { [nativeHome.environmentKey]: nativeRoot }
             : resolveRequesterNativeHomeEnvironment(nativeRoot, nativeHome));
           if (!allowNativeState && nativeHome.requesterEnvironment) {
-            const { projectFile } = nativeHome.requesterEnvironment;
+            const { projectFile, npmInstallFolder } = nativeHome.requesterEnvironment;
             const projectPath = projectFile && params.sessionDirectory
               ? await findRequesterProjectFile(params.sessionDirectory, projectFile.names) : null;
             if (projectFile && projectPath) env[projectFile.environmentKey] = projectPath;
+            if (npmInstallFolder) await shareNpmDownloads(nativeRoot, npmInstallFolder);
           }
           diagnostics.push(...stateSharing.diagnostics);
           if (identity && currentRuntime && stateSharing.linkedStateEntries.length > 0) {

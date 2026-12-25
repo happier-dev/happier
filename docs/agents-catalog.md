@@ -2940,6 +2940,11 @@ guest's launch therefore sets `GH_TOKEN`, which the CLI answers with first. Code
 the settings of the owner's home folder, sign-in included, for the project's when it works
 in that folder; a Session with its own home then starts with `--setting-sources user`.
 
+OpenCode installs its plugin package beside its settings. `npmInstallFolder` names that
+folder, and the launch points npm there at the computer's own download cache, so the package
+isn't fetched and kept again for each Session. Packages the guest installs elsewhere, and
+their npm sign-in, stay in the guest's home.
+
 An Agent without either declaration is refused there, and the message says what else works. With separate system users every Agent has its own user
 and the declaration isn't needed.
 

@@ -19,6 +19,8 @@ export const OPEN_CODE_AUTH_SERVICE_SHARING_DESCRIPTOR = Object.freeze({
         OPENCODE_DISABLE_EXTERNAL_SKILLS: '1',
       },
       projectFile: { environmentKey: 'OPENCODE_CONFIG', names: ['opencode.jsonc', 'opencode.json'] },
+      // OpenCode installs its plugin package beside its settings.
+      npmInstallFolder: `${OPEN_CODE_CONFIG_HOME_RELATIVE_PATH}/opencode`,
     },
   },
   providerSupportStatus: 'supported',

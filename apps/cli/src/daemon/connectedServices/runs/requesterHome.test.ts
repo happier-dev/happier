@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -83,6 +83,32 @@ describe('requester home of a Run', () => {
     expect(home!.env.OPENCODE_CONFIG).toBe('expected' in input ? join(ownerHome, input.expected) : undefined);
     // The program's own search has no upper end and would find the computer owner's files.
     expect(home!.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe('1');
+  });
+
+  it("downloads the packages OpenCode installs for itself once per computer, and keeps the guest's own in their home", async () => {
+    const ownerHome = await mkdtemp(join(root, 'owner-'));
+    vi.stubEnv('HOME', ownerHome);
+    vi.stubEnv('USERPROFILE', ownerHome);
+    vi.stubEnv('LOCALAPPDATA', join(ownerHome, 'local'));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    const { env } = (await preparer()(run(ownerHome, 'opencode')))!;
+    const settings = join(env.XDG_CONFIG_HOME!, 'opencode', '.npmrc');
+    const shared = process.platform === 'win32' ? join(ownerHome, 'local', 'npm-cache') : join(ownerHome, '.npm');
+    expect(await readFile(settings, 'utf8')).toBe(`cache=${JSON.stringify(shared)}\n`);
+    // Without a package file here, npm takes the settings of a folder above, such as the owner's home.
+    expect(await readFile(join(settings, '..', 'package.json'), 'utf8')).toBe('{}\n');
+    // npm reads a sign-in from HOME, and packages the guest installs land there too.
+    expect([env.HOME, env.XDG_DATA_HOME].every(value => value!.startsWith(join(root, 'materialized')))).toBe(true);
+    expect(Object.keys(env).filter(key => key.toLowerCase().startsWith('npm_config_'))).toEqual([]);
+
+    await writeFile(settings, 'cache=chosen-by-the-guest\n');
+    await preparer()(run(ownerHome, 'opencode'));
+    expect(await readFile(settings, 'utf8')).toBe('cache=chosen-by-the-guest\n');
+
+    // Sharing the downloads only saves time: the Agent starts without it too.
+    await rm(env.XDG_CONFIG_HOME!, { recursive: true });
+    await writeFile(env.XDG_CONFIG_HOME!, 'in the way');
+    expect((await preparer()(run(ownerHome, 'opencode')))!.env.HOME).toBe(env.HOME);
   });
 
   it('sets the Windows user folder only when the Agent finds its home through HOME', async () => {
