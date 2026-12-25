@@ -28,7 +28,6 @@ import { delay } from '@/utils/time';
 
 import type { ConnectedAccountDaemonClient } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
-import { resolveConnectTargets, selectConnectMode } from './connect/resolveConnectSelection';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
 
 type AttemptResponse = Awaited<
@@ -661,6 +660,7 @@ async function handleConnectTarget(
   if (newAccountName) {
     console.log(`No ${localizedText(target.descriptor.title) || target.commandId} account is called "${newAccountName}". Adding a new account with that name.\n`);
   }
+  const { selectConnectMode } = await import('./connect/resolveConnectSelection');
   const intent: AuthenticationIntent = accountId
     ? {
         kind: 'reconnect',
@@ -854,6 +854,8 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
       await handleConnectStatus(client, targets);
       return;
     }
+    // Reads the Agent catalog, which `status` and `help` do not need.
+    const { resolveConnectTargets, selectConnectMode } = await import('./connect/resolveConnectSelection');
     const selected = resolveConnectTargets(targets, subcommand);
     if (selected.length === 0) {
       throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
