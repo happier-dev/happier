@@ -34,6 +34,17 @@ describe('retained regression Actions', () => {
             .toMatchObject({ execution: { participant: { kind: 'input', name: 'diagnosis' } } });
     });
 
+    it('is set up from an Environment, a folder, a health check and who investigates', () => {
+        const { definition } = TELEMETRY_REGRESSION_WORKFLOW_V1;
+        expect(definition.inputs!.map(input => workflowInputToFieldHint(input))).toMatchObject([
+            { path: 'environment', title: 'Environment', widget: 'select', optionsSourceId: 'deployments.environments.telemetry', required: true },
+            { path: 'folder', title: 'Folder', widget: 'select', inputType: { hostType: 'workspace' }, required: true },
+            { path: 'healthCheck', title: 'Health check', widget: 'select', inputType: { hostType: 'savedHealthSourceId' }, required: false,
+                description: expect.stringMatching(/sign-ups/) },
+            { path: 'diagnosis', required: true },
+        ]);
+    });
+
     it('publishes a comparison as the same check after every deployment', async () => {
         const published: unknown[] = [];
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
@@ -313,8 +324,20 @@ describe('retained regression Actions', () => {
             capabilities: { queries: true, traces: true, metrics: metricsEnabled },
         }) } as unknown as PluginServices['deploymentDatabases'];
         const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const checkoutP95 = { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } as const;
+        // The daemon's saved-check reader is the boundary: it only knows the checks this computer runs.
+        const savedCheck = (environmentId: string, kind: object, config: object) => ({ v: 1, subject: { kind: 'environment', environmentId },
+            checks: [{ checkId: 'c', kind, binding: { kind: 'healthCheck' }, config, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 }] });
+        const keyFlow = (environmentId: string) => savedCheck(environmentId, { pluginId: 'happier.telemetry', localId: 'key-flow' }, {
+            environmentId, serviceName: 'checkout', measure: checkoutP95, windowMs: 60_000, threshold: { operator: 'above', value: 500 } });
+        const savedChecks: Record<string, unknown> = { checkout: keyFlow('env'), elsewhere: keyFlow('other'),
+            homepage: savedCheck('env', { pluginId: 'happier.health', localId: 'http' }, { endpoint: 'https://shop.example' }) };
+        const healthChecks = { readSource: async ({ sourceInstanceId }: { sourceInstanceId: string }) => {
+            if (!savedChecks[sourceInstanceId]) throw new PluginError({ code: 'source_unavailable' });
+            return savedChecks[sourceInstanceId];
+        } } as unknown as PluginServices['healthChecks'];
         const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
-            services: { storage, actions, deploymentDatabases } });
+            services: { storage, actions, deploymentDatabases, healthChecks } });
         vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(3000);
         try {
             const histogram = (start: number, finish: number, version: string, counts: string[]): NormalizedMetricPoint => ({
@@ -340,6 +363,19 @@ describe('retained regression Actions', () => {
             expect(calls.splice(0)).toEqual(['deployments.receipts.list', 'deployments.receipts.list',
                 'deployments.receipts.get', 'deployments.receipts.get']);
             expect(fixture.statements.every(sql => !/^\s*(INSERT|UPDATE|DELETE)/i.test(sql))).toBe(true);
+            // A chosen health check names the service and what to compare, and the result says so for the steps after it.
+            const compareSaved = (healthCheck?: string) => host.invokeAction(collectorCompare,
+                { serverId: 'home', environmentId: 'env', windowMs, ...(healthCheck ? { healthCheck } : {}) }, { surface: 'plugin' });
+            const saved = await compareSaved('checkout');
+            expect(saved).toEqual(await compare());
+            expect(saved).toMatchObject({ serviceName: 'checkout', measure: checkoutP95 });
+            await expect(compareSaved('elsewhere')).rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
+            await expect(compareSaved('homepage')).rejects.toMatchObject({ code: 'health_check_kind_unavailable' });
+            await expect(compareSaved('deleted')).rejects.toMatchObject({ code: 'source_unavailable' });
+            // Without one the product events are compared; this Environment records none.
+            expect(await compareSaved()).toEqual({ status: 'inconclusive', reasons: ['events_disabled'] });
+            historyPages.length = 0;
+            calls.length = 0;
             await lease.runtime.store.write([
                 { worktree: 'environment:env', kind: 'metric', metric: {
                     ...histogram(1000, 2000, 'old', ['1', '0', '0']), serviceName: 'billing',

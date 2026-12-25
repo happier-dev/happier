@@ -5,11 +5,15 @@ import { keyFlowMeasureSchema } from './healthSchemas.js';
 
 const text = defineProtocolString({ minLength: 1 });
 const duration = defineProtocolNumber({ integer: true, minimum: 1 });
-const compareAddress = { serverId: text, environmentId: text, windowMs: duration, serviceName: text };
-const keyFlowComparisonFields = { ...compareAddress, measure: keyFlowMeasureSchema };
-export const regressionCompareInputFields = Object.keys(keyFlowComparisonFields);
+const compareAddress = { serverId: text, environmentId: text, windowMs: duration };
+const productMeasureSchema = defineProtocolObject({
+    kind: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
+}, { policy: 'closed' });
+const comparedMeasureSchema = defineProtocolUnion([keyFlowMeasureSchema, productMeasureSchema]);
 export const regressionCompareInputSchema = defineProtocolUnion([
-    defineProtocolObject(keyFlowComparisonFields, { policy: 'closed' }),
+    defineProtocolObject({ ...compareAddress, serviceName: text, measure: keyFlowMeasureSchema }, { policy: 'closed' }),
+    /** A saved Key flow check names the service and measure; without one the product events are compared. */
+    defineProtocolObject({ ...compareAddress, healthCheck: text.optional() }, { policy: 'closed' }),
     defineProtocolObject({ ...compareAddress, serviceName: text.optional(), measure: defineProtocolObject({
         kind: defineProtocolLiteral('events'),
     }, { policy: 'closed' }) }, { policy: 'closed' }),
@@ -63,6 +67,8 @@ const productDetails = defineProtocolObject({
 }, { policy: 'closed' }).optional();
 export const regressionCompareResultSchema = defineProtocolUnion([
     defineProtocolObject({ ...evidence, ...comparable, funnelConversion, productDetails,
+        /** What was compared, for the steps that report it. */
+        serviceName: text.optional(), measure: comparedMeasureSchema.optional(),
         projectSourceId: text.optional(),
     }, { policy: 'closed' }),
     defineProtocolObject({ ...evidence, ...inconclusive, funnelConversion, productDetails }, { policy: 'closed' }),
@@ -89,9 +95,7 @@ export const settleIncidentsResultSchema = defineProtocolObject({
 }, { policy: 'closed' });
 
 export const publishComparisonInputSchema = defineProtocolObject({ serverId: text, environmentId: text,
-    serviceName: text.optional(), measure: defineProtocolUnion([keyFlowMeasureSchema, defineProtocolObject({
-        kind: defineProtocolUnion([defineProtocolLiteral('events'), defineProtocolLiteral('funnelConversion'), defineProtocolLiteral('product')]),
-    }, { policy: 'closed' })]),
+    serviceName: text.optional(), measure: comparedMeasureSchema,
     deploymentId: text, comparison: defineProtocolUnion([defineProtocolLiteral('clean'), defineProtocolLiteral('regression')]),
     changePercent: defineProtocolUnion([defineProtocolNumber(), defineProtocolLiteral(null)]),
     /** The absolute change; it is the rate itself when the window before was zero. */

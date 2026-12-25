@@ -1,13 +1,14 @@
 import { computeCanonicalDomainSeparatedDigest, PluginError, type PluginInvocationContext, type ProtocolActionSchemaInput } from '@happier-dev/plugin-sdk';
 import { withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { deploymentSettledReceiptStateV1, projectNativeJsonValueForTransport, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
-import { TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
 import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
 import { evaluateKeyFlowWindow, keyFlowCapabilityDisabledReason, readKeyFlowWindows } from './health.js';
+import { keyFlowConfigSchema } from './healthSchemas.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
     regressionScheduleResultSchema, publishComparisonInputSchema, publishComparisonResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
 import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
@@ -21,8 +22,22 @@ function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V
 }
 
 type ComparisonInput = ProtocolSchemaOutput<typeof regressionCompareInputSchema>;
+type NamedComparison = Extract<ComparisonInput, { measure: object }>;
 type AnalyticsMeasure = 'events' | 'funnelConversion' | 'product';
-function isAnalyticsComparison(input: ComparisonInput): input is Extract<ComparisonInput, { measure: { kind: AnalyticsMeasure } }> {
+/** What to compare: what the caller names, what the saved Key flow check it chose measures, or else the product events. */
+async function namedComparison(input: ComparisonInput, context: PluginInvocationContext): Promise<NamedComparison> {
+    if ('measure' in input) return input;
+    const { healthCheck, ...address } = input;
+    if (healthCheck === undefined) return { ...address, measure: { kind: 'events' } };
+    const source = await context.services.healthChecks.readSource({ sourceInstanceId: healthCheck }, { signal: context.signal });
+    const check = source.checks.find(({ kind }) => kind.pluginId === TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.pluginId
+        && kind.localId === TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId);
+    if (!check) throw new PluginError({ code: 'health_check_kind_unavailable' });
+    const { environmentId, serviceName, measure } = keyFlowConfigSchema.parse(check.config);
+    if (environmentId !== address.environmentId) throw new PluginError({ code: 'health_check_subject_mismatch' });
+    return { ...address, serviceName, measure };
+}
+function isAnalyticsComparison(input: NamedComparison): input is Extract<NamedComparison, { measure: { kind: AnalyticsMeasure } }> {
     return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
 }
 
@@ -97,10 +112,11 @@ export const telemetryRegressionActions = {
         ...metadata(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1), surfaces: ['plugin'] as const,
         inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
-        async run(input: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginInvocationContext) {
+        async run(request: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginInvocationContext) {
             const admit = context.services.deploymentDatabases?.admitTelemetryRead;
             if (!admit) throw new PluginError({ code: 'deployment_target_role_unavailable' });
-            const admitted = await admit({ serverId: input.serverId, environmentId: input.environmentId });
+            const admitted = await admit({ serverId: request.serverId, environmentId: request.environmentId });
+            const input = await namedComparison(request, context);
             const product = isAnalyticsComparison(input);
             const analytics = product && input.measure.kind !== 'events' ? await admitted.readProductAnalytics?.() : undefined;
             const disabled = product ? (analytics?.eventsEnabled ?? admitted.capabilities.events) === true ? undefined : 'events_disabled'
@@ -159,8 +175,8 @@ export const telemetryRegressionActions = {
                 })), retainedExposure);
             }
             // The JSON projection only omits undefined optional members from the typed result.
-            return projectNativeJsonValueForTransport(result.status === 'comparable' && resolved.projectSourceId !== undefined
-                ? { ...result, projectSourceId: resolved.projectSourceId } : result) as typeof result;
+            return projectNativeJsonValueForTransport(result.status === 'comparable'
+                ? { ...result, serviceName: input.serviceName, measure: input.measure, projectSourceId: resolved.projectSourceId } : result) as typeof result;
         },
     },
     [databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1)]: {

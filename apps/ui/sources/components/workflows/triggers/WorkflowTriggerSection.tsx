@@ -19,15 +19,14 @@ import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentenc
 import { Typography } from '@/constants/Typography';
 import { WorkflowFieldPair } from '@/components/workflows/editor/WorkflowStepDataEditor';
 import { workflowEditorStyles } from '@/components/workflows/editor/workflowEditorStyles';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { useHappierFieldValueDraft } from '@happier-dev/plugin-ui/presentation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { formatWorkflowInputValue, parseWorkflowInputText } from '@/sync/domains/workflows/workflowInputText';
+import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
+import { parseWorkflowInputText } from '@/sync/domains/workflows/workflowInputText';
 import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
@@ -60,6 +59,7 @@ import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody, type
 import { TriggerRow } from './TriggerRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
+import { isWorkflowPersonInput } from '../presentation/workflowBuiltinInputPresentation';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
@@ -98,6 +98,11 @@ import {
 const AccountScheduleEditor = retryableLazy(async () => ({
     default: (await import('./AccountTriggersSection')).NewAccountTriggerPopover,
 }));
+
+const LazyWorkflowRunInputs = retryableLazy(async () => ({
+    default: (await import('../run/WorkflowRunComposer')).WorkflowRunInputs,
+}));
+const EMPTY_INPUTS: Readonly<Record<string, JsonValue>> = {};
 
 const styles = StyleSheet.create((theme) => ({
     /** A hairline between triggers, and above Add a trigger (lab `trig-card-two`). */
@@ -737,7 +742,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
-            {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
+            {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
                     {sharedRows}
@@ -886,59 +891,37 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
     );
 }
 
-/** The inputs the trigger set gives every run: on the card's text edge and label track, like Runs on (item 5). */
-function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps): React.ReactElement | null {
-    const change = props.onChangeDraft;
-    const constantInputs: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? {};
-    if (props.inputs.length === 0) return null;
+/** The inputs the trigger set gives every run, asked for by the same fields a start by hand has. */
+function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<{ machineId: string | null }>): React.ReactElement | null {
+    const values: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? EMPTY_INPUTS;
+    // Text as it was typed, so a value that can't be used yet stays in its field.
+    const [rawTextValues, setRawTextValues] = React.useState<Readonly<Record<string, string>>>({});
+    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs: props.inputs, values, rawTextValues }),
+        [props.inputs, values, rawTextValues]);
+    if (!fields.some(field => isWorkflowPersonInput(field.definition))) return null;
+    const changeValue = (name: string, value: JsonValue | undefined) => {
+        const { [name]: _previous, ...rest } = values;
+        props.onChangeDraft(editWorkflowTriggerDraft(props.draft, { kind: 'setContext',
+            context: { inputs: value === undefined ? rest : { ...rest, [name]: value } } }));
+    };
     return (
-        <>
-            {props.inputs.map((input) => (
-                <WorkflowTriggerInputRow
-                    key={input.name}
-                    testID={`${props.testIDPrefix}-trigger-input-${input.name}`}
-                    name={input.name}
-                    value={formatWorkflowInputValue(constantInputs[input.name] ?? input.default)}
-                    allowEmpty={!input.required}
-                    onCommit={(text) => {
-                        const value = parseWorkflowInputText(input, text);
-                        const { [input.name]: _previous, ...rest } = constantInputs;
-                        change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext',
-                            context: { inputs: value === undefined ? rest : { ...rest, [input.name]: value } } }));
+        <View>
+            <React.Suspense fallback={null}>
+                <LazyWorkflowRunInputs fields={fields} values={values} rawTextValues={rawTextValues} pending={false}
+                    machineId={props.machineId} serverId={props.accountLifetime?.scope.serverId ?? null}
+                    prefix={`${props.testIDPrefix}-trigger-input`}
+                    onChangeText={(name, text) => {
+                        const input = props.inputs.find(candidate => candidate.name === name);
+                        if (!input) return;
+                        setRawTextValues(current => ({ ...current, [name]: text }));
+                        changeValue(name, parseWorkflowInputText(input, text));
                     }}
-                />
-            ))}
-        </>
-    );
-}
-
-/**
- * A workflow input the trigger set gives every run, on the card's label track like the trigger's own rows (WF-ACCEPT-1118
- * item 5): its name in the label column, its value where the card's values start, "Same for all triggers" beneath.
- */
-function WorkflowTriggerInputRow(props: Readonly<{
-    testID: string;
-    name: string;
-    value: string;
-    allowEmpty: boolean;
-    onCommit: (text: string) => void;
-}>): React.ReactElement {
-    const field = useHappierFieldValueDraft({ value: props.value, onCommit: props.onCommit, kind: 'text', allowEmpty: props.allowEmpty });
-    return (
-        <View style={workflowEditorStyles.actionFieldRow} testID={props.testID}>
-            <WorkflowFieldPair label={props.name} trackKey={`trigger-input-${props.name}`} labelAlign="control">
-                <FieldTextInput
-                    testID={`${props.testID}-field`}
-                    value={field.draft}
-                    onChangeText={field.change}
-                    accessibilityLabel={props.name}
-                    accessibilityHint={t('workflows.triggers.editor.sameForAllTriggers')}
-                    onBlur={field.commit}
-                    onSubmitEditing={field.commit}
-                    onKeyPress={(event) => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
-                />
-                <Text style={workflowEditorStyles.metaText}>{t('workflows.triggers.editor.sameForAllTriggers')}</Text>
-            </WorkflowFieldPair>
+                    onChangeValue={(name, value) => {
+                        setRawTextValues(({ [name]: _previous, ...rest }) => rest);
+                        changeValue(name, value);
+                    }} />
+            </React.Suspense>
+            <Text style={workflowEditorStyles.metaText}>{t('workflows.triggers.editor.sameForAllTriggers')}</Text>
         </View>
     );
 }

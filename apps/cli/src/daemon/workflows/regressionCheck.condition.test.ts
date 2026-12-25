@@ -40,7 +40,7 @@ function compareRoute(before: number, after: number, statistic: 'p95' | 'errorRa
 /** Follows the authored blocks with the daemon's own condition evaluator and names every block that would run. */
 async function blocksRunFor(result: unknown): Promise<string[]> {
   const runtime = {
-    inputs: { configuration: { changePercent: 20 } },
+    inputs: {},
     resolveResult: async () => JSON.parse(JSON.stringify(result)),
     resolveWorkspace: async () => ({ directory: '/', checkoutRootPath: '/' }),
   } as WorkflowValueResolutionRuntime;
@@ -71,12 +71,22 @@ it.each([
   ['no sign-ups left behind more events', () => compareProduct('events', 100, 140, [20, 0]), 40, regression],
   ['a handful of sign-ups moving by chance', () => compareProduct('events', 100, 140, [2, 1]), 40, clean],
   ['more sign-ups', () => compareProduct('events', 100, 140, [20, 30]), 40, clean],
+  // Five visits before and two after can be chance, so the total is judged like a named event.
+  ['a handful of events moving by chance', () => compareProduct('events', 5, 2), -60, clean],
+  ['a handful of product use moving by chance', () => compareProduct('product', 5, 2), -60, clean],
   ['a slower route', async () => compareRoute(100, 140), 40, regression],
   ['a faster route', async () => compareRoute(100, 60), -40, clean],
 ] as const)('judges %s after a deployment in the direction that hurts', async (_name, compare, changePercent, expected) => {
   const result = await compare();
   expect(result).toMatchObject({ status: 'comparable', changePercent: expect.closeTo(changePercent) });
   expect(await blocksRunFor(result)).toEqual(expected);
+});
+
+it('says there is too little traffic to judge a fall from two events', async () => {
+  const result = await compareProduct('events', 2, 1, [2, 1]);
+  expect(result).toMatchObject({ ...basis, status: 'inconclusive', reasons: ['no_traffic'],
+    before: { measurements: { value: 2 } }, after: { measurements: { value: 1 } } });
+  expect(await blocksRunFor(result)).toEqual(['compare']);
 });
 
 it.each([

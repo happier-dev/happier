@@ -26,9 +26,9 @@ export const telemetryAccountRegressionActions = {
         execution: { ...TELEMETRY_ACCOUNT_EXECUTION, invokingUi: true as const },
         inputSchema: regressionCompareInputSchema,
         resultSchema: regressionCompareResultSchema,
-        async run(input: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginAccountActionContext) {
+        async run(request: ProtocolActionSchemaInput<typeof regressionCompareInputSchema>, context: PluginAccountActionContext) {
             const { services: { actions }, signal, invokedAtMs } = context;
-            const { serverId, environmentId, windowMs, serviceName } = input;
+            const { serverId, environmentId, windowMs } = request;
             const address = { serverId, environmentId };
             const readEnvironment = async (includeTelemetryFunnel?: true) => {
                 const detail = await actions.execute('deployments.environments.get', {
@@ -41,12 +41,16 @@ export const telemetryAccountRegressionActions = {
             };
             const { environment, targetLinks } = await readEnvironment();
             if (environment.telemetryMachineId) {
-                const result = await actions.execute(collectorCompare, input, {
+                const result = await actions.execute(collectorCompare, request, {
                     machineId: environment.telemetryMachineId, machineAvailability: 'current', signal,
                 });
                 if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
                 return regressionCompareResultSchema.parse(result);
             }
+            // A saved Key flow check measures requests, which only a collector keeps.
+            if (!('measure' in request) && request.healthCheck !== undefined) return inconclusiveRegression('collector_unavailable');
+            const input = 'measure' in request ? request : { ...address, windowMs, measure: { kind: 'events' as const } };
+            const serviceName = 'serviceName' in input ? input.serviceName : undefined;
             const kind = input.measure.kind;
             if (kind !== 'events' && kind !== 'funnelConversion' && kind !== 'product') return inconclusiveRegression('collector_unavailable');
             if (environment.telemetryPlacement !== 'hosted') return inconclusiveRegression('events_disabled');
@@ -89,8 +93,8 @@ export const telemetryAccountRegressionActions = {
                 }),
             });
             return regressionCompareResultSchema.parse(projectNativeJsonValueForTransport(
-                result.status === 'comparable' && resolved.projectSourceId !== undefined
-                    ? { ...result, projectSourceId: resolved.projectSourceId } : result));
+                result.status === 'comparable'
+                    ? { ...result, serviceName, measure: input.measure, projectSourceId: resolved.projectSourceId } : result));
         },
     },
 };

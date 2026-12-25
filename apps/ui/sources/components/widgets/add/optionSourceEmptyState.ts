@@ -1,9 +1,13 @@
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/deploymentTelemetryEnvironmentOptions';
 import type { InputFieldHint } from '@happier-dev/protocol/inputs/inputFields';
+import { inputTypeOptionsSourceId } from '@happier-dev/protocol/inputs/inputTypes';
 import { SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 } from '@happier-dev/protocol/inputs/savedHealthCheckOptions';
 
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
 import { t } from '@/text';
+
+/** The saved Check a form names by its source rather than its address: the same Checks, made in the same place. */
+const SAVED_HEALTH_SOURCES_OPTIONS_SOURCE_ID = inputTypeOptionsSourceId({ hostType: 'savedHealthSourceId' });
 
 export type OptionSourceEmptyState = Readonly<{
     message: string;
@@ -37,7 +41,7 @@ export function isNothingToChoose(input: Readonly<{
  */
 export function readOptionSourceEmptyState(optionsSourceId: string | undefined): OptionSourceEmptyState {
     const deployments = { label: t('projects.deployments.monitoring.openServices'), href: SERVICES_ROUTE };
-    if (optionsSourceId === SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1) {
+    if (optionsSourceId === SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 || optionsSourceId === SAVED_HEALTH_SOURCES_OPTIONS_SOURCE_ID) {
         return { message: `${t('projects.deployments.monitoring.widgetNoChecks')} · ${t('projects.deployments.monitoring.widgetNoChecksHow')}`,
             action: deployments };
     }

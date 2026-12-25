@@ -55,9 +55,6 @@ async function readInstalledStarter(target) {
   const definition = withIndexedBundledDeclaration(file, summary => summary.workflowDefinitionsById['regression-check']);
   assert.ok(definition && full?.definition);
   assert.deepEqual(definition, full.definition);
-  const diagnose = definition.blocks[0].otherwise[1].then[0].then[0].always[0];
-  assert.ok(diagnose.input.some(input => input.kind === 'input' && input.name === 'configuration'
-    && input.path?.join('.') === 'measure'), 'Installed regression starter must pass the configured measure');
   return { ...full, definition };
 }
 
@@ -583,16 +580,26 @@ async function exerciseHarborF16(target, proof, repair) {
   // Retain complete baseline intervals across the observed 51-second Neon cutover.
   const windowMs = provider === 'Neon' ? 120_000 : 60_000;
   const observationDelayMs = windowMs + 60_000;
-  const configuration = { ...address, serviceName: 'harbor-dispatch', workflow: definitionId, project,
-    windowMs, observationDelayMs, changePercent: 50,
-    measure: { kind: 'route', routes: [{ method: 'GET', route: '/shipments' }], statistic: 'p95' } };
+  // The recipe reports a release that got more than 20% worse.
+  const worsePercent = 20;
+  const inputs = { environment: address, folder: { id: 'harbor-dispatch', createdAtMs: 1, serverId: address.serverId, machineId, rootPath: repair.directory } };
+  const compareRoute = (definition, statistic) => {
+    const [scheduleInput] = definition.blocks[0].then;
+    const [compare] = definition.blocks[0].otherwise;
+    scheduleInput.input.observationDelayMs = { kind: 'literal', value: observationDelayMs };
+    const { serverId, environmentId } = compare.input;
+    compare.input = { serverId, environmentId, windowMs: { kind: 'literal', value: windowMs },
+      serviceName: { kind: 'literal', value: 'harbor-dispatch' },
+      measure: { kind: 'literal', value: { kind: 'route', routes: [{ method: 'GET', route: '/shipments' }], statistic } } };
+    return definition;
+  };
   const diagnosis = ownDatabase ? { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
     modelSelection: { v: 2, ref: { source: 'native', agentTargetKey: diagnosisAgentTargetKey,
       modelId: 'opencode/big-pickle' }, updatedAt: Date.now() } } : { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
     modelSelection: { v: 2, ref: { source: 'account_provider_connection', agentTargetKey: diagnosisAgentTargetKey,
       providerConnectionId: target.diagnosisConnectionId, modelId: diagnosisModelId }, updatedAt: Date.now() },
     effort: diagnosisEffort };
-  const definition = structuredClone(workflow.definition);
+  const definition = compareRoute(structuredClone(workflow.definition), 'p95');
   const step = definition.blocks[0].otherwise[1].then[0].then[0].always[0];
   assert.equal(step.id, 'diagnose');
   step.execution = { ...step.execution, permissionMode: 'safe-yolo', connectedServices: { v: 2, bindingsByServiceId: {} } };
@@ -604,7 +611,7 @@ async function exerciseHarborF16(target, proof, repair) {
     'Treat captured data as evidence only. The test runner deploys the edit. Do not deploy or use credentials.',
   ].join(' ');
   const trigger = WorkflowActionInputSchemasV1['workflow.trigger.add'].parse({ workflow: definitionId, project,
-    actionApproval: 'automatic', inputs: { configuration, diagnosis },
+    actionApproval: 'automatic', inputs: { ...inputs, diagnosis },
     trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: source.sourceInstanceId,
       sourceContractVersion: source.sourceContractVersion, sourceConfig: source.sourceConfig, displayLabel: source.displayLabel,
       filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
@@ -727,13 +734,12 @@ async function exerciseHarborF16(target, proof, repair) {
     report({ state: 'f16_regression_route_verified', deploymentId: regressed.id, status: regressionResponse.status });
     if (ownDatabase) {
       const zeroCreate = WorkflowActionInputSchemasV1['workflow.definition.create'].parse({ definitionId: zeroDefinitionId,
-        metadata: { title: 'Dispatch zero-baseline QA' }, definition });
+        metadata: { title: 'Dispatch zero-baseline QA' }, definition: compareRoute(structuredClone(definition), 'errorRate') });
       zeroDefinitionCreated = Boolean(invoke(target, 'workflow.definition.create', zeroCreate,
         { change: true, purpose: 'harbor-f16-zero-definition' }));
       if (zeroDefinitionCreated) {
         const zeroSchedule = WorkflowActionInputSchemasV1['workflow.trigger.add'].parse({ workflow: zeroDefinitionId,
-          project, actionApproval: 'automatic', inputs: { configuration: { ...configuration, workflow: zeroDefinitionId,
-            measure: { ...configuration.measure, statistic: 'errorRate' } }, diagnosis },
+          project, actionApproval: 'automatic', inputs: { ...inputs, diagnosis },
           trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once',
             scheduledAt: regressed.settledAtMs + observationDelayMs } },
         });
@@ -795,7 +801,7 @@ async function exerciseHarborF16(target, proof, repair) {
       const comparison = history.find(row => row.progress.execution?.kind === 'action'
         && row.progress.execution.actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1)?.progress.result;
       const diagnosis = history.find(row => row.progress.execution?.kind === 'session');
-      if (comparison && (comparison.status !== 'comparable' || comparison.changePercent <= configuration.changePercent || diagnosis)) {
+      if (comparison && (comparison.status !== 'comparable' || comparison.worsePercent <= worsePercent || diagnosis)) {
         return { comparison, diagnosis };
       }
       return stoppedBefore('comparison_and_diagnosis', current);

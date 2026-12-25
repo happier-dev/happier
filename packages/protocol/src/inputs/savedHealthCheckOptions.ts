@@ -15,6 +15,10 @@ export const SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 = 'environmentKeyFlow' as const
 export type SavedHealthChecksListInputV1 = Readonly<{
   serverId: string;
   scope?: typeof SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1;
+  /** Only the Checks of this Environment. */
+  environmentId?: string;
+  /** The Machine that will read the chosen Check. One that runs elsewhere is listed as not available, with its Machine's name. */
+  collectorMachineId?: string;
 }>;
 
 /**
@@ -35,6 +39,7 @@ export type SavedHealthCheckOptionV1 = Readonly<{
   sourceInstanceId?: string;
   label: string;
   description?: string;
+  disabled?: boolean;
 }>;
 export type SavedHealthChecksListResultV1 = Readonly<{
   items: readonly SavedHealthCheckOptionV1[];
@@ -49,7 +54,8 @@ export async function resolveSavedHealthCheckOptionsV1(
     deps: Pick<ActionExecutorDeps, 'savedHealthChecksList'>;
     ctx: ActionExecutorContext;
     valueKind?: 'transitionSource';
-    scope?: SavedHealthChecksListInputV1['scope'];
+    /** Which Checks the reader offers, beside the selected Home. */
+    filter?: Omit<SavedHealthChecksListInputV1, 'serverId'>;
     readFailure: (result: unknown) => ActionExecuteFailure | null;
   }>,
 ): Promise<
@@ -70,7 +76,7 @@ export async function resolveSavedHealthCheckOptionsV1(
     };
   }
   const listed = await params.deps.savedHealthChecksList(
-    { serverId, ...(params.scope ? { scope: params.scope } : {}) },
+    { serverId, ...params.filter },
     params.ctx,
   );
   const failure = params.readFailure(listed);
@@ -84,10 +90,10 @@ export async function resolveSavedHealthCheckOptionsV1(
     };
   if (params.valueKind === 'transitionSource') {
     const sources = new Map<string, InputOption>();
-    for (const { sourceInstanceId, label, description } of listed.items) {
+    for (const { sourceInstanceId, label, description, disabled } of listed.items) {
       if (!sourceInstanceId || sources.has(sourceInstanceId)) continue;
       sources.set(sourceInstanceId, { value: sourceInstanceId, label,
-        ...(description === undefined ? {} : { description }) });
+        ...(description === undefined ? {} : { description }), ...(disabled ? { disabled } : {}) });
     }
     return { ok: true, result: [...sources.values()] };
   }
@@ -103,6 +109,7 @@ export async function resolveSavedHealthCheckOptionsV1(
       ...(item.description === undefined
         ? {}
         : { description: item.description }),
+      ...(item.disabled ? { disabled: true } : {}),
     })),
   };
 }

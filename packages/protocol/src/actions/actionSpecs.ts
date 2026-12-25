@@ -1,7 +1,7 @@
 import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
-import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
+import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { lazyActionSpecArray, lazyActionSpecRecord, memoizeActionSpecValue, registerLoadedActionSpecsModule, type ActionSpecArrayConcat } from './lazyActionSpecValue.js';
 import { ACTION_SPEC_DEFAULT_DIRECT_TOOL_IDS, ACTION_SPEC_FAMILY_IDS, ACTION_SPEC_FAMILY_READERS, ACTION_SPEC_MCP_TOOL_BINDINGS, ACTION_SPEC_OPTIONS_SOURCE_IDS, ACTION_SPEC_UI_PLACEMENT_IDS } from './actionSpecFamilies.generated.js';
 import type { ExternalActionRequestEnvelope, ExternalActionTargetV1 } from './externalActionApi.js';
@@ -2184,11 +2184,13 @@ export function listActionSpecs(): readonly ActionSpec[] {
   return ACTION_SPECS;
 }
 
+/** Host sources a form may name although no Action field declares them. */
+const HOST_OPTIONS_SOURCE_IDS = [SESSION_ID_INPUT_OPTIONS_SOURCE_ID, DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1];
 const REGISTERED_ACTION_OPTIONS_SOURCE_IDS = memoizeActionSpecValue(() => {
   if (ACTION_SPEC_OPTIONS_SOURCE_IDS.length > 0) {
-    return new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID, ...ACTION_SPEC_OPTIONS_SOURCE_IDS]);
+    return new Set<string>([...HOST_OPTIONS_SOURCE_IDS, ...ACTION_SPEC_OPTIONS_SOURCE_IDS]);
   }
-  const ids = new Set<string>([SESSION_ID_INPUT_OPTIONS_SOURCE_ID]);
+  const ids = new Set<string>(HOST_OPTIONS_SOURCE_IDS);
   for (const spec of ACTION_SPECS_WITHOUT_APPROVAL as readonly PreNormalizedActionSpec[]) {
     for (const field of spec.inputHints?.fields ?? []) {
       if (field.optionsSourceId) ids.add(field.optionsSourceId);

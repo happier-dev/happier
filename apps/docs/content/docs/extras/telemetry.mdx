@@ -75,16 +75,29 @@ reasons, change the window if needed, and run the comparison again. You can
 open the same views from the deployment rail's **Insights**.
 
 For deployments, **Compare each deploy with the one before** opens a Workflow
-draft for the selected Environment. In the trigger inputs, set the service,
-measure, observation window and regression threshold in **Configuration**.
-The threshold is how many percent worse the measure may get. Duration, errors,
-resource use and spend get worse when they rise. Events and funnel conversion
-get worse when they fall.
-Choose the Agent or Role in **Diagnosis**. Supply both inputs before enabling
-the deployment trigger and saving. The Workflow compares retained measurements
-after successful deploys and can start the diagnosis Session when it finds a
-regression. If the Workflow cannot establish a release or its measurements,
-the comparison is **Inconclusive**.
+draft for the selected Environment. Choose the **Folder** the Agent works in and,
+under **Who investigates**, the Agent or Role. Then add the deployment trigger
+and save.
+
+You don't need to set up what is compared. Without a health check, the Workflow
+compares visits, sign-ups and every other named event, and reports the one that
+fell most. To compare a response time, an error rate or another measure
+instead, choose a saved **Key flow** check of this Environment in **Health
+check**. A check that runs on another computer is listed with that computer's
+name and can't be chosen, because its measurements aren't on the computer that
+collects this Environment's telemetry. If there is no saved check yet, the field
+takes you to **Services**, where you can add one.
+
+The Workflow runs an hour after each successful deploy. It compares the time
+since the deploy with the same length of time before it, up to a day. More than
+20% worse is a regression: the Environment's alert settings report it and the
+Agent starts investigating. Duration, errors, resource use and spend get worse
+when they rise. Events and funnel conversion get worse when they fall. A small
+fall in a small number of events counts as chance. With only a few events
+before the deploy, the comparison is **Inconclusive** because there is too
+little traffic. It is also **Inconclusive** if the Workflow can't establish a
+release or its measurements. To use another delay, period or percentage, change
+them in the Workflow's steps.
 In unreleased 0.3 development builds, the comparison uses the release serving
 the Environment when the comparison starts. A stopped Environment may still
 have successful deploys in its history and will show an inconclusive comparison.

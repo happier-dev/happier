@@ -10,9 +10,7 @@ import { readNonEmptyString, readRecord, readRecordListProperty } from './inputR
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } from '../actions/actionIdsDatabaseV1.js';
 import { usageAppCallsSourceId } from '../usage/usageVocabularyV1.js';
 
-/** The host option source a widget or Action field names to pick one Environment whose telemetry is on. */
-export const DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 =
-  'deployments.environments.telemetry' as const;
+export { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1 } from './inputTypes.js';
 
 /**
  * `deployments.environments.telemetry`: the selected Home's Environments that send telemetry to a collector,
@@ -77,12 +75,8 @@ const ROUTE_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** One collector page per read; the list continues by cursor until the collector has no more. */
 const ROUTE_PAGE_LIMIT = 100;
 
-/**
- * `deployments.environments.telemetry.routes`: the routes the draft's Environment served, read from its collector
- * through the telemetry endpoints Action (which admits the viewer, R16), valued `{ method, route }` and named
- * "POST /checkout". A route served by two services is offered once: a route measure selects by method and route.
- */
-export async function resolveDeploymentTelemetryRouteOptionsV1(
+/** The draft's chosen Environment and the collector Machine that answers for its telemetry. */
+export async function readDeploymentTelemetryCollectorV1(
   params: Readonly<{
     deps: ActionExecutorDeps;
     ctx: ActionExecutorContext;
@@ -90,7 +84,7 @@ export async function resolveDeploymentTelemetryRouteOptionsV1(
     readFailure: (result: unknown) => ActionExecuteFailure | null;
   }>,
 ): Promise<
-  ActionExecuteFailure | Readonly<{ ok: true; result: readonly InputOption[] }>
+  ActionExecuteFailure | Readonly<{ ok: true; serverId: string; environmentId: string; collectorMachineId: string }>
 > {
   const environment = readRecord(params.input.environment);
   const serverId = readNonEmptyString(environment.serverId);
@@ -109,6 +103,29 @@ export async function resolveDeploymentTelemetryRouteOptionsV1(
   const collectorMachineId = readNonEmptyString(readRecordListProperty(listed.result, 'items')
     .find(item => item.id === environmentId)?.telemetryMachineId);
   if (!collectorMachineId) return { ok: false, errorCode: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1, error: DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 };
+  return { ok: true, serverId, environmentId, collectorMachineId };
+}
+
+/**
+ * `deployments.environments.telemetry.routes`: the routes the draft's Environment served, read from its collector
+ * through the telemetry endpoints Action (which admits the viewer, R16), valued `{ method, route }` and named
+ * "POST /checkout". A route served by two services is offered once: a route measure selects by method and route.
+ */
+export async function resolveDeploymentTelemetryRouteOptionsV1(
+  params: Readonly<{
+    deps: ActionExecutorDeps;
+    ctx: ActionExecutorContext;
+    input: Readonly<Record<string, unknown>>;
+    readFailure: (result: unknown) => ActionExecuteFailure | null;
+  }>,
+): Promise<
+  ActionExecuteFailure | Readonly<{ ok: true; result: readonly InputOption[] }>
+> {
+  const collector = await readDeploymentTelemetryCollectorV1(params);
+  if (!collector.ok) return collector;
+  const { serverId, environmentId, collectorMachineId } = collector;
+  const { createActionExecutor } = await import('../actions/actionExecutor.js');
+  const executor = createActionExecutor(params.deps);
   const until = Date.now();
   const window = { since: Math.max(0, until - ROUTE_WINDOW_MS), until };
   const options = new Map<string, InputOption>();

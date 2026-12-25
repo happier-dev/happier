@@ -260,8 +260,23 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
         pluginVersion: candidate.pluginVersion, definition: candidate.definition });
     } finally { await ui.close(); }
     if (!recipe || recipe.workflow !== recipeRef) throw new Error('F16 installed telemetry recipe was not published');
+    // The composed runner observed more than a minute between deploy requests.
+    // Leave room for the intervening deploy to settle before the first check.
+    const observationDelayMs = 120_000;
+    // The retained export cadence reached four seconds under runner load.
+    const windowMs = 10_000;
+    // An author's copy: shorter waits, and the one route this journey slows down.
+    const definition = structuredClone(recipe.definition);
+    const occurrence = definition.blocks[0];
+    const scheduleInput = occurrence?.kind === 'if' ? occurrence.then[0] : undefined;
+    const compare = occurrence?.kind === 'if' ? occurrence.otherwise?.[0] : undefined;
+    if (scheduleInput?.kind !== 'action' || compare?.kind !== 'action') throw new Error('F16 recipe steps moved');
+    scheduleInput.input = { ...scheduleInput.input, observationDelayMs: { kind: 'literal', value: observationDelayMs } };
+    const { healthCheck: _healthCheck, ...comparedEnvironment } = compare.input;
+    compare.input = { ...comparedEnvironment, windowMs: { kind: 'literal', value: windowMs }, serviceName: { kind: 'literal', value: 'checkout' },
+      measure: { kind: 'literal', value: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } } };
     expect(await account.execute('workflow.definition.create', { definitionId, metadata: { title: 'F16 regression journey' },
-      definition: recipe.definition })).toMatchObject({ ok: true });
+      definition })).toMatchObject({ ok: true });
     const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
     let watcherMaterializationRef: { machineId: string; materializationId: string; pluginId: string } | undefined;
     await waitFor(async () => {
@@ -283,15 +298,9 @@ it('P7-F16 a deployment schedules one check that treats a repeated release as on
     }, onMachine);
     if (!setup.ok) throw new Error(`F16 Event setup refused (${setup.errorCode})`);
     const source = PluginEventAutomationSetupResultV1Schema.parse(setup.result);
-    // The composed runner observed more than a minute between deploy requests.
-    // Leave room for the intervening deploy to settle before the first check.
-    const observationDelayMs = 120_000;
-    // The retained export cadence reached four seconds under runner load.
-    const windowMs = 10_000;
     const armed = await account.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, { workflow: definitionId, project,
-      actionApproval: 'automatic', inputs: { configuration: { ...address, serviceName: 'checkout',
-        project, windowMs, observationDelayMs, changePercent: 50,
-        measure: { kind: 'route', routes: [{ method: 'POST', route: '/checkout' }], statistic: 'p95' } },
+      actionApproval: 'automatic', inputs: { environment: address,
+      folder: { id: 'f16-folder', createdAtMs: 1, serverId: address.serverId, machineId, rootPath: machine.workspaceDir },
       diagnosis: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } },
       trigger: { kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: source.sourceInstanceId,
         sourceContractVersion: source.sourceContractVersion, sourceConfig: source.sourceConfig,

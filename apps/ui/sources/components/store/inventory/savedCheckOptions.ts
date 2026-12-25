@@ -27,7 +27,10 @@ import {
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { storage } from '@/sync/domains/state/storage';
 import { listAutomationDefinitionDetails } from '@/sync/api/automations/apiAutomations';
+import { t } from '@/text';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 import { configuredCheckDefinitionKey, openConfiguredCheckContentAccess, readConfiguredCheckPrivateDetails } from './useConfiguredCheckDefinitions';
 
@@ -89,6 +92,8 @@ type SavedServiceCheck = Readonly<{
   automationName: string;
   savedName?: string;
   definition: ServiceCheckDefinitionFacts | null;
+  /** The Machine that runs it; null while the Home runs it or none is named. */
+  watcherMachineId: string | null;
 }>;
 
 function readSavedServiceChecks(
@@ -112,19 +117,25 @@ function readSavedServiceChecks(
         automationName: native.name,
         savedName: workflowTriggerDisplayNameV1(native),
         definition: definitions?.[0] ?? null,
+        watcherMachineId: 'watcher' in trigger.observation ? trigger.observation.watcher?.machineId ?? null : null,
       }];
     }),
   );
 }
 
-/** A Check whose private definition cannot be opened keeps its saved name. */
+/** A Check whose private definition cannot be opened keeps its saved name. One its reader's Machine can't open names the Machine it runs on. */
 function presentSavedServiceCheckOptions(
   checks: readonly SavedServiceCheck[],
+  collectorMachineId?: string,
 ): readonly SavedHealthCheckOptionV1[] {
-  return checks.map(({ automationName, savedName, definition, ...identity }) => {
+  return checks.map(({ automationName, savedName, definition, watcherMachineId, ...identity }) => {
     const { title } = serviceCheckTitle(definition, undefined, automationName);
     const description = definition?.targetLabel && title !== definition.targetLabel
       ? definition.targetLabel : title !== savedName ? savedName : null;
+    if (collectorMachineId !== undefined && watcherMachineId !== null && watcherMachineId !== collectorMachineId) {
+      const machine = getMachineDisplayName(storage.getState().machines[watcherMachineId] ?? { id: watcherMachineId, absence: 'unlisted' });
+      return { ...identity, label: title, description: `${t('projects.deployments.runsOn')}: ${machine}`, disabled: true };
+    }
     return { ...identity, label: title, ...(description ? { description } : {}) };
   }).sort((left, right) => left.label.localeCompare(right.label));
 }
@@ -188,9 +199,10 @@ export async function listSavedServiceCheckOptions(
     controller.signal.throwIfAborted();
     const savedChecks = readSavedServiceChecks(automations, privateDetails);
     const checks = args.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1
-      ? savedChecks.filter(({ definition }) => definition?.keyFlow)
+      ? savedChecks.filter(({ definition }) => definition?.keyFlow
+        && (args.environmentId === undefined || definition.keyFlow.environmentId === args.environmentId))
       : savedChecks;
-    return { items: presentSavedServiceCheckOptions(checks) };
+    return { items: presentSavedServiceCheckOptions(checks, args.collectorMachineId) };
   } finally {
     retirement.dispose();
     signal?.removeEventListener('abort', abort);

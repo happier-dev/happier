@@ -9,6 +9,7 @@ import {
   createProviderSettingsHarness,
   installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createKeyFlowFixture } from '@/dev/testkit/fixtures/serviceCheckRowFixtures';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 
@@ -60,6 +61,7 @@ async function savedCheck(
   check: Readonly<{
     kind: { pluginId: string; localId: string };
     config: unknown;
+    watcherMachineId?: string;
   }>,
 ) {
   const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } =
@@ -79,7 +81,9 @@ async function savedCheck(
     },
     sourceSelectorId: '22222222-2222-4222-8222-222222222222',
     sourceContractVersion: 1,
-    observation: { kind: 'checkpointedPull', watcher: null },
+    observation: { kind: 'checkpointedPull', watcher: check.watcherMachineId === undefined ? null : {
+      machineId: check.watcherMachineId, machineInstallationId: 'installation', pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, materializationId: 'materialization',
+    } },
     sourceStatus: null,
     sourceCatalogStatus: null,
   };
@@ -514,6 +518,27 @@ it('adds saved Key flow timing from the Telemetry Gallery and keeps every Check 
       captureActiveServerAccountScopeLifetime(),
     ),
   ).toBe(false);
+});
+
+it("lists an Environment's own key flow checks and names the computer of one its collector does not run", async () => {
+  const kind = { pluginId: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.pluginId, localId: TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId };
+  const flow = (name: string) => createKeyFlowFixture(name, { limitMs: 800, routes: ['POST /checkout'] });
+  const automations = await Promise.all([
+    savedCheck('1', 'Checkout', { kind, config: flow('Checkout'), watcherMachineId: 'collector' }),
+    savedCheck('2', 'Search', { kind, config: flow('Search'), watcherMachineId: 'office' }),
+    savedCheck('3', 'Elsewhere', { kind, config: { ...flow('Elsewhere'), environmentId: 'env-other' }, watcherMachineId: 'collector' }),
+  ]);
+  await account.restore({ serverIdentityId: 'srv_environment_checks', machines: [createMachineFixture({ id: 'office',
+    metadata: createMachineMetadataFixture({ displayName: 'Office computer' }) })], httpAnswers: {
+    'POST /v3/automations/query': { body: { automations, legacySessionLifecycleSelections: [], nextCursor: null } },
+    'GET /v3/automations': { body: { automations, nextCursor: null } },
+  } });
+  const listed = await listSavedServiceCheckOptions({ serverId: storage.getState().settingsScope!.serverId,
+    scope: 'environmentKeyFlow', environmentId: 'env-billing-prod', collectorMachineId: 'collector' }, undefined);
+  if ('ok' in listed) throw new Error(listed.errorCode);
+  expect(listed.items.map(item => item.label)).toEqual(['Checkout', 'Search']);
+  expect(listed.items[0]).not.toHaveProperty('disabled');
+  expect(listed.items[1]).toMatchObject({ disabled: true, description: expect.stringContaining('Office computer') });
 });
 
 it('lists nothing for another Home', async () => {

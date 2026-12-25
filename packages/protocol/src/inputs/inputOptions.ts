@@ -59,7 +59,7 @@ import type { DaemonExecutionRunEntry } from '../daemon/executionRuns.js';
 import type { ExecutionRunOptionDetailV1 } from './executionRunOptionDetailsV1.js';
 import { buildUsageScopeInventoryQuery, readUsageGroupByOptions, readUsagePeriodOptions } from './usageQuery.js';
 import { DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1,
-  resolveDeploymentTelemetryEnvironmentOptionsV1, resolveDeploymentTelemetryRouteOptionsV1 } from './deploymentTelemetryEnvironmentOptions.js';
+  readDeploymentTelemetryCollectorV1, resolveDeploymentTelemetryEnvironmentOptionsV1, resolveDeploymentTelemetryRouteOptionsV1 } from './deploymentTelemetryEnvironmentOptions.js';
 import { readUsageScopeOptions, type UsageProjectOptionFacts } from '../usage/usageFilterOptions.js';
 import { readUsageAppCallsEnvironmentIds } from '../usage/usageVocabularyV1.js';
 import { isMachineRpcTimeoutError, readRpcErrorCode } from '../rpc/errors.js';
@@ -697,9 +697,15 @@ export async function resolveInputOptions(params: Readonly<{
 
   const savedHealthSource = optionsSourceId === inputTypeOptionsSourceId({ hostType: 'savedHealthSourceId' });
   if (optionsSourceId === SAVED_HEALTH_CHECKS_OPTIONS_SOURCE_ID_V1 || savedHealthSource) {
+    // A form that asks for an Environment first offers that Environment's own Checks, readable by its collector.
+    const collector = savedHealthSource && input.environment !== undefined
+      ? await readDeploymentTelemetryCollectorV1({ deps, ctx, input, readFailure: params.readFailure }) : null;
+    if (collector && !collector.ok) return collector;
     return await resolveSavedHealthCheckOptionsV1({ deps, ctx, readFailure: params.readFailure,
       ...(savedHealthSource ? { valueKind: 'transitionSource' } : {}),
-      ...(!savedHealthSource && input.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 ? { scope: input.scope } : {}) });
+      ...(collector ? { filter: { scope: SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1, environmentId: collector.environmentId,
+        collectorMachineId: collector.collectorMachineId } }
+        : !savedHealthSource && input.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 ? { filter: { scope: input.scope } } : {}) });
   }
 
   if (optionsSourceId === 'machines.volumes.available') {

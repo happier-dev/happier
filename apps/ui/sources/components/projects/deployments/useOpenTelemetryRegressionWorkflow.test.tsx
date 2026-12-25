@@ -57,7 +57,7 @@ describe('useOpenTelemetryRegressionWorkflow', () => {
     await act(async () => { expect(await hook.getCurrent().open()).toBe(true); });
     const route = router.spies.push.mock.calls.at(-1)?.[0] as { params?: { definitionDraftSeedId?: string } };
     const seed = readWorkflowDefinitionDraftSeed(String(route?.params?.definitionDraftSeedId), (lifetime as { scope: { serverId: string; accountId: string } }).scope);
-    const inputs = { configuration: { serverId: 'home-fa35', environmentId: 'env-releases' } };
+    const inputs = { environment: { serverId: 'home-fa35', environmentId: 'env-releases' } };
     expect(seed?.inputValues).toEqual(inputs);
     expect(restoreWorkflowTriggerSnapshot(null, seed!.triggers!).context).toEqual({ inputs });
   });

@@ -20,12 +20,12 @@ describe('plugin Workflow template drafts', () => {
         const route = await preparePluginWorkflowTemplateDraft({
             accountLifetime: lifetime as never,
             source: { title: 'Check a deployment for regressions', definition } as never,
-            seed: { inputValues: { configuration: { serverId: 'home', environmentId: 'production' } }, eventSeed },
+            seed: { inputValues: { environment: { serverId: 'home', environmentId: 'production' } }, eventSeed },
         });
         if (!route) throw new Error('Expected a draft route');
         expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, lifetime.scope)).toEqual({
             name: 'Check a deployment for regressions', definition, initialView: 'sentence',
-            inputValues: { configuration: { serverId: 'home', environmentId: 'production' } }, eventSeed,
+            inputValues: { environment: { serverId: 'home', environmentId: 'production' } }, eventSeed,
         });
     });
 });

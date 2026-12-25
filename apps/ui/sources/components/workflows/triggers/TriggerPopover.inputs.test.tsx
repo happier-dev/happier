@@ -1235,6 +1235,34 @@ describe('Run a workflow trigger inputs', () => {
         await act(async () => { definitionSource.set(definition); });
         expect(screen.findByTestId('roles-workflow-trigger-roles')).not.toBeNull();
     });
+    it('fills a trigger set\'s structured input from its own choices, and offers the next step where there is none', async () => {
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { WorkflowInputDefinitionSchema } = await import('@happier-dev/protocol/workflows/workflowV1');
+        const connection = await restoreServerAccountForTest({ serverUrl: getActiveServerSnapshot().serverUrl,
+            accountId: 'account-a', request: home.request,
+            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) } });
+        onTestFinished(() => connection.dispose());
+        home.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+        const inputs = [
+            WorkflowInputDefinitionSchema.parse({ name: 'environment', valueType: 'json', required: true, multiple: false,
+                optionsSourceId: 'deployments.environments.telemetry', presentation: { title: 'Environment' } }),
+            WorkflowInputDefinitionSchema.parse({ name: 'release', valueType: 'string', required: false, enum: ['stable', 'canary'],
+                presentation: { title: 'Release', description: 'Compared without one.' } }),
+        ];
+        const change = vi.fn();
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-workflow" set={null}
+            draft={{ adds: [{ clientId: 'daily', trigger: DAILY_TRIGGER }], updates: {}, removes: [] }} onChangeDraft={change}
+            status="ready" onRetry={vi.fn()} stepsUnsaved={false} whereTarget={null} whereSummary={null} inputs={inputs} />);
+        // No Environment sends telemetry yet: the field offers where one is made, never a box for stored values.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('chosen-workflow-trigger-input-environment-empty'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findAll(node => node.type === 'TextInput' && node.props.accessibilityLabel === 'environment')).toHaveLength(0);
+        // An optional choice says what happens without one.
+        expect(screen.getTextContent()).toContain('Compared without one.');
+        const canary = screen.findAll(node => node.props.accessibilityLabel === 'canary' && typeof node.props.onPress === 'function')[0];
+        await act(async () => { canary!.props.onPress(); });
+        expect(change.mock.calls.at(-1)?.[0]).toMatchObject({ context: { inputs: { release: 'canary' } } });
+    });
     it('Add a trigger searches built-in starts and the Machine\'s plugin Events; a picked Event shows its own rows', async () => {
         const { DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
         const machine = createMachineFixture({ id: 'trigger-events-machine', activeAt: Date.now(), storageMode: 'plain',

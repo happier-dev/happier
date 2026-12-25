@@ -114,6 +114,7 @@ it('compares the same Hosted release for an App and an Agent Session without a C
             ] },
         });
         await expect(invoke(requesterId, 'agent')).resolves.toEqual(await mounted);
+        await expect(mounted).resolves.toMatchObject({ serviceName: 'checkout', measure: { kind: 'events' } });
         const filters = [{ kind: 'service', operator: 'is', value: 'checkout' }];
         const before = { ...address, since: 999, until: 1999, bucketMs: 1000, filters };
         const after = { ...address, since: 3000, until: 4000, bucketMs: 1000, filters };

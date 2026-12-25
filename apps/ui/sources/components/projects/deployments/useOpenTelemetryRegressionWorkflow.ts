@@ -20,8 +20,8 @@ const REGRESSION_WORKFLOW = formatWorkflowDefinitionRefV1({ kind: 'plugin', cont
 
 /**
  * An Environment's "Compare each deploy with the one before" (P7 J3): the plugin's regression Workflow as a private
- * authoring copy, its configuration carrying this Environment and its trigger this Environment's successful deploys.
- * The person authors the rest (service, measure, windows, condition, diagnosis) in the ordinary editor, whose Save and
+ * authoring copy, its Environment already chosen and its trigger this Environment's successful deploys.
+ * The person authors the rest (folder, health check, diagnosis) in the ordinary editor, whose Save and
  * native trigger owner arm it. A manager's check belongs to the Environment; anyone else's stays their own. Nothing here stores a flag or writes a trigger.
  */
 export function useOpenTelemetryRegressionWorkflow(
@@ -38,7 +38,7 @@ export function useOpenTelemetryRegressionWorkflow(
       const deploymentEnvironment = { serverId, projectSourceId: environment.projectSourceId, environmentId: environment.id };
       const machineId = environment.controllerMachineId ?? environment.telemetryMachineId ?? undefined;
       const eventSeed = subjectStarterEventSeed('deploymentSucceeded', { deploymentEnvironment, controllerMachineId: machineId });
-      const inputs = { configuration: { serverId, environmentId: environment.id } };
+      const inputs = { environment: { serverId, environmentId: environment.id } };
       // A shared check starts on the Environment's controller; its comparison reaches the collector's Machine by itself.
       const shareable = environment.capabilities.manage === true && environment.controllerMachineId != null;
       const route = await preparePluginWorkflowTemplateDraft({

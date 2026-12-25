@@ -164,15 +164,19 @@ function compareCounts(
 const compareNamedEvents = (before: Breakdown | null, after: Breakdown | null) =>
     compareCounts(before, after, row => row.events)?.filter(row => row.key !== pageview);
 
-/** A rising total can hide a named event that fell, such as sign-ups. A fall within the counting error of a small number is none. */
-function withWorstNamedEvent(result: ReturnType<typeof compareWindows> | ReturnType<typeof inconclusiveRegression>, events: ReturnType<typeof compareNamedEvents>) {
+/** A fall within the counting error of a small number is none. */
+const eventsFell = (before: number, after: number) => before - after > 2 * Math.sqrt(before);
+
+/** Judges the total and its named events: a rising total can hide a named event that fell, such as sign-ups. */
+function judgeEvents(result: ReturnType<typeof compareWindows> | ReturnType<typeof inconclusiveRegression>, [before, after]: readonly [number, number], events: ReturnType<typeof compareNamedEvents>) {
     if (result.status !== 'comparable') return result;
+    const total = after < before && !eventsFell(before, after) ? { ...result, worsePercent: 0 } : result;
     const falls = (events ?? []).flatMap(({ key, before, after, change }) =>
-        before !== null && after !== null && change !== null && before - after > 2 * Math.sqrt(before)
+        before !== null && after !== null && change !== null && eventsFell(before, after)
             ? [{ name: key, changePercent: change * 100 }] : []);
     const worst = falls.sort((a, b) => a.changePercent - b.changePercent)[0];
-    return worst && (result.worsePercent === null || -worst.changePercent > result.worsePercent)
-        ? { ...result, worsePercent: -worst.changePercent, worseEvent: worst } : result;
+    return worst && (total.worsePercent === null || -worst.changePercent > total.worsePercent)
+        ? { ...total, worsePercent: -worst.changePercent, worseEvent: worst } : total;
 }
 
 function projectProductDetails(
@@ -272,7 +276,12 @@ export async function compareProductRegression(input: {
         ]);
         // The named events always come with the total, goal or no goal.
         const events = compareNamedEvents(beforeEvents, afterEvents);
-        return { ...withWorstNamedEvent(readProduct('events', [total(beforeTrend), total(afterTrend)]), events),
+        const totals = [total(beforeTrend), total(afterTrend)] as const;
+        const judged = judgeEvents(readProduct('events', totals), totals, events);
+        // So few events that even none at all would tell nothing. The product page still shows its numbers side by side.
+        const tooFew = judged.status === 'comparable' && totals[1] < totals[0] && !eventsFell(totals[0], 0);
+        return { ...(tooFew ? { liveDeploymentId: judged.liveDeploymentId, previousDeploymentId: judged.previousDeploymentId,
+            before: judged.before, after: judged.after, ...inconclusiveRegression('no_traffic') } : judged),
             productDetails: { events, deviceShares: [] } };
     }
     const beforeFunnel = readFunnel?.(before);
@@ -285,10 +294,11 @@ export async function compareProductRegression(input: {
         input.readProductWindow(trendWindow(before)), input.readProductWindow(trendWindow(after)),
         beforeFunnel, afterFunnel,
     ]);
-    const events = readProduct('events', [total(beforeProduct.trend), total(afterProduct.trend)]);
+    const totals = [total(beforeProduct.trend), total(afterProduct.trend)] as const;
+    const events = readProduct('events', totals);
     const funnelConversion = readProduct('funnelConversion', [conversion(beforeSteps), conversion(afterSteps)]);
     const details = projectProductDetails([beforeProduct, afterProduct], [beforeSteps, afterSteps]);
-    return { ...withWorstNamedEvent(events, details.events), funnelConversion, productDetails: {
+    return { ...judgeEvents(events, totals, details.events), funnelConversion, productDetails: {
         ...details,
         ...(repositoryComparison ? { repositoryComparison } : {}),
     } };

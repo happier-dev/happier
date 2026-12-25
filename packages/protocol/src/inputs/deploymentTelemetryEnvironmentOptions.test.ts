@@ -204,4 +204,26 @@ describe('deployments.environments.telemetry.routes options', () => {
       details: { requiredDraftPath: 'environment' } });
     expect(reads).toBe(0);
   });
+
+  it("offers a saved health check of the drafted Environment only, and passes on why one can't be taken", async () => {
+    const reads: unknown[] = [];
+    // The deployments transport and the host that opens private Check definitions are the boundaries.
+    const deps = {
+      deploymentAction: async (_actionId: string, input: unknown) => {
+        reads.push(input);
+        return { ok: true, nextCursor: null, projectSources: [], items: [environment('env-production', { name: 'Production', telemetryMachineId: 'collector-1' })] };
+      },
+      savedHealthChecksList: async (args: unknown) => {
+        reads.push(args);
+        return { items: [{ automationId: 'check-a', triggerId: 'trigger-a', sourceInstanceId: 'native:a', label: 'Checkout',
+          description: 'Runs on: Office', disabled: true }] };
+      },
+    } as unknown as ActionExecutorDeps;
+    expect(await resolveInputOptions({ deps, ctx: context, actionId: null, optionsSourceId: 'host-input:savedHealthSourceId',
+      input: { environment: { serverId: 'home-1', environmentId: 'env-production' } },
+      readFailure: () => null, resolveSessionId: () => null, reviewScope: () => undefined,
+    })).toEqual({ ok: true, result: [{ value: 'native:a', label: 'Checkout', description: 'Runs on: Office', disabled: true }] });
+    expect(reads).toEqual([{ serverId: 'home-1', environmentIds: ['env-production'] },
+      { serverId: 'home-1', scope: 'environmentKeyFlow', environmentId: 'env-production', collectorMachineId: 'collector-1' }]);
+  });
 });

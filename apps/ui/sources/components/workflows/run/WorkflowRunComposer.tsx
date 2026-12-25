@@ -39,6 +39,9 @@ import {
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readOptionSourceEmptyState } from '@/components/widgets/add/optionSourceEmptyState';
+import { inputTypeOptionsSourceId } from '@happier-dev/protocol/inputs/inputTypes';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { ActionInputOptionsNotice } from '@/components/sessions/actions/ActionInputOptionsNotice';
 import { InputTypePickerHostProvider } from '@/components/sessions/actions/InputTypePickerHostProvider';
@@ -1454,6 +1457,7 @@ export function WorkflowRunInputs(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const router = useRouter();
   const accountLifetime = useWorkflowAccountLifetime();
   const selectTheme = usePluginUiTheme(theme);
   const participantPicker = useInlineExecutableParticipantPicker();
@@ -1526,11 +1530,14 @@ export function WorkflowRunInputs(
               props.rawTextValues[definition.name] === undefined &&
               !field.filledByOriginSession
                 ? definition.default === undefined
-                  ? t('workflows.start.optional')
+                  // What a choice left open means is said while it is open.
+                  ? isWorkflowChoiceInput(definition) && !definition.required && hint.description
+                    ? `${t('workflows.start.optional')} · ${hint.description}`
+                    : t('workflows.start.optional')
                   : controlShowsDefault
-                    ? definition.description
+                    ? hint.description
                     : t('workflows.start.defaultValue', { value: formatWorkflowInputValue(definition.default) })
-                : definition.description;
+                : hint.description;
             if (isWorkflowChoiceInput(definition)) {
               const listed = resolveOptions(hint);
               const available = field.filledByOriginSession
@@ -1540,6 +1547,8 @@ export function WorkflowRunInputs(
                 ? ORIGIN_SESSION_VALUE : field.value;
               const optionState = optionsState(hint);
               const selected = readWorkflowSelection(fieldValue);
+              const emptyAction = props.pending ? undefined : readOptionSourceEmptyState(hint.optionsSourceId
+                ?? (hint.inputType && 'hostType' in hint.inputType ? inputTypeOptionsSourceId(hint.inputType) : undefined)).action;
               const choice = (options: readonly ActionInputOption[]) => (
                 <FieldItem
                   key={definition.name}
@@ -1561,6 +1570,9 @@ export function WorkflowRunInputs(
                         options={options}
                         optionsStatus={optionState.status}
                         optionsNotice={<ActionInputOptionsNotice state={optionState} retry={() => retry()} />}
+                        optionsEmptyAction={emptyAction && <RoundButton testID={`${id}-empty`} size="small" display="secondary"
+                          title={emptyAction.label}
+                          onPress={() => router.push(emptyAction.href as Parameters<typeof router.push>[0])} />}
                         isEqual={isSameActionInputOptionValue}
                         keyForOption={(option) =>
                           actionInputOptionValueKey(option.value)

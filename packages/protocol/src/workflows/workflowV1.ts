@@ -81,6 +81,7 @@ export const WorkflowInputDefinitionSchema = lazyZodSchema(() => z.strictObject(
   description: z.optional(z.string()),
   presentation: z.optional(z.strictObject({
     title: z.optional(PluginLocalizedStringV2Schema),
+    description: z.optional(PluginLocalizedStringV2Schema),
     placeholder: z.optional(PluginLocalizedStringV2Schema),
     optionLabels: z.optional(z.record(z.string(), PluginLocalizedStringV2Schema)),
   })),
@@ -138,12 +139,14 @@ export function workflowInputToFieldHint(
   resolveText: (text: PluginLocalizedStringV2) => string = resolvePluginLocalizedStringV2Text,
 ): InputFieldHint {
   const hasChoices = definition.enum !== undefined || definition.optionsSourceId !== undefined || definition.inputType !== undefined;
+  const description = definition.presentation?.description === undefined ? definition.description : resolveText(definition.presentation.description);
   return {
     path: definition.name,
     title: workflowInputTitle(definition, resolveText),
     ...(definition.presentation?.placeholder === undefined ? {} : { placeholder: resolveText(definition.presentation.placeholder) }),
-    ...(definition.description === undefined ? {} : { description: definition.description }),
-    widget: hasChoices ? definition.multiple || definition.valueType === 'json' && !definition.inputType ? 'multiselect' : 'select'
+    ...(description === undefined ? {} : { description }),
+    // A structured choice is a list unless its declaration says one value.
+    widget: hasChoices ? definition.multiple ?? (definition.valueType === 'json' && !definition.inputType) ? 'multiselect' : 'select'
       : definition.valueType === 'string' ? 'text' : definition.valueType,
     required: definition.required,
     ...(definition.inputType ? { inputType: definition.inputType } : {}),
