@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFile, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createExpoFileSystemFileMock } from '@/dev/testkit/mocks/expoFileSystem';
 
@@ -7,6 +12,47 @@ describe('deliverUsageTextDocument', () => {
         vi.resetModules();
         vi.clearAllMocks();
         vi.unstubAllGlobals();
+    });
+
+    it('saves the full streamed usage export to disk through the platform share handoff', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'usage-export-'));
+        try {
+            const target = join(directory, 'saved.csv');
+            const fs = createExpoFileSystemFileMock(pathToFileURL(directory).href);
+            const create = fs.create.getMockImplementation()!;
+            fs.create.mockImplementation(uri => {
+                create(uri);
+                const path = fileURLToPath(uri);
+                mkdirSync(dirname(path), { recursive: true });
+                writeFileSync(path, '', { flag: 'wx' });
+            });
+            const writeBytes = fs.writeBytes.getMockImplementation()!;
+            fs.writeBytes.mockImplementation((uri, bytes, offset) => {
+                writeBytes(uri, bytes, offset);
+                appendFileSync(fileURLToPath(uri), bytes);
+            });
+            vi.doMock('react-native', async () => {
+                const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+                return { ...await createReactNativeNativeMock({ platformOS: 'ios' }), Share: {
+                    sharedAction: 'sharedAction', dismissedAction: 'dismissedAction',
+                    share: async ({ url }: { url: string }) => {
+                        await copyFile(fileURLToPath(url), target);
+                        return { action: 'sharedAction' };
+                    },
+                } };
+            });
+            vi.doMock('expo-file-system', () => fs.module);
+            vi.doMock('expo-sharing', () => ({ isAvailableAsync: async () => true }));
+            const { deliverUsageExportDocument } = await import('./usageExportFile');
+            const encoder = new TextEncoder();
+            expect(await deliverUsageExportDocument({ fileName: 'usage.csv', mediaType: 'text/csv', *bytes() {
+                yield encoder.encode('day,tokens\n');
+                yield encoder.encode('2026-12-25,37\n');
+            } })).toEqual({ kind: 'delivered' });
+            expect(await readFile(target, 'utf8')).toBe('day,tokens\n2026-12-25,37\n');
+        } finally {
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('withholds a calendar share after captured authority retires while the OS resolves availability', async () => {
