@@ -281,9 +281,12 @@ export async function inspectWorkspaceSyncConflict(
     return parsed.success ? parsed.data : unsupported(method);
 }
 
-/** A computer somebody shared writes the other folder in this person's name, so their signed request goes to it. Null for an own one. */
-async function settleOnSharedController(input: WorkspaceSyncConflictResolutionV1, context: ActionExecutorContext | undefined,
-    signal: AbortSignal | undefined): Promise<Readonly<{ result: unknown }> | null> {
+/**
+ * The one choice of road for a change to a Sync link. A computer somebody shared acts in this person's name, so their signed
+ * request goes to it, with the link's own rows when only this device can open them. Null for an own computer.
+ */
+export async function changeSyncOnSharedController(actionId: ActionId, input: Readonly<{ controllerMachineId: string }>,
+    context: ActionExecutorContext | undefined, signal: AbortSignal | undefined): Promise<Readonly<{ result: unknown }> | null> {
     const { serverId, runtimeAccountId: accountId } = context ?? {};
     const { createUiAccountAction, isUiAccountActionForeignMachine } = await import('@/sync/ops/actions/accountActionDeps');
     if (!context || !serverId || !accountId || !isUiAccountActionForeignMachine({ serverId, accountId }, input.controllerMachineId)) return null;
@@ -292,9 +295,9 @@ async function settleOnSharedController(input: WorkspaceSyncConflictResolutionV1
     try {
         // The person's own press, or a proposal they approved, goes out as their own request; anything else as whoever asked.
         // This Action's request id is the approval's, so the reviewed request is named by its own id.
-        const decided = hasPresentUserActionConsentV1('workspace.sync.conflict.resolve', input,
+        const decided = hasPresentUserActionConsentV1(actionId, input,
             { ...context, actionRequestId: context.presentUserApproval?.requestId ?? context.actionRequestId });
-        const result = await createUiAccountAction({ account })({ actionId: 'workspace.sync.conflict.resolve', input, ...(signal ? { signal } : {}),
+        const result = await createUiAccountAction({ account })({ actionId, input, ...(signal ? { signal } : {}),
             context: { ...context, ...(decided ? { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const : {}), externalActionTarget: { kind: 'machine', machineId: input.controllerMachineId } } });
         const failure = ActionExecuteFailureSchema.safeParse(result);
         if (failure.success) throw createActionExecuteFailureError(failure.data);
@@ -312,7 +315,7 @@ export async function settleWorkspaceSyncConflict({ actionReceiptId, input, cont
     actionReceiptId: string; input: WorkspaceSyncConflictResolutionV1; context?: ActionExecutorContext; signal?: AbortSignal; accountId?: string;
 }>): Promise<WorkspaceSyncConflictResolutionResultV1 | ActionApprovalRequestCreatedResult | ActionOperationAcceptedResult> {
     const method = RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_RESOLVE;
-    const shared = await settleOnSharedController(input, context, signal);
+    const shared = await changeSyncOnSharedController('workspace.sync.conflict.resolve', input, context, signal);
     const raw = shared ? shared.result : await callWorkspaceSync({ controllerMachineId: input.controllerMachineId, serverId: context?.serverId,
         ...(accountId ? { accountId } : {}), ...(signal ? { signal } : {}) }, method, { actionReceiptId, actionInput: input });
     const canonical = WorkspaceSyncConflictResolutionResultV1Schema.safeParse(raw);

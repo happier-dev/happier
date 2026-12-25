@@ -468,6 +468,7 @@ import { forwardHandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol
 import { listWorkspaceSyncRelationshipsOnController } from '@/sync/ops/workspaceSyncRelationshipsListRpc';
 import { createUiWorkspaceSyncReadActionDeps } from './workspaceSyncReadActionDeps';
 import {
+  changeSyncOnSharedController,
   disableWorkspaceSyncRelationship,
   enableWorkspaceSyncRelationship,
   flushWorkspaceSyncRelationship,
@@ -4475,6 +4476,9 @@ function deferActionPort<T>(create: () => T): () => T {
           relationships: snapshot.relationships.filter(link => link.relationshipId !== input.relationshipId) }), signal);
         return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const };
       }
+      const shared = await changeSyncOnSharedController('workspace.sync.relationship.terminate', input,
+        { ...context, serverId: scope.serverId, runtimeAccountId: scope.accountId }, signal);
+      if (shared) return shared.result;
       await terminatePersistedWorkspaceSyncRelationship({
         serverId: scope.serverId,
         controllerMachineId: input.controllerMachineId,
@@ -4484,32 +4488,41 @@ function deferActionPort<T>(create: () => T): () => T {
       return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const };
     },
 
-    workspaceSyncRelationshipDisable: async ({ input, serverId, signal }) => {
+    workspaceSyncRelationshipDisable: async ({ input, serverId, signal, context }) => {
       const scope = accountContext?.accountLifetime.scope;
       if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) {
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
       accountContext.assertCurrent();
+      const shared = await changeSyncOnSharedController('workspace.sync.relationship.disable', input,
+        { ...context, serverId: scope.serverId, runtimeAccountId: scope.accountId }, signal);
+      if (shared) return shared.result;
       await disableWorkspaceSyncRelationship({ serverId: scope.serverId, ...input, ...(signal ? { signal } : {}) });
       return { v: 1 as const, relationshipId: input.relationshipId, enabled: false as const };
     },
 
-    workspaceSyncRelationshipEnable: async ({ input, serverId, signal }) => {
+    workspaceSyncRelationshipEnable: async ({ input, serverId, signal, context }) => {
       const scope = accountContext?.accountLifetime.scope;
       if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) {
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
       accountContext.assertCurrent();
+      const shared = await changeSyncOnSharedController('workspace.sync.relationship.enable', input,
+        { ...context, serverId: scope.serverId, runtimeAccountId: scope.accountId }, signal);
+      if (shared) return shared.result;
       await enableWorkspaceSyncRelationship({ serverId: scope.serverId, ...input, ...(signal ? { signal } : {}) });
       return { v: 1 as const, relationshipId: input.relationshipId, enabled: true as const };
     },
 
-    workspaceSyncRelationshipFlush: async ({ input, serverId, signal }) => {
+    workspaceSyncRelationshipFlush: async ({ input, serverId, signal, context }) => {
       const scope = accountContext?.accountLifetime.scope;
       if (!scope || (serverId && !areServerProfileIdentifiersEquivalent(serverId, scope.serverId))) {
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
       accountContext.assertCurrent();
+      const shared = await changeSyncOnSharedController('workspace.sync.relationship.flush', input,
+        { ...context, serverId: scope.serverId, runtimeAccountId: scope.accountId }, signal);
+      if (shared) return shared.result;
       const status = await flushWorkspaceSyncRelationship({ serverId: scope.serverId, ...input, ...(signal ? { signal } : {}) });
       return { v: 1 as const, relationshipId: input.relationshipId, status };
     },

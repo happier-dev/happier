@@ -147,12 +147,13 @@ describe('workspace sync UI operations', () => {
         // A look at a copy or a conflict is Home-admitted; its receiving daemon is this suite's own Machine boundary.
         const relay = await createServedMachineActionRelay({
             homes: [{ serverId: actionServerId, serverUrl: 'https://workspace-sync-action.test', serverIdentityId: 'srv_workspace-sync', accountId: 'workspace-sync-account' }],
-            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve'],
+            machineIds: ['machine-controller'], actionIds: ['projects.worker.copy.inspect', 'workspace.sync.conflict.inspect', 'workspace.sync.conflict.resolve',
+                'workspace.sync.relationship.disable', 'workspace.sync.relationship.enable', 'workspace.sync.relationship.flush', 'workspace.sync.relationship.terminate'],
             execute: (actionId, input, { machineId, invocation }) => {
                 receivedInvocations.push(invocation);
                 const answer = (method: string, payload: unknown) => machineRpcWithServerScope({ machineId,
                     serverUrl: 'https://workspace-sync-action.test', method, payload });
-                if (actionId === 'workspace.sync.conflict.resolve') return answer(actionId, input);
+                if (actionId === 'workspace.sync.conflict.resolve' || actionId.startsWith('workspace.sync.relationship.')) return answer(actionId, input);
                 return actionId === 'workspace.sync.conflict.inspect' ? answerSignedConflictInspectForTests(input, answer)
                     : answer(RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_INSPECT, input);
             },
@@ -468,6 +469,24 @@ describe('workspace sync UI operations', () => {
         if (resolution) await expect(settled).resolves.toEqual(resolution);
         else expect(readWorkspaceSyncErrorCode(await settled.catch((error: unknown) => error))).toBe('conflict_changed');
         expect(machineRpcWithServerScope.mock.calls.map(([call]) => [call.method, call.payload])).toEqual([['workspace.sync.conflict.resolve', request]]);
+    });
+
+    it.each([
+        ['disable', { enabled: false }], ['enable', { enabled: true }], ['flush', { status }], ['terminate', { terminated: true }],
+    ] as const)('sends %s of a link on a computer somebody shared as this person\'s signed request', async (operation, receipt) => {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const machine = createMachineFixture({ id: 'machine-controller', activeAt: Date.now(), installationPublicKey, access: {
+            custodian: { accountId: 'owner-account', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { [actionServerId]: [machine] } });
+        const actionId = `workspace.sync.relationship.${operation}` as const;
+        const input = { controllerMachineId: 'machine-controller', relationshipId: 'relationship-1' };
+        const result = { v: 1, relationshipId: 'relationship-1', ...receipt };
+        machineRpcWithServerScope.mockResolvedValueOnce(result);
+
+        await expect(createDefaultActionExecutor({ presentUserActionConfirmation: async () => true })
+            .execute(actionId, input, { serverId: actionServerId, surface: 'ui', authority: 'present_user' })).resolves.toMatchObject({ ok: true, result });
+        expect(machineRpcWithServerScope.mock.calls.map(([call]) => [call.method, call.payload])).toEqual([[actionId, input]]);
+        expect(receivedInvocations).toMatchObject([{ surface: 'ui', authority: 'present_user' }]);
     });
 
     it.each([
