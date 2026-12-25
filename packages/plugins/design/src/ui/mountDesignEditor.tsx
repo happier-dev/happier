@@ -489,7 +489,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         readPeople,
       } : {}),
       viewerAccountId: input.selfAccountId ?? null,
-      ...(artifact && input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview && !input.readOnly
+      ...(artifact && input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview
         ? { changeReaction } : {}),
       ...(cursors[discussionState] && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
       ...linkReviewDemand,

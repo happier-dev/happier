@@ -1680,9 +1680,11 @@ describe('hosted Design editor mounted observation', () => {
         });
         let detach: (() => void) | undefined;
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const mutateDiscussionReaction = vi.fn(async () => ({ ok: true as const, reactions: [] }));
         // A signed-in link joiner holds a view grant: the Work opens without edit tools, and comments stay open.
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision, title: 'Pricing', work, canEdit: false }, canEdit: false,
+            readOnly: true, selfAccountId: 'joiner', expressionHost: { mutateDiscussionReaction },
             onStatus() {},
         }); });
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
@@ -1698,6 +1700,10 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction).toHaveBeenCalledWith('discussion.reply',
             expect.objectContaining({ discussionId, replyTarget: { kind: 'message', messageId: firstMessage.id } }), expect.anything());
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Reads fine to me.');
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Add reaction"]')!.click());
+        await act(async () => document.querySelector<HTMLButtonElement>('.dce-react [aria-label="👍"]')!.click());
+        expect(mutateDiscussionReaction).toHaveBeenCalledWith({ discussionId, messageId: firstMessage.id,
+            change: { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } } }, expect.anything());
     });
 
     it('offers quick reactions and the full picker on a Design comment, and names who reacted', async () => {
