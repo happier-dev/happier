@@ -54,10 +54,12 @@ import type { LocalServiceOccurrenceFault } from '@/sync/domains/local/services/
 import { useLocalServiceActionRunner } from './localServiceActionOutcome';
 import { ServiceOutputDisclosure } from './ServiceOutputDisclosure';
 
-function alertCaptureFailure(error: unknown, reason: string): void {
+function alertCaptureFailure(error: unknown, reason: string, machine: string): void {
   const failure = telemetryCaptureFailure(error);
   alertActionFailure({ ...failure, reason: failure.failureCause?.errorCode === MACHINE_MANAGE_REQUIRED
-    ? t('toolView.actionOutcome.cause.machineManageRequired') : reason });
+    ? t('toolView.actionOutcome.cause.machineManageRequired')
+    : failure.code === 'requester_account_material_unavailable'
+      ? t('errors.requesterAccountMaterialUnavailable', { machine }) : reason });
 }
 
 export type LocalServiceCaptureViewId = 'endpoints' | 'traces' | 'logs';
@@ -115,7 +117,7 @@ export function LocalServiceCaptureView(
     testID: string;
   }>,
 ): React.ReactElement {
-  const { lifetime, worktree, view, active, testID } = props;
+  const { lifetime, worktree, view, active, machineName, testID } = props;
   const styles = stylesheet;
   const locale = usePreferredLanguage();
   const { invoke: fixtureInvoke } = React.useContext(TelemetryCaptureTransportContext);
@@ -229,11 +231,11 @@ export function LocalServiceCaptureView(
       }
     } catch (error) {
       if (lifetime?.isCurrent())
-        alertCaptureFailure(error, t('deploymentTelemetry.local.turnOnFailed'));
+        alertCaptureFailure(error, t('deploymentTelemetry.local.turnOnFailed'), machineName);
     } finally {
       setTurningOn(false);
     }
-  }, [completeTurnOn, lifetime, reads, requestApproval, turningOn]);
+  }, [completeTurnOn, lifetime, machineName, reads, requestApproval, turningOn]);
 
   // Turning capture off and clearing it live here, in the view's "…": capture has one control owner on the page.
   const turnOff = React.useCallback(async () => {
@@ -247,9 +249,9 @@ export function LocalServiceCaptureView(
     } catch (error) {
       const code = telemetryCaptureFailureCode(error);
       if (lifetime?.isCurrent() && code !== 'approval_canceled' && code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)
-        alertCaptureFailure(error, t('deploymentTelemetry.local.turnOffFailed'));
+        alertCaptureFailure(error, t('deploymentTelemetry.local.turnOffFailed'), machineName);
     }
-  }, [lifetime, reads, requestApproval, retry]);
+  }, [lifetime, machineName, reads, requestApproval, retry]);
   const clear = React.useCallback(async () => {
     if (!reads) return;
     try {
@@ -257,11 +259,11 @@ export function LocalServiceCaptureView(
     } catch (error) {
       const code = telemetryCaptureFailureCode(error);
       if (lifetime?.isCurrent() && code !== 'approval_canceled' && code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)
-        alertCaptureFailure(error, t('deploymentTelemetry.menu.clearFailed'));
+        alertCaptureFailure(error, t('deploymentTelemetry.menu.clearFailed'), machineName);
       return;
     }
     if (lifetime?.isCurrent()) retry();
-  }, [lifetime, reads, retry]);
+  }, [lifetime, machineName, reads, retry]);
 
   const coverage = state.coverage ?? ready?.coverage;
   // The status reports a live launch still holding its binding after recording stopped. That only asks for a restart

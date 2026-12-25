@@ -197,6 +197,27 @@ describe('LocalServiceCaptureView', () => {
       alert.mockRestore();
     }
   });
+  it('tells a guest whose Account settings are not on this computer why capture cannot be turned on', async () => {
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'requester_account_material_unavailable',
+      error: 'requester_account_material_unavailable' });
+    const { invoke } = machine(call => call.actionId.endsWith('/capture/configure') ? failure
+      : call.actionId.endsWith('/capture/status') ? { ok: true, source, coverage, enabled: false }
+        : { ok: true, source, items: [] });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => undefined);
+    const screen = await renderScreen(view(invoke));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('capture-turn-on');
+      await settle();
+      expect(alert.mock.calls[0]?.[1]).toBe(t('errors.requesterAccountMaterialUnavailable', { machine: 'MacBook Pro' }));
+    } finally {
+      screen.unmount();
+      alert.mockRestore();
+    }
+  });
   it('opens an endpoint’s matching requests and their existing Trace detail', async () => {
     const endpoint = { serviceName: 'api', method: 'GET', route: '/invoices/:id', requestCount: 1, errorCount: 0,
       errorRate: 0, totalDurationMs: 40, databaseTimeMs: 0 };
