@@ -2640,7 +2640,8 @@ describe('handlePluginsCommand', () => {
       reloadConfiguration();
       await removeTempDir(home);
     }
-  });
+    // A development install copies the built SDK and triage packages with everything they need: 80 s on a busy worker, 89 s with the install.
+  }, 300_000);
 
   it('preserves the daemon rejection reason for a local path install', async () => {
     const home = await createTempDir('happier-plugin-cli-rejection-');

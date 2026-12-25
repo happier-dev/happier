@@ -8,7 +8,7 @@ import { setup } from './test-setup'
  * Integration tests run from source. These few also read built files of the packages named here.
  */
 export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = {
-  'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk'],
+  'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk', '@happier-dev/triage-protocol', '@happier-dev/triage-sources'],
   'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/bundleDaemonRuntime.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/sourceModule.integration.test.ts': ['@happier-dev/plugin-sdk'],
