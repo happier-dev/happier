@@ -19,7 +19,7 @@ import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 type ExecutionRunStartAction = (
-  input: unknown,
+  input: Readonly<Record<string, unknown>>,
   context: ActionExecutorContext,
 ) => Promise<ActionExecuteResult>;
 

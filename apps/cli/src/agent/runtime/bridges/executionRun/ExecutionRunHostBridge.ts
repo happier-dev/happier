@@ -3747,6 +3747,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                     // The summary is a bounded child of the admitted ask on this host.
                     const { createExecutionRunRpcActionExecutor } = await import('@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction');
                     const { resolveExecutionRunPolicy } = await import('@/agent/executionRuns/policy/executionRunPolicy');
+                    const outsideSession = current.sessionId === null;
                     return await createExecutionRunRpcActionExecutor({
                       manager: this,
                       policy: resolveExecutionRunPolicy(),
@@ -3758,14 +3759,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                         serverUrl: requester.serverHttpBaseUrl,
                         runtimeAccountId: this.runtimeAccountId,
                         attachedRequesterAuthorization: authorization,
-                        ...(current.sessionId === null && current.projectLaunchContext
+                        ...(outsideSession && current.projectLaunchContext
                           ? { resolveProjectLaunchContext: async () => current.projectLaunchContext ?? null } : {}),
                         resolveAccountSettings: () => settings,
                       },
-                    }).execute('execution.run.start', ...(current.sessionId === null
-                      ? [{ ...input, sessionId: null }, { ...context, defaultSessionId: undefined, callerInputAuthorization: authorization,
-                        externalActionExecutionAuthorization: authorization, externalActionContinuation: true }] as const
-                      : [input, context] as const));
+                    }).execute('execution.run.start', outsideSession ? { ...input, sessionId: null } : input,
+                      outsideSession ? { ...context, defaultSessionId: undefined, callerInputAuthorization: authorization,
+                        externalActionExecutionAuthorization: authorization, externalActionContinuation: true } : context);
                   },
                 },
               },
