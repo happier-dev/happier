@@ -43,6 +43,7 @@ import { readApprovalOperationCredentialUses } from './approvalRequesterThreadSt
 import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
+import { ApprovalLeftMachineRow } from './ApprovalLeftMachineRow';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails, demoteAskingSessionTarget } from './ActionApprovalFieldsCard';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
@@ -775,6 +776,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       {/* Likewise a detached operation (a managed Create or Delete): Executed admitted it; its row says how it went. */}
       {parsed.kind === 'built_in' ? (
         <ApprovalAcceptedOperationStatusRow request={parsed.request} serverId={approvalServerId} testID="approvals.operation" />
+      ) : null}
+      {/* A start that failed after its computer was made: the computer stays, and this leads to where it can be deleted. */}
+      {parsed.kind === 'built_in' ? (
+        <ApprovalLeftMachineRow request={parsed.request} serverId={approvalServerId} testID="approvals.left-machine" />
       ) : null}
       {/* The one disclosure for the failure's and the delivery's codes closes the facts it explains. */}
       {(executionFailure?.code || deliveryFailure) && !failureCodeInDetails ? (
