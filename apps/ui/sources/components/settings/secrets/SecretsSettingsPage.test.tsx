@@ -440,13 +440,13 @@ describe('SecretsSettingsPage', () => {
         expect(moreMenuIds(screen)).toEqual([]);
     });
 
-    it('moves the selected shared secret through its overflow operation', async () => {
+    it('offers a move into each vault that can store', async () => {
         const entry = ownedEntry({ storage: { kind: 'value' }, audience: { accounts: [], teams: [], groups: [] } });
         const onMove = vi.fn();
         const { screen } = await renderPage({ personalSecrets: [], sharedEntries: [entry], selectedRef: entry.ref,
-            moveToVault: { label: 'Move to vault', onMove } });
-        expect(moreMenuIds(screen)).toContain('move');
-        await act(async () => moreMenu(screen)?.props.onSelect('move'));
+            moveToVault: [{ sourceKey: 'a', label: 'Move to A', onMove: vi.fn() }, { sourceKey: 'b', label: 'Move to B', onMove }] });
+        expect(moreMenuIds(screen)).toEqual(expect.arrayContaining(['move:a', 'move:b']));
+        await act(async () => moreMenu(screen)?.props.onSelect('move:b'));
         expect(onMove).toHaveBeenCalledWith(entry);
     });
 

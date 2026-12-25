@@ -399,18 +399,18 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         return null;
     })();
 
-    // A source that lists and stores can take a private value: the row offers to move it there.
+    // Every source that lists and stores can take a private value: the secret offers to move there.
     const vaultSources = useSavedSecretSources(scope, catalog.personalMutationsAvailable);
-    const storeSource = vaultSources.find(source => source.capabilities?.list && source.capabilities.store) ?? null;
-    const moveToVault = storeSource && scope && catalog.personalMutationsAvailable ? {
-        label: t('secretsSettings.exportAction', { provider: storeSource.title }),
+    const moveToVault = scope && catalog.personalMutationsAvailable ? vaultSources.filter(source => source.capabilities?.list && source.capabilities.store).map(source => ({
+        sourceKey: source.key,
+        label: t('secretsSettings.exportAction', { provider: source.title }),
         onMove: (entry: SavedSecretCatalogEntryV1) => presentSavedSecretVaultExportSheet({
-            scope, source: storeSource, initialRef: entry.ref,
+            scope, source, initialRef: entry.ref,
             candidates: catalog.entries.filter(isSavedSecretVaultExportCandidate),
             exportResources: catalog.exportResourcesToVault, requestApproval: approval.requestApproval,
             onSettled: () => { void catalog.reload().catch(() => undefined); },
         }),
-    } : undefined;
+    })) : undefined;
 
     const createEditor = creating ? (
         <SavedSecretCreateEditor

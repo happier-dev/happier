@@ -113,8 +113,8 @@ export type SecretsSettingsPageProps = Readonly<{
     /** Settles once the deletion is over: what still uses the secret is read before the question can be asked. */
     onDeleteShared?: (entry: SavedSecretCatalogEntryV1) => void | Promise<void>;
     onDeleteCorruptShared?: (entry: CorruptOwnerEntry) => void | Promise<void>;
-    /** Moves a private value into a vault source ("Move to 1Password"); absent where no source can store. */
-    moveToVault?: Readonly<{ label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
+    /** Moves a private value into a vault ("Move to 1Password"), one per source that can store. */
+    moveToVault?: readonly SecretVaultMove[];
     vaultSources?: readonly SavedSecretSourceOption[];
     sharedMutationsDisabled: boolean;
 
@@ -145,6 +145,8 @@ function kindLabel(kind: SavedSecret['kind'] | null): string | null {
 function linkedProvider(entry: SavedSecretCatalogEntryV1): string | null {
     return entry.storage?.kind === 'external' ? entry.storage.providerLabel ?? null : null;
 }
+
+export type SecretVaultMove = Readonly<{ sourceKey: string; label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
 
 /** Where the value lives: a vault-linked resource keeps only which field to read, under the Account's mode. */
 function entryStorageLabel(entry: SavedSecretCatalogEntryV1): string | null {
@@ -300,7 +302,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     onManageAccess={props.onManageAccessShared}
                     onDelete={props.onDeleteShared}
                     onOpenUsedBy={props.onOpenUsedBy}
-                    moveToVault={props.moveToVault && isSavedSecretVaultExportCandidate(openEntry) ? props.moveToVault : undefined}
+                    moveToVault={isSavedSecretVaultExportCandidate(openEntry) ? props.moveToVault : undefined}
                     vaultSources={props.vaultSources}
                 />
             </ItemList>
@@ -752,7 +754,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
     onManageAccess?: (entry: SavedSecretCatalogEntryV1) => void;
     onDelete?: (entry: SavedSecretCatalogEntryV1) => void | Promise<void>;
     onOpenUsedBy?: (route: string) => void;
-    moveToVault?: Readonly<{ label: string; onMove: (entry: SavedSecretCatalogEntryV1) => void }>;
+    moveToVault?: readonly SecretVaultMove[];
     vaultSources?: readonly SavedSecretSourceOption[];
 }>) {
     const { entry, status } = props;
@@ -802,8 +804,8 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
         ...(canConvert ? [{ id: 'convert', testID: `${testID}:convertMode`, disabled: props.disabled,
             title: entry.encryptionMode === 'e2ee' ? t('secrets.catalog.actions.convertToPlain') : t('secrets.catalog.actions.convertToE2ee'),
             onSelect: () => convert?.(entry) }] : []),
-        ...(props.moveToVault ? [{ id: 'move', testID: `${testID}:moveToVault`, title: props.moveToVault.label, disabled: props.disabled,
-            onSelect: () => props.moveToVault?.onMove(entry) }] : []),
+        ...(props.moveToVault ?? []).map(({ sourceKey: key, label, onMove }) => ({ id: `move:${key}`, testID: `${testID}:moveToVault:${key}`, title: label,
+            disabled: props.disabled, onSelect: () => onMove(entry) })),
     ];
 
     return (
