@@ -15,6 +15,7 @@ import { createNativeAgentSessionEffectBoundaryError } from './registry/engineRe
 import { classifyPrimarySessionRuntimeIssue } from './session/errors/classifyPrimarySessionRuntimeIssue';
 import type { PermissionMode } from '@/api/types';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { once } from 'node:events';
 import { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures, createLease,
     createSessionHostServiceOwners } from './registry/engineRegistry/nativeAgentSession.composed.testkit';
@@ -762,6 +763,60 @@ describe('native prompt loop non-admission recovery', () => {
         expect(native).toBeUndefined();
         // Without it the switch has no binding to apply and refuses the message.
         expect(back).toEqual(handoff);
+    });
+
+    it('leaves the own Provider a Session was started with for a Team model', async () => {
+        const agentId = 'acme-own-provider-to-team';
+        const agentTargetKey = `backend:${agentId}`;
+        const launch: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: ProviderConnectionIdSchema.parse('pc_launch'), modelId: 'launch' };
+        const handoff = createReplacementProviderHandoff({ agentTargetKey, providerConnectionId: 'pc_launch', modelId: 'launch' }, ['FIXTURE_PROVIDER_KEY']);
+        const contributions = createExternalContributionFixtures(agentId);
+        const session = createMutableApiSessionClientFixture({ sessionId: 'own-provider-to-team',
+            metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }) });
+        let accepted: { v: 1; slot: { kind: 'provider_model' }; resourceId: string; expectedResourceRevision: number; deliveryMode: 'brokered'; teamId: string } | undefined;
+        Object.assign(session, { getAcceptedTeamCredentialBinding: () => accepted });
+        const opened: unknown[] = [];
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            runtime: { sessions: { open: async request => {
+                opened.push({ source: request.providerBinding?.source ?? request.providerBinding?.connectionId, model: request.configuration?.model.value,
+                    ownKey: request.launchEnvironment?.values.FIXTURE_PROVIDER_KEY });
+                return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose() {} };
+            } } },
+            // The Team's credential is prepared outside this process.
+            prepareTeamCredentialProviderBinding: async request => ({
+                providerBinding: { source: { kind: 'team_resource', resourceId: request.resourceId, resourceRevision: request.expectedResourceRevision },
+                    upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
+                    model: { id: request.modelId, name: 'Team model' }, materialization: { v: 1, kind: 'spawnEnv' } },
+                environmentOverlay: [], additionalRedactionValues: [], cleanup: () => undefined,
+            }),
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory: '/tmp/own-provider-to-team', backendTarget: { kind: 'backend', backendId: agentId },
+                modelSelection: { v: 1, updatedAt: 1, ref: launch },
+                environmentVariables: { FIXTURE_PROVIDER_KEY: 'fixture-launch-secret' },
+            }),
+        });
+        const createSessionRuntime = plan.config.createSessionRuntime;
+        if (!createSessionRuntime) throw new Error('Missing factory');
+        const created = await createSessionRuntime({ directory: '/tmp/own-provider-to-team',
+            metadata: session.getMetadataSnapshot() ?? {}, machineId: 'machine', providerBindingLaunchHandoff: handoff,
+            session, transcriptSession: session, messageBuffer: {}, mcpServers: {},
+            permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[OwnProviderToTeam]' }),
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
+        await session.updateMetadata(createModelIntentV2MetadataCasCandidate({ selection: { v: 2, updatedAt: 2, ref: {
+            source: 'team_resource', resourceId: 'shared', teamId: 'team', expectedResourceRevision: 3,
+            deliveryMode: 'brokered', agentTargetKey, modelId: 'team-model' } } }).update as never);
+        accepted = { v: 1, slot: { kind: 'provider_model' }, resourceId: 'shared', expectedResourceRevision: 3, deliveryMode: 'brokered', teamId: 'team' };
+        await created.operations.resetOrDisposeRuntime(undefined, { kind: 'create' });
+        await created.operations.resetOrDisposeRuntime();
+
+        expect(opened).toEqual([
+            { source: 'pc_launch', model: 'launch', ownKey: 'fixture-launch-secret' },
+            { source: { kind: 'team_resource', resourceId: 'shared', resourceRevision: 3 }, model: 'team-model', ownKey: undefined },
+        ]);
     });
 
     it.each([

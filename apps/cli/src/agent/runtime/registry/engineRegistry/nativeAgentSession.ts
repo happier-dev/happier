@@ -2277,11 +2277,16 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const launchSelection = sessionInput.runtimePreferences.modelSelection;
                 const launchConnectionId = launchHandoff?.sessionBindingMetadata?.connectionId
                     ?? (launchSelection ? readSessionModelSelectionProviderConnectionId(launchSelection) : null);
-                const replaceLaunchBinding = replacementSelection !== undefined && (
+                // A Team model picked meanwhile replaces the own Provider this Session was started with. One whose
+                // gateway a Team account pays for still names that Provider, and keeps it.
+                const successorSelection = replacementSelection ?? (paidByTeam && modelSelection
+                    && launchHandoff?.sessionBindingMetadata !== undefined
+                    && readSessionModelSelectionProviderConnectionId(modelSelection) === null ? modelSelection : undefined);
+                const replaceLaunchBinding = successorSelection !== undefined && (
                     selectedProviderConnectionId !== launchConnectionId
                     || (launchHandoff?.sessionBindingMetadata !== undefined
                         && launchHandoff.sessionBindingMetadata.runtimeBindingBasis?.deployment.kind !== 'managedLocal'
-                        && launchHandoff.sessionBindingMetadata.model?.id !== replacementSelection.ref.modelId)
+                        && launchHandoff.sessionBindingMetadata.model?.id !== successorSelection.ref.modelId)
                 );
                 // The admitted deployment chooses runner custody. A daemon
                 // child without a handoff gets its existing post-ACK admission.
@@ -2385,8 +2390,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             throw providerBindingLaunchFailure('provider_materialization_failed', 'Provider replacement requires runner custody');
                         }
                         successor = await openPhases.measureHostService('provider_binding_replacement', () => params.prepareProviderBindingReplacement!({
-                            selection: { agentTargetKey: replacementSelection.ref.agentTargetKey,
-                                providerConnectionId: selectedProviderConnectionId, modelId: replacementSelection.ref.modelId },
+                            selection: { agentTargetKey: successorSelection.ref.agentTargetKey,
+                                providerConnectionId: selectedProviderConnectionId, modelId: successorSelection.ref.modelId },
                             signal,
                         }));
                         const cleanupSuccessor = successor.cleanup;
@@ -2396,11 +2401,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             finally { await cleanupIncumbent?.(); }
                         };
                         assertGenerationCurrent();
-                        assertNativeProviderHandoffMatchesModel(successor.handoff, replacementSelection);
+                        assertNativeProviderHandoffMatchesModel(successor.handoff, successorSelection);
                     }
                     sessionInputForOpen = {
                         ...sessionInputForOpen,
-                        runtimePreferences: { ...sessionInputForOpen.runtimePreferences, modelSelection: replacementSelection },
+                        runtimePreferences: { ...sessionInputForOpen.runtimePreferences, modelSelection: successorSelection },
                         bootstrap: projectNativeProviderReplacementEnvironment(sessionInputForOpen.bootstrap, launchHandoff, successor?.environmentOverlay ?? []),
                     };
                     launchHandoff = successor?.handoff;
