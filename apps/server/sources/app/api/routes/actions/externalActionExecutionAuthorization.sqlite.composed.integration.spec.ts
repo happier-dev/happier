@@ -1794,6 +1794,8 @@ describe("external Action execution authorization", () => {
     it('lets a Group Guest open newly published receipt Artifacts on every Link of a shared Environment', async () => {
         const { storedPlainPrivateLabel } = await import('@/testkit/privateLabelFixture');
         const fixture = await createFixture({ qualifiedPat: false });
+        // This is about the Environment's readers; a Team that requires its own sign-in asks the Guest for it first.
+        await db.team.update({ where: { id: fixture.team.id }, data: { authenticationPolicy: getActivePrismaRuntime().DbNull } });
         const ownerId = fixture.account.id;
         const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
         const membership = await db.teamMembership.create({ data: { teamId: fixture.team.id, accountId: guest.id, role: 'guest' } });
