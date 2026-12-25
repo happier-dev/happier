@@ -113,10 +113,31 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
   const runtime = await createClaudeAgentRuntime({ plugin: { id: 'happier.agent.claude', version: '0.0.0' },
     agent: { id: 'claude' }, signal: new AbortController().signal });
-  await run({ agentId: 'claude', cwd, runtime, services: { exec, logger, settings, storage }, sessionOwners: {
-    sessionHooks: { ...owners.sessionHooks, startServer: async request => { startHook = request.onSessionHook; return await owners.sessionHooks.startServer(request); } },
-    transcripts: { ...owners.transcripts, fileFollow: { follow: async input => { followed = input; return await owners.transcripts.fileFollow.follow(input); } } },
-  }, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
+  const sessionOwners = {
+    sessionHooks: { ...owners.sessionHooks, startServer: async (request: Parameters<typeof owners.sessionHooks.startServer>[0]) => {
+      startHook = request.onSessionHook;
+      return await owners.sessionHooks.startServer(request);
+    } },
+    transcripts: { ...owners.transcripts, fileFollow: { follow: async (input: NonNullable<typeof followed>) => {
+      followed = input;
+      return await owners.transcripts.fileFollow.follow(input);
+    } } },
+  };
+  if (!runtime.sessions) throw new Error('The Claude fixture expects a Session runtime');
+  const sessions = runtime.sessions;
+  await run({ agentId: 'claude', cwd, runtime: { ...runtime, sessions: { ...sessions, async open(request, context) {
+    if (!context.session) return sessions.open(request, context);
+    // The simulated process delivers its startup hook and writes its native transcript to these fixtures.
+    const host = context.session.services;
+    return await sessions.open(request, { ...context, session: { ...context.session, services: {
+      ...host,
+      sessionHooks: { ...host.sessionHooks, startServer: async options => {
+        startHook = options.onSessionHook;
+        return await host.sessionHooks.startServer(options);
+      } },
+      transcripts: { ...host.transcripts, fileFollow: sessionOwners.transcripts.fileFollow },
+    } } });
+  } } }, services: { exec, logger, settings, storage }, sessionOwners, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; }, get running() { return running; },
     say: (text, use) => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,

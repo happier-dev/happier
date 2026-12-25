@@ -10,7 +10,7 @@ import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2, writePersistedBa
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { selectRunOwnAgentV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
-import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, PluginContributionIdentityV1, TeamCredentialProviderModelSelectionV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
+import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV1, BackendTargetRefV2, BackendTargetRefV2Input, ConnectedServiceBindingsV2, ExecutionRunConnectedServicesLaunchV1, PluginContributionIdentityV1, TeamCredentialProviderModelSelectionV1, SessionInputCausalPermissionAuthorityV1, SecretReferenceOverlayV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 
 import type {
     ExecutionRunHostRuntime,
@@ -34,11 +34,11 @@ import { logger } from '@/ui/logger';
 import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { recoverConnectedServiceRuntimeFailure } from '@/daemon/connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
-import { ConnectedServiceTemporaryThrottleRetryScheduler } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
+import { ConnectedServiceTemporaryThrottleRetryScheduler, type ConnectedServiceTemporaryThrottleRetryIntent } from '@/daemon/connectedServices/runtimeAuth/temporaryThrottleRetryScheduler';
 import { readContinuationCustomResumePrompt, resolveContinuationResumePromptMode } from '@/daemon/connectedServices/continuation/switchRecovery';
 import { configuration } from '@/configuration';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
-import { readExecutionRunBroughtAgents } from '@/daemon/controlClient';
+import { checkExecutionRunConnectedServicesGenerationCurrent, readExecutionRunBroughtAgents } from '@/daemon/controlClient';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
@@ -682,13 +682,49 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     return { status: 'continue', input: result.input,
                         prepareResume: async () => ({ values: isolationEnv, unset: isolationUnsetEnvKeys }) };
                 }
-                const result = await incumbent.recoverRuntimeFailure(input);
+                const progress: { wait?: SessionUsageLimitRecoveryV1 } = {};
+                let result = await incumbent.recoverRuntimeFailure({ ...input, onRecoveryWaiting(wait) {
+                    progress.wait = wait;
+                    input.onRecoveryWaiting?.(wait);
+                } });
                 input.signal.throwIfAborted();
-                if (result.status !== 'continue') {
+                const wait = progress.wait;
+                const auth = wait?.selectedAuth;
+                if (result === null && wait && wait.nextCheckAtMs !== null && auth?.serviceId) {
+                    // Hold the announced deadline in this process without writing the daemon's intent.
+                    let intent: ConnectedServiceTemporaryThrottleRetryIntent | null = null;
+                    const scheduler = new ConnectedServiceTemporaryThrottleRetryScheduler({
+                        nowMs: Date.now,
+                        resume: async () => ({ status: 'superseded', reason: 'run_waiter_unavailable' }),
+                        store: { read: () => intent, write: (_key, value) => { intent = value; } },
+                    });
+                    try {
+                        const due = await scheduler.waitForRecovery({
+                            scope: { kind: 'run', runId: connectedServicesRunKey },
+                            serviceId: auth.serviceId, profileId: auth.kind === 'native' ? null : auth.profileId,
+                            groupId: auth.kind === 'group' ? auth.groupId : null,
+                            issueFingerprint: wait.issueFingerprint, resetAtMs: wait.nextCheckAtMs,
+                        }, input.signal);
+                        input.signal.throwIfAborted();
+                        if (due.status === 'resumed') {
+                            // Let the current daemon reattest the surviving Run through its existing entry point.
+                            await checkExecutionRunConnectedServicesGenerationCurrent({
+                                runId: connectedServicesRunKey, runnerPid: process.pid, registration: incumbent.registration,
+                            }, { signal: input.signal });
+                            input.signal.throwIfAborted();
+                            result = await incumbent.recoverRuntimeFailure(input);
+                        }
+                    } finally {
+                        scheduler.dispose();
+                    }
+                }
+                input.signal.throwIfAborted();
+                if (result?.status !== 'continue') {
+                    const reason = result?.reason;
                     // The limit alone would hide that nobody's access is left to go on with.
-                    if (CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES.some(code => code === result.reason)) {
+                    if (CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES.some(code => code === reason)) {
                         throw Object.assign(new Error('The sign-in this Run was started with is no longer available on this computer.'),
-                            { code: result.reason });
+                            { code: reason });
                     }
                     return { status: 'failed' };
                 }

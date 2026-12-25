@@ -44,6 +44,7 @@ import { runSessionLoopLifecycle } from '@/agent/runtime/session/loop/lifecycle'
 import { createLifecycleParams } from '@/agent/runtime/session/loop/lifecycle.testkit';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { snapshotActivatedPluginRuntimeAuthority } from '@/plugins/runtime/lifecycle/activation/runtimeAuthority';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -375,6 +376,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
 /** What the host resolves for a Run of this Agent; plugin discovery on disk is the one step a simulated engine skips. */
 export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessage?: ExecutionRunHostRuntimeMessageHandler) {
   const { agent, pluginId, backend } = readAgent(engine);
+  const runtimeAuthority = snapshotActivatedPluginRuntimeAuthority(pluginReloadController.getState().activeRegistry, pluginId);
   const runtimeOwner = resolveBackendRuntimeOwner({ backend, agent, runnerAgentSessionRuntimeSource: true, manifestOnlyPluginRuntime: false });
   const executionSurfaces = createEmptyBackendExecutionSurfaces();
   const configured = await readConfigured(engine);
@@ -385,7 +387,8 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
       resolveNativeAgentAcpHostLaunch: configured.resolveHostLaunch } : {}),
     createNativeAgentInvocationServices: services(engine),
     nativeAgentRuntimeIdentity: { pluginId, pluginVersion: '0.0.0', agentId: agent.id,
-      localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true },
+      localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true,
+      ...(runtimeAuthority ? { runtimeAuthority } : {}) },
   });
   if (!engineAdapter) throw new Error(`The host cannot run Agent '${engine.agentId}'`);
   const { providerBinding } = engine;

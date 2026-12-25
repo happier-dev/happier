@@ -3,9 +3,11 @@ import { randomBytes } from 'node:crypto';
 import axios from 'axios';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 import { AGENT_STATE_SHARING_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/agent/definition';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { claudeModelPoolBindings, startClaudeModelPoolDaemon } from '@/agent/runtime/bridges/executionRun/testkit/claudeQuotaPool.testkit';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -15,7 +17,7 @@ import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
 import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { encodeRequesterCredentials } from '@/persistence';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { reloadConfiguration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -36,6 +38,7 @@ const OWNER = 'computer-owner';
 const GUEST = 'guest';
 const MACHINE = 'machine';
 const SERVER = 'home';
+const RUNNER_SESSION = 'run-holder-session';
 const HOME_ID = 'srv_engine_test_home';
 const HOME_URL = 'https://engine-home.test';
 const signIn = (accountId: string) => ({
@@ -91,7 +94,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -104,8 +107,8 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   let custodyCurrent = true;
   let checkedTransientRefusal = false;
   let host: ExecutionRunHostBridge | null = null;
-  const daemon = await startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
-    accountIds: [OWNER, GUEST], readRunHost: () => host,
+  const bootDaemon = () => startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
+    accountIds: [OWNER, GUEST], readRunHost: () => host, ...(sessionId ? { sessionId } : {}),
     beforeMaterialize: async materialize => {
       if (signedGuest?.custody === 'retired') custodyCurrent = false;
       if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
@@ -119,13 +122,18 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
       }
     },
   });
+  let daemon = await bootDaemon();
   let rpc!: RpcHandlerManager;
   let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
   const boot = () => {
-    rpc = new RpcHandlerManager({ scopePrefix: MACHINE, encryptionMode: 'plain' });
+    const session = sessionId ? createMutableApiSessionClientFixture({ sessionId }) : undefined;
+    rpc = new RpcHandlerManager({ scopePrefix: sessionId ?? MACHINE, encryptionMode: 'plain' });
     registration = registerExecutionRunRpcHandlers(rpc, {
-      sessionId: null, machineId: MACHINE, serverId: SERVER, parentProvider: 'daemon.executionRuns', cwd: engine.cwd,
+      sessionId, machineId: MACHINE, serverId: SERVER, parentProvider: 'daemon.executionRuns', cwd: engine.cwd,
       runtimeAccountId: OWNER, sendAcp: async () => {},
+      ...(session ? { sessionInteractionHost: { session, machineId: MACHINE,
+        permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Run parent Session]' }),
+      } } : {}),
       resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { execution: { runs: { enabled: true } } } }) }),
       onManagerCreated: created => { host = created; },
@@ -153,10 +161,11 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   boot();
   try {
     await act({
-      logins, daemon,
+      logins,
+      get daemon() { return daemon; },
       as: accountId => (method, input) => rpc.invokeLocal(method, input, { rpcContext: { signal: new AbortController().signal, callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
-        machineAdmission: { actorAccountId: accountId, custodianAccountId: OWNER, machineId: MACHINE, installationId: 'installation',
-          role: accountId === OWNER ? 'manage' : 'use', encryptionMode: 'plain' },
+        ...(sessionId ? {} : { machineAdmission: { actorAccountId: accountId, custodianAccountId: OWNER, machineId: MACHINE,
+          installationId: 'installation', role: accountId === OWNER ? 'manage' : 'use', encryptionMode: 'plain' } }),
         // The visibility control below begins after the requester's sign-in is prepared.
         ...(accountId === OWNER ? {} : { requesterSessionBootstrap: { credentials: { token: accountId, encryption: null }, allowNativeAccountCredentials: false,
           attribution: { serverId: SERVER, accountId, machineId: MACHINE, installationId: 'installation' }, isCurrent: async () => true } }) } }),
@@ -180,6 +189,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
         }
       },
       async restart() { await shutDown(); boot(); },
+      async replaceDaemon() { await daemon.dispose(); daemon = await bootDaemon(); },
     });
   } finally {
     await shutDown();
@@ -191,14 +201,15 @@ type Computer = Readonly<{
   as(accountId: string): Ask;
   startAsGuest: Ask;
   restart(): Promise<void>;
+  replaceDaemon(): Promise<void>;
   logins: readonly (string | undefined)[];
   daemon: Awaited<ReturnType<typeof startClaudeModelPoolDaemon>>;
 }>;
 
-async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings, runClass: 'bounded' | 'long_lived' = 'bounded') {
-  const started = await ask('execution.run.start', { sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+async function startRun(ask: Ask, engine: SimulatedEngine, connectedServices?: typeof claudeModelPoolBindings, runClass: 'bounded' | 'long_lived' = 'bounded', sessionId: string | null = null) {
+  const started = await ask('execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
     modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass,
-    ioMode: 'request_response', ...(connectedServices ? { connectedServices } : {}) });
+    ioMode: 'request_response', ...(sessionId ? { notifyParentOnCompletion: false } : {}), ...(connectedServices ? { connectedServices } : {}) });
   const parsed = ExecutionRunStartResponseSchema.safeParse(started);
   if (!parsed.success) throw new Error(`The Run did not start: ${JSON.stringify(started)}`);
   return parsed.data.runId;
@@ -272,12 +283,16 @@ it('schedules a plain 429 retry for the same login without consuming the backup 
   })), 60_000);
 
 /** The work stands still until the same login may be asked again. */
-async function startAndWaitForRetry(computer: Computer, engine: SimulatedEngine, runClass: 'bounded' | 'long_lived') {
+async function startAndWaitForRetry(computer: Computer, engine: SimulatedEngine, runClass: 'bounded' | 'long_lived', sessionId: string | null = null) {
   const ask = computer.as(OWNER);
-  const runId = await startRun(ask, engine, claudeModelPoolBindings, runClass);
+  const runId = await startRun(ask, engine, claudeModelPoolBindings, runClass, sessionId);
   await prompted(ask, engine, runId, 1);
   await replayPlainRateLimit(engine);
-  await vi.waitFor(() => expect(computer.daemon.readRetry(OWNER, runId)).toMatchObject({ profileId: 'primary' }), { timeout: 5_000 });
+  await vi.waitFor(async () => {
+    const { run } = await readRun(ask, runId);
+    expect({ attempts: computer.daemon.recoveryRequestsAtMs.length, error: run.error, retry: computer.daemon.readRetry(OWNER, runId) })
+      .toMatchObject({ attempts: 1, error: undefined, retry: { profileId: 'primary' } });
+  }, { timeout: 5_000 });
   return { ask, runId };
 }
 
@@ -304,6 +319,59 @@ async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answ
   expect(String(latestToolResult).split(answer)).toHaveLength(2);
   expect(turnResult(run)).toEqual({ kind: 'text', value: latestToolResult });
 }
+
+async function waitForHostedRunRetry(computer: Computer, engine: SimulatedEngine) {
+  const { ask, runId } = await startAndWaitForRetry(computer, engine, 'bounded', RUNNER_SESSION);
+  const nextRetryAtMs = computer.daemon.readRetry(OWNER, runId)?.nextRetryAtMs;
+  if (nextRetryAtMs == null) throw new Error('The Run has no quota retry scheduled');
+  await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+    status: 'running',
+    usageLimitRecovery: { status: 'waiting', nextCheckAtMs: nextRetryAtMs },
+  }));
+  return { ask, runId, nextRetryAtMs };
+}
+
+it('continues a waiting Run after its daemon is replaced', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { ask, runId, nextRetryAtMs } = await waitForHostedRunRetry(computer, engine);
+    await computer.replaceDaemon();
+    await prompted(ask, engine, runId, 2);
+    expect(computer.daemon.recoveryRequestsAtMs).toEqual([expect.any(Number)]);
+    expect(computer.daemon.recoveryRequestsAtMs[0]).toBeGreaterThanOrEqual(nextRetryAtMs);
+    expect(engine.vendor.prompts[1]).toMatchObject({ resumed: engine.vendor.prompts[0]!.conversation });
+    expect(computer.logins[1]).toBe(computer.logins[0]);
+    await engine.vendor.say('The build is repaired');
+    await engine.vendor.finishTurn();
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+    expect((await readRun(ask, runId)).latestToolResult).toBe('The build is repaired');
+    expect(engine.vendor.prompts).toHaveLength(2);
+  }, undefined, RUNNER_SESSION)), 60_000);
+
+it('stops a waiting Run during daemon replacement', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { ask, runId, nextRetryAtMs } = await waitForHostedRunRetry(computer, engine);
+    await computer.replaceDaemon();
+    const remaining = nextRetryAtMs - Date.now();
+    expect(remaining).toBeGreaterThan(0);
+    await delay(remaining / 2);
+    expect((await readRun(ask, runId)).run).toMatchObject({ status: 'running' });
+    expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'cancelled' });
+    await delay(Math.max(0, nextRetryAtMs - Date.now()) + 50);
+    expect(computer.daemon.recoveryRequestsAtMs).toEqual([]);
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }, undefined, RUNNER_SESSION)), 60_000);
+
+it('ends rather than retrying when the daemon refuses a waiting Run', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { ask, runId, nextRetryAtMs } = await waitForHostedRunRetry(computer, engine);
+    computer.daemon.finishRecoveryWaits();
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'failed' });
+    expect((await readRun(ask, runId)).run.error).toMatchObject({ code: 'claude.provider.rate_limit' });
+    await delay(Math.max(0, nextRetryAtMs - Date.now()) + 50);
+    expect(computer.daemon.recoveryRequestsAtMs).toEqual([expect.any(Number)]);
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }, undefined, RUNNER_SESSION)), 60_000);
 
 it.each(['bounded', 'long_lived'] as const)('retries an overloaded model on the computer sign-in for a %s Run', runClass =>
   withClaudeEngine(engine => withComputer(engine, async computer => {

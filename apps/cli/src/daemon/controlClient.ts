@@ -55,6 +55,7 @@ import type {
   PersistedTakeoverAdmissionPhase,
   TakeoverAdmissionMode,
 } from './spawn/persistedTakeoverAdmission';
+import { isNetworkConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, type DaemonControlRequestOptions } from './controlHttp';
 export type { DaemonControlRequestOptions } from './controlHttp';
 import {
@@ -1034,23 +1035,34 @@ export async function completeExecutionRunConnectedServiceRuntimeTurn(request: C
 export async function recoverExecutionRunConnectedServiceRuntimeFailure(
   request: ConnectedServiceRunRuntimeFailureRecoveryRequest,
   options: Readonly<{ signal: AbortSignal; onRecoveryWaiting?: (recovery: import('@happier-dev/protocol').SessionUsageLimitRecoveryV1) => void }>,
-): Promise<ConnectedServiceRunRuntimeFailureRecoveryResult> {
+): Promise<ConnectedServiceRunRuntimeFailureRecoveryResult | null> {
   const {
     CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH,
     ConnectedServiceRunRuntimeFailureRecoveryFrameSchema,
     ConnectedServiceRunRuntimeFailureRecoveryResultSchema,
   } = await import('./connectedServices/runs/materializeContract');
+  let showedWait = false;
+  const streamed: { result?: ConnectedServiceRunRuntimeFailureRecoveryResult } = {};
   const response = await daemonPost(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, request, {
-    authScope: 'connected-service-run-materialize', timeoutMs: null, signal: options.signal,
+    authScope: 'connected-service-run-materialize', timeoutMs: null, signal: options.signal, includeFailureDiagnostics: true,
     ...(options.onRecoveryWaiting ? { onJsonLine(value: unknown) {
       const frame = ConnectedServiceRunRuntimeFailureRecoveryFrameSchema.safeParse(value);
       if (!frame.success) throw new Error('Invalid runtime recovery progress');
-      if (frame.data.type === 'waiting') options.onRecoveryWaiting!(frame.data.recovery);
+      if (frame.data.type === 'waiting') {
+        showedWait = true;
+        options.onRecoveryWaiting!(frame.data.recovery);
+      } else {
+        streamed.result = frame.data.result;
+      }
     } } : {}),
   });
+  if (streamed.result) return streamed.result;
   const frame = ConnectedServiceRunRuntimeFailureRecoveryFrameSchema.safeParse(response);
   const parsed = ConnectedServiceRunRuntimeFailureRecoveryResultSchema.safeParse(frame.success && frame.data.type === 'result' ? frame.data.result : response);
-  return parsed.success ? parsed.data : { status: 'failed', reason: 'runtime_recovery_unavailable' };
+  if (parsed.success) return parsed.data;
+  if (showedWait && (frame.data?.type === 'waiting' || response.transportErrorCode === 'network'
+    || isNetworkConnectionErrorCode(response.transportErrorCode))) return null;
+  return { status: 'failed', reason: 'runtime_recovery_unavailable' };
 }
 
 export async function requestExecutionRunConnectedServiceRuntimeAuthRefresh(
