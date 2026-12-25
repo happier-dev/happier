@@ -33,7 +33,8 @@ const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
 const FILL = 10; // minutes a round goes on, after its slowest package, with those that have no change of their own
-const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
+const TESTS_PER_ROUND = 300; // the others are only counted
+const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the host has other work
 
 /** Runs a shell command and returns its output, also when it fails. */
 function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
@@ -51,6 +52,14 @@ function sh(command, { cwd = root, env, minutes = 15, onLine } = {}) {
 function usedShare() {
   const group = `/sys/fs/cgroup${/^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))[1]}`;
   return /^anon (\d+)$/mu.exec(readFileSync(`${group}/memory.stat`, 'utf8'))[1] / readFileSync(`${group}/memory.max`, 'utf8');
+}
+
+/** How the whole host is doing: free disk, memory, and how much of the last minute something waited for memory or disk. */
+function host() {
+  const { bavail, bsize } = statfsSync(root);
+  const waited = what => /some .*?avg60=([\d.]+)/u.exec(readFileSync(`/proc/pressure/${what}`, 'utf8'))?.[1];
+  const available = /MemAvailable:\s+(\d+)/u.exec(readFileSync('/proc/meminfo', 'utf8'))[1] / 2 ** 20;
+  return `host: disk ${(bavail * bsize / 2 ** 30).toFixed(1)} GB free, memory ${available.toFixed(0)} GB available, waited for memory ${waited('memory')} %, for disk ${waited('io')} %`;
 }
 
 function needRoom() {
@@ -264,9 +273,12 @@ async function types({ entry, sha, tell }) {
   for (const { folder } of due.filter(one => one.folder === FIRST[0])) await read(folder);
   const others = due.filter(({ folder }) => !SLOWEST.includes(folder) && folder !== FIRST[0]);
   let until = Infinity;
-  const slowest = Promise.all(due.filter(({ folder }) => SLOWEST.includes(folder)).map(({ folder }) => read(folder))).then(() => { until = Date.now() + FILL * MINUTE; });
+  const slowest = (async () => {
+    for (const { folder } of due.filter(one => SLOWEST.includes(one.folder))) await read(folder);
+    until = Date.now() + FILL * MINUTE;
+  })();
   const line = async () => { for (let one = others.shift(); one; one = others.shift()) if (one.changed || Date.now() < until) await read(one.folder); };
-  await Promise.all([slowest, line(), slowest.then(line)]); // never more than three at once
+  await Promise.all([slowest, line(), slowest.then(line)]); // never more than two at once
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */
@@ -322,15 +334,18 @@ async function tests({ entry, sha, tell }) {
   const failures = new Map();
   const ran = new Set();
   const skipped = new Set();
-  const groups = Map.groupBy(chosen, packageOf);
+  const groups = [...Map.groupBy(chosen, packageOf)].flatMap(([folder, files]) =>
+    Array.from({ length: Math.ceil(files.length / TESTS_AT_ONCE) }, (_, i) => [folder, files.slice(i * TESTS_AT_ONCE, (i + 1) * TESTS_AT_ONCE), i]));
   const generates = lines(git('ls-files', ...['apps/*', 'packages/*'].map(path => `:(glob)${path}/package.json`)))
     .filter(path => JSON.parse(readFileSync(join(root, path), 'utf8')).scripts?.['generate:providers']).map(path => posix.dirname(path));
   const [missing] = await prepare(generates);
   if (missing) throw new Error(`the generated clients of ${missing.folder} are missing, ${missing.reason}`);
   const out = mkdtempSync(join(tmpdir(), 'landed-tests-'));
-  for (const [folder, group] of groups) {
+  console.error(`before the tests: ${host()}`);
+  for (const [folder, group, i] of groups) {
+    needRoom();
     tell({ now: [folder] });
-    const report = join(out, `${folder.replaceAll('/', '-')}.json`);
+    const report = join(out, `${folder.replaceAll('/', '-')}-${i}.json`);
     const config = existsSync(join(root, folder, 'vitest.config.ts')) ? 'vitest.config.ts' : join(root, 'vitest.config.ts');
     if (folder === 'apps/cli') {
       // Its tests need two native programs. The launcher owns their recipe, which returns at once when they are current.
@@ -338,10 +353,10 @@ async function tests({ entry, sha, tell }) {
       if (built.code !== 0) { leave(group, `native programs: ${built.reason}`, 'revision'); continue; }
       needRoom();
     }
-    const prepare = folder === 'apps/server' ? 'pnpm --silent run test:prepare && ' : folder === 'apps/ui' ? 'node scripts/prepareUiBrowserBundles.mjs && ' : '';
+    const before = i ? '' : folder === 'apps/server' ? 'pnpm --silent run test:prepare && ' : folder === 'apps/ui' ? 'node scripts/prepareUiBrowserBundles.mjs && ' : '';
     const vitest = `node ${join(root, 'node_modules/vitest/vitest.mjs')}`;
     const files = `--config ${config} ${group.map(file => `'${posix.relative(folder, file)}'`).join(' ')}`;
-    const run = await sh(`${prepare}${vitest} run --passWithNoTests --reporter=json --outputFile=${report} ${files}`, { cwd: join(root, folder), minutes: 10 });
+    const run = await sh(`${before}${vitest} run --maxWorkers=2 --passWithNoTests --reporter=json --outputFile=${report} ${files}`, { cwd: join(root, folder), minutes: 10 });
     if (!existsSync(report)) { leave(group, run.reason, 'revision'); continue; }
     const suites = new Map(JSON.parse(readFileSync(report, 'utf8')).testResults.map(suite => [posix.relative(root, suite.name), suite]));
     const missing = group.filter(file => !suites.has(file));
@@ -365,7 +380,7 @@ async function tests({ entry, sha, tell }) {
         failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${lines(failureMessages?.[0] ?? '')[0]?.slice(0, 300) ?? ''}` });
       }
     }
-    console.error(`${folder}: ${group.length} test files, exit ${run.code}`);
+    console.error(`${folder}: ${group.length} test files, exit ${run.code}, ${host()}`);
   }
   rmSync(out, { recursive: true, force: true });
   const events = compare(entry, { failures, keep: (failure, key) => known.has(failure.file) && (!ran.has(failure.file) || skipped.has(key)) }, sha, 'tests');
