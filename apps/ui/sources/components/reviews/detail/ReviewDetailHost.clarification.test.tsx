@@ -94,8 +94,11 @@ it('retains partial results and question states through an unavailable refresh, 
       expect(screen.getTextContent()).toContain('second-current retained question');
     });
     expect(screen.findByTestId('review-detail:quality')).not.toBeNull();
-    // Each reviewer's overview closes the tab below the findings it explains, never above them (J5 D2).
+    // Each reviewer's overview waits folded below the findings it explains, never above them (J5 D2).
+    expect(screen.getTextContent()).not.toContain('first-current overview prose');
+    await screen.pressByTestIdAsync('review-detail:overview:first-current.header');
     const page = screen.getTextContent();
+    expect(page).not.toContain('second-current overview prose');
     expect(page).toContain('first-current overview prose');
     expect(page.indexOf('first-current overview prose')).toBeGreaterThan(page.indexOf('Persisted finding'));
     for (const runId of ['first-current', 'second-current']) {

@@ -91,6 +91,8 @@ import { reviewStateLabel } from '../list/reviewStateLabel';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { Item } from '@/components/ui/lists/Item';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -189,6 +191,9 @@ export function projectRound(
     tone: reviewer.outcome === 'failed' ? 'failed'
       : reviewRoundReviewerWaitingLabel(reviewer) !== null || reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId) ? 'attention' : null,
   });
+  // Only a reviewer that failed marks its row as failed; one that answered in part marks it as partial.
+  const endedAs = (members: readonly ReviewRoundReviewer[]) => members.some(reviewer => reviewer.outcome === 'failed') ? 'failed'
+    : members.some(reviewer => reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId)) ? 'partial' : 'done';
   // A round run in steps draws one row per step (lab detail-rounds), from the step each roster slot was admitted in.
   const steps = new Map<number, ReviewRoundReviewer[]>();
   for (const reviewer of reviewers) {
@@ -201,8 +206,7 @@ export function projectRound(
       id: `step:${step + 1}`,
       title: t('reviewWalkthrough.detail.stepReviewers', { step: step + 1, count: members.length }),
       status: members.some(reviewer => reviewer.outcome === 'running' || (reviewer.outcome === null && round.state === 'running')) ? 'running'
-        : members.some(reviewer => reviewer.outcome === 'failed' || reviewer.outcome === 'partial' || unfinished.has(reviewer.reviewerId))
-          ? 'failed' : 'done',
+        : endedAs(members),
       participants: members.map(reviewer => participantOf(reviewer, true)),
     })) };
   return {
@@ -217,9 +221,11 @@ export function projectRound(
         status:
           round.state === 'running'
             ? 'running'
-            : round.state === 'failed' || round.state === 'partial'
+            : round.state === 'failed'
               ? 'failed'
-              : 'done',
+              : round.state === 'partial'
+                ? endedAs(reviewers) === 'failed' ? 'failed' : 'partial'
+                : 'done',
         participants: !saysMore ? [] : reviewers.map(reviewer => participantOf(reviewer)),
       },
     ],
@@ -741,7 +747,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       : !human ? null
       : (item.ordinal === lastOrdinal ? lastRoundPeople
         : projectPeople({ human, round: item.ordinal, names, viewerAccountId: scope?.accountId ?? null }))
-        ?? { id: 'people', title: t('reviewWalkthrough.detail.people'), status: 'done' as const, participants: [],
+        ?? { id: 'people', title: t('reviewWalkthrough.detail.people'), status: 'waiting' as const, participants: [],
           note: t('reviewWalkthrough.detail.peopleNone'),
           action: askPeople && item.ordinal === human.roundOrdinal ? askPeople : undefined };
     return people ? { ...item, groups: [...item.groups, people] } : item;
@@ -1028,7 +1034,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               ...(row.attribution ? [{ key: 'attribution', text: row.attribution.label }] : []),
               ...facts.map(fact => ({ key: `fact:${fact}`, text: fact }))]} />
           {/* A section of its own, so the body starts a section gap under the facts line (U8 R5 C2). */}
-          <ItemGroup surface="none">
+          <ItemGroup surface="none"><BareSectionContent>
             <ReviewFindingPageBody rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
               reviewContext={scope ? { reviewId: record.reviewId, commentId: row.rowId, serverId: scope.serverId } : undefined}
               seenBefore={findingHistory}
@@ -1041,7 +1047,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               onDecide={findings.onDecide} followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}
               askContext={row.askContext ?? conversation?.askContext ?? null} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />
-          </ItemGroup>
+          </BareSectionContent></ItemGroup>
           {findingsErrorNotice}
           {decisionBar ? <View style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null}
         </ItemList>
@@ -1062,6 +1068,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     );
   }
   const hasQuestions = questionRuns.offers.length > 0 || findings.questions.length > 0;
+  const followUpDock = canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
+    sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
+    draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
+    recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null;
+  // A settled round without findings leads with what its reviewers wrote; under findings each overview waits folded.
+  const overviewLeads = findings.rows.length === 0 && comments.status !== 'idle' && comments.status !== 'loading';
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
@@ -1072,6 +1084,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             offers={questionRuns.offers} binding={binding} canAnswer={canEdit} /> : null}
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
             canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
+          {/* Why a question can't be answered now stands with the question, not at the foot of the page. */}
+          {followUpDock && !findings.followUp.available ? <BareSectionContent><View style={styles.questionNote}>{followUpDock}</View></BareSectionContent> : null}
         </ItemGroup> : null}
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewFindingsLoading embedded={embedded} followsSection={hasQuestions} />
           : findings.rows.length > 0 ? <ReviewFindingsList rows={findingListRows} embedded={embedded} followsSection={hasQuestions} hasMore={comments.cursor != null}
@@ -1119,22 +1133,29 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         {findings.assumptions.length > 0 ? <ItemGroup testID="review-detail:assumptions" surface="none"
           title={t('session.reviewFindings.assumptionsTitle')}
           description={t('reviewWalkthrough.detail.assumptionsDescription')}>
-          {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.runId}:${assumption.id}`} selectable variant="body"
-            testID={`review-detail:assumption:${assumption.id}`} style={styles.assumption}>
-            {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ` : null}{withInlineCode(assumption.text, Typography.variant('body').fontSize)}
-          </Text>)}
+          <BareSectionContent><View style={styles.assumptions}>
+            {findings.assumptions.map(({ member, assumption }) => <Text key={`${member.runId}:${assumption.id}`} selectable variant="body"
+              testID={`review-detail:assumption:${assumption.id}`} style={styles.assumption}>
+              {(round?.reviewerIds.length ?? 0) > 1 ? `${member.reviewerLabel} · ` : null}{withInlineCode(assumption.text, Typography.variant('body').fontSize)}
+            </Text>)}
+          </View></BareSectionContent>
         </ItemGroup> : null}
         {/* Each reviewer's overview, at the foot after the findings it explains (lab decision 5): it restates the verdict and
             names what it covered or withheld, so it never stands between the person and the findings (J5 D2). */}
-        {reviewOverview ? overviewMembers.map(member => <ItemGroup key={member.runId}
+        {reviewOverview && !overviewLeads ? <ItemGroup title={t('settings.overview')}>
+          {overviewMembers.map(member => <CountedDisclosureItem key={member.runId}
+            testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel}>
+            <SectionContentRow showDivider={false}>
+              <MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} />
+            </SectionContentRow>
+          </CountedDisclosureItem>)}
+        </ItemGroup> : null}
+        {reviewOverview && overviewLeads ? overviewMembers.map(member => <ItemGroup key={member.runId}
           testID={`review-detail:overview:${member.runId}`} title={member.reviewerLabel} surface="none">
           {/* Review prose, set like the finding page body: on the title's edge, at the review body size. */}
           <BareSectionContent><MarkdownView markdown={member.overviewMarkdown} agentTexMath textStyle={styles.prose} /></BareSectionContent>
         </ItemGroup>) : null}
-        {canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
-          sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
-          draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
-          recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null}
+        {findings.followUp.available ? followUpDock : null}
         {findingsErrorNotice}
         {findings.approval.approvalPending && findings.approval.approvalId && scope ? <ActionApprovalPendingNotice
           testID="review-detail:approval" message={t('approvals.title')}
@@ -1616,7 +1637,9 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
 const styles = StyleSheet.create((theme) => ({
   failedActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16 },
   // One assumption per line on the section's text edge, at the body role.
-  assumption: { color: theme.colors.text.secondary, paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
+  assumptions: { gap: theme.space.s4 },
+  assumption: { color: theme.colors.text.secondary },
+  questionNote: { paddingTop: theme.space.s8 },
   // The review body text the finding page and review comments set their prose in.
   prose: {
     ...Typography.variant('body'),

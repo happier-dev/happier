@@ -72,6 +72,15 @@ describe('Review page people', () => {
     expect(round.groups[0]?.title).toBe('reviewWalkthrough.detail.stepReviewers(step=1,count=2)');
   });
 
+  it('marks a row as failed only when a reviewer failed; a reviewer that finished in part marks it as partial', () => {
+    const [a, b] = [reviewReviewerIdForSelectionV1(0, 0), reviewReviewerIdForSelectionV1(1, 0)];
+    const statusOf = (last: 'partial' | 'failed') => projectRound({ ordinal: 1, state: 'partial', startedAt: 1, finishedAt: 2,
+      reviewerIds: [a!, b!], runs: [], reviewerDisplayNames: { [a!]: 'Claude', [b!]: 'Codex' },
+      reviewerOutcomes: [{ reviewerId: a!, outcome: 'completed' }, { reviewerId: b!, outcome: last }] }).groups[0]?.status;
+    expect(statusOf('partial')).toBe('partial');
+    expect(statusOf('failed')).toBe('failed');
+  });
+
   it('keeps one reviewers row for a one-step round', () => {
     const ids = [reviewReviewerIdForSelectionV1(0, 0), reviewReviewerIdForSelectionV1(1, 0)];
     const round = projectRound({ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ids, runs: [],

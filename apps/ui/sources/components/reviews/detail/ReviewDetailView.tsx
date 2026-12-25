@@ -70,7 +70,8 @@ export type ReviewDetailRoundGroup = Readonly<{
   /** The group's state on the row's right ("Waiting for you"). */
   detail?: string | null;
   detailTone?: 'attention' | 'failed' | null;
-  status: 'done' | 'running' | 'waiting' | 'failed';
+  /** `partial`: every reviewer answered, one of them only in part. */
+  status: 'done' | 'running' | 'waiting' | 'partial' | 'failed';
   participants: readonly ReviewDetailParticipant[];
   /** Its read is still on its way: the row holds its place (title and one participant line) so nothing below moves. */
   pending?: boolean;
@@ -337,16 +338,16 @@ export function ReviewQualityLines(props: Readonly<{
   total?: number;
   action?: React.ReactNode;
 }>) {
-  const { quality, reviewers } = props;
+  const { quality, reviewers, total } = props;
   const presentation = quality ? presentReviewRoundQualityV1(quality) : null;
   const range = props.range ? formatHappierReviewRange(props.range.baseOid, props.range.headOid) : null;
   const [expanded, setExpanded] = React.useState(false);
   const count = reviewers.length;
   // Individual scores remain useful when coverage does not permit an overall score. When only some of the round's
   // reviewers scored, the coverage ("2 of 3 reviewers scored") is the basis, so it never reads as a miscount.
-  const partialCoverage = props.total !== undefined && count < props.total;
-  const basis = !quality || partialCoverage ? props.total === undefined ? null : t('reviewWalkthrough.detail.qualityCoverage', { count, total: props.total })
-    : count > 1 ? t(quality.aggregation === 'median' ? 'reviewWalkthrough.detail.qualityMedian'
+  const partialCoverage = total !== undefined && count < total;
+  const basis = partialCoverage ? t('reviewWalkthrough.detail.qualityCoverage', { count, total })
+    : quality && count > 1 ? t(quality.aggregation === 'median' ? 'reviewWalkthrough.detail.qualityMedian'
       : 'reviewWalkthrough.detail.qualityLowest', { count }) : null;
   const disclosure = count === 0 ? null : expanded ? t('reviewWalkthrough.detail.qualityShowLess')
     : t(count > 1 ? 'reviewWalkthrough.detail.qualityShowAll' : 'reviewWalkthrough.detail.qualityShowReason');
@@ -385,6 +386,7 @@ const GROUP_STATUS_ICON: Record<ReviewDetailRoundGroup['status'], IconName> = {
   done: 'check-circle',
   running: 'hourglass',
   waiting: 'circle',
+  partial: 'warning-circle',
   failed: 'warning-circle',
 };
 
@@ -429,7 +431,9 @@ function ReviewDetailRoundSection(props: Readonly<{
                     testID={`review-detail:group:${group.id}`}
                     title={group.title}
                     icon={<Icon name={GROUP_STATUS_ICON[group.status]} size={ICON_SIZE.sm}
-                        color={group.status === 'failed' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />}
+                        // The mark speaks in the tone of the reviewer's own word beside it.
+                        color={toneStyle(group.status === 'failed' ? 'failed' : group.status === 'partial' ? 'attention' : null, theme)?.color
+                            ?? theme.colors.text.secondary} />}
                     rightElement={editor ? undefined : group.action ?? (group.detail ? (
                         <Text variant="meta" style={[styles.groupDetail, toneStyle(group.detailTone ?? null, theme)]} numberOfLines={1}>
                             {group.detail}

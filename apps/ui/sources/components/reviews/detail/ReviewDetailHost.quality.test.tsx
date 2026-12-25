@@ -205,6 +205,20 @@ it('shows score coverage without a duplicate partial warning (UI refinements 112
   }
 });
 
+it('names no coverage beside a missing score when every reviewer of a partial round scored', async () => {
+  const { ReviewQualityLines } = await import('./ReviewDetailView');
+  fixture = await createSessionFilesViewFixture({ serverUrl: 'https://review-quality.test' });
+  const screen = await fixture.render(<ReviewQualityLines quality={null} total={1}
+    reviewers={[{ reviewerId: 'step-1-reviewer-1', displayName: 'Codex', score: 2, rationale: 'The jitter clamp is untested.' }]} />);
+  try {
+    expect(textOf(screen, 'review-detail:quality-score')).toBe('No overall score');
+    // "No overall score · 1 of 1 reviewers scored" contradicts itself; the round's row says which reviewer is partial.
+    expect(screen.findHostByTestId('review-detail:quality-basis')).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
 it('says how many of the round\'s reviewers scored when not all of them did (DESIGN-REVIEWS-OPUS-1128 C)', async () => {
   const screen = await renderReview(undefined, 'completed', 2);
   try {

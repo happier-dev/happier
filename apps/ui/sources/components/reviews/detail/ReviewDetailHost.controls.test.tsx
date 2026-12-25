@@ -364,6 +364,10 @@ it('keeps the People row when nobody was asked, saying so, so a cold open never 
     await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:people:none')).not.toBeNull());
     expect(screen.findHostByTestId('review-detail:group:people')).not.toBeNull();
     expect(screen.findHostByTestId('review-detail:group:people:pending')).toBeNull();
+    // Nobody was asked, so nothing is done: the row draws no check mark.
+    const { ReviewDetailView } = await import('./ReviewDetailView');
+    const groups = screen.findByType(ReviewDetailView).props.rounds[0]!.groups as readonly { id: string; status: string }[];
+    expect(groups.find(group => group.id === 'people')?.status).toBe('waiting');
   } finally { await screen.unmount(); }
 });
 
