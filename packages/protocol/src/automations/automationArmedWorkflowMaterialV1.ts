@@ -100,7 +100,7 @@ const runKeyCensusProjectionSchema = lazyZodSchema(() => z.pick(WorkflowRunRecip
   ownerAccountId: true, ownerAccountCurrentness: true, ownerWriteRecipient: true,
 }));
 
-const hostedWakeCredentialSchema = lazyZodSchema(() => z.strictObject({
+export const HostedWakeCredentialV1Schema = lazyZodSchema(() => z.strictObject({
   ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
   credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
   token: z.string().check(z.refine(value => value.trim().length > 0 && isAutomationArmingSecretAllowedV1(value))),
@@ -110,6 +110,7 @@ const hostedWakeCredentialSchema = lazyZodSchema(() => z.strictObject({
     values: z.record(z.string(), StrictJsonValueSchema),
   })),
 }));
+export type HostedWakeCredentialV1 = z.infer<typeof HostedWakeCredentialV1Schema>;
 
 /** Private material sealed for the arm executor. The Run key is generated at start. */
 export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObject({
@@ -124,7 +125,7 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
     content: ManagedMachinePresetContentV1Schema,
     copyDataKey: z.optional(dataKeySchema),
   })),
-  hostedWakeCredential: z.optional(hostedWakeCredentialSchema),
+  hostedWakeCredential: z.optional(HostedWakeCredentialV1Schema),
   /** Which account a step signs in with when it names none, and the account of each Pool. Names only: the accounts are read when the Run is due. */
   signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {

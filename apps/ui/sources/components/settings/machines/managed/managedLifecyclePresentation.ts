@@ -61,7 +61,8 @@ export type ManagedLifecycleState =
   /** `refusal`: why the Home gave up making it, so it removes what is left. */
   | Readonly<{ kind: 'deleting'; refusal?: string }>
   /** `keyMayHaveChanged`: the provider doesn't find it, which another team's key says of every machine. */
-  | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true }>
+  /** `keyUnavailable`: Happier has no key for it now, in the words that say what to do. */
+  | Readonly<{ kind: 'cleanupUnknown'; keyMayHaveChanged?: true; keyUnavailable?: string }>
   /** Happier no longer tries to delete it: what may be left at the provider is for the person to delete. */
   | Readonly<{ kind: 'cleanupManual'; provider?: string }>
   | Readonly<{ kind: 'providerRemoved'; provider: string }>
@@ -341,7 +342,7 @@ export function describeManagedLifecycleState(
     case 'cleanupUnknown':
       return { ...present(
         'warning',
-        state.keyMayHaveChanged ? { cause: t('managedMachines.creation.absentUnderCurrentKey') } : {
+        state.keyUnavailable ? { cause: state.keyUnavailable } : state.keyMayHaveChanged ? { cause: t('managedMachines.creation.absentUnderCurrentKey') } : {
           cause: t('managedMachines.cleanup.unknownCause'),
           detail: t('managedMachines.cleanup.unknownDetail'),
         },

@@ -52,7 +52,9 @@ import {
     hasPossibleManagedNativeResource, hasBoundManagedLifecycle, withoutHostedTeardownCopyDataKey, type StoredManagedAdmission,
 } from "./managedRows";
 import { mayControlManagedMachineInTx } from './managedWakeBinding';
-import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isHomeDeleteOnlyManagedMachine, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
+import { readHostedNativeTarget } from './hostedMachineCleanup';
+import { openMadeComputerCredentialInTx } from './madeComputerCredential';
+import { canHomeStartManagedMachine, doesHomeDeleteManagedMachine, isHomeProvidedMachine, readStoredOpaquePresetLaunch } from './managedMachineProjection';
 import { markManagedMachineOfflineInTx, publishInactiveMachines } from '@/app/presence/timeout';
 import { revokeAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
@@ -120,7 +122,9 @@ async function hasPendingManagedCleanupTargetInTx(tx: Tx, row: StoredManagedMach
  * was told so. A computer whose setup is still going on is left to that.
  */
 async function isSetupLeftUndoneInTx(tx: Tx, row: StoredManagedMachine, admitted: StoredManagedAdmission): Promise<boolean> {
+    // The Home may turn an encrypted Account's computer on, but not open its setup to finish it.
     return row.desired === 'stop' && row.enrolledMachineId !== null && !admitted.homeCreation?.pending && !admitted.privateProvisionBroker
+        && admitted.hostedTeardownCopyDataKeySealed === undefined
         && await tx.machine.count({ where: { id: row.enrolledMachineId, ...NEVER_REPORTED_MACHINE, signInId: { not: null } } }) === 1
         && await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued' } }) === 0;
 }
@@ -363,8 +367,11 @@ export async function admitManagedControl(params: Readonly<{
         const immediateStop = request.action === MANAGED_POWER_SET_ACTION_ID_V1
             && request.input.when === 'now' && request.input.intent === 'stop';
         const homePower = canHomeStartManagedMachine(row);
-        // Nobody else would carry it out either, and the computer would only look as if it were being stopped or started.
-        if (request.action === MANAGED_POWER_SET_ACTION_ID_V1 && isHomeDeleteOnlyManagedMachine(row, admitted)) throw new ManagedMachineError('native_intent_unsupported');
+        // Whoever asks hears it now: the worker could only try the same copy again and again.
+        if (homePower && row.allocation === 'bound' && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && admitted.hostedTeardownCopyDataKeySealed !== undefined) {
+            if ((await readHostedNativeTarget(row))?.resource === undefined) throw new ManagedMachineError('computer_unreadable');
+            if (await openMadeComputerCredentialInTx(tx, row) === null) throw new ManagedMachineError('computer_key_unavailable');
+        }
         if (!controller && immediateStop && !homePower) {
             throw new ManagedMachineError('controller_unavailable');
         }

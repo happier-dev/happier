@@ -207,8 +207,10 @@ const StoredManagedAdmissionSchema = z.strictObject({
     submittedEffect: z.optional(z.strictObject({ ...ManagedControllerCurrentnessV1Schema.shape, intent: SupportedNativeIntentSchema,
         reviewedEffectDigest: SubmittedNativeEffectV1Schema.def.shape.reviewedEffectDigest })),
     replacementEnrollment: z.optional(z.strictObject({ machineId: z.string().check(z.minLength(1)) })),
-    /** Server-sealed delete-only per-copy DEK for tearing down a Home-hosted encrypted allocation. */
+    /** Server-sealed per-copy DEK with which the Home stops, starts, keeps and deletes this encrypted computer. Nothing else may use it. */
     hostedTeardownCopyDataKeySealed: z.optional(z.string().check(z.minLength(1))),
+    /** Server-sealed key of the connected account this encrypted computer was made with. Only `openMadeComputerCredentialInTx` opens it. */
+    hostedWakeCredentialSealed: z.optional(z.string().check(z.minLength(1))),
     /** A person pressed for this computer and Home makes it. While `pending`, the Session or Run it starts first waits here;
      * a Run stays beside its failure. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),
@@ -224,10 +226,10 @@ export function readHeldRunStart(start: unknown): ManagedAcquireRunStartV1 | und
     return start === undefined ? undefined : readManagedAcquireRunStartV1(ManagedAcquireStartV1Schema.safeParse(start).data);
 }
 
-/** Erases the delete-only per-copy teardown key in the same write as a terminal cleanup record. */
+/** Erases the per-copy key of an encrypted computer, and its provider key beside it, in the same write as a terminal cleanup record. */
 export function withoutHostedTeardownCopyDataKey(admitted: StoredManagedAdmission): StoredManagedAdmission {
     if (admitted.hostedTeardownCopyDataKeySealed === undefined) return admitted;
-    const { hostedTeardownCopyDataKeySealed: _erased, ...retained } = admitted;
+    const { hostedTeardownCopyDataKeySealed: _erased, hostedWakeCredentialSealed: _erasedCredential, ...retained } = admitted;
     return retained;
 }
 

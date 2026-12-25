@@ -1394,8 +1394,31 @@ any applicable Terms acceptance. After resolving the final Workflow definition
 and next template version, the Action requests a scoped arm before sealing the
 definition. Managed preset custody generates a fresh key for the arm's
 encrypted copy and uses the captured Account to authorize the grant. The Home uses that copy key to verify opaque placement
-and to open the retained snapshot for teardown. The cleanup owner erases it with
+and seals it on the computer's row (`hostedTeardownCopyDataKeySealed`), bound to that row's Home, Account,
+computer and request.
+
+With it the Home stops, starts and deletes exactly that computer, also by itself when nobody has used it
+for the time that was set. It extends its time at the provider and asks there whether it still exists. `openHostedPresetSnapshot`
+is the only place that opens the copy. For stop, start and extending, only the provider and the
+computer's identity there leave it, through `readHostedNativeTarget`; the key is cleared
+afterwards and the opened content isn't kept. The Home never uses the key to make a computer, start a Run, work inside the computer or
+rewrite its report, and never where a private Broker holds the computer. If the copy can't be opened,
+Stop and Start are refused with `computer_unreadable`. The cleanup owner erases the key with
 the terminal record.
+
+The provider's own key is a separate permission. A token saved as a Saved Secret stays usable. When the
+key belongs to a connected account, the Home takes it from the saved trigger to make the computer, and in
+the same write seals a copy on the computer's row (`hostedWakeCredentialSealed`), bound to that row's Home,
+Account, computer and request. Only `openMadeComputerCredentialInTx` opens it, and only for stopping,
+starting, keeping and deleting a computer that was already made. Making a computer and starting a Run still
+need the saved trigger. The copy is erased in the same writes as the snapshot key.
+
+The copy stays when the person withdraws **Held by Happier**, changes the Workflow or deletes it, so the
+computer can still be stopped and deleted. Erasing the Account deletes the computer with it first. It holds for a key
+that doesn't change by itself, such as a pasted API token. If the account is disconnected, gets another key or renews a
+browser sign-in, the copy no longer fits: the effects end with `computer_key_unavailable`, and the person is told to end
+the computer at its provider. A refresh token is never copied. A computer made before this copy existed
+still takes the key from the saved trigger and can end with `automation_rearm_required`.
 
 For a controllerless Restricted guest, native registration delivers the
 installation binding and its scoped sign-in. When that installation is ready,

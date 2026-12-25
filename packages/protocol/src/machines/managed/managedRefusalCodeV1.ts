@@ -24,4 +24,8 @@ export const ManagedRefusalCodeV1Schema = lazyDefinition(() => z.enum([
   'insufficient_credits', 'spend_limit_reached', 'lease_unavailable',
   // Happier only works on this computer; it was made elsewhere and is changed and deleted there.
   'native_intent_unsupported',
+  // The Home can't open its sealed copy of what this computer is, so it doesn't know which one to ask its provider for.
+  'computer_unreadable',
+  // The account this computer was made with was disconnected or has another key now, so only its provider can end it.
+  'computer_key_unavailable',
 ]));

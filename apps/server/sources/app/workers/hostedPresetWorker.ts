@@ -16,7 +16,7 @@ import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/mach
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
-import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
+import { destroyHostedPresetMachine, HostedMachineGoneError, readHostedNativeTarget, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
 import { hasMachineWorkSinceInTx, readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
@@ -124,7 +124,7 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 
 const hostedLifecyclePageSize = 32;
 const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
-const LASTING_HOSTED_STOP_REFUSAL_CODES = new Set(['resource_absent_under_current_key', 'credential_unavailable',
+const LASTING_HOSTED_STOP_REFUSAL_CODES = new Set(['resource_absent_under_current_key', 'credential_unavailable', 'computer_unreadable', 'computer_key_unavailable',
     'automation_resource_consent_required', 'automation_rearm_required']);
 const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachineError['code']>([
     'invalid_request',
@@ -220,7 +220,7 @@ function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedInput' |
     return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHomeProvidedMachine(row);
 }
 async function runHostedLifecycleNativeEffect(input: Readonly<{
-    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'bootstrapCredentialRef' | 'createdAt'>;
+    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'custodianAccountId' | 'admittedActionRequestId' | 'admittedInput' | 'launch' | 'presetId' | 'bootstrapCredentialRef' | 'createdAt'>;
     /** A function is done in the computer itself, such as starting its Happier. */
     effect: 'renew' | 'stop' | 'start' | (() => Promise<void>); signal: AbortSignal; fetch: typeof fetch;
 }>): Promise<number | 'stopped' | 'started' | undefined> {
@@ -232,19 +232,18 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         if (result.state !== expected) throw new ManagedMachineError('provider_unavailable');
         return expected;
     }
-    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(input.row.launch).content);
-    const content = stored.success && stored.data.t === 'plain' ? stored.data.v : undefined;
-    const nativeResult = content?.nativeResult;
+    const isSealed = readManagedAdmissionState(input.row.admittedInput).hostedTeardownCopyDataKeySealed !== undefined;
+    const { provider: launchProvider, resource } = await readHostedNativeTarget(input.row) ?? {};
     const credentialRef = readHostedCredentialRef(input.row);
-    if (!content?.launch || nativeResult?.kind !== 'bound' || !credentialRef) {
+    if (!launchProvider || resource === undefined || !credentialRef) {
         if (input.effect === 'renew') return undefined;
-        throw new ManagedMachineNativeRefusal('provider_unavailable');
+        throw new ManagedMachineNativeRefusal(isSealed && resource === undefined ? 'computer_unreadable' : 'provider_unavailable');
     }
     const openedProvider = await openHostedProvider({
         managedId: input.row.id, requesterAccountId: input.row.custodianAccountId,
         requestId: input.row.admittedActionRequestId,
-        pluginId: content.launch.provider.pluginId, localId: content.launch.provider.localId,
-        credentialRef,
+        pluginId: launchProvider.pluginId, localId: launchProvider.localId,
+        credentialRef, made: true,
         ifSupported: provisioner => input.effect === 'renew' ? provisioner.actions?.renew
             : typeof input.effect === 'function' ? provisioner.actions?.acquire : provisioner.actions?.power,
     });
@@ -258,7 +257,6 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         signal: input.signal, fetch: input.fetch, ...policy,
         bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
     });
-    const resource = nativeResult.resource.value;
     // Providers word this failure differently, so the answer comes from the one question they all have: does it still exist?
     const failed = async (error: unknown): Promise<never> => {
         const inspect = provisioner.actions?.inspect;
@@ -274,6 +272,8 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         throw error;
     };
     if (typeof input.effect === 'function') {
+        // The key of an encrypted computer is for its power and its time alone, not for working inside it. Whether it still exists is asked all the same.
+        if (isSealed) return await failed(new ManagedMachineNativeRefusal('provider_unavailable'));
         await input.effect().catch(failed);
         return undefined;
     }
@@ -539,9 +539,8 @@ async function withdrawHostedStartInTx(tx: Tx, row: Pick<StoredManagedMachine, '
 }
 
 /** What this computer's provider declares about stopping and keeping it. */
-async function readDeclaredHostedRetention(row: Pick<StoredManagedMachine, 'launch'>) {
-    const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
-    const provider = stored.success && stored.data.t === 'plain' ? stored.data.v.launch?.provider : undefined;
+async function readDeclaredHostedRetention(row: Parameters<typeof readHostedNativeTarget>[0]) {
+    const provider = (await readHostedNativeTarget(row))?.provider;
     const key = provider && readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
     if (!key) return undefined;
     const { localId, load } = hostedMachineProvisionerTargets[key]!;
@@ -549,12 +548,12 @@ async function readDeclaredHostedRetention(row: Pick<StoredManagedMachine, 'laun
 }
 
 /** Some providers can only delete a computer, so ending its start leaves it to the time the preset gives it. */
-async function canStopHostedMachine(row: Pick<StoredManagedMachine, 'launch'>): Promise<boolean> {
+async function canStopHostedMachine(row: Parameters<typeof readHostedNativeTarget>[0]): Promise<boolean> {
     return resolveMachineRetentionNativeIntentV1('stop', (await readDeclaredHostedRetention(row))?.supportedIntents ?? []) !== null;
 }
 
 /** When a stopped computer has to run for a moment because its provider would delete its files before the Home does. */
-async function readStoppedStorageRenewalAt(row: Pick<StoredManagedMachine, 'launch' | 'admittedInput'>, stoppedAt: number, deleteAt: number): Promise<number | undefined> {
+async function readStoppedStorageRenewalAt(row: Parameters<typeof readHostedNativeTarget>[0], stoppedAt: number, deleteAt: number): Promise<number | undefined> {
     if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker) return undefined;
     const keptMs = Math.min(...((await readDeclaredHostedRetention(row))?.deletionNotices ?? []).flatMap(({ kind, rule }) =>
         kind === 'stopped-storage' && rule?.kind === 'after-stop' ? [rule.afterMs] : []));

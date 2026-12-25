@@ -648,9 +648,9 @@ export const en = {
             allowTitleHome: "Let this Home read workflows it runs for you?",
             allowBodyHome: "When you save a trigger that runs this way, this Home’s server receives that workflow’s steps, its preset’s setup and, if it starts a cloud machine, the key to that cloud account. Whoever runs this Home can read them. The server keeps a copy so the workflow can run while your computers are offline. This includes triggers you already saved this way, and later versions of the workflow that you or your agents save. You can turn this off in Run settings.",
             stopTitle: "Stop letting Happier run these?",
-            stopBody: "Happier deletes the copies it holds, so the encrypted workflows that rely on them stop. Scheduled Data View deliveries stop too, and you have to set them up again. To restart a workflow, turn this back on and save its trigger again.",
+            stopBody: "Happier deletes the copies it holds, so the encrypted workflows that rely on them stop. Scheduled Data View deliveries stop too, and you have to set them up again. To restart a workflow, turn this back on and save its trigger again. Computers already made for a run keep the access needed to stop and delete them until they are deleted.",
             stopTitleHome: "Stop letting this Home run these?",
-            stopBodyHome: "This Home deletes the copies it holds, so the encrypted workflows that rely on them stop. Scheduled Data View deliveries stop too, and you have to set them up again. To restart a workflow, turn this back on and save its trigger again.",
+            stopBodyHome: "This Home deletes the copies it holds, so the encrypted workflows that rely on them stop. Scheduled Data View deliveries stop too, and you have to set them up again. To restart a workflow, turn this back on and save its trigger again. Computers already made for a run keep the access needed to stop and delete them until they are deleted.",
         },
         refusals: {
             rearmRequired: "This workflow’s unattended access is out of date. Save the trigger again to renew it.",

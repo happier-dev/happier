@@ -155,6 +155,29 @@ describe('managed creation presentation', () => {
       actions: expect.arrayContaining(['remove', 'openProvider']) });
   });
 
+  it('says to sign in again when a browser sign-in ended and the machine could not be deleted or started', () => {
+    const undeleted = { ...machine, desired: 'delete' as const, cleanup: { disposition: 'unavailable' as const, reason: 'connected_service_credential_reconnect_required' } };
+    expect(describeManagedCreation(undeleted)).toMatchObject({ cause: t('managedMachines.creation.signInEnded') });
+    const asleep = { ...machine, desired: 'stop' as const, startRefusal: 'connected_service_credential_reconnect_required',
+      observation: { observedAt: 1, availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const } };
+    expect(managedCreationState(asleep)).toMatchObject({ refusal: t('managedMachines.creation.signInEnded') });
+  });
+
+  it('names the machine and its provider when Happier no longer has the key to stop or delete it', () => {
+    const { name } = machine.launch!;
+    const said = t('managedMachines.creation.computerKeyUnavailableNamed', { name, provider: 'E2B' });
+    expect(said).toContain(name);
+    expect(said).toContain('E2B');
+    const undeleted = { ...machine, desired: 'delete' as const, cleanup: { disposition: 'unavailable' as const, reason: 'computer_key_unavailable' } };
+    expect(describeManagedCreation(undeleted, { provider: 'E2B' })).toMatchObject({ cause: said, actions: expect.arrayContaining(['remove', 'openProvider']) });
+    const asleep = { ...machine, desired: 'stop' as const, startRefusal: 'computer_key_unavailable',
+      observation: { observedAt: 1, availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const } };
+    expect(managedCreationState(asleep, { provider: 'E2B' })).toMatchObject({ refusal: said });
+    // Until this device can read which machine it is.
+    const { launch: _launch, ...sealed } = undeleted;
+    expect(describeManagedCreation(sealed)).toMatchObject({ cause: t('managedMachines.creation.computerKeyUnavailable') });
+  });
+
   it('does not claim an unsubmitted allocation is waiting for active creation', () => {
     const unsubmitted = { ...machine, allocation: 'unsubmitted' as const, resource: undefined };
     expect(describeManagedCreation(unsubmitted).line).toBe(t('managedMachines.inspect.notCreated'));

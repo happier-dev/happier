@@ -170,22 +170,17 @@ export function isManagedMachineObservedAsleep(row: Pick<StoredManagedMachine, '
     return power === 'stopped' || power === 'suspended';
 }
 
-/** The Home can start a computer it runs only when it can read which one it is; sealed content stays with the person's devices. */
+/** The Home can start a computer it runs only when it can read which one it is: from plain content, or with the key it holds for one it made for a Run of an encrypted Account. */
 export function canHomeStartManagedMachine(row: Parameters<typeof isHomeRunManagedMachine>[0]): boolean {
     return isHomeRunManagedMachine(row) && (hasManagedHomeLifecycle(row, readManagedAdmissionState(row.admittedInput))
-        || (row.launch as { contentEncryptionMode?: unknown } | null)?.contentEncryptionMode === 'plain');
-}
-
-/** The Home made it for a Run of an encrypted Account and holds the key of its sealed content only to delete it. */
-export function isHomeDeleteOnlyManagedMachine(row: Pick<StoredManagedMachine, 'controllerMachineId'>, admitted: Pick<StoredManagedAdmission, 'hostedTeardownCopyDataKeySealed'>): boolean {
-    return row.controllerMachineId === null && admitted.hostedTeardownCopyDataKeySealed !== undefined;
+        || (row.launch as { contentEncryptionMode?: unknown } | null)?.contentEncryptionMode === 'plain'
+        || readManagedAdmissionState(row.admittedInput).hostedTeardownCopyDataKeySealed !== undefined);
 }
 
 /** The Home's own worker deletes these, so whoever asks for it leaves the provider to the Home. */
 export function doesHomeDeleteManagedMachine(row: Parameters<typeof canHomeStartManagedMachine>[0]): boolean {
     const admitted = readManagedAdmissionState(row.admittedInput);
-    return hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row)
-        || admitted.homeCreation !== undefined || isHomeDeleteOnlyManagedMachine(row, admitted);
+    return hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row) || admitted.homeCreation !== undefined;
 }
 
 function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
@@ -231,7 +226,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment.
     const fundedResult = homeStop && row.allocation === 'bound' ? admission.privateProvisionBroker?.receipt?.nativeResult : undefined;
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop,
-        homeCreation: admission.homeCreation ?? (isHomeDeleteOnlyManagedMachine(row, admission) ? {} : undefined),
+        homeCreation: admission.homeCreation,
         startRefusal: admission.refusedStart?.intentRevision === row.intentRevision ? admission.refusedStart.errorCode : undefined,
         ...(fundedResult?.kind === 'bound' ? { fundedResource: fundedResult.resource } : {}) };
 }

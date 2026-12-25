@@ -38,8 +38,12 @@ import {
     listHostedManagedMachineIdsForAccountInTx,
     reconcileMayExistHostedPresetOrphan,
     sealHostedTeardownCopyDataKey,
+    settleGoneHostedMachine,
 } from './hostedMachineCleanup';
 import * as publicFiles from '@/storage/blob/files';
+import { sealMadeComputerCredential } from './madeComputerCredential';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
@@ -124,8 +128,11 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
         stoppedAt?: number;
         deleteAt: number | null;
     }>;
+    /** Made with the key of an account the person connected, which the Home holds on the computer's row. */
+    connectedKey?: string;
 }>) {
     const { accountId, currentRecipient } = await createRotatedE2eeAccount();
+    const connected = input.connectedKey === undefined ? undefined : await connectE2bAccount(accountId);
     const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
     const secretResourceId = randomUUID();
     const secretOwnerAccountId = input.secretOwnerAccountId ?? account.id;
@@ -147,10 +154,9 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
                 content: {
                     t: 'plain',
                     v: {
-                        v: 1,
+                        ...(connected ? { v: 3, source: { kind: 'qualified-connected-account', ref: connected.ref } } : { v: 1, value: 'e2b-test-secret-key' }),
                         name: 'E2B Hosted Key',
                         kind: 'token',
-                        value: 'e2b-test-secret-key',
                         hostedWorkerConsents: [
                             { service: 'always_on', purpose: 'cloud_machine_wake' },
                         ],
@@ -222,6 +228,9 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
             admittedActionRequestId,
             admittedInput: {
                 hostedTeardownCopyDataKeySealed,
+                ...(connected ? { hostedWakeCredentialSealed: sealMadeComputerCredential(
+                    { homeId, custodianAccountId: account.id, id: managedId, admittedActionRequestId },
+                    { ref: connected.ref, credentialRevision: connected.credentialRevision, token: input.connectedKey! }) } : {}),
                 ...(input.hostedLifecycle ? { hostedLifecycle: input.hostedLifecycle } : {}),
             },
             launch: storeOpaquePresetLaunch({
@@ -239,7 +248,25 @@ async function createEncryptedHostedCleanupFixture(input: Readonly<{
             bootstrapCredentialRef: { kind: 'shared_resource', resourceId: secretResourceId, resourceRevision: 1 },
         },
     });
-    return { account, presetId, copyDataKey, row, secretResourceId };
+    return { account, presetId, copyDataKey, row, secretResourceId, connected };
+}
+
+/** What the person's own device sends: the Home can't read it. */
+async function sealedOnDevice(accountId: string) {
+    const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { accountScopedWriteV2At: true } });
+    return { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+        kind: 'connected_service_credential', material: { type: 'dataKey', machineKey: randomBytes(32), contentRoot: randomBytes(32) },
+        payload: { kind: 'token' }, randomBytes: length => new Uint8Array(randomBytes(length)),
+    }) };
+}
+
+async function connectE2bAccount(accountId: string) {
+    const ref = { service: { pluginId: 'happier.machine.e2b', localId: 'e2b-account' }, accountId: 'e2b-login' };
+    const written = await mutateQualifiedConnectedServiceCredential({ accountId, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+        content: await sealedOnDevice(accountId), metadata: { scopes: [] } });
+    if (written.status !== 'written') throw new Error(`Expected a connected E2B account, got ${written.status}`);
+    return { ref, credentialRevision: written.credentialRevision };
 }
 
 function createFakeE2bDeleteFetch(options: Readonly<{
@@ -288,7 +315,7 @@ function createFakeE2bDeleteFetch(options: Readonly<{
     }) as typeof fetch;
 }
 
-it('Proof 1: opt-out revokes start authority immediately while delete-only copyDataKey still completes teardown', async () => {
+it('Proof 1: opt-out revokes start authority immediately while the held copyDataKey still completes teardown', async () => {
     const sandboxId = 'sbx-scoped-copy-proof-1';
     const { account, presetId, copyDataKey, row } = await createEncryptedHostedCleanupFixture({ sandboxId });
 
@@ -351,7 +378,7 @@ it('Proof 1: opt-out revokes start authority immediately while delete-only copyD
     expect(await inTx(tx => readArmedWorkflowStartForRunInTx(tx, { accountId: account.id, runId: queuedRun.id })))
         .toEqual({ status: 'automation_rearm_required' });
 
-    // Teardown still completes using the held delete-only copyDataKey even after start authority is revoked.
+    // Teardown still completes using the held copyDataKey even after start authority is revoked.
     const originalLaunchContent = readStoredOpaquePresetLaunch(row.launch).content;
     const deletedIds: string[] = [];
     const fakeFetch = createFakeE2bDeleteFetch({
@@ -973,8 +1000,8 @@ it('reportManagedAcquire rejects a mismatched expectedPresetContentDigest withou
 });
 
 /** The computer a Home made for a scheduled Run of an encrypted Account: it is on, its Happier answers, and nobody uses it. */
-async function createIdleEncryptedComputer(sandboxId: string, retention: Readonly<{ kind: 'until-delete' } | { kind: 'unused'; afterMs: number; effect: 'delete' }>) {
-    const { account, row } = await createEncryptedHostedCleanupFixture({ sandboxId });
+async function createIdleEncryptedComputer(sandboxId: string, retention: Readonly<{ kind: 'until-delete' } | { kind: 'unused'; afterMs: number; effect: 'delete' }>, connectedKey?: string) {
+    const { account, row, secretResourceId, connected } = await createEncryptedHostedCleanupFixture({ sandboxId, ...(connectedKey ? { connectedKey } : {}) });
     const idleSince = new Date(Date.now() - 2 * 3_600_000);
     const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: '{}', active: true, lastActiveAt: new Date(),
         managedActivityKind: 'idle', managedActivityIdleSince: idleSince } });
@@ -983,7 +1010,7 @@ async function createIdleEncryptedComputer(sandboxId: string, retention: Readonl
     const deletedIds: string[] = [];
     const startWorker = () => startHostedPresetWorker({ redisEnabled: false,
         fetch: createFakeE2bDeleteFetch({ deletedIds, managedIdBySandboxId: new Map([[sandboxId, row.id]]) }) });
-    return { account, row, deletedIds, startWorker, read: () => db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }) };
+    return { account, row, secretResourceId, connected, deletedIds, startWorker, read: () => db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }) };
 }
 
 it('deletes a computer it made for an encrypted Account when its owner presses Delete once', async () => {
@@ -1015,12 +1042,255 @@ it('deletes a computer it made for an encrypted Account when nobody has used it 
     } finally { await worker.stop(); }
 });
 
-it.each(['stop', 'suspend', 'start', 'resume'] as const)('refuses %s of a computer it can only delete, and leaves the computer as it was', async intent => {
-    const { account, row, read } = await createIdleEncryptedComputer(`encrypted-${intent}`, { kind: 'until-delete' });
+/** The same computer at E2B, which can be paused and connected again; `powered` lists what it was asked, in order, and `renewals` when it was asked to keep running. */
+async function createPausableEncryptedComputer(sandboxId: string, retention: Parameters<typeof createIdleEncryptedComputer>[1] | Readonly<{ kind: 'unused'; afterMs: number; effect: 'stop' }>, connectedKey?: string) {
+    const computer = await createIdleEncryptedComputer(sandboxId, retention, connectedKey);
+    /** The keys the provider was asked with. */
+    const keys = new Set<string | null>();
+    const { account, row } = computer;
+    const powered: string[] = [];
+    const renewals: string[] = [];
+    /** What it was still asked after somebody deleted it there. */
+    const onGone: string[] = [];
+    let paused = false;
+    let endAt: string | undefined;
+    const deletes = createFakeE2bDeleteFetch({ deletedIds: computer.deletedIds, managedIdBySandboxId: new Map([[sandboxId, row.id]]) });
+    const e2b = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+        const { pathname } = new URL(String(input));
+        keys.add(new Headers(init?.headers).get('x-api-key'));
+        if (computer.deletedIds.includes(sandboxId) && /\/(timeout|pause|connect)$/.test(pathname)) { onGone.push(pathname); return new Response(null, { status: 404 }); }
+        if (pathname.endsWith(`/sandboxes/${sandboxId}/timeout`)) {
+            renewals.push(pathname);
+            endAt = new Date(Date.now() + 1000 * (await new Response(init?.body).json() as { timeout: number }).timeout).toISOString();
+            return new Response(null, { status: 204 });
+        }
+        const action = new RegExp(`/sandboxes/${sandboxId}/(pause|connect)$`).exec(pathname)?.[1];
+        if (action) {
+            powered.push(action);
+            paused = action === 'pause';
+            return paused ? new Response(null, { status: 204 }) : Response.json({ sandboxID: sandboxId, envdAccessToken: 'guest-token' });
+        }
+        const answer = await deletes(input, init);
+        return pathname.endsWith(`/sandboxes/${sandboxId}`) && (init?.method ?? 'GET') === 'GET' && answer.ok
+            ? Response.json({ ...await answer.json(), ...(endAt ? { endAt } : {}), state: paused ? 'paused' : 'running' }) : answer;
+    }) as typeof fetch;
+    const errors: unknown[] = [];
+    const startWorker = () => startHostedPresetWorker({ redisEnabled: false, fetch: e2b, onError: error => { errors.push(error); } });
+    const press = async (intent: 'stop' | 'suspend' | 'start' | 'resume') => await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id,
+        input: { action: 'machines.managed.power.set', requestId: randomUUID(), input: { homeId, managedId: row.id, intent, when: 'now',
+            expectedRevision: (await computer.read()).intentRevision } } });
+    const remove = async () => await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+        action: MANAGED_DELETE_ACTION_ID_V1, requestId: randomUUID(), input: { homeId, managedId: row.id,
+            intent: 'delete', when: 'now', expectedRevision: (await computer.read()).intentRevision, reviewedDependencies: true } } });
+    return { ...computer, keys, powered, renewals, onGone, errors, startWorker, press, remove };
+}
+
+type ConnectedComputer = Awaited<ReturnType<typeof createPausableEncryptedComputer>>;
+
+it.each([
+    ['nothing changed', async () => {}],
+    ['the person no longer allows cloud runs', async ({ secretResourceId }: ConnectedComputer) => {
+        await db.savedSecretResource.delete({ where: { id: secretResourceId } });
+    }],
+])('stops, starts and deletes a computer made with a connected account whose Workflow is gone (%s)', async (_change, change) => {
+    const computer = await createPausableEncryptedComputer('connected', { kind: 'until-delete' }, 'connected-e2b-key');
+    const { keys, powered, renewals, deletedIds, errors, startWorker, press, remove, read } = computer;
+    await change(computer);
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect(renewals).toHaveLength(1);
+        await press('stop');
+        await worker.settled();
+        await press('start');
+        await worker.settled();
+        expect(powered).toEqual(['pause', 'connect']);
+        const { machine } = await remove();
+        expect(JSON.stringify(machine)).not.toMatch(/connected-e2b-key|WakeCredential/);
+        await worker.settled();
+        expect(deletedIds).toEqual(['connected']);
+        expect([...keys]).toEqual(['connected-e2b-key']);
+        expect(errors).toEqual([]);
+        const after = await read();
+        expect(after.allocation).toBe('confirmed-absent');
+        expect(readManagedAdmissionState(after.admittedInput)).not.toHaveProperty('hostedWakeCredentialSealed');
+    } finally { await worker.stop(); }
+});
+
+it.each([
+    ['was disconnected', async ({ account, connected }: ConnectedComputer) => {
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: account.id, ref: connected!.ref,
+            expectedCredentialRevision: connected!.credentialRevision, cleanupGroupReferences: false })).toMatchObject({ status: 'deleted' });
+    }],
+    ['has another key', async ({ account, connected }: ConnectedComputer) => {
+        expect(await mutateQualifiedConnectedServiceCredential({ accountId: account.id, ref: connected!.ref,
+            expectedCredentialRevision: connected!.credentialRevision, expectedConfigurationRevision: null, authenticationModeId: 'api-key',
+            content: await sealedOnDevice(account.id), metadata: { scopes: [] } })).toMatchObject({ status: 'written' });
+    }],
+    ["comes with another computer's copy", async ({ row }: ConnectedComputer) => {
+        const other = await createEncryptedHostedCleanupFixture({ sandboxId: 'other-connected', connectedKey: 'other-key' });
+        await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: { ...row.admittedInput as object,
+            hostedWakeCredentialSealed: readManagedAdmissionState(other.row.admittedInput).hostedWakeCredentialSealed! } } });
+    }],
+])('says that a computer has to be ended at its provider when the account it was made with %s', async (_change, change) => {
+    const computer = await createPausableEncryptedComputer('connected-lost', { kind: 'until-delete' }, 'connected-e2b-key');
+    const { keys, startWorker, press, remove, read } = computer;
+    await change(computer);
     const before = await read();
-    await expect(admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
-        action: 'machines.managed.power.set', requestId: randomUUID(),
-        input: { homeId, managedId: row.id, intent, when: 'now', expectedRevision: row.intentRevision } } }))
-        .rejects.toMatchObject({ code: 'native_intent_unsupported' });
+    await expect(press('stop')).rejects.toMatchObject({ code: 'computer_key_unavailable' });
+    await expect(press('start')).rejects.toMatchObject({ code: 'computer_key_unavailable' });
     expect(await read()).toEqual(before);
+    await remove();
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect([...keys]).toEqual([]);
+        expect(await read()).toMatchObject({ allocation: 'bound', archivedAt: null, desired: 'delete',
+            cleanup: { disposition: 'unavailable', reason: 'computer_key_unavailable' } });
+    } finally { await worker.stop(); }
+});
+
+it('records a computer made with a connected account as deleted after the Run that waited for it was let go', async () => {
+    const { row, account } = await createEncryptedHostedCleanupFixture({ sandboxId: 'connected-gone', connectedKey: 'connected-e2b-key' });
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Nightly', enabled: true, templateVersion: 1, templateCiphertext: '{}' } });
+    await db.automationRun.create({ data: { id: row.admittedActionRequestId, automationId: automation.id, accountId: account.id, linkedAccountId: account.id,
+        state: 'queued', attempt: 0, workflowCustodyState: 'pending', dueAt: new Date(), scheduledAt: new Date(), causeKind: 'manual',
+        causeOccurredAt: new Date(), occurrenceKey: randomUUID() } });
+    expect(await settleGoneHostedMachine(row.id, { signal: new AbortController().signal,
+        fetch: createFakeE2bDeleteFetch({ deletedIds: ['connected-gone'], managedIdBySandboxId: new Map() }) }))
+        .toEqual({ settled: true, waitingRunId: row.admittedActionRequestId });
+    const after = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+    expect(after.allocation).toBe('confirmed-absent');
+    expect(readManagedAdmissionState(after.admittedInput)).not.toHaveProperty('hostedWakeCredentialSealed');
+});
+
+it.each(['bound', 'may-exist'] as const)("deletes a %s computer made with a connected account before its Account is erased, also without the person's link", async allocation => {
+    const { row, account, secretResourceId } = await createEncryptedHostedCleanupFixture({ sandboxId: 'connected-erased', connectedKey: 'connected-e2b-key', allocation });
+    await db.savedSecretResource.delete({ where: { id: secretResourceId } });
+    const deletedIds: string[] = [];
+    vi.stubGlobal('fetch', createFakeE2bDeleteFetch({ deletedIds, managedIdBySandboxId: new Map([['connected-erased', row.id]]) }));
+    try {
+        expect(await deleteAccountForErasure({ accountId: account.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+    } finally { vi.unstubAllGlobals(); }
+    expect(deletedIds).toEqual(['connected-erased']);
+    expect(await db.managedMachine.findUnique({ where: { id: row.id } })).toBeNull();
+});
+
+it.each([['stop', 'start'], ['suspend', 'resume']] as const)('turns a computer it made for an encrypted Account off and on again when its owner presses %s and %s', async (off, on) => {
+    const sandboxId = `encrypted-${off}`;
+    const { row, powered, renewals, errors, startWorker, press, read } = await createPausableEncryptedComputer(sandboxId, { kind: 'until-delete' });
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        // E2B turns a computer off by itself when nobody extends its time.
+        expect(renewals).toHaveLength(1);
+        const { machine } = await press(off);
+        // So the App and the CLI leave it to the Home instead of asking the provider themselves.
+        expect.soft(isManagedHomeOwnedControlV1(machine, 'machines.managed.power.set', { intent: off, when: 'now' })).toBe(true);
+        await worker.settled();
+        expect(powered).toEqual(['pause']);
+        expect((await read()).observation).toMatchObject({ power: 'stopped' });
+        await press(on);
+        await worker.settled();
+        expect(powered).toEqual(['pause', 'connect']);
+        const after = await read();
+        expect(after).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+        // Nothing opened stays behind, and the sealed report is the one the computer was made with.
+        expect(after.launch).toEqual(row.launch);
+        expect(JSON.stringify(after)).not.toContain(sandboxId);
+        expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed)
+            .toBe(readManagedAdmissionState(row.admittedInput).hostedTeardownCopyDataKeySealed);
+        expect(errors).toEqual([]);
+    } finally { await worker.stop(); }
+});
+
+it('turns off a computer it made for an encrypted Account when nobody has used it for the time that was set', async () => {
+    const { powered, startWorker, read } = await createPausableEncryptedComputer('encrypted-unused-stop', { kind: 'unused', afterMs: 3_600_000, effect: 'stop' });
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect(powered).toEqual(['pause']);
+        expect(await read()).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+    } finally { await worker.stop(); }
+});
+
+it("opens nothing with another computer's key, and says so to whoever presses Stop", async () => {
+    const other = await createEncryptedHostedCleanupFixture({ sandboxId: 'encrypted-other' });
+    const { row, powered, startWorker, press, read } = await createPausableEncryptedComputer('encrypted-swapped', { kind: 'unused', afterMs: 3_600_000, effect: 'stop' });
+    await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: other.row.admittedInput as object } });
+    const before = await read();
+    await expect(press('stop')).rejects.toMatchObject({ code: 'computer_unreadable' });
+    expect(await read()).toEqual(before);
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect(powered).toEqual([]);
+    } finally { await worker.stop(); }
+});
+
+it('leaves a computer whose setup never ended as it is when its owner presses Start: its sealed setup is not opened for that', async () => {
+    const { account, row, startWorker, press, read } = await createPausableEncryptedComputer('encrypted-never-reported', { kind: 'until-delete' });
+    const { enrolledMachineId } = await read();
+    const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: account.id, kind: 'terminal', method: 'hosted_managed_enrollment' }));
+    await db.machine.update({ where: { id: enrolledMachineId! }, data: { active: false, daemonStateVersion: 0, signInId } });
+    await db.managedMachine.update({ where: { id: row.id }, data: { desired: 'stop', observation: { observedAt: Date.now(), availability: 'present', power: 'stopped', storage: 'retained' } } });
+    const worker = startWorker();
+    try {
+        await press('start');
+        expect(readManagedAdmissionState((await read()).admittedInput).homeCreation).toBeUndefined();
+    } finally { await worker.stop(); }
+});
+
+it('records a computer it made for an encrypted Account as deleted when it went silent because somebody deleted it at its provider', async () => {
+    const { row, deletedIds, onGone, startWorker, read } = await createPausableEncryptedComputer('encrypted-gone', { kind: 'until-delete' });
+    const { enrolledMachineId } = await read();
+    await db.machine.update({ where: { id: enrolledMachineId! }, data: { daemonStateVersion: 1 } });
+    // The Home has been listening for longer than any computer may be silent.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 3_600_000 });
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        vi.useRealTimers();
+        worker.wake();
+        await worker.settled();
+        deletedIds.push('encrypted-gone');
+        await db.machine.update({ where: { id: enrolledMachineId! }, data: { active: false, lastActiveAt: new Date(Date.now() - 1_800_000) } });
+        worker.wake();
+        await worker.settled();
+        await vi.waitFor(async () => expect((await read()).allocation).toBe('confirmed-absent'), { timeout: 3_000 });
+        // Its silence was enough: no other step at the provider had to fail first.
+        expect(onGone).toEqual([]);
+        expect(readManagedAdmissionState((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+    } finally { vi.useRealTimers(); await worker.stop(); }
+});
+
+it('lets go of a Run that waited for a computer of an encrypted Account that is gone, and still records the computer as deleted', async () => {
+    const { account, row } = await createEncryptedHostedCleanupFixture({ sandboxId: 'encrypted-gone-waiting' });
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Nightly', enabled: true, templateVersion: 1, templateCiphertext: '{}' } });
+    await db.automationRun.create({ data: { id: row.admittedActionRequestId, automationId: automation.id, accountId: account.id, linkedAccountId: account.id,
+        state: 'queued', attempt: 0, workflowCustodyState: 'pending', dueAt: new Date(), scheduledAt: new Date(), causeKind: 'manual',
+        causeOccurredAt: new Date(), occurrenceKey: randomUUID() } });
+    const settled = await settleGoneHostedMachine(row.id, { signal: new AbortController().signal,
+        fetch: createFakeE2bDeleteFetch({ deletedIds: ['encrypted-gone-waiting'], managedIdBySandboxId: new Map() }) });
+    expect(settled).toEqual({ settled: true, waitingRunId: row.admittedActionRequestId });
+    const after = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+    expect(after.allocation).toBe('confirmed-absent');
+    expect(readManagedAdmissionState(after.admittedInput).hostedTeardownCopyDataKeySealed).toBeUndefined();
+    expect(await db.automationRun.findUniqueOrThrow({ where: { id: row.admittedActionRequestId } })).toMatchObject({ state: 'queued', errorCode: null });
+});
+
+it("keeps an encrypted Account's computer running again once its provider key is back", async () => {
+    const { row, renewals, errors, startWorker } = await createPausableEncryptedComputer('encrypted-key-back', { kind: 'until-delete' });
+    const key = await db.savedSecretResource.findFirstOrThrow({ where: { ownerAccountId: row.custodianAccountId }, select: { id: true } });
+    const away = await db.savedSecretResource.update({ where: key, data: { id: randomUUID() }, select: { id: true } });
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        expect(renewals).toEqual([]);
+        expect(errors).toContainEqual(expect.objectContaining({ code: 'automation_resource_consent_required' }));
+        await db.savedSecretResource.update({ where: away, data: key });
+        worker.wake();
+        await worker.settled();
+        expect(renewals).toHaveLength(1);
+    } finally { await worker.stop(); }
 });

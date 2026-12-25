@@ -36,6 +36,9 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'request_conflict': return t('session.startFailure.cause.request_conflict');
         case 'intent_changed': return t('session.startFailure.cause.intent_changed');
         case 'native_intent_unsupported': return t('managedMachines.creation.intentUnsupported');
+        case 'connected_service_credential_reconnect_required': return t('managedMachines.creation.signInEnded');
+        case 'computer_unreadable': return t('managedMachines.creation.computerUnreadable');
+        case 'computer_key_unavailable': return t('managedMachines.creation.computerKeyUnavailable');
         case 'managed_not_found': return t('session.startFailure.cause.managed_not_found');
         case 'enrollment_retired': return t('session.startFailure.cause.enrollment_retired');
         case 'preset_limit_reached':

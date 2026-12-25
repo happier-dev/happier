@@ -68,6 +68,14 @@ describe('Machine recovery hook', () => {
         await hook.unmount();
     });
 
+    it('offers no restart of Happier on a computer of an encrypted Account: the Home may turn it on and off, not work inside it', async () => {
+        const computer = await openHomeProvidedComputer();
+        const managed = { ...computer, preset: { ...computer.preset!, contentEncryptionMode: 'e2ee' as const } };
+        const hook = await renderHook(() => useMachineRecovery({ managed, online: false, execute: host().execute }));
+        expect(hook.getCurrent()).toEqual({ kind: 'unavailable', reason: 'recoveryUnavailable' });
+        await hook.unmount();
+    });
+
     it.each([
         { managed: null, online: false, reason: 'notManaged' },
         { managed: { ...machine, enrolledMachineId: 'guest' }, online: true, reason: 'recoveryUnavailable' },

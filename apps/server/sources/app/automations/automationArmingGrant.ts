@@ -1303,10 +1303,10 @@ async function useHostedWorkflowMaterialInTx<T>(
     });
 }
 
-/** Opens only the preset copy carried by the arm pinned in this hosted job. */
+/** Opens only the preset copy carried by the arm pinned in this hosted job, and its provider key only for the row being made. */
 export async function openHostedArmedWorkflowPresetCopyInTx(
     tx: Tx,
-    job: HostedWorkflowArmTarget & Readonly<{ armingGrantId: string }>,
+    job: HostedWorkflowArmTarget & Readonly<{ armingGrantId: string; forNewComputer?: true }>,
 ) {
     return await useCurrentHostedWorkflowMaterialInTx(tx, job, grant => grant.armingGrantId === job.armingGrantId, (material, grant) => {
         const copy = material.scopedPreset;
@@ -1316,7 +1316,8 @@ export async function openHostedArmedWorkflowPresetCopyInTx(
         if (provider && !grant.resources.some(resource => resource.kind === 'savedSecret'
             && resource.ownerAccountId === job.accountId && resource.resourceId === provider.resourceId
             && resource.resourceRevision === provider.resourceRevision)) return null;
-        return { ...copy, copyDataKey: copy.copyDataKey };
+        return { ...copy, copyDataKey: copy.copyDataKey,
+            ...(job.forNewComputer && material.hostedWakeCredential ? { hostedWakeCredential: material.hostedWakeCredential } : {}) };
     });
 }
 
@@ -1336,7 +1337,7 @@ function readHostedWakeCredentialPins(
     return saved && connected ? [saved, connected] : null;
 }
 
-async function isCurrentHostedWakeCredentialInTx(tx: Tx, accountId: string,
+export async function isCurrentHostedWakeCredentialInTx(tx: Tx, accountId: string,
     wake: NonNullable<ArmedWorkflowRunMaterialV1['hostedWakeCredential']>,
 ): Promise<boolean> {
     const basis = await readQualifiedConnectedServiceCredentialMutationBasisInTx(tx, { accountId, ref: wake.ref });

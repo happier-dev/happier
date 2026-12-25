@@ -24,6 +24,7 @@ import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readH
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { resealMadeComputerCredential } from './madeComputerCredential';
 import { isHomeProvidedMachine, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -40,7 +41,7 @@ const HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES = 32;
 type CleanupIO = Readonly<{
     signal: AbortSignal;
     fetch: typeof fetch;
-    /** Optional delete-only per-copy DEK when not already held server-sealed on `admittedInput`. */
+    /** Optional per-copy DEK when not already held server-sealed on `admittedInput`. */
     copyDataKey?: Uint8Array;
     /** In-memory reconciled bound resource for an encrypted `may-exist` row (never persisted in plaintext). */
     reconciledNativeResult?: Extract<AcquireResultV1, { kind: 'bound' }>;
@@ -56,7 +57,10 @@ function hostedTeardownCopyDataKeyStoragePath(row: HostedTeardownCopyKeyScope): 
         row.homeId, row.custodianAccountId, row.id, row.admittedActionRequestId];
 }
 
-/** Seals a delete-only per-copy DEK bound to one hosted ManagedMachine row for teardown ONLY. */
+/**
+ * Seals the per-copy DEK of one hosted ManagedMachine row. It lets the Home stop, start, keep running and delete that
+ * computer, and nothing else: never make one, start a Run or rewrite the report. Its name is the stored one, from when it only deleted.
+ */
 export function sealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, copyDataKey: Uint8Array): string {
     if (!(copyDataKey instanceof Uint8Array) || copyDataKey.length !== HOSTED_TEARDOWN_COPY_DATA_KEY_BYTES) {
         throw new ManagedMachineError('invalid_request');
@@ -85,21 +89,38 @@ function openHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope, sealed: 
     }
 }
 
-export type OpenedHostedTeardownSnapshot = Readonly<{
+/** The same keys for the same computer under its new request, whose name the seals carry. Without it nobody could open the copy again. */
+function resealHostedTeardownCopyDataKey(row: HostedTeardownCopyKeyScope & Pick<StoredManagedMachine, 'admittedInput'>, admittedActionRequestId: string) {
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const key = admitted.hostedTeardownCopyDataKeySealed === undefined ? null : openHostedTeardownCopyDataKey(row, admitted.hostedTeardownCopyDataKeySealed);
+    if (!key) return {};
+    try {
+        const { hostedWakeCredentialSealed, ...retained } = admitted;
+        const credential = hostedWakeCredentialSealed && resealMadeComputerCredential(row, hostedWakeCredentialSealed, admittedActionRequestId);
+        return { admittedInput: { ...retained, hostedTeardownCopyDataKeySealed: sealHostedTeardownCopyDataKey({ ...row, admittedActionRequestId }, key),
+            ...(credential ? { hostedWakeCredentialSealed: credential } : {}) } };
+    } finally {
+        key.fill(0);
+    }
+}
+
+type OpenedHostedPresetSnapshot = Readonly<{
     parsed: ManagedMachinePresetStoredContentV1;
     recipients: ReturnType<typeof readStoredOpaquePresetLaunch>['recipients'];
     opened: ManagedMachinePresetContentV1;
 }>;
 
+type HostedPresetSnapshotRow = HostedTeardownCopyKeyScope & Pick<StoredManagedMachine, 'admittedInput' | 'launch' | 'presetId'>;
+
 /**
- * Opens a Home-hosted opaque preset snapshot strictly read-only for teardown/orphan-reconciliation.
- * For encrypted snapshots, uses the delete-only per-copy `copyDataKey` strictly to decrypt and zeros
- * it before returning (never for launch, report rewriting, or retry).
+ * The one place that opens a Home-hosted preset snapshot, strictly read-only: for teardown and orphan reconciliation here, and
+ * for `readHostedNativeTarget`. For encrypted snapshots, uses the row's own per-copy `copyDataKey` strictly to decrypt and zeros
+ * it before returning (never for making a computer, starting a Run, report rewriting, or retry).
  */
-export async function openHostedPresetSnapshotForTeardown(
-    row: StoredManagedMachine,
+export async function openHostedPresetSnapshot(
+    row: HostedPresetSnapshotRow,
     copyDataKeyOverride?: Uint8Array,
-): Promise<OpenedHostedTeardownSnapshot | null> {
+): Promise<OpenedHostedPresetSnapshot | null> {
     if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined) return null;
     const { content, recipients } = readStoredOpaquePresetLaunch(row.launch);
     const parsed = ManagedMachinePresetStoredContentV1Schema.safeParse(content);
@@ -126,6 +147,13 @@ export async function openHostedPresetSnapshotForTeardown(
     } finally {
         copyDataKey.fill(0);
     }
+}
+
+/** The provider, and which of its computers this is once one was made: all that stopping, starting and keeping it takes, and all that leaves the snapshot for it. */
+export async function readHostedNativeTarget(row: HostedPresetSnapshotRow) {
+    const opened = (await openHostedPresetSnapshot(row))?.opened;
+    return opened?.launch && { provider: opened.launch.provider,
+        resource: opened.nativeResult?.kind === 'bound' ? opened.nativeResult.resource.value : undefined };
 }
 
 /** Settles any active HostedSandboxLease for a hosted Machine at stop/delete/orphan-reap boundaries. */
@@ -194,6 +222,19 @@ async function destroyPrivateHostedPresetMachine(row: StoredManagedMachine, io: 
     return reported.machine.allocation === 'confirmed-absent';
 }
 
+type KeyRefusal = 'computer_key_unavailable' | 'connected_service_credential_reconnect_required';
+const isKeyRefusal = (code: string): code is KeyRefusal => code === 'computer_key_unavailable' || code === 'connected_service_credential_reconnect_required';
+
+/** Says on the computer's page why the Home can't delete it. It stays there, with the Delete its owner asked for. */
+async function recordUndeletableHostedMachine(row: StoredManagedMachine, intentRevision: number, reason: 'resource_absent_under_current_key' | KeyRefusal) {
+    if ((row.cleanup as { reason?: unknown } | null)?.reason === reason) return;
+    await inTx(async tx => {
+        const { count } = await tx.managedMachine.updateMany({ where: { id: row.id, archivedAt: null, intentRevision },
+            data: { cleanup: { disposition: 'unavailable', reason } } });
+        if (count) await invalidateManagedMachineInTx(tx, row);
+    });
+}
+
 export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: CleanupIO): Promise<boolean> {
     const target = { homeId: row.homeId, managedId: row.id };
     const endedAt = () => (io.now ?? (() => new Date()))();
@@ -235,7 +276,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         return true;
     };
 
-    const snapshot = await openHostedPresetSnapshotForTeardown(row, io.copyDataKey);
+    const snapshot = await openHostedPresetSnapshot(row, io.copyDataKey);
     if (!snapshot) {
         if (cleanupTerminalDue && admitted.hostedTeardownCopyDataKeySealed !== undefined) {
             return await retireUnreachableCleanup(row.intentRevision);
@@ -278,7 +319,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     try {
         const { provider, policy, target: providerTarget, credential, account, isKeyUnchangedSince } = await openHostedProvider({
             managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
-            pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef, ...(cleanup.creationState === 'canceled' ? { orphanCleanup: true } : {}),
+            pluginId: launch.provider.pluginId, localId: launch.provider.localId, credentialRef, made: true, ...(cleanup.creationState === 'canceled' ? { orphanCleanup: true } : {}),
         });
         const native = openManagedMachineProviderEffectHost({ plugin: provider.PLUGIN, pluginId: provider.PLUGIN.manifest.id,
             localId: providerTarget.localId, ...policy, fetch: io.fetch, signal: io.signal,
@@ -291,12 +332,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
             && !await isKeyUnchangedSince(row.createdAt)
             && ProviderObservationV1Schema.parse(await native.invoke(inspect, { resource: machine.resource.value })).availability === 'absent') {
             const reason = 'resource_absent_under_current_key';
-            const said = row.cleanup as { reason?: unknown } | null;
-            if (said?.reason !== reason) await inTx(async tx => {
-                const { count } = await tx.managedMachine.updateMany({ where: { id: row.id, archivedAt: null, intentRevision: machine.intentRevision },
-                    data: { cleanup: { disposition: 'unavailable', reason } } });
-                if (count) await invalidateManagedMachineInTx(tx, row);
-            });
+            await recordUndeletableHostedMachine(row, machine.intentRevision, reason);
             throw new ManagedMachineNativeRefusal(reason);
         }
         const submitted = await submitManagedIntent(correlation);
@@ -317,6 +353,8 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         });
     } catch (error) {
         if (cleanupTerminalDue) return await retireUnreachableCleanup(cleanup.intentRevision);
+        if (error instanceof ManagedMachineNativeRefusal && isKeyRefusal(error.code))
+            await recordUndeletableHostedMachine(row, machine.intentRevision, error.code);
         throw error;
     }
     if (reported.machine.allocation === 'confirmed-absent') {
@@ -346,8 +384,9 @@ export async function settleGoneHostedMachine(managedId: string, io: CleanupIO &
         if (!row || row.archivedAt !== null) return null;
         const waiting = await tx.automationRun.count({ where: { id: row.admittedActionRequestId, state: 'queued',
             claimedByMachineId: null, assignments: { none: {} } } }) === 1;
+        const nextRequestId = randomUUID();
         return waiting ? { waitingRunId: row.admittedActionRequestId, row: await tx.managedMachine.update({ where: { id: managedId }, data: {
-            admittedActionRequestId: randomUUID(),
+            admittedActionRequestId: nextRequestId, ...resealHostedTeardownCopyDataKey(row, nextRequestId),
             ...(row.desired === 'delete' ? {} : { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } }),
         } }) } : { row };
     });
@@ -373,7 +412,7 @@ export async function reconcileMayExistHostedPresetOrphan(
     const credentialRef = readHostedCredentialRef(row);
     const machine = projectManagedMachine(row);
     if (!credentialRef || !isManagedOpaquePresetMachineV1(machine)) return false;
-    const snapshot = await openHostedPresetSnapshotForTeardown(row);
+    const snapshot = await openHostedPresetSnapshot(row);
     if (!snapshot) return false;
     const { parsed, recipients, opened } = snapshot;
     const launch = opened.launch;
@@ -381,9 +420,13 @@ export async function reconcileMayExistHostedPresetOrphan(
     const openedProvider = await openHostedProvider({
         managedId: row.id, requesterAccountId: row.custodianAccountId, requestId: row.admittedActionRequestId,
         pluginId: launch.provider.pluginId, localId: launch.provider.localId,
-        credentialRef,
+        credentialRef, made: true,
         ...(row.creationState === 'canceled' ? { orphanCleanup: true } : {}),
         ifSupported: provisioner => provisioner.reconciliation?.action,
+    }).catch(async (error: unknown) => {
+        if (error instanceof ManagedMachineNativeRefusal && isKeyRefusal(error.code))
+            await recordUndeletableHostedMachine(row, row.intentRevision, error.code);
+        throw error;
     });
     if (!openedProvider) return false;
     const { target, provider, policy, credential, account, isKeyUnchangedSince } = openedProvider;
@@ -508,7 +551,8 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
     }
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch, accountErasure: true } as const;
     const unconfirmed = await Promise.all(ordinary.map(async ({ row, ref }) => {
-        const ownSignIn = ref !== undefined && (ref.kind === 'home' || owned.has(ref.resourceId));
+        const ownSignIn = ref !== undefined && (ref.kind === 'home' || owned.has(ref.resourceId)
+            || readManagedAdmissionState(row.admittedInput).hostedWakeCredentialSealed !== undefined);
         if (attempt && (ownSignIn || row.allocation === 'unsubmitted')) {
             try {
                 const cleaned = row.allocation === 'may-exist'
@@ -521,7 +565,7 @@ export async function attemptOrdinaryHostedMachineErasure(accountId: string, att
         }
         const machine: AccountErasureUnconfirmedMachineV1 = { managedId: row.id };
         try {
-            const launch = (await openHostedPresetSnapshotForTeardown(row))?.opened.launch;
+            const launch = (await openHostedPresetSnapshot(row))?.opened.launch;
             if (launch) {
                 machine.name = launch.name;
                 machine.provider = launch.provider;

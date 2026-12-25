@@ -162,10 +162,17 @@ export function isManagedCreationCanceledBeforeMade(machine: Pick<ManagedMachine
     return machine.allocation === 'confirmed-absent' && managedConfirmedAbsenceState(machine).kind === 'creationCanceled';
 }
 
+/** A machine whose key Happier no longer has can only be ended at its provider, so this names both once they are known. */
+export function describeManagedComputerKeyUnavailable(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'launch'>>, provider: string | undefined): string {
+    return machine.launch && provider ? t('managedMachines.creation.computerKeyUnavailableNamed', { name: machine.launch.name, provider })
+        : t('managedMachines.creation.computerKeyUnavailable');
+}
+
 /** Why the Home could not start this machine, or never got it ready: in the app's words, never as a code. */
-function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>): string | undefined {
+function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>, provider?: string): string | undefined {
     // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
     const code = machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+    if (code === 'computer_key_unavailable') return describeManagedComputerKeyUnavailable(machine, provider);
     return code === undefined ? undefined : describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
         ?? t('managedMachines.creation.startFailed', { name: machine.launch?.name ?? t('common.machine') });
 }
@@ -223,6 +230,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
         : machine.cleanup.disposition === 'pending' ? { kind: 'deleting' }
         : machine.cleanup.reason === 'manual_responsibility' ? { kind: 'cleanupManual', ...(context.provider ? { provider: context.provider } : {}) }
+            : machine.cleanup.reason === 'computer_key_unavailable' ? { kind: 'cleanupUnknown', keyUnavailable: describeManagedComputerKeyUnavailable(machine, context.provider) }
+            : machine.cleanup.reason === 'connected_service_credential_reconnect_required' ? { kind: 'cleanupUnknown', keyUnavailable: t('managedMachines.creation.signInEnded') }
             : { kind: 'cleanupUnknown', ...(machine.cleanup.reason === 'resource_absent_under_current_key' ? { keyMayHaveChanged: true as const } : {}) };
     if (machine.allocation === 'may-exist') {
         const operation = currentManagedCreationOperation(machine, context.operation, context);
@@ -269,7 +278,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage,
         // and starts it before a provider would delete them earlier.
         const deleteAt = machine.hostedLifecycle?.deleteAt ?? undefined;
-        const refusal = machine.desired === 'stop' ? managedStartRefusal(machine) : undefined;
+        const refusal = machine.desired === 'stop' ? managedStartRefusal(machine, context.provider) : undefined;
         const diskDeletionAt = deleteAt !== undefined ? undefined : resolveProviderDeletionNoticeV1({
             observation: 'deletionNotices' in machine.observation
                 ? { deletionNotices: machine.observation.deletionNotices }
@@ -368,7 +377,8 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
             // The Broker of a computer with included hours only turns it on and off.
             ? machine.homeStop ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
     // The Home keeps the provider's own record of a computer it runs: it installs there itself, and only starts Happier again when asked.
-    if (!machine.resource && !(machine.homePower === true && recovery === 'restartDaemon')) return null;
+    // On an encrypted Account's computer it doesn't: its key there is only for turning it on and off.
+    if (!machine.resource && !(machine.homePower === true && recovery === 'restartDaemon' && machine.preset?.contentEncryptionMode !== 'e2ee')) return null;
     if (!operation) return recovery;
     operation = currentManagedCreationOperation(machine, operation, context);
     if (!operation) return null;

@@ -1571,7 +1571,7 @@ export type HostedWorkerConnectedAccountResult =
 
 export type HostedWorkerMaterialResult = HostedWorkerSavedSecretResult | HostedWorkerConnectedAccountResult;
 
-function emitHostedWorkerSecretAudit(
+export function emitHostedWorkerSecretAudit(
     admitted: Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse> | null,
     details: Readonly<{ outcome: 'granted' | HostedWorkerSavedSecretError; ownerAccountId?: string; revision?: number }>,
 ): void {

@@ -4,8 +4,9 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { openMadeComputerCredentialInTx } from '@/app/machines/managed/madeComputerCredential';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
-import { isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { emitHostedWorkerSecretAudit, isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readHomeComputerKeyInTx } from '@/app/sandboxes/homeComputeProviders';
 import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
@@ -157,6 +158,8 @@ export type HostedProviderOpenInput = Readonly<{
     managedId: string; requesterAccountId: string; requestId: string;
     pluginId: string; localId: string; credentialRef: HostedCredentialRef;
     orphanCleanup?: true;
+    /** Only to stop, start, keep or delete this computer, or to look for it: one made with a connected account then uses the key on its own row. */
+    made?: true;
 }>;
 
 export type OpenedHostedProvider = Readonly<{
@@ -197,6 +200,7 @@ export async function openHostedProvider(
             isKeyUnchangedSince: async () => true };
     }
     const { resourceId, resourceRevision } = credentialRef;
+    let isOwn = false;
     const credential = await inTx(async tx => {
         const minted = await mintManagedMachineSecretUseInTx(tx, {
             managedMachineId: input.managedId, requesterAccountId: input.requesterAccountId,
@@ -206,7 +210,11 @@ export async function openHostedProvider(
             expiresAt: new Date(Date.now() + 60_000),
         });
         if (!minted.ok) return null;
-        const grant = await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
+        const own = input.made && await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }));
+        if (own !== undefined) emitHostedWorkerSecretAudit(minted.value, { outcome: own ? 'granted' : 'cloud_credential_missing', ownerAccountId: input.requesterAccountId });
+        if (own === null) throw new ManagedMachineNativeRefusal('computer_key_unavailable');
+        isOwn = own !== undefined;
+        const grant = own ? { ok: true as const, value: own } : await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
         if (!grant.ok) {
             if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
                 throw new ManagedMachineNativeRefusal(grant.error);
@@ -225,7 +233,7 @@ export async function openHostedProvider(
     // The revision the computer was made with: a later one may hold another team's key.
     return { target, provider, policy, credential,
         account: { resourceId, resourceRevision },
-        isKeyUnchangedSince: since => inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { resourceId, resourceRevision, since })) };
+        isKeyUnchangedSince: isOwn ? async () => true : since => inReadSnapshot(tx => isHostedWakeKeyUnchangedSinceInTx(tx, { resourceId, resourceRevision, since })) };
 }
 
 /** What the Home knows when it makes a computer from a preset by itself. */

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { openHostedArmedWorkflowPresetCopyInTx } from '@/app/automations/automationArmingGrant';
+import { sealMadeComputerCredential } from './madeComputerCredential';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -198,7 +199,7 @@ Promise<ManagedAcquireAdmissionResult> {
             if (!params.hostedPreset || !hostedEscrowArmingGrantId) return null;
             const copy = await openHostedArmedWorkflowPresetCopyInTx(tx, {
                 accountId: params.requesterAccountId, runId: request.requestId,
-                homeId: review.homeId, presetId: params.input.input.selection.id, armingGrantId: hostedEscrowArmingGrantId,
+                homeId: review.homeId, presetId: params.input.input.selection.id, armingGrantId: hostedEscrowArmingGrantId, forNewComputer: true,
             });
             if (!copy) throw new ManagedMachineError('automation_rearm_required');
             return copy;
@@ -471,7 +472,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
                     try {
                         row = await tx.managedMachine.update({ where: { id: row.id }, data: {
-                            admittedInput: { ...admittedInput, hostedTeardownCopyDataKeySealed: sealHostedTeardownCopyDataKey(row, copyDataKey) },
+                            admittedInput: { ...admittedInput, hostedTeardownCopyDataKeySealed: sealHostedTeardownCopyDataKey(row, copyDataKey),
+                                ...(escrowCopy.hostedWakeCredential ? { hostedWakeCredentialSealed: sealMadeComputerCredential(row, escrowCopy.hostedWakeCredential) } : {}) },
                         } });
                     } finally {
                         copyDataKey.fill(0);

@@ -102,7 +102,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
-import { openHostedPresetSnapshotForTeardown } from '@/app/machines/managed/hostedMachineCleanup';
+import { openHostedPresetSnapshot } from '@/app/machines/managed/hostedMachineCleanup';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { signMachineInstallationBindingV1, signMachineInstallationBindingV2, signMachineInstallationBindingV3, verifyMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
@@ -1451,6 +1451,14 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             } });
             await expect(openWake()).resolves.toMatchObject({ credential: 'test-only-held-wake-token' });
             expect(JSON.stringify(allocated)).not.toContain('test-only-held-wake-token');
+            expect(allocated.admittedInput).toMatchObject({ hostedWakeCredentialSealed: expect.any(String) });
+            expect(JSON.stringify(admission)).not.toMatch(/test-only-held-wake-token|hostedWakeCredential/);
+            // What stops, starts and deletes a computer that was made.
+            const openMade = () => openHostedProvider({
+                managedId: allocated.id, requesterAccountId: account.accountId, requestId: queued.run.id, made: true,
+                ...scopedPresetContent.launch.provider,
+                credentialRef: { kind: 'saved_secret', resourceId: pin.resourceId, resourceRevision: pin.resourceRevision },
+            });
             process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
             const rewriteConsent = async (name: string, ref: typeof namedLogin.ref, purpose: 'cloud_machine_wake' | 'api_deploy' = 'cloud_machine_wake') => {
                 const { revision } = await db.savedSecretResource.findUniqueOrThrow({ where: { id: consentId }, select: { revision: true } });
@@ -1486,6 +1494,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
             expect(await readWake()).toEqual({ ok: false, error: 'automation_rearm_required' });
             await expect(openWake()).rejects.toMatchObject({ code: 'automation_rearm_required' });
+            // Nothing was made yet, so the computer's own copy opens nothing either.
+            await expect(openMade()).rejects.toMatchObject({ code: 'automation_rearm_required' });
             if (arm === null) throw new Error('Expected the retained arm');
             await db.automation.update({ where: { id: automationId }, data: { armedWorkflowGrant: arm } });
             expect(admission).toMatchObject({ replayed: false,
@@ -1494,7 +1504,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(JSON.stringify(allocated)).not.toContain(copyDataKey);
             expect(JSON.stringify(allocated)).not.toContain(scopedPresetContent.name);
             expect(allocated.launch).not.toMatchObject({ content: original.content });
-            await expect(openHostedPresetSnapshotForTeardown(allocated)).resolves.toMatchObject({
+            await expect(openHostedPresetSnapshot(allocated)).resolves.toMatchObject({
                 opened: scopedPresetContent,
             });
             expect(await admitHostedPresetSandbox({ job })).toMatchObject({
@@ -1574,6 +1584,23 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(enroll(job, guestInstallation, { id: 'foreign-native-resource' }))
                 .rejects.toMatchObject({ code: 'resource_mismatch' });
             expect(await db.machine.count({ where: { accountId: account.accountId } })).toBe(0);
+            const before = await db.automation.findUniqueOrThrow({ where: { id: automationId } });
+            for (const [change, data] of [
+                ['turned off', { enabled: false, armedWorkflowGrant: prismaRuntime.DbNull }],
+                ['saved again', { templateVersion: before.templateVersion + 1, armedWorkflowGrant: { ...arm as object, armingGrantId: randomUUID() } }],
+                ['deleted', { enabled: false, deletedAt: new Date(), armedWorkflowGrant: prismaRuntime.DbNull }],
+            ] as const) {
+                await db.automation.update({ where: { id: automationId }, data });
+                const sent = fetchE2b.mock.calls.length;
+                // It makes no computer and starts no Run any more; the one that was made can still be ended.
+                await expect(openWake(), change).rejects.toMatchObject({ code: 'automation_rearm_required' });
+                await expect(provision({ ...provisionInput, job }), change).rejects.toMatchObject({ code: 'automation_rearm_required' });
+                await expect(enroll(), change).rejects.toMatchObject({ code: 'automation_rearm_required' });
+                expect(fetchE2b, change).toHaveBeenCalledTimes(sent);
+                await expect.soft(openMade(), change).resolves.toMatchObject({ credential: 'test-only-held-wake-token' });
+            }
+            await db.automation.update({ where: { id: automationId }, data: {
+                enabled: before.enabled, deletedAt: before.deletedAt, templateVersion: before.templateVersion, armedWorkflowGrant: arm } });
             const firstEnrollment = await enroll();
             expect(firstEnrollment).toMatchObject({ enrolledMachineId: machineId, installationId,
                 nativeRegistration: { kind: 'hosted', installationBinding: { v: 2, installationId }, privateProvisionTrust: { accountMlDsa65Pk: accountBinding.binding.mlDsa65Pk }, token: expect.any(String) } });
@@ -1727,6 +1754,10 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const assignmentErrors: unknown[] = [];
             const assignmentWorker = startHostedPresetWorker({ redisEnabled: false,
                 onError: error => { assignmentErrors.push(error); },
+                // The Home keeps this computer running while its Run needs it.
+                fetch: async url => String(url).endsWith('/timeout') ? new Response(null, { status: 204 })
+                    : Response.json({ sandboxID: 'arm-bound-sandbox', state: 'running', endAt: new Date(Date.now() + 3_600_000).toISOString(),
+                        envdAccessToken: 'guest-token', metadata: { 'happier-managed-id': machine.id } }),
                 onReadyPlacement: async placement => {
                     await prepareHostedRestrictedWorkflowReadyGrant(placement);
                     return runGrant;
@@ -1879,7 +1910,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await expect(admitHostedPresetSandbox({ job })).rejects
                 .toMatchObject({ code: 'automation_rearm_required' });
             const withdrawing = await db.managedMachine.findUniqueOrThrow({ where: { id: allocated.id } });
-            await expect(openHostedPresetSnapshotForTeardown(withdrawing)).resolves.toMatchObject({
+            await expect(openHostedPresetSnapshot(withdrawing)).resolves.toMatchObject({
                 opened: scopedPresetContent,
             });
             expect(await db.automationRun.findUnique({ where: { id: heldForRevocation.run.id } })).toMatchObject({
