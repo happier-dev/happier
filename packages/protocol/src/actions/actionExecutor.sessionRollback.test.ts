@@ -95,6 +95,34 @@ describe('createActionExecutor (session.rollback)', () => {
     });
   });
 
+  it.each([
+    { from: 'its own call', modes: ['workspace_only'], refusal: 'This Agent cannot rewind with mode conversation_only. It offers: workspace_only.' },
+    { from: 'an Ask it files', modes: ['workspace_only'], refusal: 'This Agent cannot rewind with mode conversation_only. It offers: workspace_only.' },
+    { from: 'its own call', modes: [], refusal: 'This Agent cannot rewind this conversation.' },
+    { from: 'its own call', modes: ['conversation_only'], refusal: null },
+    // A Session whose Agent has not said yet what it offers is asked about, as before.
+    { from: 'its own call', modes: undefined, refusal: null },
+    { from: 'its own call', modes: 'unreadable', refusal: null },
+  ])('asks a person only about a rewind the Agent offers ($from, $modes)', async ({ from, modes, refusal }) => {
+    const sessionRollback = vi.fn(async () => ({ ok: true, target: { type: 'latest_turn' } } as const));
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'question' }));
+    const executor = createActionExecutor(createDeps({
+      sessionRollback, approvalsCreate, readActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }),
+      sessionStatusGet: async ({ sessionId }) => {
+        if (modes === 'unreadable') throw new Error('Home is unreachable');
+        return { ok: true, session: { id: sessionId }, ...(modes ? { rollbackModes: modes } : {}) };
+      },
+    }));
+    const input = { sessionId: 'sess_1', target: { type: 'latest_turn' } };
+    const context = { surface: 'mcp', serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'owner', defaultSessionMachineId: 'machine', actionRequestId: 'ask' } as const;
+    const result = from === 'its own call'
+      ? await executor.execute('session.rollback', input, context)
+      : await executor.execute('approval.request.create', { actionId: 'session.rollback', actionArgs: input, summary: 'Rewind', createdBy: { surface: 'mcp' } }, context);
+    if (refusal) expect(result).toMatchObject({ ok: false, errorCode: 'native_conversation_rollback_mode_unsupported', error: refusal });
+    expect(approvalsCreate).toHaveBeenCalledTimes(refusal ? 0 : 1);
+    expect(sessionRollback).not.toHaveBeenCalled();
+  });
+
   it('carries the exact requested workspace mode and a partial provider restore result', async () => {
     const target = { type: 'before_user_message', userMessageSeq: 7 } as const;
     const result = {

@@ -19,6 +19,17 @@ export const SessionRollbackModeSchema = lazyZodSchema(() => z.enum([
 export type SessionRollbackMode = z.infer<typeof SessionRollbackModeSchema>;
 export const SessionRollbackModesSchema = lazyZodSchema(() => z.readonly(z.array(SessionRollbackModeSchema)));
 
+/** Why an Agent that offers these modes refuses the asked one; null when it takes it. */
+export function readSessionRollbackModeRefusal(
+  offered: readonly SessionRollbackMode[], requested: SessionRollbackMode | undefined,
+): Readonly<{ code: 'native_conversation_rollback_mode_unsupported'; message: string }> | null {
+  const mode = requested ?? 'conversation_only';
+  if (offered.includes(mode)) return null;
+  return { code: 'native_conversation_rollback_mode_unsupported', message: offered.length === 0
+    ? 'This Agent cannot rewind this conversation.'
+    : `This Agent cannot rewind with mode ${mode}. It offers: ${offered.join(', ')}.` };
+}
+
 export const SessionRollbackEffectsSchema = lazyZodSchema(() => z.strictObject({
   restoredScopes: CheckpointScopesSchema,
   failedScopes: z.optional(z.array(CheckpointFailedScopeV1Schema)),

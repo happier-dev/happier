@@ -1,5 +1,5 @@
 import type { AgentSessionConversationRollbackControl } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
+import { readSessionRollbackModeRefusal, type SessionRollbackMode } from '@happier-dev/protocol/sessions/rollback';
 
 type RollbackControl = AgentSessionConversationRollbackControl;
 
@@ -10,15 +10,11 @@ class AdmittedRollbackControl implements RollbackControl {
     ) {}
 
     rollback: RollbackControl['rollback'] = async (request, options) => {
-        const mode = request.mode ?? 'conversation_only';
-        if (!this.supportedModes.includes(mode)) {
+        const refusal = readSessionRollbackModeRefusal(this.supportedModes, request.mode);
+        if (refusal) {
             return {
                 status: 'rejected', retryable: false,
-                diagnostic: {
-                    code: 'native_conversation_rollback_mode_unsupported',
-                    severity: 'error',
-                    message: `This Agent cannot rewind with mode ${mode}. It offers: ${this.supportedModes.join(', ')}.`,
-                },
+                diagnostic: { ...refusal, severity: 'error' },
             };
         }
         return await this.control.rollback(request, options);

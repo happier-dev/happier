@@ -7,6 +7,7 @@ import { ACCOUNT_DELETE_ACTION_ID_V1, HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPreparedOperation, HostReviewedChildrenPlanV1, HostReviewedChildrenPreparationV1 } from './types.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { SessionStatusResultSchema } from '../../sessions/control/contract.js';
+import { readSessionRollbackModeRefusal, SessionRollbackModeSchema, SessionRollbackModesSchema } from '../../sessions/rollback.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionScope.js';
 import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
@@ -29,7 +30,7 @@ import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -473,6 +474,19 @@ export async function prepareApprovalRequest(params: Readonly<{
     const failure = readActionFailureEnvelope(await params.deps.artifactAction({ actionId: 'artifact.export', input: params.input,
       readOnly: true, context: params.context, ...(params.context.signal ? { signal: params.context.signal } : {}) }));
     if (failure && failure.errorCode !== 'unsupported_action' && failure.errorCode !== 'artifact_source_unavailable') return failure;
+  }
+  // The opened Agent published what it can take back, so nobody is asked about a rewind it refuses.
+  const rewoundSessionId = params.actionId === SESSION_ROLLBACK_ACTION_ID_V1 ? resolveSessionIdFromInput(params.input, params.context) : null;
+  if (rewoundSessionId && params.deps.sessionStatusGet) {
+    const serverId = resolveServerIdForSession(params.deps, params.context, rewoundSessionId);
+    // Unreadable modes decide nothing here: the Agent still answers after the question.
+    const status = await params.deps.sessionStatusGet({ sessionId: rewoundSessionId, context: params.context,
+      ...(serverId ? { serverId } : {}), ...(params.context.signal ? { signal: params.context.signal } : {}) }).catch(() => null);
+    params.context.signal?.throwIfAborted();
+    const offered = SessionRollbackModesSchema.safeParse(readRecord(status).rollbackModes);
+    const refusal = offered.success
+      ? readSessionRollbackModeRefusal(offered.data, SessionRollbackModeSchema.safeParse(readRecord(params.input).mode).data) : null;
+    if (refusal) return { ok: false, errorCode: refusal.code, error: refusal.message };
   }
   if (params.actionId === 'machines.pools.delete') {
     if (!params.deps.machinePoolAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
