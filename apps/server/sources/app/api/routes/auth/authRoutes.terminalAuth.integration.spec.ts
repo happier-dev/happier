@@ -27,6 +27,7 @@ import { openTerminalProvisioningV3Response, sealTerminalProvisioningV3Response 
 import {
     readVerifiedMachineInstallationPairingCandidateV1,
     signMachineInstallationBindingV1,
+    signMachineInstallationBindingV3,
     tagMachineInstallationPairingCandidateV1,
 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
@@ -1351,7 +1352,11 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await app.close();
     });
 
-    it.each([false, true])("carries the Account-signed installation binding to the claiming terminal (pin support %s)", async (pinSupport) => {
+    it.each([
+        { pinSupport: false, version: 1 },
+        { pinSupport: true, version: 1 },
+        { pinSupport: true, version: 3 },
+    ])("carries the installation binding to the claiming terminal (pin support $pinSupport, version $version)", async ({ pinSupport, version }) => {
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
@@ -1413,7 +1418,16 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(foreign.statusCode, foreign.body).toBe(409);
         expect(foreign.json()).toEqual({ error: "installation_binding_invalid" });
 
-        const binding = await sign("machine-paired");
+        const approverKey = deriveEd25519KeyPair(new Uint8Array(32).fill(44));
+        const binding = version === 1 ? await sign("machine-paired") : signMachineInstallationBindingV3({
+            payload: payload!,
+            approver: await signMachineInstallationBindingV1({
+                payload: { ...payload!, machineId: "approver-machine", installationId: "approver-installation",
+                    installationEd25519Pk: encodeBase64Url(approverKey.publicKey) },
+                recoverySecret, accountMlDsa65Pk, randomBytes: length => new Uint8Array(randomBytes(length)),
+            }),
+            approverEd25519SecretKey: approverKey.secretKey,
+        });
         if (!pinSupport) {
             const incompatible = await respond(binding, seal(true));
             expect(incompatible.statusCode, incompatible.body).toBe(400);
@@ -1424,7 +1438,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         const approvalReceipt = { success: true, installationBinding: "stored", machineId: "machine-paired" };
         expect(approved.json()).toEqual(approvalReceipt);
         const repeated = await respond(binding);
-        expect(repeated.statusCode).toBe(200);
+        expect(repeated.statusCode, repeated.body).toBe(200);
         expect(repeated.json()).toEqual(approvalReceipt);
         const claimed = await app.inject({
             method: "POST", url: "/v1/auth/request/claim",

@@ -6,7 +6,8 @@ import { resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticat
 import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthenticationEvidenceV1 } from "@happier-dev/protocol/auth/authToken";
 import { type TerminalApprovalSuccess } from "@happier-dev/protocol/auth/terminalApproval";
 import { MachineInstallationBindingV1Schema, MachineInstallationPairingCandidateV1Schema,
-    selectMachineInstallationBindingPayloadV1, verifyMachineInstallationBindingV1, type MachineInstallationBindingV1,
+    MachineInstallationStoredBindingSchema, selectMachineInstallationBindingPayloadV1,
+    verifyMachineInstallationBindingV1, type MachineInstallationStoredBinding,
 } from "@happier-dev/protocol/machines/identity/machineInstallationBindingV1";
 
 /**
@@ -20,7 +21,7 @@ export async function verifyApprovedInstallationBinding(input: Readonly<{
     homeId: string;
     accountId: string;
     accountSigningPublicKey: Uint8Array | null;
-}>): Promise<MachineInstallationBindingV1 | "account_not_enrolled" | null> {
+}>): Promise<MachineInstallationStoredBinding | "account_not_enrolled" | null> {
     if (!input.accountSigningPublicKey) return "account_not_enrolled";
     const expected = selectMachineInstallationBindingPayloadV1({
         candidate: input.candidate, homeId: input.homeId, accountId: input.accountId,
@@ -50,7 +51,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     const { publicKeyHex, responseKind, restricted, requestedUnattendedAccess, submittedInstallationBinding,
         bindingHomeId, requestHomeEnv, isTerminalAuthExpired } = input;
     const capturesApprovalEpoch = requestedUnattendedAccess || restricted || input.signInMethod === "managed_pairing";
-    const approved = (hasEvidenceSnapshot: boolean, storedBinding: MachineInstallationBindingV1 | null) => {
+    const approved = (hasEvidenceSnapshot: boolean, storedBinding: MachineInstallationStoredBinding | null) => {
         const receipt: TerminalApprovalSuccess = {
             success: true,
             ...(requestedUnattendedAccess && !hasEvidenceSnapshot ? { unattendedTeamAccess: "authentication_evidence_unavailable" as const } : {}),
@@ -125,7 +126,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
             && authRequest.responseAccountId === input.accountId
             && existingAuthorized === capturesApprovalEpoch
             ? approved(authRequest.authenticationEvidence !== null, authRequest.installationBinding === null
-                ? null : MachineInstallationBindingV1Schema.parse(authRequest.installationBinding))
+                ? null : MachineInstallationStoredBindingSchema.parse(authRequest.installationBinding))
             : { status: "already_completed" } as const;
     }
     const evidence = requestedUnattendedAccess
@@ -170,7 +171,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         && raced.responseAccountId === input.accountId
         && (raced.approvalTokenEpoch !== null) === capturesApprovalEpoch
         ? approved(raced.authenticationEvidence !== null, raced.installationBinding === null
-            ? null : MachineInstallationBindingV1Schema.parse(raced.installationBinding))
+            ? null : MachineInstallationStoredBindingSchema.parse(raced.installationBinding))
         : { status: "already_completed" } as const;
 }
 
