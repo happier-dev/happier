@@ -325,12 +325,13 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
   });
 
   it('reads a delivered review as its own words, never as the stored value', async () => {
-    const delivered = (update: Partial<Extract<NormalizedMessage['content'], { type: 'worker-update' }>['update']>): NormalizedMessage => ({
+    type WorkerUpdate = Extract<NormalizedMessage['content'], { type: 'worker-update' }>['update'];
+    const delivery = {
+      v: 1, wake: 'finished', headline: 'Review finished', canInspect: false,
+    } satisfies Pick<WorkerUpdate, 'v' | 'wake' | 'headline' | 'canInspect'>;
+    const delivered = (update: WorkerUpdate): NormalizedMessage => ({
       ...settledUpdate,
-      content: { type: 'worker-update', update: {
-        v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished',
-        headline: 'Review finished', canInspect: false, ...update,
-      } },
+      content: { type: 'worker-update', update },
     });
     const answer = {
       reviewOutcome: 'complete', summary: 'One small issue.', overviewMarkdown: 'The formula is right.',
@@ -338,7 +339,8 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
     };
     const reviewed = await renderWork({
       lead: { managedSessions: managed(1), receivedRuleCount: 0 },
-      messages: [delivered({ result: JSON.stringify(answer) })],
+      messages: [delivered({ ...delivery, workerKind: 'session', workerId: 'worker', ownerState: 'settled',
+        result: JSON.stringify(answer) })],
     });
     try {
       const lead = reviewed.screen.findHostByTestId('session-work-digest-lead');
@@ -350,12 +352,12 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
 
     const run = await renderWork({
       lead: { managedSessions: managed(1), receivedRuleCount: 0 },
-      messages: [delivered({ workerKind: 'workflow_run', workerId: 'run-1', ownerState: 'succeeded',
+      messages: [delivered({ ...delivery, workerKind: 'workflow_run', workerId: 'run-1', ownerState: 'succeeded',
         result: JSON.stringify({ reviewId: 'review-1', roundOrdinal: 1 }) })],
     });
     try {
       const { WorkflowRunReview } = await import('@/components/workflows/run/WorkflowRunReview');
-      expect(run.screen.findAllByType(WorkflowRunReview as never)[0]?.props).toMatchObject({ runId: 'run-1', reviewId: 'review-1' });
+      expect(run.screen.findAllByType(WorkflowRunReview)[0]?.props).toMatchObject({ runId: 'run-1', reviewId: 'review-1' });
       expect(run.screen.findHostByTestId('session-work-digest-lead')).toBeNull();
       expect(run.screen.getTextContent()).not.toContain('review-1');
     } finally {

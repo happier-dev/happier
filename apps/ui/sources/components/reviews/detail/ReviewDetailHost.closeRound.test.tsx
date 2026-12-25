@@ -40,7 +40,7 @@ it.each([
   { name: 'the person may only read it', access: 'view', closes: false },
 ] as const)('Stop reviewing closes a running round when $name: $closes', async scenario => {
   const workflow = 'workflow' in scenario ? scenario.workflow : undefined;
-  const runs = 'runs' in scenario ? scenario.runs : [];
+  const runs = 'runs' in scenario ? scenario.runs ?? [] : [];
   const reviewId = 'round-without-work';
   const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
   const reads: string[] = [];
