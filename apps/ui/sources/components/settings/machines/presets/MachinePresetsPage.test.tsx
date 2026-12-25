@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 
 const probe = vi.hoisted(() => ({ width: 390 }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/machines/presets' }).module);
@@ -14,6 +15,7 @@ vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 const { MachinePresetsPage } = await import('./MachinePresetsIndex');
+const { machinePresetCollectionRowKey } = await import('../collection/machineCollectionModel');
 
 afterEach(() => { standardCleanup(); });
 
@@ -48,4 +50,17 @@ it('a failed read says so and never claims there are no presets', async () => {
     const screen = await mount(1440, { loading: false, value: null, error: 'unavailable' });
     expect(screen.findByTestId('machine-presets.error.home-a')).not.toBeNull();
     expect(screen.findByTestId('machine-presets.empty')).toBeNull();
+});
+
+it.each([390, 1440])('says on its row that a preset needs an account, at %i px', async width => {
+    probe.width = width;
+    const rows = ['gone', 'fine'].map(id => ({ serverId: 'home-a', presetId: id, title: id, audience: 'Yours',
+        preset: createPlainManagedMachinePresetFixture({ id, homeId: 'home', revision: 1, name: id, owner: { kind: 'account', accountId: 'owner' },
+            launch: { provider: { pluginId: 'custom.compute', localId: 'cloud' }, schemaVersion: 1, name: 'Guest', choices: {} } }) }));
+    const screen = await renderScreen(<MachinePresetsPage grouped={false} activeServerId="home-a"
+        sections={[{ ...section, rows } as never]} states={{ 'home-a': { loading: false, value: [] } as never }}
+        needsAccountKeys={new Set([machinePresetCollectionRowKey({ serverId: 'home-a', presetId: 'gone' })])} />);
+    onTestFinished(() => screen.unmount());
+    expect(screen.getTextContent()).toContain('fine');
+    expect(screen.getTextContent().split('settingsPlugins.surfaces.setupNeedsAccount')).toHaveLength(2);
 });

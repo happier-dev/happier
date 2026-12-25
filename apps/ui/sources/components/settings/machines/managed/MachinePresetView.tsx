@@ -405,6 +405,11 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const cannotCreateHere = Boolean(catalog.error) || configurationUnavailable;
     // Saved without an account, the preset has no credential that could be unavailable: it still needs one chosen.
     const accountUnchosen = configuration.error === 'credential_unavailable' && !visibleCreation?.launch.credentials?.length;
+    // The person's own preset names an account their connected accounts no longer hold: trying again can't bring it back.
+    // Another person's account is never on that list, so a Team preset is not judged by it.
+    const goneAccountProvider = visiblePreset.owner.kind === 'account' && canManage && credentialAccounts.resolved
+        && credentialTargets.some(target => credentialAccounts.presentationsByKey[target.key]?.targetMissing) ? presentation.title : null;
+    const accountNeeded = accountUnchosen || goneAccountProvider !== null;
     // That line is the page's one cause: Managed from and the receipt inherit it rather than restating it.
     const causeShown = !archived && cannotCreateHere;
     // Archive is below the fold; reveal its existing feedback inside the page scroller.
@@ -425,9 +430,11 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             {/* The provider not answering is the one cause; its options failing with it says nothing new. */}
             {!archived && !catalog.error && configurationUnavailable ? <SurfaceStateCard testID="machine-preset.configuration-unavailable"
                 kind="unavailable" size="line" title={accountUnchosen ? t('managedMachines.credential.choose')
+                    : goneAccountProvider ? t('machinePresets.accountGone', { provider: goneAccountProvider })
                     : configuration.error ? describeManagedPresetAvailabilityFailure(configuration.error) : t('managedMachines.options.unavailable')}
-                diagnosticCode={accountUnchosen ? undefined : configuration.error ?? undefined}
-                action={accountUnchosen ? undefined : { label: t('common.retry'), onPress: configuration.refresh }} /> : null}
+                diagnosticCode={accountNeeded ? undefined : configuration.error ?? undefined}
+                action={!accountNeeded ? { label: t('common.retry'), onPress: configuration.refresh }
+                    : canManage ? { label: t('projects.sources.chooseAccount'), onPress: () => openConfiguration(true) } : undefined} /> : null}
             {detail.state.error ? <SurfaceStateCard testID="machine-preset.refresh-error" kind="unavailable" size="line" lineLayout="notice"
                 title={keyPending?.title ?? t('machinePresets.loadFailed')} reason={keyPending?.reason}
                 diagnosticCode={keyPending ? undefined : detail.state.error}
@@ -477,7 +484,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const lastSaved = findPresetLastSavedFacts({ launch: visibleCreation.launch, history: detail.history });
     const receipt = buildManagedConfigurationReceipt({ launch: visibleCreation.launch, reviewedFacts: configuration.facts ?? undefined,
         savedLaunchPresentation: presentation.savedLaunchPresentation,
-        credentialPresentations: credentialAccounts.presentationsByKey, ...(lastSaved ? { lastSaved } : {}),
+        credentialPresentations: credentialAccounts.presentationsByKey,
+        othersAccounts: visiblePreset.owner.kind === 'team' && !canManage, ...(lastSaved ? { lastSaved } : {}),
         providerTitle: presentation.title, localized: presentation.localized,
         controllerName, homeName,
         ...(pooled ? { pooledController: { sentenceName: controllerSentenceName } } : {}), declaredBilling: presentation.billing, setup: visiblePreset.setup,
@@ -579,7 +587,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
                 preparation={desiredPreparation} bills={receipt.cost?.kind !== 'local'} buildsImage={props.buildsImage}
                 {...(canManage && !approval.approvalPending ? { onPreparationChange: (preparation: PresetPreparation) => editContent({ preparation }) } : {})} /> } : {}),
         ...(cloudRunsAccount && cloudRunsLifetime ? { cloudRuns: <MachinePresetCloudRunsSection testID="machine-preset.cloudRuns"
-            lifetime={cloudRunsLifetime} account={cloudRunsAccount} accountName={credentialAccount ?? what}
+            lifetime={cloudRunsLifetime} account={cloudRunsAccount} accountName={credentialAccount ?? presentation.title ?? what}
             value={desiredCloudRuns} disabled={approval.approvalPending}
             onChange={hostedProviderSecretRef => editContent({ hostedProviderSecretRef })} onUseToken={() => openConfiguration(true)} /> } : {}),
         // Each machine it makes can lend connected accounts to the person's other machines; off unless chosen (owner 11-20).

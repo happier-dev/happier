@@ -234,6 +234,7 @@ export const en = {
     detailInPool: ({ pool }: { pool: string }) => `in ${pool}`,
     detailRemoveAccount: 'Remove account',
     detailRemoveAccountConfirm: ({ name }: { name: string }) => `Remove ${name}?`,
+    detailRemovePresets: ({ names }: { names: string }) => `Machine presets that use it: ${names}. They can’t create machines until you choose another account for them.`,
     detailRemoveSavedSecrets: "This also deletes saved secrets created by this connection if nothing else uses them. Secrets you saved separately or that are still in use stay in Saved Secrets.",
     detailRemoveSavedSecretCleanupIncomplete: "The account was removed. Some secrets could not be checked or deleted. You can review them in Saved Secrets.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "The account was removed. Some secrets were kept because Happier couldn’t check whether machine presets use them. You can review them in Saved Secrets.",

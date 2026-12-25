@@ -9,6 +9,7 @@ import {
   sealManagedPresetForFixtureAccount,
 } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import tweetnacl from 'tweetnacl';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import {
@@ -2022,6 +2023,25 @@ describe('reachable preset detail', () => {
     expect(screen.getTextContent()).not.toContain(t('session.startFailure.cause.credential_unavailable'));
     await screen.unmount();
   });
+  it('names the provider account that is no longer connected and leads to choosing another, without Retry', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({
+      ...preset, launch: { ...preset.launch, credentials: [savedCredential] }, teamAcquireDelegated: false }) } });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      actionId: 'machines.provisioners.check', machineId: preset.controller.machineId,
+      installationId: preset.controller.installationId, tokenEpoch: 0,
+      execute: () => ({ available: false, code: 'connected_account_not_found' }),
+    });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId="preset" />);
+    const card = () => screen.tree.findAll(node => node.props.testID === 'machine-preset.configuration-unavailable' && node.props.title)[0];
+    await waitForHomeGovernance(() => expect(card()?.props.action?.label, screen.getTextContent()).toBe(t('projects.sources.chooseAccount')));
+    expect(card()!.props.title).toBe(t('machinePresets.accountGone', { provider: 'Custom compute' }));
+    expect(screen.getTextContent()).not.toContain(t('managedMachines.options.unavailable'));
+    await act(async () => card()!.props.action.onPress());
+    expect(route.push).toHaveBeenLastCalledWith(expect.stringContaining('presetId=preset'));
+    await screen.unmount();
+  });
   it('says why it cannot create once: Managed from and a local receipt inherit the line above quietly', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId, false, { billing: { location: 'local', stoppedBilling: 'not-billed' } });
@@ -2438,6 +2458,9 @@ describe('reachable preset detail', () => {
       },
     });
     await publishMachineInventoryForTest({ serverId: scopeId, accountId: 'owner' }, [originalController]);
+    harness.answer(serverId, '/v1/account/profile', { body: AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [{
+      ref: savedCredential.account, status: 'connected', kind: 'token', authenticationModeId: 'token', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null, scopes: [] }] }) });
     const saved = {
       ...preset,
       launch: {
@@ -4541,6 +4564,8 @@ describe('reachable preset detail', () => {
         .subtitle,
     ).toBe(t('machinePresets.memberCreateManagersOnly', { team: 'Platform' }));
     expect(screen.getTextContent()).toContain(t('machinePresets.memberCreateHelp', { controller: t('managedMachines.receipt.managingComputer') }));
+    expect(screen.tree.findByType(MachineConfigurationReceipt).props.model.facts).toContainEqual(expect.objectContaining({
+      label: t('managedMachines.receipt.account'), value: t('managedMachines.receipt.othersAccount') }));
     await screen.unmount();
   });
 

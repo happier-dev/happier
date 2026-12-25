@@ -37,7 +37,7 @@ async function settleAsyncEffects(getCommitCount: () => number): Promise<void> {
     });
     let stableRounds = 0;
     let previousCount = getCommitCount();
-    for (let attempt = 0; attempt < 15 && stableRounds < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 30 && stableRounds < 6; attempt += 1) {
         await act(async () => {
             await new Promise<void>((resolve) => setTimeout(resolve, 10));
         });

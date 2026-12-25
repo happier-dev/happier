@@ -608,6 +608,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "No s’han carregat els valors predefinits",
         manage: "Gestiona",
         keyPendingReason: "El podràs fer servir quan un administrador de l’equip tingui Happier obert.",
+        accountGone: ({ provider }: { provider: string }) => `El compte de ${provider} que fa servir aquest valor predefinit ja no està connectat.`,
         archiveFailed: "No s’ha pogut arxivar aquest valor predefinit.",
         ownerPersonal: "Teu",
         futureOnly: "Els canvis s’apliquen a màquines noves. Les existents conserven les seves opcions.",

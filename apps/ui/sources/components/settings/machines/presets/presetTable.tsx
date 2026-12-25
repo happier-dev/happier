@@ -51,6 +51,8 @@ export type PresetTableItem = Readonly<{
     | Readonly<{ kind: 'team'; teamId: string; knownName?: string }>;
   /** A note that ends line 2 (the sandbox type is no longer offered here). */
   note?: string;
+  /** The connected account it creates with is gone: it can't create until another one is chosen. */
+  needsAccount?: boolean;
   /** What uses it now: machines created from it, or sandboxes running; `undefined` while its owner delivers no fact. */
   inUse?: number;
   /** The Sandboxes table's Runs in cell ("On devbox", a cloud place). */
@@ -242,7 +244,7 @@ export function usePresetTableAnatomy(
         const keyPending = describePresetTableKeyPending(item);
         return keyPending ? <Text numberOfLines={2} style={styles.cell}>{keyPending.reason}</Text>
           : layout?.fieldColumns ? (
-          <PresetPlaceLine item={item} />
+          item.needsAccount ? <PresetNeedsAccount /> : <PresetPlaceLine item={item} />
         ) : (
           <PresetPhoneLine item={item} host={host} />
         );
@@ -252,7 +254,8 @@ export function usePresetTableAnatomy(
       // image is quiet; its Rebuild stays on the preset's page. The "…" keeps one slot on every row's end.
       accessibilityLabel: (item) => {
         const keyPending = describePresetTableKeyPending(item);
-        return [keyPending?.title ?? item.title, keyPending?.reason ?? readPresetTableImage(item).word, item.note]
+        return [keyPending?.title ?? item.title, item.needsAccount ? t('settingsPlugins.surfaces.setupNeedsAccount') : null,
+          keyPending?.reason ?? readPresetTableImage(item).word, item.note]
           .filter(Boolean)
           .join(', ');
       },
@@ -379,6 +382,11 @@ function PresetPlaceLine(props: Readonly<{ item: PresetTableItem }>) {
   );
 }
 
+/** The row's second line while its account is gone; choosing another is on the preset's page, which the row opens. */
+function PresetNeedsAccount() {
+  return <Status presentation="inline" tone="warning" indicator={false} label={t('settingsPlugins.surfaces.setupNeedsAccount')} />;
+}
+
 function PresetPlaceText(
   props: Readonly<{
     serverId: string;
@@ -424,7 +432,7 @@ function PresetPhoneLine(
         <PresetPlaceLine item={props.item} />
       )}
       <Text style={styles.quiet}>·</Text>
-      {image.tone === 'quiet' ? (
+      {props.item.needsAccount ? <PresetNeedsAccount /> : image.tone === 'quiet' ? (
         <Text numberOfLines={1} style={styles.cell}>{image.word}</Text>
       ) : (
         <Status

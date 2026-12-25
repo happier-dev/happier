@@ -6214,6 +6214,7 @@ const es: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: 'Esta cuenta está en un grupo. ¿Quieres eliminarla de todos modos?',
     detailRemovePooledConfirmNamed: ({ pool }) => `Esta cuenta está en el grupo «${pool}». ¿Quieres eliminarla de todos modos?`,
     detailRemoveAccountConfirm: ({ name }) => `¿Eliminar ${name}?`,
+    detailRemovePresets: ({ names }) => `Ajustes predefinidos de máquina que la usan: ${names}. No podrán crear máquinas hasta que elijas otra cuenta para ellos.`,
     detailRemoveSavedSecrets: "También se eliminan los secretos guardados que creó esta conexión si no se usan en otro lugar. Los secretos que guardaste por separado o que aún se usan permanecen en Secretos guardados.",
     detailRemoveSavedSecretCleanupIncomplete: "Se eliminó la cuenta. Algunos secretos no se pudieron comprobar o eliminar. Puedes revisarlos en Secretos guardados.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "Se eliminó la cuenta. Se conservaron algunos secretos porque Happier no pudo comprobar si los usan los preajustes de máquinas. Puedes revisarlos en Secretos guardados.",

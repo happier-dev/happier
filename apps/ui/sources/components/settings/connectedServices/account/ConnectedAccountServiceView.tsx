@@ -40,6 +40,7 @@ import { BROWSER_SIGN_IN_MACHINE_RECONNECTING, readConnectedAccountSignInMachine
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
 import { isMachineAdministrationCandidateSelectable, machineAdministrationTargetsEqual } from '@/sync/domains/machines/administration/targetSelection';
 import { reviewManagedResourceRemoval } from '@/components/settings/machines/managed/reviewManagedResourceRemoval';
+import { useMachinePresetsUsingAccount } from '@/components/settings/machines/managed/useMachinePresetsUsingAccount';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { MachineScopedSection } from '@/components/settings/machines/MachineScopedSection';
@@ -1538,6 +1539,9 @@ const ConnectedAccountServiceController = React.memo(
     // The brand alone ("Vercel"), for copy that already says "account" or names the provider's own site.
     const brand = description?.descriptor.ui?.shortName ?? registryEntry?.shortName ?? title;
 
+    const focusedAccountRef = React.useMemo(() => service && focusedAccountId ? { service, accountId: focusedAccountId } : null, [service, focusedAccountId]);
+    const presetsUsingAccount = useMachinePresetsUsingAccount(serverId, focusedAccountRef);
+
     /** One removal decision precedes the shared Action; managed resources retain their review. */
     const revokeAccount = React.useCallback(async (
         profile: ConnectedAccountServiceProfile,
@@ -1574,7 +1578,9 @@ const ConnectedAccountServiceController = React.memo(
         setBusy(true);
         try {
             const confirmed = await Modal.confirm(t('connectedServicesSettings.detailRemoveAccount'),
-                [question, t('connectedServicesSettings.detailRemoveSavedSecrets'),
+                [question, ...(presetsUsingAccount.length > 0 ? [t('connectedServicesSettings.detailRemovePresets', {
+                    names: presetsUsingAccount.map(preset => preset.name).join(', ') })] : []),
+                    t('connectedServicesSettings.detailRemoveSavedSecrets'),
                     t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: brand })].join('\n\n'), {
                     confirmText: t('connectedServicesSettings.detailRemoveAccount'),
                     cancelText: t('common.cancel'), destructive: true,
@@ -1625,6 +1631,7 @@ const ConnectedAccountServiceController = React.memo(
         groups.groups,
         labelsByKey,
         presentAccountIdentity,
+        presetsUsingAccount,
         visibleAccounts,
         title,
         brand,

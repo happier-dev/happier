@@ -6218,6 +6218,7 @@ const zhHans: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: '此账户属于一个账户池。仍要移除吗？',
     detailRemovePooledConfirmNamed: ({ pool }) => `此账户属于账户池“${pool}”。仍要移除吗？`,
     detailRemoveAccountConfirm: ({ name }) => `移除${name}？`,
+    detailRemovePresets: ({ names }) => `使用它的机器预设：${names}。在你为它们选择其他账户之前，无法创建机器。`,
     detailRemoveSavedSecrets: "此连接创建的已保存密钥如果未在其他地方使用，也会被删除。单独保存或仍在使用的密钥会保留在「已保存的密钥」中。",
     detailRemoveSavedSecretCleanupIncomplete: "账号已移除。部分密钥无法检查或删除，你可以在「已保存的密钥」中查看。",
     detailRemoveSavedSecretCleanupUnreadablePresets: "账号已移除。Happier 无法确认机器预设是否使用了某些密钥，因此保留了这些密钥。你可以在「已保存的密钥」中查看。",

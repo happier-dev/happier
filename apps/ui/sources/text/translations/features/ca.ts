@@ -6319,6 +6319,7 @@ const ca: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: 'Aquest compte és en un conjunt. El vols suprimir igualment?',
     detailRemovePooledConfirmNamed: ({ pool }) => `Aquest compte és al conjunt «${pool}». El vols suprimir igualment?`,
     detailRemoveAccountConfirm: ({ name }) => `Vols suprimir ${name}?`,
+    detailRemovePresets: ({ names }) => `Valors predefinits de màquina que el fan servir: ${names}. No podran crear màquines fins que hi triïs un altre compte.`,
     detailRemoveSavedSecrets: "També se suprimeixen els secrets desats creats per aquesta connexió si no s’utilitzen enlloc més. Els secrets que has desat per separat o que encara s’utilitzen es conserven a Secrets desats.",
     detailRemoveSavedSecretCleanupIncomplete: "S’ha eliminat el compte. No s’han pogut comprovar o suprimir tots els secrets. Pots revisar-los a Secrets desats.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "S’ha eliminat el compte. S’han conservat alguns secrets perquè Happier no ha pogut comprovar si els fan servir predefinicions de màquines. Pots revisar-los a Secrets desats.",

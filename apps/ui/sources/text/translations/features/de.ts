@@ -6331,6 +6331,7 @@ const de: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: 'Dieses Konto ist in einem Pool. Möchtest du es trotzdem entfernen?',
     detailRemovePooledConfirmNamed: ({ pool }) => `Dieses Konto ist im Pool „${pool}“. Möchtest du es trotzdem entfernen?`,
     detailRemoveAccountConfirm: ({ name }) => `${name} entfernen?`,
+    detailRemovePresets: ({ names }) => `Rechnervorlagen, die es verwenden: ${names}. Sie können keine Rechner erstellen, bis du ein anderes Konto für sie auswählst.`,
     detailRemoveSavedSecrets: "Dabei werden auch die von dieser Verbindung erstellten Secrets gelöscht, sofern sie nirgends sonst verwendet werden. Separat gespeicherte oder weiterhin verwendete Secrets bleiben unter Gespeicherte Secrets erhalten.",
     detailRemoveSavedSecretCleanupIncomplete: "Das Konto wurde entfernt. Einige Secrets konnten nicht geprüft oder gelöscht werden. Du kannst sie unter Gespeicherte Secrets überprüfen.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "Das Konto wurde entfernt. Einige Secrets blieben erhalten, weil Happier nicht prüfen konnte, ob Rechnervorlagen sie verwenden. Du kannst sie unter Gespeicherte Secrets überprüfen.",

@@ -128,7 +128,7 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                     ) : null}
                 </>
             )}
-            renderUsedBy={(slots) => <AccountDetailUsedBySection account={props.account} {...slots} />}
+            renderUsedBy={(slots) => <AccountDetailUsedBySection account={props.account} serverId={props.serverId} {...slots} />}
             worksOnSection={<AccountDetailWorksOnSection />}
         />
         </>

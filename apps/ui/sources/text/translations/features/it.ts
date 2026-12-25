@@ -6327,6 +6327,7 @@ const it: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: 'Questo account è in un gruppo. Vuoi comunque rimuoverlo?',
     detailRemovePooledConfirmNamed: ({ pool }) => `Questo account è nel gruppo «${pool}». Vuoi comunque rimuoverlo?`,
     detailRemoveAccountConfirm: ({ name }) => `Rimuovere ${name}?`,
+    detailRemovePresets: ({ names }) => `Preset di macchina che lo usano: ${names}. Non potranno creare macchine finché non scegli un altro account.`,
     detailRemoveSavedSecrets: "Vengono eliminati anche i segreti salvati creati da questa connessione, se non sono usati altrove. I segreti che hai salvato separatamente o che sono ancora in uso rimangono in Segreti salvati.",
     detailRemoveSavedSecretCleanupIncomplete: "L’account è stato rimosso. Non è stato possibile verificare o eliminare alcuni segreti. Puoi controllarli in Segreti salvati.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "L’account è stato rimosso. Alcuni segreti sono stati conservati perché Happier non ha potuto verificare se sono usati dalle configurazioni predefinite delle macchine. Puoi controllarli in Segreti salvati.",

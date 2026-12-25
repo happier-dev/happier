@@ -608,6 +608,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "No se cargaron los ajustes predefinidos",
         manage: "Gestionar",
         keyPendingReason: "Podrás usarlo cuando alguien que gestione el equipo tenga Happier abierto.",
+        accountGone: ({ provider }: { provider: string }) => `La cuenta de ${provider} que usa este ajuste predefinido ya no está conectada.`,
         archiveFailed: "No se pudo archivar este ajuste predefinido.",
         ownerPersonal: "Tuyo",
         futureOnly: "Los cambios se aplican a máquinas nuevas. Las existentes conservan sus opciones.",

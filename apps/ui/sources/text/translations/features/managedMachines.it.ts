@@ -608,6 +608,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Preset non caricati",
         manage: "Gestisci",
         keyPendingReason: "Potrai usarlo quando chi gestisce il team avrà Happier aperto.",
+        accountGone: ({ provider }: { provider: string }) => `L’account ${provider} usato da questo preset non è più connesso.`,
         archiveFailed: "Impossibile archiviare questo preset.",
         ownerPersonal: "Tuo",
         futureOnly: "Le modifiche valgono per le nuove macchine. Quelle esistenti mantengono le loro scelte.",

@@ -609,6 +609,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Nie wczytano ustawień",
         manage: "Zarządzaj",
         keyPendingReason: "Użyjesz go, gdy osoba zarządzająca zespołem będzie mieć otwarte Happier.",
+        accountGone: ({ provider }: { provider: string }) => `Konto ${provider}, którego używa to ustawienie maszyny, nie jest już połączone.`,
         archiveFailed: "Nie udało się zarchiwizować tego ustawienia.",
         ownerPersonal: "Twoje",
         futureOnly: "Zmiany dotyczą nowych maszyn. Istniejące zachowują swoje wybory.",

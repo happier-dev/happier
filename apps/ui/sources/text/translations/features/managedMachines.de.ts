@@ -608,6 +608,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Vorlagen nicht geladen",
         manage: "Verwalten",
         keyPendingReason: "Du kannst sie nutzen, sobald jemand aus der Teamverwaltung Happier offen hat.",
+        accountGone: ({ provider }: { provider: string }) => `Das ${provider}-Konto, das diese Vorlage verwendet, ist nicht mehr verbunden.`,
         archiveFailed: "Diese Vorlage konnte nicht archiviert werden.",
         ownerPersonal: "Deine",
         futureOnly: "Änderungen gelten für neue Rechner. Bestehende behalten ihre Auswahl.",

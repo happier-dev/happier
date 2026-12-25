@@ -6343,6 +6343,7 @@ const pl: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: 'To konto jest w puli. Czy mimo to chcesz je usunąć?',
     detailRemovePooledConfirmNamed: ({ pool }) => `To konto jest w puli „${pool}”. Czy mimo to chcesz je usunąć?`,
     detailRemoveAccountConfirm: ({ name }) => `Usunąć ${name}?`,
+    detailRemovePresets: ({ names }) => `Ustawienia maszyn, które go używają: ${names}. Nie utworzą maszyn, dopóki nie wybierzesz dla nich innego konta.`,
     detailRemoveSavedSecrets: "Zapisane sekrety utworzone przez to połączenie również zostaną usunięte, jeśli nie są używane gdzie indziej. Sekrety zapisane osobno lub nadal używane pozostaną w Zapisanych sekretach.",
     detailRemoveSavedSecretCleanupIncomplete: "Konto zostało usunięte. Nie udało się sprawdzić lub usunąć niektórych sekretów. Możesz je przejrzeć w Zapisanych sekretach.",
     detailRemoveSavedSecretCleanupUnreadablePresets: "Konto zostało usunięte. Niektóre sekrety zachowano, ponieważ Happier nie mógł sprawdzić, czy używają ich ustawienia wstępne maszyn. Możesz je przejrzeć w Zapisanych sekretach.",

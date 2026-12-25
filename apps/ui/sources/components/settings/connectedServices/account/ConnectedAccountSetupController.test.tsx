@@ -41,6 +41,7 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createManagedResourceDependencyFixture } from '@/dev/testkit/fixtures/managedResourceDependencyFixtures';
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { QualifiedConnectedAccountCredentialDeleteV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { retainAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
@@ -4598,8 +4599,17 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const previousHttp = handleHttp;
         const deletions: unknown[] = [];
         const resource = createManagedResourceDependencyFixture();
+        const presetOf = (id: string, name: string, accountId: string, archivedAt?: number) => createPlainManagedMachinePresetFixture({
+            id, homeId: account.home.serverIdentityId!, revision: 1, name, owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: service.pluginId, localId: 'cloud' }, schemaVersion: 1, name, choices: {}, credentials: [{
+                purpose: { consumer: { pluginId: service.pluginId, localId: 'cloud' }, purpose: 'cloud-api' }, account: { service, accountId } }] },
+            ...(archivedAt === undefined ? {} : { archivedAt }),
+        });
         handleHttp = async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
+            if (url.pathname === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: [
+                presetOf('preset-a', 'Build box', 'account-1'), presetOf('preset-b', 'Other box', 'account-2'),
+                presetOf('preset-c', 'Old box', 'account-1', 5)] });
             if (url.pathname === '/v4/connect/qualified/credential' && init?.method === 'DELETE') {
                 deletions.push({ ref: parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema,
                     url.searchParams.get('ref')!), revision: url.searchParams.get('expectedCredentialRevision'),
@@ -4623,12 +4633,18 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(screen.getTextContent()).toContain('Stored identity');
         expect(screen.findHostByTestId('connected-account:error:retry')).toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect')).not.toBeNull());
+        // Used by names the preset in use that creates machines with this account, and so does the question.
+        await vi.waitFor(() => expect(screen.findHostByTestId('account-detail-used-by:preset:preset-a'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findHostByTestId('account-detail-used-by:preset:preset-b')).toBeNull();
+        expect(screen.findHostByTestId('account-detail-used-by:preset:preset-c')).toBeNull();
         await screen.pressByTestIdAsync('qualified-account-detail:action:disconnect');
         await vi.waitFor(() => expect(deletions).toEqual(Array.from({ length: 2 }, () => ({ ref: saved.ref, revision: credentialRevision, cleanup: 'false' }))));
         // The separate managed-resource responsibility review is retained.
         expect(platform.confirm).toHaveBeenCalledTimes(2);
         expect(platform.confirm).toHaveBeenCalledWith('connectedServicesSettings.detailRemoveAccount',
             expect.stringContaining('connectedServicesSettings.detailRemoveProviderSignOut'), expect.any(Object));
+        expect(platform.confirm).toHaveBeenCalledWith('connectedServicesSettings.detailRemoveAccount',
+            expect.stringContaining(t('connectedServicesSettings.detailRemovePresets', { names: 'Build box' })), expect.any(Object));
         expect(Modal.alert).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(platform.replace).toHaveBeenCalled());
         expect(authenticationCommands).toEqual([]);

@@ -40,6 +40,7 @@ import {
 } from '../collection/machineCollectionModel';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useMachinesSettingsInventory } from '../machinesSettingsViewModel';
+import { useMachinePresetsMissingAccount } from '../managed/useMachinePresetsUsingAccount';
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type MachinePresetCollectionSettledResult, type OpenedMachinePresetActionOutputV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -99,9 +100,14 @@ export function MachinePresetsIndex() {
     }
     return result;
   }, [managedEntries, managedByServerId, presetInventory.presetsByServerId, visibleMachineGroups]);
+  // Only the Home in focus keeps its connected accounts at hand; another Home's presets say it on their own page.
+  const missingAccount = useMachinePresetsMissingAccount(activeServerId, activeServerId ? presetInventory.presetsByServerId[activeServerId] : undefined);
+  const needsAccountKeys = React.useMemo(() => new Set([...missingAccount].map(presetId =>
+    machinePresetCollectionRowKey({ serverId: activeServerId!, presetId }))), [activeServerId, missingAccount]);
   return (
     <MachinePresetsPage
       inUseByKey={inUseByKey}
+      needsAccountKeys={needsAccountKeys}
       sections={sections}
       states={presetInventory.statesByServerId}
       grouped={showMachinesGroupedByServer}
@@ -119,6 +125,8 @@ export function MachinePresetsPage(props: Readonly<{
   activeServerId: string | null | undefined;
   /** Each preset's In use count, keyed as its row; absent while its inventory hasn't settled. */
   inUseByKey?: ReadonlyMap<string, number>;
+  /** The presets whose connected account is gone, keyed as their rows. */
+  needsAccountKeys?: ReadonlySet<string>;
   refresh?: () => void;
 }>) {
   const router = useRouter();
@@ -205,9 +213,9 @@ export function MachinePresetsPage(props: Readonly<{
     React.useMemo(
       () =>
         sections.flatMap((section) =>
-          section.rows.map((row) => toItem(row, section.key, props.inUseByKey)),
+          section.rows.map((row) => toItem(row, section.key, props.inUseByKey, props.needsAccountKeys)),
         ),
-      [props.inUseByKey, sections],
+      [props.inUseByKey, props.needsAccountKeys, sections],
     ),
     readKey,
   );
@@ -467,12 +475,14 @@ function toItem(
   row: MachinePresetCollectionRow,
   sectionKey: string,
   inUseByKey: ReadonlyMap<string, number> | undefined,
+  needsAccountKeys?: ReadonlySet<string>,
 ): PresetTableItem & { sectionKey: string } {
   const key = machinePresetCollectionRowKey(row);
   const inUse = inUseByKey?.get(key);
   return {
     key,
     ...(inUse === undefined ? {} : { inUse }),
+    ...(needsAccountKeys?.has(key) ? { needsAccount: true } : {}),
     sectionKey,
     serverId: row.serverId,
     preset: row.preset,

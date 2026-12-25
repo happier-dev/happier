@@ -608,6 +608,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         loadFailedShort: "Préréglages non chargés",
         manage: "Gérer",
         keyPendingReason: "Tu pourras l’utiliser dès qu’une personne qui gère l’équipe aura Happier ouvert.",
+        accountGone: ({ provider }: { provider: string }) => `Le compte ${provider} utilisé par ce préréglage n’est plus connecté.`,
         archiveFailed: "Impossible d’archiver ce préréglage.",
         ownerPersonal: "À toi",
         futureOnly: "Les modifications s’appliquent aux nouvelles machines. Les machines existantes gardent leurs choix.",

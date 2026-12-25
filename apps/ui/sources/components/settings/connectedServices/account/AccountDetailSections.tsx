@@ -14,6 +14,9 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { formatCachedMachineDateTime } from '@/components/machines/machineDateFormatCache';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { machinePresetCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import { useMachinePresetsUsingAccount } from '@/components/settings/machines/managed/useMachinePresetsUsingAccount';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -482,10 +485,12 @@ export type AccountDetailUsedBySlots = Readonly<{
     children?: React.ReactNode;
 }>;
 
-/** One agent that signs in with this account: directly (its default) or through a pool. */
+/** One agent that signs in with this account, directly (its default) or through a pool, or a machine preset that creates with it. */
 export type AccountDetailUsedByRow = Readonly<{
     key: string;
     agentId: string | null;
+    /** The mark of a row that is no agent. */
+    icon?: React.ReactNode;
     title: string;
     subtitle: string;
     /** The subtitle leads with ★ (this account is the agent's default). */
@@ -522,7 +527,7 @@ export const AccountDetailUsedBySectionView = React.memo(function AccountDetailU
                     subtitleLeading={row.isDefault
                         ? <Icon name="star" weight="fill" size={11} color={theme.colors.text.secondary} />
                         : undefined}
-                    icon={row.agentId ? <AgentIcon agentId={row.agentId} size={17} /> : undefined}
+                    icon={row.agentId ? <AgentIcon agentId={row.agentId} size={17} /> : row.icon}
                     showChevron={row.onPress !== undefined}
                     mode={row.onPress ? 'interactive' : 'info'}
                     onPress={row.onPress}
@@ -589,9 +594,10 @@ export function projectAccountDetailUsedByRows(
     ];
 }
 
-/** The live Used by rows, from the one Connected services index. */
+/** The live Used by rows: the agents from the one Connected services index, then the machine presets of this Home. */
 export const AccountDetailUsedBySection = React.memo(function AccountDetailUsedBySection(props: Readonly<{
     account: QualifiedConnectedAccountRef;
+    serverId?: string;
     testID?: string;
 } & AccountDetailUsedBySlots>) {
     const router = useRouter();
@@ -599,7 +605,14 @@ export const AccountDetailUsedBySection = React.memo(function AccountDetailUsedB
     const { indexModel, agentEntries } = useConnectedServicesIndex({ agents: 'cached', serviceKey });
     const sheet = indexModel.sheets.find((candidate) => candidate.serviceKey === serviceKey);
     const accountUse = sheet?.usedByByAccountId?.[props.account.accountId];
-    if (!sheet || !accountUse || accountUse.usedBy.length === 0) return <AccountDetailUsedBySectionView rows={[]} testID={props.testID} action={props.action}>{props.children}</AccountDetailUsedBySectionView>;
+    const { serverId } = props;
+    const presets = useMachinePresetsUsingAccount(serverId, props.account);
+    const presetRows = serverId ? presets.map((preset): AccountDetailUsedByRow => ({
+        key: `preset:${preset.id}`, agentId: null, icon: <ManagedPresetMark serverId={serverId} preset={preset} size={17} />,
+        title: preset.name, subtitle: t('machinePools.presetMember'), isDefault: false,
+        onPress: () => router.push(machinePresetCollectionHref({ serverId, presetId: preset.id }) as never),
+    })) : [];
+    if (!sheet || !accountUse || accountUse.usedBy.length === 0) return <AccountDetailUsedBySectionView rows={presetRows} testID={props.testID} action={props.action}>{props.children}</AccountDetailUsedBySectionView>;
     const roles = sheet.rolesByAccountId[props.account.accountId];
     const pools = (roles?.pools ?? []).flatMap((membership) => {
         const pool = sheet.pools.find((candidate) => candidate.ref.groupId === membership.groupId);
@@ -615,7 +628,7 @@ export const AccountDetailUsedBySection = React.memo(function AccountDetailUsedB
             .filter((agent) => agent.identity?.pluginId === props.account.service.pluginId)
             .map((agent) => agent.agentId),
     }, (agentId) => agentId ? () => router.push(`/settings/agents/${agentId}` as never) : undefined);
-    return <AccountDetailUsedBySectionView rows={rows} testID={props.testID} action={props.action}>{props.children}</AccountDetailUsedBySectionView>;
+    return <AccountDetailUsedBySectionView rows={[...rows, ...presetRows]} testID={props.testID} action={props.action}>{props.children}</AccountDetailUsedBySectionView>;
 });
 
 /** One machine the account works on, with its presence. */

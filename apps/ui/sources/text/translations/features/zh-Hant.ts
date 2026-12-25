@@ -6239,6 +6239,7 @@ const zhHant: ConnectedServicesSettingsCopy = {
     detailRemovePooledConfirm: '此帳號屬於一個帳號池。仍要移除嗎？',
     detailRemovePooledConfirmNamed: ({ pool }) => `此帳號屬於帳號池「${pool}」。仍要移除嗎？`,
     detailRemoveAccountConfirm: ({ name }) => `移除${name}？`,
+    detailRemovePresets: ({ names }) => `使用它的機器預設組合：${names}。在你為它們選擇其他帳戶之前，無法建立機器。`,
     detailRemoveSavedSecrets: "此連線建立的已儲存密鑰若未在其他地方使用，也會一併刪除。個別儲存或仍在使用的密鑰會保留在「已儲存的密鑰」中。",
     detailRemoveSavedSecretCleanupIncomplete: "帳號已移除。部分密鑰無法檢查或刪除，你可以在「已儲存的密鑰」中查看。",
     detailRemoveSavedSecretCleanupUnreadablePresets: "帳號已移除。Happier 無法確認機器預設是否使用了某些密鑰，因此保留了這些密鑰。你可以在「已儲存的密鑰」中查看。",
