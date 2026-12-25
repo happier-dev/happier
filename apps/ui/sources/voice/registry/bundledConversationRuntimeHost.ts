@@ -3,6 +3,8 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
+import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
+import { readDeliveredAnswerSessionId } from '@/voice/context/spokenActionOutcome';
 import type {
   BundledAdmittedCanonicalTranscriptPersistenceEvent,
   BundledDirectMediaBindingOwnership,
@@ -850,6 +852,17 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       return createDefaultRealtimeToolBarrier({
         ...deps,
         voiceSessionBinding: binding,
+        async submitResults(responseId, results, signal) {
+          await deps.submitResults(responseId, results, signal);
+          if (signal.aborted || !generation.isCurrent()) return;
+          for (const result of results) {
+            if (result.status !== 'success') continue;
+            const sessionId = readDeliveredAnswerSessionId(result.output);
+            if (!sessionId) continue;
+            const address = normalizeSessionAddress(resolvePreferredServerIdForSessionId(sessionId) ?? serverId, sessionId);
+            if (address) voiceHooks.onSessionAnswerDelivered(address);
+          }
+        },
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();
           return liveBinding ? resolveToolSessionAddress({ binding: liveBinding }) : null;

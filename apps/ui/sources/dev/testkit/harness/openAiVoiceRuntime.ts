@@ -80,7 +80,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   credentialSource?: 'savedSecret' | 'connectedAccount';
   voice?: unknown;
   serverFeatures?: FeaturesResponse;
-  voiceRequest?: (path: string) => Response | undefined | Promise<Response | undefined>;
+  serverIdentityId?: string;
+  voiceRequest?: (path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>;
   /** The Session's own computer answering a relayed call; undefined leaves the method unanswered. */
   sessionRpc?: (method: string, params: unknown) => unknown;
 }> = {}): Promise<OpenAiVoiceRuntimeEnvironment> {
@@ -565,7 +566,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
         return Response.json(options.serverFeatures);
       }
       const url = String(input);
-      const voiceResponse = await options.voiceRequest?.(new URL(url).pathname);
+      const voiceResponse = await options.voiceRequest?.(new URL(url).pathname, init);
       if (voiceResponse) return voiceResponse;
       const upgradeResponse = upgradeHome.handle(new URL(url).pathname, init);
       if (upgradeResponse) return upgradeResponse;
@@ -673,6 +674,11 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       additionalRequestOrigins: ['https://api.openai.com'],
       accountId: 'openai-composed-account',
       credentialScope: 'restored-home',
+      ...(options.serverIdentityId ? {
+        serverIdentityId: options.serverIdentityId,
+        credentials: { token: (await import('@/dev/testkit/fixtures/accountToken'))
+          .createAccountTokenForTests('openai-composed-account', { currentAccount: true }) },
+      } : {}),
       // Cold restore is boot-only. This reusable recipe can follow a retained
       // Account transport after its prior content lifetime has been retired.
       activation: apiSocket.getMachineRequestScope() ? 'switch' : undefined,

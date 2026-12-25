@@ -58,7 +58,8 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
 type VoiceSessionWatch = 'watching' | 'told' | Readonly<{ runId: string }>;
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch>();
+/** An answer delivered by a tool covers just the next Ready. A watch takes precedence. */
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | 'answered'>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -281,13 +282,25 @@ function tellsRunEnded(message: Message, runId: string): boolean {
 }
 
 /** Whether a watch speaks for the Session's current work, after these new messages. */
-function isToldByWatch(address: SessionAddress, messages: readonly Message[]): boolean {
+function isToldByWatch(address: SessionAddress, messages: readonly Message[], alreadyThere = false): boolean {
   const key = sessionAddressKey(address);
   const watch = voiceAttemptSessionWatches.get(key);
-  if (watch === 'told' && messages.some(message => message.kind === 'user-text')) voiceAttemptSessionWatches.delete(key);
+  if ((watch === 'told' || (watch === 'answered' && !alreadyThere)) && messages.some(message => message.kind === 'user-text')) {
+    voiceAttemptSessionWatches.delete(key);
+    return false;
+  }
   // The Session answers the end of its Run next, and the watch has that covered.
-  if (typeof watch === 'object' && messages.some(message => tellsRunEnded(message, watch.runId))) voiceAttemptSessionWatches.set(key, 'told');
-  return typeof voiceAttemptSessionWatches.get(key) === 'string';
+  if (typeof watch === 'object' && messages.some(message => tellsRunEnded(message, watch.runId))) {
+    voiceAttemptSessionWatches.set(key, 'told');
+    return true;
+  }
+  return watch === 'watching' || watch === 'told';
+}
+
+function consumeDeliveredSessionAnswer(key: string): boolean {
+  if (voiceAttemptSessionWatches.get(key) !== 'answered') return false;
+  voiceAttemptSessionWatches.delete(key);
+  return true;
 }
 
 function canInterruptForAssistantReply(
@@ -414,6 +427,11 @@ export const voiceHooks = {
     else voiceAttemptSessionWatches.delete(sessionAddressKey(address));
   },
 
+  onSessionAnswerDelivered(address: SessionAddress): void {
+    const key = sessionAddressKey(address);
+    if (!voiceAttemptSessionWatches.has(key)) voiceAttemptSessionWatches.set(key, 'answered');
+  },
+
   /** Whether the Session is in the middle of a turn, as its Home last said. */
   isSessionWorking(address: SessionAddress): boolean {
     return resolveVoiceContextSessionFromState(address, storage.getState())?.latestTurnStatus === 'in_progress';
@@ -452,7 +470,7 @@ export const voiceHooks = {
     messages = messages.filter(message => isAgentThreadTextConversationTurnMeta('meta' in message ? message.meta : undefined));
     if (messages.length === 0) return;
     const sessionId = address.sessionId;
-    const toldByWatch = isToldByWatch(address, messages);
+    const toldByWatch = isToldByWatch(address, messages, alreadyThere);
     if (VOICE_CONFIG.DISABLE_MESSAGES) return;
     const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
@@ -534,6 +552,10 @@ export const voiceHooks = {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     const sessionId = address.sessionId;
+    const key = sessionAddressKey(address);
+    // Ready can queue while the tool is still waiting for the answer.
+    const admit = () => !consumeDeliveredSessionAnswer(key);
+    if (!admit()) return;
     const admitted = admitTurnEnd(address, messages);
     if (!admitted) return;
     const { sink, speaksReply } = admitted;
@@ -555,13 +577,15 @@ export const voiceHooks = {
       ...formatterPrefs,
       // The Session the person works with may speak its reply from Summaries on; any other keeps its update level.
       voiceShareRecentMessages: speaksReply || formatterPrefs.voiceShareRecentMessages,
-    }));
+    }), admit);
   },
 
   /** A failed turn sends no Ready. It is said where a finished one would be. */
   onTurnFailed(addressInput: SessionAddress, cause: string | null) {
     const address = normalizeLifecycleAddress(addressInput);
-    const sink = address && admitTurnEnd(address)?.sink;
+    if (!address) return;
+    consumeDeliveredSessionAnswer(sessionAddressKey(address));
+    const sink = admitTurnEnd(address)?.sink;
     if (!sink) return;
     const message = t('voicePresence.sessionWatch.failed', { name: voiceHooks.readSessionName(address) });
     announceAssistantText(sink, address.sessionId, message);

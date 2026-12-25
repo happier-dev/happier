@@ -27,6 +27,7 @@ vi.mock('@/voice/runtime/input/loadWebVad.web', () => ({
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+import { createDeferred } from '@/dev/testkit';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
@@ -63,7 +64,7 @@ class HostedVoiceSocket extends XaiVoiceWebSocket {
     }
 }
 
-const voiceRequest = vi.fn<(path: string) => Response | undefined>();
+const voiceRequest = vi.fn<(path: string, init?: RequestInit) => Response | undefined | Promise<Response | undefined>>();
 const sessionRpc = vi.fn<(method: string, params: unknown) => unknown>();
 let environment: Awaited<ReturnType<typeof createOpenAiVoiceRuntimeEnvironment>>;
 
@@ -586,6 +587,95 @@ describe('a Session watched by speaking', () => {
             await settled();
 
             expect(await call.askFor('Yes', 'sendSessionMessage', message)).toMatchObject(tried);
+        });
+    });
+
+    it.each([
+        { ends: 'before', shared: true }, { ends: 'after', shared: true }, { ends: 'after', shared: false },
+    ] as const)('says no end of a turn whose answer Voice was given to tell (turn ends $ends the answer, answers shared: $shared)', async ({ ends, shared }) => {
+        const [{ createExternalActionAccountHttpBoundary }, { createMachineReadBatchResponseFixture }, { actionSpecToActionDefinitionV1 }, { getActionSpec },
+            { getActiveServerSnapshot }, { voiceHooks }] = await Promise.all([
+            import('@/dev/testkit/harness/externalActionAccountHttpBoundary'), import('@/dev/testkit/fixtures/machineFixtures'),
+            import('@happier-dev/protocol/actions/actionCatalog'), import('@happier-dev/protocol/actions/actionSpecs'),
+            import('@/sync/domains/server/serverRuntime'), import('@/voice/context/voiceHooks'),
+        ]);
+        await environment.dispose();
+        environment = await createOpenAiVoiceRuntimeEnvironment({ voiceRequest, sessionRpc, serverIdentityId: 'srv_watch' });
+        const accountId = 'openai-composed-account';
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        const address = { serverId, sessionId };
+        /** The Home says that a turn ended there; nobody has the Session open. */
+        const turnEnds = () => {
+            storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, latestTurnStatus: 'completed' }]);
+            voiceHooks.onReady(address, []);
+        };
+        const onMachine = { ...metadata, machineId: 'm1' };
+        environment.sessionHttp.replaceSession(sessionId, { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true,
+            activeAt: Date.now(), metadata: onMachine }), latestTurnStatus: 'in_progress' });
+        storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, active: true, presence: 'online', encryptionMode: 'plain',
+            metadata: onMachine, latestTurnStatus: 'in_progress' })]);
+        const answer = createDeferred<void>();
+        const boundaries = await Promise.all((['action.spec.get', 'session.message.send'] as const).map(actionId =>
+            createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_watch', accountId, machineId: 'm1', tokenEpoch: 0, actionId,
+                execute: async () => {
+                    if (actionId === 'action.spec.get') return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
+                        { surface: 'voice', includeOutputSchema: true }) };
+                    await answer.promise;
+                    if (ends === 'before') turnEnds();
+                    return { status: 'replied', localId: 'told', outcome: { kind: 'answer', text: 'All green',
+                        messageRef: { kind: 'session', session: { serverId: 'srv_watch', sessionId }, messageId: 'answer' } } };
+                } })));
+        const others = voiceRequest.getMockImplementation()!;
+        voiceRequest.mockImplementation(async (path, init) => {
+            for (const boundary of boundaries) {
+                const machine = { ...boundary.machine, operationProtocolCapabilitiesRevision: 1,
+                    operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+                if (path === '/v1/machines') return Response.json([machine]);
+                if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machine.id ? machine : null);
+                const answer = await boundary.handle(new URL(path, serverUrl), init);
+                if (answer) return answer;
+            }
+            return await others(path, init);
+        });
+        await withCall(async call => {
+            const { settings } = storage.getState();
+            storage.setState({ settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, shareRecentMessages: shared } } } });
+            useVoiceTargetStore.getState().setPrimaryActionSessionAddress(address);
+            const finishes = () => call.spokenTexts().filter(text => text?.includes('finished working')).length;
+            const reply = call.askFor('Tell it to run the tests and tell me what it says', 'sendSessionMessage',
+                { sessionId, message: 'Run the tests', reply: 'wait' });
+            void reply.catch(() => {});
+            await vi.waitFor(() => expect(call.sent().some(event => event.item?.type === 'force_message'
+                && event.item.content[0].text === t('voiceSurface.sessionReplyAwaited'))).toBe(true));
+            call.beginReply('waiting_for_the_session');
+            call.endReply('waiting_for_the_session');
+            await settled();
+            const requests = call.replyRequests();
+            expect(finishes()).toBe(0);
+            answer.resolve();
+            const told = await reply;
+            expect(told).toMatchObject({ status: 'replied', outcome: { kind: 'answer' } });
+            if (shared) expect(told.outcome.text).toBe('All green');
+            else expect(told.outcome).not.toHaveProperty('text');
+            await vi.waitFor(() => expect(call.replyRequests()).toBe(requests + 1));
+            call.beginReply('told');
+            call.playReply('told');
+            await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+            call.endReply('told', [{ type: 'message', role: 'assistant', content: [{ type: 'audio', transcript: shared ? 'All green' : 'There is an answer' }] }]);
+            await settled();
+            for (const source of call.speaker.sources) source.onended?.();
+            await settled();
+            if (ends === 'after') turnEnds();
+            await settled();
+            expect(finishes()).toBe(shared ? 0 : 1);
+            if (!shared) {
+                call.beginReply('finished');
+                call.endReply('finished');
+            }
+            // The closed Session does other work without Voice waiting on an answer.
+            storage.getState().applySessions([{ ...storage.getState().sessions[sessionId]!, latestTurnStatus: 'in_progress' }]);
+            turnEnds();
+            await vi.waitFor(() => expect(finishes()).toBe(shared ? 1 : 2));
         });
     });
 

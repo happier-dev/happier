@@ -5,7 +5,7 @@ import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { SessionMessageSendActionResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionMessageSendActionResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { t } from '@/text';
@@ -57,6 +57,18 @@ function readOwnerOutput(envelope: Record<string, unknown>) {
   const { ok: _ok, summary: _summary, ...result } = record(envelope.result) ?? envelope;
   const { ask, body } = splitVoiceApprovalAsk(result);
   return { body, ask: ask.voiceApprovalGuidance ? ask : splitVoiceApprovalAsk(envelope).ask };
+}
+
+export function readDeliveredAnswerSessionId(result: unknown): string | undefined {
+  const envelope = record(result);
+  if (envelope?.ok !== true) return undefined;
+  const { body } = readOwnerOutput(envelope);
+  if (body.status !== 'replied') return undefined;
+  const reply = SessionMessageSendResultV1Schema.safeParse(body).data;
+  if (reply?.status !== 'replied' || reply.outcome.kind !== 'answer'
+    || !('text' in reply.outcome) || !reply.outcome.text.trim()) return undefined;
+  const messageRef = 'messageRef' in reply.outcome ? reply.outcome.messageRef : reply.inputMessageRef;
+  return messageRef?.session.sessionId;
 }
 
 /** While its request is open, no Action has done anything: say so, and what the person has to do. */
