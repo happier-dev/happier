@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
 import { resolveFailedFirstLaunchAccountSwitch } from '@/session/agentTransition/failedFirstLaunch';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1 } from '@happier-dev/protocol';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
@@ -6,9 +8,9 @@ import { resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/se
 import { resolveCatalogAgentId } from '@/agent/catalog/resolution';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
+import { resolveMachineControlLocalityProof, resolveSessionMachineWorkspacePath } from '@/session/machineControlLocality';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionOwnerLocality, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { readConnectedServiceBindingsOrEmpty } from "@/daemon/connectedServices/sessionAuthSwitch/credentialApplicationState";
@@ -96,6 +98,8 @@ export async function resolveInactiveConnectedServiceSessionContext(
   candidatePersistedSessionFile?: string;
   metadata?: Record<string, unknown> | null;
   failedFirstLaunch?: 'retry_original_transition';
+  /** False once the Session is archived or belongs to another computer: a wait recorded here has nothing left to continue. */
+  continuesHere: boolean;
 }> | null> {
   const [rawSession, accountEncryptionCurrentness] = await Promise.all([
     fetchSessionByIdCompat({ reason: 'session-control',
@@ -129,8 +133,13 @@ export async function resolveInactiveConnectedServiceSessionContext(
     currentMachineId: input.currentMachineId,
     candidatePath: metadata.path,
   });
+  const locality = rawSession.archivedAt == null ? readSessionOwnerLocality({ metadata, rawSession }) : null;
+  const continuesHere = locality !== null && await resolveMachineControlLocalityProof({ credentials: { token: input.token },
+    sessionMachineId: locality.machineId, sessionHost: locality.host, sessionHomeDir: locality.homeDir, currentMachineId: input.currentMachineId,
+    currentMachineHost: readLocalHostIdentity().machineName, currentMachineHomeDir: homedir() }) !== null;
   return {
     agentId,
+    continuesHere,
     failedFirstLaunch: agentId ? await resolveFailedFirstLaunchAccountSwitch({
       token: input.token,
       sessionId: input.sessionId,

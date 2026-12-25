@@ -412,7 +412,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         });
         const scheduler = new RuntimeAuthRecoveryScheduler({ nowMs: () => nowMs, jitterMs: () => 0,
             recover: async input => await handleConnectedServiceRuntimeAuthFailureForSession({ ...input, getChildren: () => [], switchCoordinator: coordinator,
-                resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: { v: 2, bindingsByServiceId: {
+                resolveInactiveSession: async () => ({ agentId: 'claude', continuesHere: true, connectedServices: { v: 2, bindingsByServiceId: {
                     [serviceId]: { source: 'connected', selection: 'group', groupId } } } }),
                 settleSupersedingRuntimeGroupGeneration: async ({ result }) => ({ serviceId, groupId: 'pool', profileId: result.activeProfileId!, generation: result.generation!,
                     credentialRevision, proof: { status: 'verified', source: 'spawn', providerAccountId: 'A', credentialRevision } }) as never,

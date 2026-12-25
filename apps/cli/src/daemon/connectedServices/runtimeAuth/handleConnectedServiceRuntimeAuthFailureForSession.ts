@@ -75,6 +75,7 @@ type InactiveRuntimeAuthSession = Readonly<{
   vendorResumeId?: string | null;
   cwd?: string | null;
   candidatePersistedSessionFile?: string | null;
+  continuesHere?: boolean;
 }>;
 type RuntimeAuthFailureSourceBinding = Readonly<{
   serviceId: ConnectedAccountServiceKey;
@@ -286,12 +287,12 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
   return input.withOrdinarySourceResolvers ? await input.withOrdinarySourceResolvers(authorize) : await authorize(input);
 }
 
-/** No process is left to compare the failure with, so the wait holds while the ended Session still chooses the same pool. */
+/** No process is left to compare the failure with, so the wait holds while the ended Session belongs here and still chooses the same pool. */
 function isDuePoolWaitOfEndedSession(
   { classification, recoveryInvocationSource }: Pick<RuntimeAuthFailureSourceInput, 'classification' | 'recoveryInvocationSource'>,
   inactive: InactiveRuntimeAuthSession,
 ): boolean {
-  if (recoveryInvocationSource !== 'scheduler_retry' || classification?.kind !== 'usage_limit' || !classification.groupId) return false;
+  if (!inactive.continuesHere || recoveryInvocationSource !== 'scheduler_retry' || classification?.kind !== 'usage_limit' || !classification.groupId) return false;
   const serviceId = readBuiltInLegacyConnectedAccountServiceKeyIngress(classification.serviceId);
   return parseConnectedServiceBindingSelections(inactive.connectedServices).some(selection =>
     selection.kind === 'group' && selection.serviceId === serviceId && selection.groupId === classification.groupId);
