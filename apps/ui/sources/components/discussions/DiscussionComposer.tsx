@@ -46,6 +46,7 @@ import type { SessionCollaborationAvailability } from '@/hooks/session/useSessio
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { reportDiscussionTypingEdit, stopDiscussionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
 import { t } from '@/text';
+import { DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX, orderDiscussionMentionSuggestions } from './discussionMentionOrder';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { DiscussionComposerMount } from './DiscussionComposerMount';
@@ -330,6 +331,7 @@ export function DiscussionComposer(props: Readonly<{
                 if (participant.kind === 'session') sessionIds.add(participant.sessionId);
             }
         }
+        const hereSessionIds = new Set(sessionIds);
         if (sessionCandidates?.kind === 'succeeded') {
             for (const candidate of sessionCandidates.value.candidates) {
                 if (candidate.kind === 'session') sessionIds.add(candidate.selection.session.sessionId);
@@ -405,7 +407,7 @@ export function DiscussionComposer(props: Readonly<{
                     if (!matchesComposerSuggestionQuery(display.displayLabel, scoped.scopedQuery)) continue;
                     if (sessionCount >= limit) break;
                     const payload = buildDiscussionModelSlotMentionPayload(participant.participant.participantSlotId, display.displayLabel);
-                    suggestions.push({ kind: 'session', key: `discussion-model:${participant.participant.participantSlotId}`,
+                    suggestions.push({ kind: 'session', key: `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}`,
                         text: formatInlineReferenceTokenV1(payload), label: display.displayLabel,
                         structuredInput: payload,
                         ...(display.agentId ? { icon: <SessionAgentCatalogIdentityIcon agentId={display.agentId}
@@ -415,7 +417,13 @@ export function DiscussionComposer(props: Readonly<{
                 }
             }
         }
-        return isCurrent() ? suggestions : [];
+        if (!isCurrent()) return [];
+        return parsedQuery?.trigger !== '@' ? suggestions : orderDiscussionMentionSuggestions(suggestions, {
+            accountIds: new Set(roster ? (roster.accountActors ?? []).map(actor => actor.accountId)
+                : (invited?.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : [])),
+            sessionIds: hereSessionIds,
+            group: t('session.collaboration.discussion.participants.hereGroup'),
+        });
     }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
 
     const onSendProp = props.onSend;
