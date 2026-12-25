@@ -85,7 +85,7 @@ it.each([false, true])('reads canonical Inbox rows with Voice approval delegatio
         stalledSessions: [], landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
     const model: InboxModel = {
         invokePluginSessionControl: async () => ({ kind: 'unavailable' }),
-        source: { isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
+        source: { audienceScopes: new Map(), isDataReady: true, sessionsById: {}, sessionListRowsByServerId: {},
             ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
         ...createInboxAttentionFixture(serverId),
         noticeInvestigation: createAccountNoticeInvestigation({ scope: { serverId, accountId: 'session-account' },

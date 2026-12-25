@@ -44,7 +44,7 @@ describe('observeRequesterMachineNotices pagination (B3A) and cross-key stabilit
             credentials,
             request,
             accountLifetime: { scope: { serverId: 'server-short', accountId: 'notice-page-short' }, isCurrent: () => true, isReleased: () => false, onRetire: () => ({ dispose: () => {} }) },
-            resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+            resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
         });
         try {
             await vi.waitFor(() => expect(kvListCalls).toHaveLength(1));
@@ -89,7 +89,7 @@ describe('observeRequesterMachineNotices pagination (B3A) and cross-key stabilit
             credentials,
             request,
             accountLifetime: { scope: { serverId: 'server-full', accountId: 'notice-page-full' }, isCurrent: () => true, isReleased: () => false, onRetire: () => ({ dispose: () => {} }) },
-            resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+            resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
         });
         try {
             await vi.waitFor(() => expect(kvListCalls).toHaveLength(2));
@@ -131,7 +131,7 @@ describe('observeRequesterMachineNotices pagination (B3A) and cross-key stabilit
             credentials,
             request,
             accountLifetime: { scope: { serverId: 'server-cross', accountId: 'notice-no-cross-key' }, isCurrent: () => true, isReleased: () => false, onRetire: () => ({ dispose: () => {} }) },
-            resolveAccountEncryption: async () => ({ accountMode: 'plain', encryption: null }),
+            resolveAccountEncryption: async () => ({ accountMode: 'plain' as const, encryption: null }),
             readBorrowedAccountEncryptionCurrentness: async () => {
                 borrowedCurrentnessCalls += 1;
                 return currentness;

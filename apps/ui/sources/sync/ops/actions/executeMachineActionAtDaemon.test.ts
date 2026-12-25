@@ -183,7 +183,7 @@ it.each([
     const effects: unknown[] = [];
     let publications = 0;
     const executor = createActionExecutor({
-        actionAutomations: createActionAutomationPortV1({ accountId: 'owner', seed: async () => ({ v: 1, rows: [] }) }),
+        actionAutomations: createActionAutomationPortV1({ accountId: 'owner', seed: async () => ({ v: 1, rows: [] }), settle: async () => [] }),
         resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: input.environmentId } }),
         // The native Artifact boundary can publish on the first press and open an exact Home-authorized candidate on Confirm.
         prepareDeploymentTeardown: async ({ input: operands, context }) => {

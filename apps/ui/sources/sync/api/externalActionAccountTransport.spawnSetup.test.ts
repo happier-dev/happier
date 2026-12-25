@@ -8,7 +8,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
-import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 const homes = createHomeGovernanceHarness();
@@ -82,7 +82,7 @@ describe('original Account encrypted spawn setup transport', () => {
             [otherServerId, 'machine-1', otherServerId],
         ]) {
             const localTarget = { serverId, machineId: executionTarget.machineId };
-            const input = SessionSpawnNewActionInputV2Schema.parse({ executionTarget: localTarget,
+            const input = SessionSpawnNewMachineActionInputV2Schema.parse({ executionTarget: localTarget,
                 directory: { kind: 'path', path: '/project' }, sessionPlacement: { kind: 'machine', target: localTarget,
                     projectFilesSource: { target: { serverId: sourceHome, machineId }, directory: '/project' } } });
             expect(projectSessionSpawnHome(input, executionTarget)).toMatchObject({ executionTarget,

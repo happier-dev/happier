@@ -454,7 +454,7 @@ it.each([
         expect(events).toEqual(['birth', 'machine-binding', 'content', 'onboarding']);
         const account = await captureLazyActionAccountContext(serverId);
         try {
-            const owned = await readUiOwnedSessionForAction(account, { serverId, sessionId: 'browser-bot' }, { surface: 'ui' });
+            const owned = await readUiOwnedSessionForAction(account, { serverId, sessionId: 'browser-bot' }, {});
             expect(owned.executionTarget).toEqual({ machineId: 'asleep-machine', agentId: 'codex' });
             // First Pending activation has no provider resume id: its persisted
             // birth must already identify the connected-service materialization.

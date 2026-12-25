@@ -128,7 +128,9 @@ describe('W30-L UI Iroh WebSocket, Xterm WebView, WebCodecs & Local Services sto
             endpointId: 'ep_w30l_1',
             randomBytes: (len) => new OrigUint8Array(len).fill(9),
             openStream: async () => ({
+                streamId: 'stream-w30l',
                 remoteEndpointId: 'ep_w30l_1',
+                observedPath: 'unknown',
                 write: async (chunk: Uint8Array) => {
                     written.push(chunk);
                     if (!upgradeHandled) {

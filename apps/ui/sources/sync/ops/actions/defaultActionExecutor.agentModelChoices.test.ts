@@ -103,9 +103,11 @@ describe('background model selection through Account Settings Actions', () => {
             if (snapshot.content?.t !== 'plain') throw new Error('Expected the persisted plain Account envelope');
             const stored = settingsParse(snapshot.content.v);
             expect(stored[SCM_DIFF_SUMMARY_SETTING_KEYS.runner]).toEqual(summary);
-            expect(stored.sessionReplaySummaryRunnerV1).toEqual(runner);
+            const storedRunner = stored.sessionReplaySummaryRunnerV1;
+            expect(storedRunner).toEqual(runner);
+            if (!storedRunner || 'mode' in storedRunner) throw new Error('Expected an explicit Session replay summary model');
             const request = ExecutionRunStartRequestSchema.parse({ intent: 'task', backendTarget: readBackendTargetRefV2(runner.modelSelection.agentTargetKey),
-                modelSelection: stored.sessionReplaySummaryRunnerV1!.modelSelection, permissionMode: 'no_tools',
+                modelSelection: storedRunner.modelSelection, permissionMode: 'no_tools',
                 retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', instructions: 'Summarize the conversation' });
             expect(request.modelSelection).toEqual(choice.modelSelection);
         } finally { await home.dispose(); }

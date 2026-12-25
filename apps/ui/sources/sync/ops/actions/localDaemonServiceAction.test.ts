@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { SystemTaskResult } from '@happier-dev/protocol/system/tasks/spec';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -118,7 +119,7 @@ describe('local daemon service Actions through the native task owner', () => {
         expect(task).toMatchObject({ kind, params: { target: { kind: 'local' } } });
         expect(task?.params).not.toHaveProperty('relayUrl');
         const taskId = 'personal-home-task-1';
-        const result = { protocolVersion: 1, taskId, ok: true, data };
+        const result = { protocolVersion: 1, taskId, ok: true, data } satisfies SystemTaskResult;
         manual.emitResult(taskId, result);
         await expect(pending).resolves.toMatchObject({ ok: true, result: { taskId, result } });
     });
