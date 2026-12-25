@@ -16909,6 +16909,7 @@ const ca: SecretsSettingsCopy = {
     storagePlain: 'Gestionat pel Home',
     editStorageDescription: 'Mantén-lo gestionat pel Home: el teu Home pot fer servir aquest secret i les programacions continuen.\n\nXifra: només el poden llegir els teus dispositius i les persones amb qui el comparteixes. La feina del teu Home que el fa servir s’atura.',
     encryptStorage: 'Xifra',
+    encryptOnSaveDescription: 'El teu Home no permet secrets gestionats pel Home. Si deses, aquest es xifrarà i la feina del teu Home que el fa servir s’aturarà.',
     keepHomeManaged: 'Mantén-lo gestionat pel Home',
     storagePlainDescription: 'Aquest Home el desa i el pot llegir per lliurar-lo.',
     kindPasskey: "Clau d'accés",

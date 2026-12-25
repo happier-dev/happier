@@ -14,6 +14,7 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
     ...(typeof value.secretId === 'string' ? { secretId: value.secretId } : {}),
     ...(typeof value.name === 'string' ? { name: value.name } : {}),
     ...(typeof value.kind === 'string' ? { kind: value.kind } : {}),
+    ...(typeof value.storage === 'string' ? { storage: value.storage } : {}),
   }; };
   return { id, title, safety: read ? 'safe' : 'danger', approval: { result: read ? 'none' : 'required' },
     // Deleting loses the value; creating and editing your own secret are reversible.
@@ -32,6 +33,11 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
           visibleWhen: { op: 'not' as const, predicate: { op: 'truthy' as const, path: 'source' } },
         } : {}),
       }] : []),
+      ...(id === 'secrets.update' ? [{ path: 'storage', title: 'Storage', widget: 'select' as const,
+        description: 'Needed with a new value for a Home-managed key of an encrypted Account. Without it a rename keeps the form.',
+        options: [{ value: 'home_managed', label: 'Home-managed: the Home can use it, schedules go on' },
+          { value: 'encrypted', label: 'Encrypted: work on the Home that uses it stops' }],
+      }] : []),
     ] },
     ...(id === 'secrets.create' || id === 'secrets.update' ? { approvalInputCustody: 'live_only' as const } : {}),
     ...(id === 'secrets.delete' ? { approvalPresentation: { summary: () => null, retainInputOnSettlement: true,
@@ -42,7 +48,7 @@ function secretSpec<TId extends PersonalSavedSecretActionIdV1>(id: TId, title: s
   };
 }
 // Values are admitted only by the stdin/hidden-prompt adapter after argv parsing.
-const secretCli = z.strictObject({ secretId: z.string().check(z.minLength(1)), rename: inputs['secrets.update'].shape.name,
+const secretCli = z.strictObject({ secretId: z.string().check(z.minLength(1)), rename: inputs['secrets.update'].shape.name, storage: inputs['secrets.update'].shape.storage,
   source: z.optional(SavedSecretExternalSourceV1Schema) });
 function createPersonalSavedSecretActionSpecsV1() {
   return [
@@ -70,7 +76,7 @@ function createPersonalSavedSecretActionSpecsV1() {
   { ...secretSpec('secrets.delete', 'Delete private Saved Secret', 'Delete a private Saved Secret from your account.'),
     projectObservationOutput: raw => outputs['secrets.delete'].safeParse(raw).data ?? {},
     cli: { acceptsServerId: true,
-    inputSchema: z.extend(z.omit(secretCli, { rename: true, source: true }), {
+    inputSchema: z.extend(z.omit(secretCli, { rename: true, source: true, storage: true }), {
       confirmedUnreadableReferences: inputs['secrets.delete'].shape.confirmedUnreadableReferences,
     }),
     commands: [{ path: ['secrets', 'delete'], positionals: ['secretId'], visibility: 'canonical' as const }] } },

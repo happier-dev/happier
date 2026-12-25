@@ -16818,6 +16818,7 @@ const zhHant: SecretsSettingsCopy = {
     storagePlain: '由 Home 管理',
     editStorageDescription: '保持由 Home 管理：你的 Home 可以使用此密鑰，排程會繼續。\n\n加密：只有你的裝置和你與之分享的人可以讀取。你的 Home 上使用它的工作會停止。',
     encryptStorage: '加密',
+    encryptOnSaveDescription: '你的 Home 不允許由 Home 管理的密鑰。儲存後，此密鑰會被加密，你的 Home 上使用它的工作會停止。',
     keepHomeManaged: '保持由 Home 管理',
     storagePlainDescription: '此 Home 會儲存它，並可讀取以便傳遞。',
     kindPasskey: "通行密鑰",

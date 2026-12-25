@@ -16945,6 +16945,7 @@ const fr: SecretsSettingsCopy = {
     storagePlain: 'Géré par le Home',
     editStorageDescription: 'Laisser géré par le Home : ton Home peut utiliser ce secret et les programmations continuent.\n\nChiffrer : seuls tes appareils et les personnes avec qui tu le partages peuvent le lire. Le travail de ton Home qui l’utilise s’arrête.',
     encryptStorage: 'Chiffrer',
+    encryptOnSaveDescription: 'Ton Home n’autorise pas les secrets gérés par le Home. Si tu enregistres, celui-ci sera chiffré et le travail de ton Home qui l’utilise s’arrêtera.',
     keepHomeManaged: 'Laisser géré par le Home',
     storagePlainDescription: 'Ce Home le stocke et peut le lire pour le transmettre.',
     kindPasskey: "Clé d'accès",

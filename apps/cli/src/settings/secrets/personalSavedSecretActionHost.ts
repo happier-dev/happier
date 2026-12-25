@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, selectSavedSecretSourceForVerification, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, resolvePersonalSavedSecretStorageV1, selectSavedSecretSourceForVerification, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { prepareSavedSecretResourceUpdateContentV1, sealSavedSecretResourceStoredContentV1, type SavedSecretExternalSourceV1, type SavedSecretStorageRefusalV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { listAccountSettingsSavedSecretReferences } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { PluginSecretSourceStoreResultV1Schema, type PluginSecretSourceListResultV1, type PluginSecretSourceStoreResultV1 } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -97,6 +97,7 @@ async function withOwnedSavedSecretOperation<T>(params: CliOwnedSavedSecretOpera
 }
 export type OwnedSavedSecretUpdateForOperationInput = CliOwnedSavedSecretOperationParams & Readonly<{
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1; signal?: AbortSignal;
+    toMode?: 'plain' | 'e2ee'; refuseStorage?: (reason: SavedSecretStorageRefusalV1) => never;
     executeMutation?(input: SharedSavedSecretUpdateInputV1): Promise<unknown>;
 }>;
 type CliAccountContentStorageContext = Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
@@ -108,7 +109,8 @@ async function prepareOwnedSavedSecretResourceUpdate(owner: OwnedSavedSecretOper
     const storage = resolvedStorage ?? await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
     const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
         resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
-        resourceDataKey: resource.resourceDataKey, nextName: input.nextName, nextValue: input.nextValue, nextSource: input.nextSource });
+        resourceDataKey: resource.resourceDataKey, nextName: input.nextName, nextValue: input.nextValue, nextSource: input.nextSource,
+        toMode: input.toMode, refuseStorage: input.refuseStorage });
     if (!prepared) refusal('secret_unavailable');
     const { content, mode: nextMode } = prepared;
     const convertingToE2ee = nextMode === 'e2ee' && resource.encryptionMode === 'plain';
@@ -422,7 +424,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             },
             update: async args => updateOwnedSavedSecretResource(owner, await findOwned(args.secretId, args.expectedUpdatedAt), { ...params, resourceId: args.secretId,
                 expectedRevision: args.expectedUpdatedAt, nextName: args.name, nextValue: args.value, nextSource: args.source, signal: context.signal,
-                executeMutation: mutate,
+                ...resolvePersonalSavedSecretStorageV1(args.storage), executeMutation: mutate,
             }),
             delete: async args => {
                 await findOwned(args.secretId, args.expectedUpdatedAt);

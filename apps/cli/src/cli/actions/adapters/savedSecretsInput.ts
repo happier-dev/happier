@@ -174,7 +174,8 @@ export async function prepareSavedSecretsCliInput(params: Readonly<{
     const parsed = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.list'].safeParse(await readMetadata(execute, 'secrets.list'));
     if (!parsed.success) invalid('Saved Secret metadata is unavailable.');
     const secret = selectUnique(matchPersonalSavedSecretMetadata(parsed.data.secrets, input.secretId), 'Saved Secret');
-    const resolved = { secretId: secret.secretId, expectedUpdatedAt: input.expectedUpdatedAt ?? secret.updatedAt };
+    const resolved = { secretId: secret.secretId, expectedUpdatedAt: input.expectedUpdatedAt ?? secret.updatedAt,
+      ...(input.storage === undefined ? {} : { storage: input.storage }) };
     if (actionId === 'secrets.delete') return { ...resolved,
       ...(input.confirmedUnreadableReferences === undefined ? {} : { confirmedUnreadableReferences: input.confirmedUnreadableReferences }) };
     if (input.source !== undefined) return { ...resolved, source: input.source,

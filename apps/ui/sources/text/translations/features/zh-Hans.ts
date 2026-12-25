@@ -16798,6 +16798,7 @@ const zhHans: SecretsSettingsCopy = {
     storagePlain: '由 Home 管理',
     editStorageDescription: '保持由 Home 管理：你的 Home 可以使用此密钥，定时任务会继续。\n\n加密：只有你的设备和你与之共享的人可以读取。你的 Home 上使用它的工作会停止。',
     encryptStorage: '加密',
+    encryptOnSaveDescription: '你的 Home 不允许由 Home 管理的密钥。保存后，此密钥会被加密，你的 Home 上使用它的工作会停止。',
     keepHomeManaged: '保持由 Home 管理',
     storagePlainDescription: '此 Home 存储它，并可以读取以便传递。',
     kindPasskey: "通行密钥",

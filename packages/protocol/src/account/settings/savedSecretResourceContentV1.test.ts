@@ -146,7 +146,7 @@ describe('savedSecretResourceContentV1', () => {
       .toMatchObject({ t: 'plain', v: referenced });
     expect(prepareSavedSecretResourceUpdateContentV1({ resourceId: 'cloud-social', resourceMode: 'plain',
       accountMode: 'e2ee', storedContent: { t: 'plain', v: referenced, storage: { kind: 'connectedAccount' } },
-      nextName: 'Renamed' })).toMatchObject({ mode: 'plain', content: { ...referenced, name: 'Renamed' } });
+      nextName: 'Renamed' })).toMatchObject({ mode: 'plain', toMode: 'plain', content: { ...referenced, name: 'Renamed' } });
     expect(JSON.stringify(parsed)).not.toContain('refreshToken');
     expect(SavedSecretResourceContentV1Schema.safeParse({ ...referenced, value: 'token-copy' }).success).toBe(false);
   });
@@ -181,14 +181,14 @@ describe('savedSecretResourceContentV1', () => {
     expect(schema.safeParse({ name: 'Passkey', kind: 'other', source, value: 'flattened' }).success).toBe(false);
     expect(schema.safeParse({ name: 'Passkey', kind: 'token', source }).success).toBe(false);
   });
-  it('keeps imported RP and credential identity immutable on edit while rename converts retained Plain custody', () => {
+  it('keeps imported RP and credential identity immutable on edit while a rename keeps retained Plain custody', () => {
     const source = { kind: 'passkey' as const, rpId: 'example.com', credentialId: 'AQID', userHandle: 'BAUG',
       privateKey: 'BwgJ', algorithm: -7 as const, signCount: 0, backupEligibility: true, backupState: true };
     const storedContent = sealSavedSecretResourceStoredContentV1({ resourceId: 'key', mode: 'plain',
       content: { v: 2, name: 'Passkey', kind: 'other', source } });
     const base = { resourceId: 'key', resourceMode: 'plain' as const, accountMode: 'e2ee' as const, storedContent };
     expect(prepareSavedSecretResourceUpdateContentV1({ ...base, nextName: 'Renamed' })).toEqual({
-      content: { v: 2, name: 'Renamed', kind: 'other', source }, mode: 'e2ee', toMode: 'e2ee' });
+      content: { v: 2, name: 'Renamed', kind: 'other', source }, mode: 'plain', toMode: 'plain' });
     expect(prepareSavedSecretResourceUpdateContentV1({ ...base, nextValue: 'scalar replacement' })).toBeNull();
     expect(prepareSavedSecretResourceUpdateContentV1({ ...base, nextSource: {
       kind: 'external', contribution: { pluginId: 'acme.vault', localId: 'vault' }, account: 'account', reference: 'locator',
@@ -247,6 +247,9 @@ describe('savedSecretResourceContentV1', () => {
     });
     expect(prepareSavedSecretResourceUpdateContentV1({ ...input, toMode: 'plain' })).toEqual({
       content: { ...content, value: 'rotated-key' }, mode: 'plain', toMode: 'plain',
+    });
+    expect(prepareSavedSecretResourceUpdateContentV1({ ...input, nextValue: undefined, nextName: 'Renamed' })).toEqual({
+      content: { ...content, name: 'Renamed' }, mode: 'plain', toMode: 'plain',
     });
     expect(prepareSavedSecretResourceUpdateContentV1({ ...input, resourceMode: 'e2ee' })).toBeNull();
   });

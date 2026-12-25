@@ -3621,6 +3621,50 @@ describe('Saved Secret operations through their real Account and Action owners',
             .toMatchObject({ value: 'rotated-value' });
     });
 
+    it('on an E2EE Account, the update Action keeps the form on a rename and asks for it with a new value', async () => {
+        const account = await openAccount('e2ee');
+        const content = { v: 1 as const, name: 'Key', kind: 'token' as const, value: 'old-value' };
+        account.materialRow('resource-a', 'plain', sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'plain', content }), 3);
+        account.setEffect((path, body) => path.endsWith('/envelope-census') ? Response.json({ resourceId: 'resource-a', revision: 4, nextCursor: null, recipients: [] })
+            : Response.json({ resourceId: SharedSavedSecretUpdateInputV1Schema.parse(body).resourceId, revision: 4 }));
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const execute = createUiPersonalSavedSecretActionExecute(context, createHomeDomainActionExecutorForScope(account.scope));
+            const update = (input: object) => execute({ actionId: 'secrets.update',
+                input: { secretId: 'resource-a', expectedUpdatedAt: 3, ...input }, context: { surface: 'ui' } });
+            const refused = await update({ value: 'new-value' });
+            expect(refused).toMatchObject({ ok: false, errorCode: 'saved_secret_storage_choice_required', effectAttempted: false });
+            expect(refused).toHaveProperty('error', expect.stringMatching(/home_managed.*encrypted/));
+            expect(account.writes).toHaveLength(0);
+            await update({ name: 'Renamed' });
+            await update({ value: 'new-value', storage: 'home_managed' });
+            await update({ value: 'new-value', storage: 'encrypted' });
+        } finally { context.dispose(); }
+        expect(account.writes.filter(write => write.path.endsWith('/update')).map(write => write.body)).toMatchObject([
+            { toMode: 'plain', storedContent: { t: 'plain', v: { name: 'Renamed', value: 'old-value' } } },
+            { toMode: 'plain', storedContent: { t: 'plain', v: { name: 'Key', value: 'new-value' } } },
+            { toMode: 'e2ee', storedContent: { t: 'encrypted' } },
+        ]);
+    });
+
+    it.each([{ value: 'new-value' }, { name: 'Renamed' }])('the update Action never hands an encrypted secret to the Home (%o)', async change => {
+        const account = await openAccount('e2ee');
+        const key = new Uint8Array(32).fill(9);
+        const content = { v: 1 as const, name: 'Key', kind: 'token' as const, value: 'old-value' };
+        account.materialRow('resource-a', 'e2ee', sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-a', mode: 'e2ee',
+            resourceDataKey: key, content, randomBytes: tweetnacl.randomBytes }), 3, key);
+        account.setEffect(() => Response.json({ resourceId: 'resource-a', revision: 4 }));
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        try {
+            const execute = createUiPersonalSavedSecretActionExecute(context, createHomeDomainActionExecutorForScope(account.scope));
+            const refused = await execute({ actionId: 'secrets.update', input: { secretId: 'resource-a', expectedUpdatedAt: 3,
+                storage: 'home_managed', ...change }, context: { surface: 'ui' } });
+            expect(refused).toMatchObject({ ok: false, errorCode: 'saved_secret_encrypted', effectAttempted: false });
+            expect(refused).toHaveProperty('error', expect.stringContaining('Only its owner can make it Home-managed'));
+        } finally { context.dispose(); }
+        expect(account.writes).toHaveLength(0);
+    });
+
     it('on an E2EE Account, "Keep Home-managed" sends the confirmed Plain directive for a resource that is already Plain', async () => {
         const account = await openAccount('e2ee');
         const content = { v: 1 as const, name: 'Key', kind: 'token' as const, value: 'old-value' };
@@ -3950,10 +3994,13 @@ describe('Saved Secret operations through their real Account and Action owners',
 
     it('opens who can use a secret when changing it leaves a recipient waiting', async () => {
         const { account, owned } = await openOwedRecipient('plain');
-        owned.entry = { ...owned.entry, audience: { accounts: [{ kind: 'account', accountId: 'ready-recipient',
+        owned.entry = { ...owned.entry, encryptionMode: 'plain', audience: { accounts: [{ kind: 'account', accountId: 'ready-recipient',
             name: null, firstName: null, lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] } };
         const ref = 'happier:shared-secret:v1:resource-a';
         const { router } = await import('expo-router');
+        const { Modal } = await import('@/modal');
+        // This Home keeps no readable secrets, so the person agrees to the encryption first.
+        vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
         const { SecretsSettingsScreen } = await import('@/components/settings/secrets/SecretsSettingsScreen');
         const screen = await renderScreen(React.createElement(SecretsSettingsScreen));
         try {

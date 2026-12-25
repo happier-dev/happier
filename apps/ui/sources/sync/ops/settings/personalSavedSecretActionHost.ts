@@ -1,4 +1,4 @@
-import { createPersonalSavedSecretActionExecuteV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { createPersonalSavedSecretActionExecuteV1, isSavedSecretStorageRefusalV1, refuseSavedSecretStorageV1, resolvePersonalSavedSecretStorageV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { PluginSecretSourceVerifyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -115,8 +115,10 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
             update: async args => {
                 const result = await updateSavedSecretResourceInContext(account, { resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,
                     ...(args.name === undefined ? {} : { nextName: args.name }), ...(args.value === undefined ? {} : { nextValue: args.value }),
-                    ...(args.source === undefined ? {} : { nextSource: args.source }), executeAdmittedMutation });
+                    ...(args.source === undefined ? {} : { nextSource: args.source }), ...resolvePersonalSavedSecretStorageV1(args.storage), executeAdmittedMutation });
                 if (!result.ok) {
+                    const refusedCode = result.failure?.code;
+                    if (isSavedSecretStorageRefusalV1(refusedCode)) refuseSavedSecretStorageV1(refusedCode);
                     // Carry the validated Home refusal through the Action owner's public failure channel.
                     if ('details' in result) throw Object.assign(new Error(result.reason, { cause: {
                         ok: false, errorCode: result.reason, error: result.reason, details: result.details,

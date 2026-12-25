@@ -8,6 +8,7 @@ import { AccountEncryptionModeSchema } from '../../features/payload/capabilities
 import { isRpcError } from '../../rpc/errors.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { SavedSecretRecipientPreparationV1Schema } from './savedSecretResourceActionsV1.js';
+import type { SavedSecretStorageRefusalV1 } from './savedSecretResourceContentV1.js';
 import { SavedSecretResourceSourceV1Schema, SavedSecretExternalSourceV1Schema, type SavedSecretExternalSourceV1 } from './savedSecretResourceContentSchemaV1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -28,6 +29,23 @@ export function createSavedSecretVaultLinkDraftV1(contribution: PluginContributi
 // These established Action field names carry the private resource's revision,
 // an opaque concurrency token, rather than an invented wall-clock timestamp.
 const revision = () => z.number().check(z.int(), z.positive());
+/** Who can read a secret after an update, as the caller names it. */
+const PERSONAL_SAVED_SECRET_STORAGE_MODES_V1 = { home_managed: 'plain', encrypted: 'e2ee' } as const;
+export type PersonalSavedSecretStorageV1 = keyof typeof PERSONAL_SAVED_SECRET_STORAGE_MODES_V1;
+/** The storage part of an admitted update: the named form, and the refusals only this Action has. */
+export function resolvePersonalSavedSecretStorageV1(storage: PersonalSavedSecretStorageV1 | undefined) {
+  return { refuseStorage: refuseSavedSecretStorageV1, ...(storage ? { toMode: PERSONAL_SAVED_SECRET_STORAGE_MODES_V1[storage] } : {}) };
+}
+const SAVED_SECRET_STORAGE_REFUSALS_V1: Readonly<Record<SavedSecretStorageRefusalV1, string>> = {
+  saved_secret_storage_choice_required: 'This key is Home-managed. Say how to keep the new value: storage "home_managed" (the Home can use it, schedules go on) or storage "encrypted" (only the person\'s devices and the people they share it with can read it, and work on the Home that uses it stops).',
+  saved_secret_encrypted: 'This key is encrypted. Only its owner can make it Home-managed, on the Secrets page.',
+};
+export function isSavedSecretStorageRefusalV1(code: string | undefined): code is SavedSecretStorageRefusalV1 {
+  return code !== undefined && Object.hasOwn(SAVED_SECRET_STORAGE_REFUSALS_V1, code);
+}
+export function refuseSavedSecretStorageV1(reason: SavedSecretStorageRefusalV1): never {
+  throw createActionExecuteFailureError({ ok: false, errorCode: reason, effectAttempted: false, error: SAVED_SECRET_STORAGE_REFUSALS_V1[reason] });
+}
 const vaultFields = () => ({ contribution: asProtocolZod(PluginContributionIdentityV1Schema), account: identity(), machineId: z.optional(identity()) });
 export const SavedSecretVaultTargetV1Schema = lazyZodSchema(() => z.strictObject({ ...vaultFields(), vaultId: identity() }));
 export const SavedSecretVaultQueryV1Schema = lazyZodSchema(() => z.strictObject({ ...vaultFields(), vaultId: z.optional(identity()), itemId: z.optional(identity()) }));
@@ -87,7 +105,8 @@ export const PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
       }),
       z.refine(input => input.source?.kind !== 'passkey' || input.kind === undefined || input.kind === 'other', 'Passkeys use the other secret kind'))),
   'secrets.update': lazyZodSchema(() => z.strictObject({ secretId: identity(), name: z.optional(name()), value: z.optional(identity()),
-    source: z.optional(SavedSecretExternalSourceV1Schema), expectedUpdatedAt: revision() }).check(z.refine(input => input.value === undefined || input.source === undefined, 'Expected one secret value or source'))),
+    source: z.optional(SavedSecretExternalSourceV1Schema), storage: z.optional(z.enum(['home_managed', 'encrypted'])),
+    expectedUpdatedAt: revision() }).check(z.refine(input => input.value === undefined || input.source === undefined, 'Expected one secret value or source'))),
   'secrets.delete': lazyZodSchema(() => z.strictObject({ secretId: identity(), expectedUpdatedAt: revision(),
     confirmedUnreadableReferences: z.optional(z.boolean()) })),
   'secrets.link': lazyZodSchema(() => z.strictObject({ source: SavedSecretVaultQueryV1Schema, itemIds: z.optional(z.array(identity())) })),

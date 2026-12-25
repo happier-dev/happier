@@ -149,12 +149,15 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         setSharedMutationPending(true);
         try {
         let toMode = update.toMode;
-        if (!toMode && plaintextStorageEnabled && entry.encryptionMode === 'plain') {
+        if (!toMode && entry.encryptionMode === 'plain') {
             const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
             try {
                 if (await account.resolveAccountMode() === 'e2ee') {
                     // No default: the Home can't be asked whether the person let it use the key before.
-                    await Modal.alertAsync(t('secretsSettings.storageTitle'), t('secretsSettings.editStorageDescription'), [
+                    if (!plaintextStorageEnabled) {
+                        if (await Modal.confirm(t('secretsSettings.storageTitle'), t('secretsSettings.encryptOnSaveDescription'),
+                            { cancelText: t('common.cancel'), confirmText: t('secretsSettings.encryptStorage') })) toMode = 'e2ee';
+                    } else await Modal.alertAsync(t('secretsSettings.storageTitle'), t('secretsSettings.editStorageDescription'), [
                         { text: t('secretsSettings.keepHomeManaged'), onPress: () => { toMode = 'plain'; } },
                         { text: t('secretsSettings.encryptStorage'), onPress: () => { toMode = 'e2ee'; } },
                         { text: t('common.cancel'), style: 'cancel' },

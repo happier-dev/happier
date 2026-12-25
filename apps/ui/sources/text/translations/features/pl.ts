@@ -16940,6 +16940,7 @@ const pl: SecretsSettingsCopy = {
     storagePlain: 'Zarządzany przez Home',
     editStorageDescription: 'Pozostaw pod zarządem Home: Twój Home może używać tego sekretu, a harmonogramy działają dalej.\n\nZaszyfruj: mogą go odczytać tylko Twoje urządzenia i osoby, którym go udostępniasz. Praca w Twoim Home, która go używa, zatrzyma się.',
     encryptStorage: 'Zaszyfruj',
+    encryptOnSaveDescription: 'Twój Home nie zezwala na sekrety pod zarządem Home. Jeśli zapiszesz, ten zostanie zaszyfrowany, a praca w Twoim Home, która go używa, zatrzyma się.',
     keepHomeManaged: 'Pozostaw pod zarządem Home',
     storagePlainDescription: 'Ten Home go przechowuje i może go odczytać, aby go dostarczyć.',
     kindPasskey: "Klucz dostępu",

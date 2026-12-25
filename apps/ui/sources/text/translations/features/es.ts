@@ -16808,6 +16808,7 @@ const es: SecretsSettingsCopy = {
     storagePlain: 'Gestionado por el Home',
     editStorageDescription: 'Mantener gestionado por el Home: tu Home puede usar este secreto y las programaciones continúan.\n\nCifrar: solo pueden leerlo tus dispositivos y las personas con quienes lo compartes. El trabajo de tu Home que lo usa se detiene.',
     encryptStorage: 'Cifrar',
+    encryptOnSaveDescription: 'Tu Home no permite secretos gestionados por el Home. Si guardas, este se cifrará y el trabajo de tu Home que lo usa se detendrá.',
     keepHomeManaged: 'Mantener gestionado por el Home',
     storagePlainDescription: 'Este Home lo guarda y puede leerlo para entregarlo.',
     kindPasskey: "Llave de acceso",

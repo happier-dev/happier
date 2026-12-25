@@ -16858,6 +16858,7 @@ const ja: SecretsSettingsCopy = {
     storagePlain: 'Home で管理',
     editStorageDescription: 'Home で管理したままにする: Home がこのシークレットを使用でき、スケジュールは続きます。\n\n暗号化: あなたのデバイスと共有相手だけが読めます。これを使う Home の作業は止まります。',
     encryptStorage: '暗号化',
+    encryptOnSaveDescription: 'この Home では、Home で管理するシークレットを使えません。保存すると暗号化され、これを使う Home の作業は止まります。',
     keepHomeManaged: 'Home で管理したままにする',
     storagePlainDescription: 'この Home が保存し、配信のために読み取れます。',
     kindPasskey: "パスキー",

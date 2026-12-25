@@ -57,7 +57,7 @@ vi.mock('axios', async importOriginal => {
 afterEach(() => { vi.mocked(axios.get).mockReset(); vi.mocked(axios.post).mockReset(); vi.mocked(axios.request).mockReset(); vi.unstubAllGlobals(); });
 
 describe('personal Saved Secret key rotation', () => {
-    async function finiteFixture(mode: 'plain' | 'e2ee' = 'plain') {
+    async function finiteFixture(mode: 'plain' | 'e2ee' = 'plain', homeManaged = mode === 'plain') {
         const accountId = 'secret-owner';
         const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
         const keys = tweetnacl.box.keyPair();
@@ -78,7 +78,7 @@ describe('personal Saved Secret key rotation', () => {
                 revision: 7, materialStatus: 'ready', deploymentReferenceState: 'unreferenced',
                 capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }),
         }));
-        if (mode === 'e2ee') {
+        if (!homeManaged) {
             for (const resource of resources) {
                 if (!('resourceId' in resource)) continue;
                 const created = await prepareSavedSecretResourceCreateForOperation({ credentials, accountId, accountMode: mode,
@@ -692,6 +692,24 @@ describe('personal Saved Secret key rotation', () => {
             } })).resolves.toEqual({ resourceId: request.resourceId, revision: 2 });
         resourceDataKey?.fill(0);
     });
+    it('keeps a Home-managed key Home-managed on a rename and asks for the form with a new value', async () => {
+        const fixture = await finiteFixture('e2ee', true);
+        const submitted: unknown[] = [];
+        const execute = createCliPersonalSavedSecretActionExecute({ credentials: fixture.credentials, operationContext: fixture.operationContext,
+            home: async ({ input }) => { submitted.push(input); return { resourceId: 'item-0', revision: 8 }; } });
+        const update = (input: object) => execute({ actionId: 'secrets.update',
+            input: { secretId: 'item-0', expectedUpdatedAt: 7, ...input }, context: { surface: 'agent' } });
+        const refused = await update({ value: 'rotated-key' });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'saved_secret_storage_choice_required', effectAttempted: false });
+        expect(refused).toHaveProperty('error', expect.stringMatching(/home_managed.*encrypted/));
+        expect(submitted).toEqual([]);
+        await update({ name: 'Renamed' });
+        await update({ value: 'rotated-key', storage: 'home_managed' });
+        expect(submitted).toMatchObject([
+            { toMode: 'plain', storedContent: { t: 'plain', v: { name: 'Renamed', value: 'synthetic-fixture' } } },
+            { toMode: 'plain', storedContent: { t: 'plain', v: { name: 'Fixture', value: 'rotated-key' } } },
+        ]);
+    });
     it.each([
         { entry: 'action', mismatchedEnvelope: false },
         { entry: 'native', mismatchedEnvelope: false },
@@ -751,7 +769,7 @@ describe('personal Saved Secret key rotation', () => {
         });
         const signal = new AbortController().signal;
         const operation = entry === 'action'
-            ? execute({ actionId: 'secrets.update', input: { secretId: resourceId, value: 'rotated-key', expectedUpdatedAt: 7 }, context: { surface: 'cli', signal } })
+            ? execute({ actionId: 'secrets.update', input: { secretId: resourceId, value: 'rotated-key', storage: 'encrypted', expectedUpdatedAt: 7 }, context: { surface: 'cli', signal } })
             : updateOwnedSavedSecretResourceForOperation({ credentials, resourceId, nextValue: 'rotated-key', operationContext: context,
                 signal, ...(entry === 'native-default-http' ? {} : { executeMutation }) });
         if (mismatchedEnvelope) {

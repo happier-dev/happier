@@ -16903,6 +16903,7 @@ const pt: SecretsSettingsCopy = {
     storagePlain: 'Gerenciado pelo Home',
     editStorageDescription: 'Manter gerenciado pelo Home: seu Home pode usar este segredo e os agendamentos continuam.\n\nCriptografar: só seus dispositivos e as pessoas com quem você o compartilha podem lê-lo. O trabalho do seu Home que o usa para.',
     encryptStorage: 'Criptografar',
+    encryptOnSaveDescription: 'Seu Home não permite segredos gerenciados pelo Home. Se você salvar, este será criptografado e o trabalho do seu Home que o usa vai parar.',
     keepHomeManaged: 'Manter gerenciado pelo Home',
     storagePlainDescription: 'Este Home o guarda e pode lê-lo para entregá-lo.',
     kindPasskey: "Chave de acesso",

@@ -173,10 +173,10 @@ describe('compiled secret input custody', () => {
     const h = await harness();
     expect(await h.run('update', ['Acme', '--rename', 'Renamed'], '', true)).toMatchObject({ ok: true });
     expect(terminal.promptInput).not.toHaveBeenCalled();
-    expect(await h.run('update', ['resource-id'], 'rotated\n')).toMatchObject({ ok: true });
+    expect(await h.run('update', ['resource-id', '--storage', 'home_managed'], 'rotated\n')).toMatchObject({ ok: true });
     expect(h.writes).toMatchObject([
       { resourceId: 'resource-id', expectedRevision: 37, displayName: 'Renamed' },
-      { resourceId: 'resource-id', expectedRevision: 38 },
+      { resourceId: 'resource-id', expectedRevision: 38, toMode: 'plain' },
     ]);
     expect(h.opened(h.writes[1]!)).toMatchObject({ name: 'Renamed', value: 'rotated' });
   });

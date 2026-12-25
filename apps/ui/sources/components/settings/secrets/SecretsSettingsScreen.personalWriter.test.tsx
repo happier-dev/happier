@@ -205,6 +205,31 @@ it.each([
         : { name: 'Shared token', value: 'new content' });
 });
 
+it.each([true, false])('says that saving encrypts the secret where the Home keeps no readable ones (agreed: %s)', async (agreed) => {
+    home = await createSecretSettingsTestHarness({ mode: 'e2ee', plaintextStorageEnabled: false,
+        settings: settingsParse({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'] },
+        }) }),
+    });
+    const owner = home;
+    const { entry } = await owner.addOwnerResource('plain');
+    const screen = await renderSecretPage(entry.ref);
+    await waitForSecretPage(entry.ref, screen);
+    confirm.mockClear();
+    confirm.mockResolvedValueOnce(agreed);
+    await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:rotate`);
+    await act(async () => screen.changeTextByTestId(`saved-secret:${entry.ref}:edit-input`, 'new content'));
+    await screen.pressByTestIdAsync(`saved-secret:${entry.ref}:edit-save`);
+    await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[0]?.[1]).toBe('secretsSettings.encryptOnSaveDescription');
+    if (agreed) await vi.waitFor(() => expect(owner.updates).toMatchObject([{ toMode: 'e2ee' }]));
+    else {
+        await act(async () => {});
+        expect(owner.updates).toHaveLength(0);
+        expect(screen.findByTestId(`saved-secret:${entry.ref}:edit-input`)?.props.value).toBe('new content');
+    }
+});
+
 it.each(['rotate', 'rename'] as const)('reveals a refused %s cause and saves the same draft on retry', async mode => {
     let refuseUpdate = true;
     home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }), handleRequest: async path => {

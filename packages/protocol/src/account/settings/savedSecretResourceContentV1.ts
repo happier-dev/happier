@@ -277,6 +277,8 @@ export function openSavedSecretResourceStoredContentV1(
   }
 }
 
+export type SavedSecretStorageRefusalV1 = 'saved_secret_storage_choice_required' | 'saved_secret_encrypted';
+
 /** A resource opens in its persisted mode; Account policy decides only the next write.
  * An explicit owner directive (including keeping Home-managed Plain content) is retained.
  * Hosts keep their existing key-envelope and mutation custody around this preparation.
@@ -293,6 +295,8 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
   withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
   toMode?: 'plain' | 'e2ee';
+  /** The update Action stops here: it neither encrypts a Home-managed value unasked nor hands an encrypted one to the Home. */
+  refuseStorage?: (reason: SavedSecretStorageRefusalV1) => never;
 }>): Readonly<{
   content: SavedSecretResourceContentV1;
   mode: 'plain' | 'e2ee';
@@ -331,10 +335,14 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
     ...(params.nextName === undefined ? {} : { name: params.nextName }),
   });
   if (!content.success) return null;
-  const mode = params.toMode ?? (current.v === 3 ? params.resourceMode
+  // A rename sends nothing the Home doesn't have already, so the form stays.
+  const renameOnly = params.nextName !== undefined && params.nextValue === undefined && params.nextSource === undefined;
+  const mode = params.toMode ?? (current.v === 3 || renameOnly ? params.resourceMode
     : params.accountMode === 'e2ee' ? 'e2ee' : params.resourceMode);
+  if (params.toMode === undefined && params.nextValue !== undefined && mode !== params.resourceMode) params.refuseStorage?.('saved_secret_storage_choice_required');
+  if (params.resourceMode === 'e2ee' && mode === 'plain') params.refuseStorage?.('saved_secret_encrypted');
   return { content: content.data, mode,
     ...(params.toMode !== undefined || mode !== params.resourceMode || params.cloudSessionCredential
-      || (params.accountMode === 'e2ee' && withdrawal && isHomeCloudSessionConsent(withdrawal)) ? { toMode: mode } : {}),
+      || (params.accountMode === 'e2ee' && (withdrawal ? isHomeCloudSessionConsent(withdrawal) : renameOnly && mode === 'plain')) ? { toMode: mode } : {}),
   };
 }

@@ -353,7 +353,13 @@ decides both cases. Every other Plain write is refused with
 `account_mode_mismatch`, including a Plain create. Clients re-seal such writes
 to E2EE. When the owner edits a resource that is still Plain, the App asks for "Keep
 Home-managed" or "Encrypt" and has no default, because only the Home could say
-whether it was allowed to use the key before. Recipients
+whether it was allowed to use the key before. Where the Home policy allows no Plain
+storage, the App says that saving encrypts the secret and asks for agreement. The
+`secrets.update` Action keeps the form on a rename. With a new value for such a
+resource the caller names `storage: 'home_managed'` or `'encrypted'`; without it the
+Action changes nothing and answers `saved_secret_storage_choice_required`. It never makes
+an encrypted secret Home-managed (`saved_secret_encrypted`); the owner does that on the
+Secrets page. Recipients
 without E2EE readiness then see `recipient_mode_unsupported`. The legacy empty-only
 `PATCH /v1/account/encryption` runs the same Saved Secret migration step
 without a reseal. It refuses a switch that would strand an owned, ungranted

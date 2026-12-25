@@ -35,6 +35,7 @@ export const en = {
     storagePlain: 'Home-managed',
     editStorageDescription: 'Keep Home-managed: your Home can use this secret, and schedules go on.\n\nEncrypt: only your devices and the people you share it with can read it. Work on your Home that uses it stops.',
     encryptStorage: 'Encrypt',
+    encryptOnSaveDescription: 'Your Home doesn’t allow Home-managed secrets. If you save, this one gets encrypted, and work on your Home that uses it stops.',
     keepHomeManaged: 'Keep Home-managed',
     storagePlainDescription: 'This Home stores it and can read it to deliver it.',
     kindPasskey: "Passkey",

@@ -16917,6 +16917,7 @@ const it: SecretsSettingsCopy = {
     storagePlain: 'Gestito dall’Home',
     editStorageDescription: 'Lascia gestito dall’Home: il tuo Home può usare questo segreto e le pianificazioni continuano.\n\nCrittografa: possono leggerlo solo i tuoi dispositivi e le persone con cui lo condividi. Il lavoro del tuo Home che lo usa si ferma.',
     encryptStorage: 'Crittografa',
+    encryptOnSaveDescription: 'Il tuo Home non consente segreti gestiti dall’Home. Se salvi, questo verrà crittografato e il lavoro del tuo Home che lo usa si fermerà.',
     keepHomeManaged: 'Lascia gestito dall’Home',
     storagePlainDescription: 'Questo Home lo conserva e può leggerlo per consegnarlo.',
     kindPasskey: "Passkey",
