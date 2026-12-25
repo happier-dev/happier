@@ -571,7 +571,7 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
         ?? (run?.workflowRunState === undefined ? undefined : run.id);
     if (managedRunId !== undefined) return props.renderManagedRun({
         runId: managedRunId, occurrenceDetails: managed => <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={managed.state}
-            waitsForPresetRoom={isWaitingForPresetRoom(managed)} />,
+            showsPreset={runNamesItsPreset(managed)} />,
         conversationTrigger: detail.conversationTrigger,
     });
 
@@ -875,12 +875,14 @@ function WorkflowOccurrenceDeliveryItems({ detail }: Readonly<{ detail: Occurren
     </>;
 }
 
-export function isWaitingForPresetRoom(run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>): boolean {
-    return run.state === 'queued' && run.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1;
+/** Whether the preset is why this Run waits or failed, so its page leads there. */
+export function runNamesItsPreset(run: Pick<WorkflowRunSummaryV1, 'state' | 'errorCode'>): boolean {
+    return run.state === 'queued' ? run.errorCode === WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1
+        : run.state === 'failed' && run.errorCode === 'placement_preset_managed_by_other_member';
 }
 
-/** The way to the preset a waiting Run has no room on, where its limit and its computers are. Nothing for a person who may not open it. */
-function WaitingRunPresetItem({ placement, serverId }: Readonly<{
+/** The way to the preset that holds a Run up, where its limit, its computers and its manager are. Nothing for a person who may not open it. */
+function RunPresetItem({ placement, serverId }: Readonly<{
     placement: Extract<SessionPlacementSelectionV1, { kind: 'preset' }>;
     serverId: string;
 }>): React.ReactElement | null {
@@ -891,18 +893,18 @@ function WaitingRunPresetItem({ placement, serverId }: Readonly<{
         onPress={() => router.push(machinePresetCollectionHref({ serverId, presetId: preset.id }) as never)} /> : null;
 }
 
-function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, waitsForPresetRoom = false }: Readonly<{
+function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdmissionFacts, accountLifetime, active, conversationTrigger, showsPreset = false }: Readonly<{
     run: NonNullable<OccurrenceDetail['run']>;
     conversationTrigger: OccurrenceDetail['conversationTrigger'];
     events: AutomationV3RunDetail['events'];
     includeAdmissionFacts?: boolean;
     accountLifetime: ServerAccountScopeLifetime | null;
     active: boolean;
-    waitsForPresetRoom?: boolean;
+    showsPreset?: boolean;
 }>): React.ReactElement {
-    const triggerSets = useHeldWorkflowTriggerSets(waitsForPresetRoom ? [run.automationId] : [], accountLifetime, active);
+    const triggerSets = useHeldWorkflowTriggerSets(showsPreset ? [run.automationId] : [], accountLifetime, active);
     const triggerSet = triggerSets.get(run.automationId);
-    const presetPlacement = waitsForPresetRoom && triggerSet?.project?.sessionPlacement?.kind === 'preset' ? triggerSet.project.sessionPlacement : null;
+    const presetPlacement = showsPreset && triggerSet?.project?.sessionPlacement?.kind === 'preset' ? triggerSet.project.sessionPlacement : null;
     const router = useRouter();
     // A check the Home runs is no Event source a machine watches: it has its own page.
     const homeCheckTriggerId = run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
@@ -970,7 +972,7 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 title={t('projects.deployments.services.checkPageTitle')}
                                 onPress={() => router.push(buildServiceCheckHref({ automationId: run.automationId,
                                     triggerId: homeCheckTriggerId, checkId: homeCheckTriggerId }))} /> : null}
-                            {presetPlacement && accountLifetime ? <WaitingRunPresetItem placement={presetPlacement} serverId={accountLifetime.scope.serverId} /> : null}
+                            {presetPlacement && accountLifetime ? <RunPresetItem placement={presetPlacement} serverId={accountLifetime.scope.serverId} /> : null}
                             {triggerRetired ? (
                                 <Item
                                     testID="automation-run-trigger-retired"
@@ -1023,11 +1025,11 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
 }
 
 /** Delivery recovery and immutable provenance supplement the canonical managed Run body. */
-function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, waitsForPresetRoom }: Readonly<{
+function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, showsPreset }: Readonly<{
     detail: OccurrenceDetail;
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
-    waitsForPresetRoom?: boolean;
+    showsPreset?: boolean;
 }>): React.ReactElement {
     const { run, currentDetail, loading, loadFailed, refresh, accountLifetime } = detail;
     const router = useRouter();
@@ -1058,7 +1060,7 @@ function WorkflowOccurrenceRunFacts({ detail, active, managedRunState, waitsForP
                 <WorkflowOccurrenceDeliveryItems detail={detail} />
             </ItemGroup>}
             <WorkflowOccurrenceCauseAndHistory run={run} events={currentDetail?.detail.events ?? []} includeAdmissionFacts accountLifetime={detail.accountLifetime} active={active}
-                conversationTrigger={detail.conversationTrigger} waitsForPresetRoom={waitsForPresetRoom} />
+                conversationTrigger={detail.conversationTrigger} showsPreset={showsPreset} />
             {detail.privateContent?.event ? (
                 <ItemGroup title={t('automations.detail.runDetail.event')}>
                     <WorkflowOccurrenceEventPayload event={detail.privateContent.event} />
@@ -1074,9 +1076,9 @@ export function WorkflowOccurrenceRunDetails(props: Readonly<{
     serverId: string | null;
     active: boolean;
     managedRunState?: WorkflowRunSummaryV1['state'];
-    waitsForPresetRoom?: boolean;
+    showsPreset?: boolean;
 }>): React.ReactElement {
     const detail = useWorkflowOccurrenceRunDetail(props);
     return <WorkflowOccurrenceRunFacts detail={detail} active={props.active} managedRunState={props.managedRunState}
-        waitsForPresetRoom={props.waitsForPresetRoom} />;
+        showsPreset={props.showsPreset} />;
 }

@@ -21,6 +21,7 @@ import { ReviewWalkthroughResponseSchema } from '@happier-dev/protocol/reviews/r
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignInMethods';
@@ -2640,6 +2641,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await send();
         expect(screen.findByTestId('execution-run-conversation-error')?.props.children)
             .toBe('Delegate and plan runs require non-empty instructions');
+        expect(input().props.value).toBe('Inspect this');
+    });
+    it('names the Role that stayed behind when another person’s computer refuses the task', async () => {
+        const roleLeftOut = { roleId: 'own-guide', name: 'Own Guide', reason: 'library_document' as const };
+        startResults.push({ ...createRoleLeftOutFailureV1(roleLeftOut), details: withExecutionRunStartFailureDetails({ roleLeftOut }, 'noRunCreated') });
+        await mount({ intent: 'delegate' });
+        await reviewers(['claude']);
+        await send();
+        expect(emittedStarts).toHaveLength(1);
+        expect(screen.root.findByType(SurfaceStateCard).props.reason)
+            .toBe(t('workflows.problem.roleLeftOut.library_document', { role: 'Own Guide' }));
         expect(input().props.value).toBe('Inspect this');
     });
     it('rejoins exactly one correlated Run after an uncertain start without starting another', async () => {

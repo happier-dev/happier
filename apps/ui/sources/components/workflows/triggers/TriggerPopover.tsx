@@ -31,6 +31,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from '@/components/ui/popover/phoneSheetPush';
 import { Text } from '@/components/ui/text/Text';
+import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { resolveWorkflowProblemPresentation, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -465,6 +466,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const enabled = props.initial?.enabled ?? true;
     const [pending, setPending] = React.useState(false);
     const [failure, setFailure] = React.useState<WorkflowProblemPresentation | null>(null);
+    const refusedPresetId = failure?.code === 'placement_preset_managed_by_other_member' && props.sessionPlacement?.kind === 'preset'
+        ? props.sessionPlacement.presetId : '';
+    const { state: { value: refusedPreset } } = useMachinePreset(refusedPresetId ? originServerId ?? '' : '', refusedPresetId);
     const [rawInputText, setRawInputText] = React.useState<Readonly<Record<string, string>>>({});
     const [examplesOpen, setExamplesOpen] = React.useState(false);
     const [eventEditing, setEventEditing] = React.useState(props.autoOpenEventEditor ?? Boolean(props.initialEventSeed));
@@ -597,7 +601,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
     });
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
-        ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${failure.message}`);
+        ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
+            ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: refusedPreset.name }) : failure.message}`);
     const commandScope = props.currentUiContextCommandScope;
     const commands = useCurrentUiContextLocalCommands(commandScope === undefined ? [] : [{
         key: 'submit', title: props.submitLabel ?? t('workflows.triggers.popover.done'),

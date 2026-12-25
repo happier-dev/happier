@@ -1335,7 +1335,7 @@ describe('saving an unattended trigger held by Happier', () => {
                 signedXWingRecipient: { binding: strangerBinding, possessionSignature: encodeBase64(await signAccountMlDsa65(
                     createAccountRecoveryRotationPossessionSigningInputV1(strangerBinding), strangerSeed, getRandomBytes), 'base64url') },
                 recipientEd25519Pk: strangerBinding.ed25519Pk } });
-            await expect(save({ renewal: true })).rejects.toMatchObject({ rawCode: 'automation_rearm_required' });
+            await expect(save({ renewal: true })).rejects.toMatchObject({ rawCode: 'placement_preset_managed_by_other_member' });
             computers.set(address, ownComputer);
 
             showComputer(controllers[1]!);

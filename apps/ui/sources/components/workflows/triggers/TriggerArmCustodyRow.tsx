@@ -47,7 +47,7 @@ const DEVICE_COPY = {
   },
   'team-device': {
     value: 'workflows.triggers.custody.teamComputer',
-    description: 'workflows.triggers.custody.teamComputerDescription',
+    description: 'workflows.triggers.custody.refusals.presetManagedByOtherMember',
   },
 } as const satisfies Record<Extract<ArmKind, `${string}-device`>, CustodyCopy>;
 
@@ -135,6 +135,8 @@ function useTriggerCustody(kind: ArmKind | 'device' | 'hosted-unavailable' | nul
   const asks = kind === 'hosted-workflow' && !saved;
   if (asks && hostedWorkflowCustody.choice !== 'on') return readHostedWorkflowChoice(hostedWorkflowCustody, homeServerUrl, () => setAllowedHere(true));
   const copy = readCustodyCopy(kind, homeServerUrl);
+  // The Home lets no other member's computer start this person's triggers, so nothing is kept there.
+  if (kind === 'team-device') return { value: t(copy.value), description: t(copy.description), cannotStart: true, action: null };
   return {
     value: t(copy.value),
     // The arm lasts until it is turned off or the set changes; there is no countdown to show.

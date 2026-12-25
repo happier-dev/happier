@@ -2829,25 +2829,22 @@ describe("Automation Event admission", () => {
         }
     });
 
-    it("admits an encrypted Event through a delegated Team pool while its source Machine is offline", async () => {
+    it("admits an encrypted Event for a Team preset on the person's own pool while its source Machine is offline", async () => {
         await seed();
         const { e2ee } = await configureE2eeEventAutomation();
-        const ownerId = `event-pool-owner-${randomUUID()}`;
-        await db.account.create({ data: { id: ownerId, encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Encrypted Event pool' } });
         await db.teamMembership.createMany({ data: [
-            { teamId: team.id, accountId: ownerId, role: 'admin' },
-            { teamId: team.id, accountId: ACCOUNT_ID, role: 'member' },
+            { teamId: team.id, accountId: ACCOUNT_ID, role: 'admin' },
         ] });
         const controller = await db.machine.create({ data: {
-            id: `event-pool-controller-${randomUUID()}`, accountId: ownerId,
+            id: `event-pool-controller-${randomUUID()}`, accountId: ACCOUNT_ID,
             metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: randomUUID(), installationPublicKey: tweetnacl.sign.keyPair().publicKey,
             pluginMaterializationRevision: BigInt(1),
         } });
         const poolId = randomUUID();
-        await db.machinePool.create({ data: { id: poolId, accountId: ownerId, teamId: team.id,
+        await db.machinePool.create({ data: { id: poolId, accountId: ACCOUNT_ID, teamId: team.id,
             name: storedPlainPrivateLabel('Encrypted Event pool'),
             members: { create: { machineId: controller.id, priorityTier: 0 } },
         } });
@@ -2876,7 +2873,7 @@ describe("Automation Event admission", () => {
             templateCiphertext: recipe.serialized, targetType: null,
         } });
         const io = { in: () => ({ fetchSockets: async () => [{ data: {
-            clientType: 'machine-scoped', userId: ownerId, machineId: controller.id,
+            clientType: 'machine-scoped', userId: ACCOUNT_ID, machineId: controller.id,
         } }] }) } as Parameters<typeof admitAutomationEventV1Impl>[0]['io'];
         const event = input({ occurrenceId: 'encrypted-pool-delivery' });
         const admitted = await admitAutomationEventV1Raw({

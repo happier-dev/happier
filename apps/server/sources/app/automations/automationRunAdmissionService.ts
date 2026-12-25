@@ -23,7 +23,7 @@ import { afterTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedRunWakeInTx, type AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
-import { choosesComputerAtAdmission, readAutomationMachinePoolSelection, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
+import { choosesComputerAtAdmission, PRESET_MANAGED_BY_OTHER_MEMBER, readAutomationMachinePoolSelection, readPresetsManagedByOtherMembersInTx, type AutomationMachinePoolRefusalCode, type AutomationPresetPoolSelection } from './automationPresetPoolSelection';
 import { projectAdmittedAutomationPresetPlacement, withAdmittedTriggerDefinition } from './automationRunPresetPlacement';
 import { getSessionReviewProjectionIdForRun, invalidateSessionReviewProjectionForRunInTx } from './sessionReviewProjectionInvalidation';
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -90,6 +90,7 @@ import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedDataViewAdmissionRefusal 
 
 export type AutomationRunAdmissionIneligibleReason =
     | AutomationMachinePoolRefusalCode
+    | typeof PRESET_MANAGED_BY_OTHER_MEMBER
     | "automationNotFound"
     | "automationDisabled"
     | "noEnabledAssignment"
@@ -748,8 +749,11 @@ function prepareAutomationRunAdmission(params: Readonly<{
         ? [{ machineId: target.machineId, priority: 0, admittedMachineRole: target.role,
             machine: { accountId: target.custodianAccountId, installationId: target.installationId } }] : [];
     const usePresetTarget = params.request.runTargetMachineId === undefined && params.presetPlacement !== undefined;
-    // Nobody waits for a schedule or trigger, so its Run says what the Pool did. A person's own start is refused at once.
-    const poolRefusal = params.poolId === undefined || cause.kind === "manual" ? null
+    // Nobody waits for a schedule or trigger, so its Run says what the Pool did, or that this Preset never starts one.
+    // A person's own start is refused at once.
+    const neverStarts = usePresetTarget && params.presetPlacement?.kind === "unavailable"
+        && params.presetPlacement.reason === PRESET_MANAGED_BY_OTHER_MEMBER;
+    const placementRefusal = cause.kind === "manual" || params.poolId === undefined && !neverStarts ? null
         : params.presetPlacement?.kind === "unavailable" ? params.presetPlacement.reason
         : !usePresetTarget && targetAssignments.length === 0 ? "pool_no_available_machine" as const : null;
     const admissionAutomation: PreparedAutomationRunAdmission['automation'] = {
@@ -765,7 +769,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     // is permanently unclaimable unless an admitted preset target will acquire
     // a sandbox for this Run.
     const terminalSkippedReason = params.request.terminalSkippedReason;
-    if (!cloud && !botPaused && !terminalSkippedReason && poolRefusal === null && admissionAutomation.assignments.length === 0) {
+    if (!cloud && !botPaused && !terminalSkippedReason && placementRefusal === null && admissionAutomation.assignments.length === 0) {
         if (usePresetTarget) {
             if (admittedPreset === undefined) {
                 return { kind: "ineligible", reason: params.presetPlacement?.kind === 'unavailable'
@@ -831,7 +835,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
             terminal: botPaused ? { state: "skipped", errorCode: "bot_paused" }
                 : terminalSkippedReason ? { state: "skipped", errorCode: terminalSkippedReason }
                 : cloudPlacementRefusal === 'data_view_revision_invalidated' ? { state: "failed", errorCode: cloudPlacementRefusal }
-                : poolRefusal !== null ? { state: "failed", errorCode: poolRefusal }
+                : placementRefusal !== null ? { state: "failed", errorCode: placementRefusal }
                 : missedReason !== null && params.request.runTargetMachineId === undefined ? { state: "missed", errorCode: missedReason }
                 : null,
         },
@@ -1467,11 +1471,20 @@ export async function admitAutomationRunsTx(params: Readonly<{
     const managedPresetOwner = [...workflowRecipes.values()].some(recipe => choosesComputerAtAdmission(recipe))
         ? await import('@/app/machines/managed/machinePresetService') : null;
     const presetPlacements = new Map<string, NonNullable<Parameters<typeof prepareAutomationRunAdmission>[0]['presetPlacement']>>();
-    for (const [automationId, recipe] of workflowRecipes) {
+    const presetTargets = [...workflowRecipes].flatMap(([automationId, recipe]) => {
         const chosen = params.presetPoolSelections?.get(automationId);
         const pool = recipe.poolTarget && readAutomationMachinePoolSelection(chosen, recipe.poolTarget);
         const target = pool?.kind === 'pool_start' ? { homeId: pool.homeId, presetId: pool.presetId } : recipe.presetTarget;
-        if (!target || !managedPresetOwner) continue;
+        return target ? [{ automationId, chosen, pool, target }] : [];
+    });
+    const managedByOthers = await readPresetsManagedByOtherMembersInTx(params.tx, { accountId: params.accountId,
+        presetIds: presetTargets.map(({ target }) => target.presetId) });
+    for (const { automationId, chosen, pool, target } of presetTargets) {
+        if (!managedPresetOwner) continue;
+        if (managedByOthers.has(target.presetId)) {
+            presetPlacements.set(automationId, { kind: 'unavailable', reason: PRESET_MANAGED_BY_OTHER_MEMBER });
+            continue;
+        }
         const selection = pool?.kind === 'pool_start' ? pool.controller
             : chosen?.kind === 'resolved' || chosen?.kind === 'unavailable' ? chosen : undefined;
         if (selection?.kind === 'unavailable' && selection.homeId === target.homeId

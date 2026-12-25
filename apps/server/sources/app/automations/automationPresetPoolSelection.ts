@@ -1,5 +1,7 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2,
     type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { canManagedControllerAcquirePresetForRequesterV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { WorkflowOperationErrorCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { MachineDaemonPresenceSource } from '@/app/machines/machineDaemonPresence';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
@@ -51,6 +53,46 @@ export function readAutomationMachinePoolSelection(selection: AutomationPresetPo
         && selection.homeId === target.homeId && selection.poolId === target.poolId ? selection : undefined;
 }
 
+/** The Account of each Preset's controller: its own computer, or the owner of the Pool it is chosen from. */
+async function readPresetControllerAccountsInTx(tx: Tx, presetIds: readonly string[]): Promise<Map<string, string>> {
+    const machineByPreset = new Map<string, string>();
+    const poolByPreset = new Map<string, string>();
+    for (const ids of portableQueryChunks({ values: [...new Set(presetIds)], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { id, launch, controllerMachineId } of await tx.managedMachinePreset.findMany({ where: { id: { in: [...ids] } },
+            select: { id: true, launch: true, controllerMachineId: true } })) {
+            const poolId = launch && typeof launch === 'object' ? Reflect.get(launch, 'controllerPoolId') : undefined;
+            if (typeof poolId === 'string') poolByPreset.set(id, poolId);
+            if (controllerMachineId) machineByPreset.set(id, controllerMachineId);
+        }
+    }
+    const accountById = new Map<string, string>();
+    for (const ids of portableQueryChunks({ values: [...new Set(machineByPreset.values())], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { id, accountId } of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { id: true, accountId: true } })) accountById.set(id, accountId);
+    }
+    for (const ids of portableQueryChunks({ values: [...new Set(poolByPreset.values())], bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const { id, accountId } of await tx.machinePool.findMany({ where: { id: { in: [...ids] } }, select: { id: true, accountId: true } })) accountById.set(id, accountId);
+    }
+    return new Map([...machineByPreset, ...poolByPreset].flatMap(([presetId, id]) => {
+        const accountId = accountById.get(id);
+        return accountId ? [[presetId, accountId] as const] : [];
+    }));
+}
+
+export const PRESET_MANAGED_BY_OTHER_MEMBER = 'placement_preset_managed_by_other_member' satisfies WorkflowOperationErrorCodeV1;
+
+/**
+ * The Team Presets of this Account whose controller belongs to somebody else. When nobody is there to start by hand, that
+ * controller acts for its own Account only, so a Run would wait for it for ever. A Preset the Account can't see is not named.
+ */
+export async function readPresetsManagedByOtherMembersInTx(tx: Tx, input: Readonly<{ accountId: string;
+    presetIds: readonly string[] }>): Promise<ReadonlySet<string>> {
+    const managedByOthers = [...await readPresetControllerAccountsInTx(tx, input.presetIds)].flatMap(([presetId, controllerAccountId]) =>
+        canManagedControllerAcquirePresetForRequesterV1(input.accountId, controllerAccountId) ? [] : [presetId]);
+    if (managedByOthers.length === 0) return new Set();
+    return new Set((await tx.managedMachinePreset.findMany({ where: { id: { in: managedByOthers },
+        team: { memberships: { some: { accountId: input.accountId } } } }, select: { id: true } })).map(({ id }) => id));
+}
+
 /**
  * The Accounts whose computer can take or start a Run of these Automations. Admission wakes that owner, so it has
  * to be among the Accounts locked at entry. Names custody only and decides no access.
@@ -78,22 +120,7 @@ export async function readAutomationComputerChoiceAccountIdsInTx(tx: Tx, input: 
             for (const { presetId } of pool.presetMembers) presetIds.add(presetId);
         }
     }
-    const controllerIds = new Set<string>();
-    const controllerPoolIds = new Set<string>();
-    for (const ids of portableQueryChunks({ values: [...presetIds], bindingsPerValue: 1, fixedBindings: 1 })) {
-        for (const { launch, controllerMachineId } of await tx.managedMachinePreset.findMany({ where: { id: { in: [...ids] } },
-            select: { launch: true, controllerMachineId: true } })) {
-            const poolId = launch && typeof launch === 'object' ? Reflect.get(launch, 'controllerPoolId') : undefined;
-            if (typeof poolId === 'string') controllerPoolIds.add(poolId);
-            if (controllerMachineId) controllerIds.add(controllerMachineId);
-        }
-    }
-    for (const ids of portableQueryChunks({ values: [...controllerIds], bindingsPerValue: 1, fixedBindings: 1 })) {
-        for (const { accountId } of await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: { accountId: true } })) accountIds.add(accountId);
-    }
-    for (const ids of portableQueryChunks({ values: [...controllerPoolIds], bindingsPerValue: 1, fixedBindings: 1 })) {
-        for (const { accountId } of await tx.machinePool.findMany({ where: { id: { in: [...ids] } }, select: { accountId: true } })) accountIds.add(accountId);
-    }
+    for (const accountId of (await readPresetControllerAccountsInTx(tx, [...presetIds])).values()) accountIds.add(accountId);
     return [...accountIds].sort();
 }
 

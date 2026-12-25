@@ -291,6 +291,32 @@ describe('Run a workflow trigger inputs', () => {
         await reopened.pressByTestIdAsync('saved-once-submit');
         expect(submit.mock.calls[3]?.[1].trigger).toEqual(definition);
     });
+    it.each(['found', 'refused'] as const)('names the preset another member’s computer manages when the schedule is refused (%s)', async answer => {
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const homeId = 'srv_team_cloud';
+        serverId = await home.addHome({ name: 'Team Home', serverUrl: `https://team-cloud-${crypto.randomUUID()}.test`, accountId: 'account-a', serverIdentityId: homeId, currentAccount: true });
+        home.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
+        home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const preset = createPlainManagedMachinePresetFixture({ id: 'cloud', homeId, revision: 1, name: 'Team cloud', owner: { kind: 'account', accountId: 'account-a' },
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Team cloud', choices: {} } });
+        home.answer(serverId, 'POST /v1/machines/presets/get', { body: answer === 'found' ? { kind: 'found', preset } : { kind: 'refused', code: 'permission_denied' } });
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const rawCode = 'placement_preset_managed_by_other_member';
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => { throw new WorkflowActionError({ message: rawCode, rawCode }); });
+        const screen = await renderScreen(<TriggerPopover testID="team-cloud" anchorRef={React.createRef()} serverId={serverId}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} showThen={false}
+            sessionPlacement={{ kind: 'preset', homeId, presetId: 'cloud' }}
+            initial={{ when: { kind: 'schedule', schedule: { repeat: 'daily', hour: 9, minute: 0, day: 1 },
+                expression: '0 9 * * *', timezone: 'Pacific/Honolulu' }, enabled: true,
+                then: { kind: 'runWorkflow', ref: null, inputs: {} } }} workflowOptions={[]} onSubmit={submit} />);
+        expect(home.requestsFor('/v1/machines/presets/get')).toHaveLength(0);
+        await screen.pressByTestIdAsync('team-cloud-submit');
+        await waitForHomeGovernance(() => expect(home.requestsFor('/v1/machines/presets/get')).toHaveLength(1));
+        const { t } = await import('@/text');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-cloud-failure')?.props.children).toContain(answer === 'found'
+            ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: 'Team cloud' })
+            : t('workflows.triggers.custody.refusals.presetManagedByOtherMember')));
+    });
     it('reports no past At once "Or after" decides a spent one-time trigger’s new time (R13 M12)', async () => {
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
         const { readScheduleWhen } = await import('./sessionTriggerForm');

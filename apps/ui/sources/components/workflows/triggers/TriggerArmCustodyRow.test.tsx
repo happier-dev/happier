@@ -55,7 +55,7 @@ describe('unattended custody row', () => {
         controllerAccountId: 'team-owner',
       },
       'teamComputer',
-      'teamComputerDescription',
+      'refusals.presetManagedByOtherMember',
     ],
     [
       'a preset whose controller the save has yet to classify',
@@ -81,7 +81,9 @@ describe('unattended custody row', () => {
       const text = await renderRowText(placement);
       expect(text).toContain(t(`workflows.triggers.custody.${value}`));
       expect(text).toContain(t(`workflows.triggers.custody.${description}`));
-      expect(text).toContain(t('workflows.triggers.custody.armedState'));
+      // Nothing starts on another member's computer, so the row promises nothing there.
+      const armed = expect(text);
+      (value === 'teamComputer' ? armed.not : armed).toContain(t('workflows.triggers.custody.armedState'));
     },
   );
 

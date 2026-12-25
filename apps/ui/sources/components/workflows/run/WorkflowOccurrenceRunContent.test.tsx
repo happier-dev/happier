@@ -1395,6 +1395,14 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(1);
     });
 
+    it('leads to the preset when it has no room or another member’s computer creates its computers', async () => {
+        const { runNamesItsPreset } = await import('./WorkflowOccurrenceRunContent');
+        const { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
+        expect(runNamesItsPreset({ state: 'queued', errorCode: WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 })).toBe(true);
+        expect(runNamesItsPreset({ state: 'failed', errorCode: 'placement_preset_managed_by_other_member' })).toBe(true);
+        expect(runNamesItsPreset({ state: 'failed', errorCode: 'preset_not_found' })).toBe(false);
+    });
+
     it.each(['found', 'refused'] as const)('leads from a Run its preset has no room for to that preset, only for a person who may open it (%s)', async answer => {
         const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
         const { createWorkflowAutomationDetailFixture, selectWorkflowAutomationDetailsFixture, selectWorkflowAutomationListFixture } =
@@ -1416,7 +1424,7 @@ describe('canonical Run page occurrence target', () => {
         harness.answer(serverId, DETAIL_PATH, { body: detail(run({}), { workflowRun: { recipeKind: 'workflow-v2', workflowRunId: 'run-1' } }) });
         const { WorkflowOccurrenceRunDetails } = await import('./WorkflowOccurrenceRunContent');
         const target = { kind: 'occurrence' as const, automationId: 'a1', runId: 'run-1' };
-        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active managedRunState="queued" waitsForPresetRoom />);
+        const screen = await renderScreen(<WorkflowOccurrenceRunDetails target={target} serverId={serverId} active managedRunState="queued" showsPreset />);
         await waitForHomeGovernance(() => {
             expect(screen.findAllByProps({ title: 'Cause' }).length).toBeGreaterThan(0);
             expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(1);

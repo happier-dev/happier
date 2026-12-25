@@ -22,7 +22,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { plainPrivateLabel, storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { AutomationRunTargetUnavailableError, createAutomation, runAutomationNow } from './automationCrudService';
 import { prepareMachineRunsEndPoolSelections } from './automationRunLifecycleAdmission';
@@ -213,6 +213,66 @@ describe('a schedule that runs on a Machine Pool', () => {
         expect((await fire(automationId)).run).toMatchObject({ state: 'failed', errorCode: 'pool_no_available_machine' });
         const existing = await poolComputer(poolId, presetId, 'full');
         expect((await fire(automationId)).run).toMatchObject({ state: 'queued', assignments: [{ machineId: existing }] });
+    });
+
+    describe('on a Team Preset whose computers another member\'s computer creates', () => {
+        const code = 'placement_preset_managed_by_other_member';
+        /** The admin's own computer creates the Preset's computers; the member may use the Preset. */
+        const teamPreset = async () => {
+            const admin = (await db.account.create({ data: { encryptionMode: 'plain' } })).id;
+            const team = await db.team.create({ data: { name: 'Builders' } });
+            await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: admin, role: 'owner' }, { teamId: team.id, accountId: owner, role: 'member' }] });
+            const machineId = await computer({}, admin);
+            const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+            const controller = { machineId, installationId: installationId! };
+            const id = randomUUID();
+            await post('/v1/machines/presets/create', { homeId, id, owner: { kind: 'team', teamId: team.id }, contentEncryptionMode: 'plain', controller,
+                teamAcquireDelegated: true, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, recipients: [],
+                content: { t: 'plain', v: { v: 1, name: 'Cloud', launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' },
+                    schemaVersion: 1, name: 'Cloud', choices: {} } } } }, admin);
+            return { admin, controller, presetId: id };
+        };
+        const save = (presetId: string, accountId = owner, enabled = true) => createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: 'Nightly', enabled, assignments: [],
+            executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '~', prompt: 'Check' }),
+                presetTarget: { homeId, presetId } },
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }],
+        } });
+
+        it('saves no schedule that could never start, while the member still gets a computer from it by hand', async () => {
+            const { presetId, controller } = await teamPreset();
+            await expect(save(presetId)).rejects.toMatchObject({ message: code });
+            expect(await db.automation.count()).toBe(0);
+            expect(await post('/v1/machines/presets/resolve-acquire', { homeId, id: presetId, revision: 0, controller }))
+                .toMatchObject({ kind: 'resolved', controller });
+        });
+
+        it('starts a schedule of the person whose computer it is', async () => {
+            const { presetId, admin, controller } = await teamPreset();
+            const { run } = await fire((await save(presetId, admin)).id);
+            expect(run).toMatchObject({ state: 'queued', admittedPresetPlacement: { kind: 'controller', controllerMachineId: controller.machineId } });
+        });
+
+        it.each([true, false])('ends a Run of an earlier saved schedule with the reason and goes on (that computer online: %s)', async (isOnline) => {
+            const { presetId, admin, controller } = await teamPreset();
+            if (!isOnline) {
+                // Chosen from the admin's Pool, where a computer that is off is a reason of its own.
+                online.clear();
+                const { teamId, launch } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+                const pool = await db.machinePool.create({ data: { id: randomUUID(), accountId: admin, teamId, name: storedPlainPrivateLabel('Admin pool'),
+                    members: { create: { machineId: controller.machineId, priorityTier: 0 } } } });
+                await db.managedMachinePreset.update({ where: { id: presetId }, data: { controllerMachineId: null, controllerInstallationId: null,
+                    launch: { ...Object(launch), controllerPoolId: pool.id } } });
+            }
+            const { id } = await save(await savePreset());
+            const saved = await db.automation.findUniqueOrThrow({ where: { id } });
+            await db.automation.update({ where: { id }, data: { templateCiphertext: JSON.stringify({
+                ...JSON.parse(saved.templateCiphertext), presetTarget: { homeId, presetId } }) } });
+            expect(await fire(id)).toMatchObject({ movedOn: true, run: { state: 'failed', errorCode: code, admittedPresetPlacement: { kind: 'none' } } });
+            await expect(runAutomationNow({ accountId: owner, automationId: id, io, idempotencyKey: randomUUID() }))
+                .rejects.toMatchObject({ name: 'AutomationRunTargetUnavailableError', code });
+        });
     });
 
     describe('started by the Home itself', () => {

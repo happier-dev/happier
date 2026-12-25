@@ -350,27 +350,29 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         }]);
     });
 
-    it.each([0, 2, 20])('admits one Session birth Run through a delegated Team pool with %i decoys', async decoys => {
+    it.each([0, 2, 20])('admits one Session birth Run for a Team preset on the person’s own pool with %i decoys', async decoys => {
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         const requester = await db.account.create({ data: { publicKey: `requester-${randomUUID()}`, encryptionMode: 'plain' },
             select: { id: true } });
-        const custodian = await db.account.create({ data: { publicKey: `custodian-${randomUUID()}`, encryptionMode: 'plain' },
+        const colleague = await db.account.create({ data: { publicKey: `colleague-${randomUUID()}`, encryptionMode: 'plain' },
             select: { id: true } });
         const team = await db.team.create({ data: { name: 'Session birth pool' }, select: { id: true } });
         await db.teamMembership.createMany({ data: [
-            { teamId: team.id, accountId: requester.id, role: 'member' },
-            { teamId: team.id, accountId: custodian.id, role: 'admin' },
+            { teamId: team.id, accountId: requester.id, role: 'admin' },
+            { teamId: team.id, accountId: colleague.id, role: 'member' },
         ] });
+        const colleagueMachineId = `colleague-${randomUUID()}`;
+        await db.machine.create({ data: { id: colleagueMachineId, accountId: colleague.id, metadata: '{}' } });
         const sourceMachineId = `offline-${randomUUID()}`;
         await db.machine.create({ data: { id: sourceMachineId, accountId: requester.id, metadata: '{}' } });
         const controllerMachineId = `controller-${randomUUID()}`;
         const controllerInstallationId = randomUUID();
-        await db.machine.create({ data: { id: controllerMachineId, accountId: custodian.id,
+        await db.machine.create({ data: { id: controllerMachineId, accountId: requester.id,
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: controllerInstallationId,
             installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey) } });
         const poolId = randomUUID();
-        await db.machinePool.create({ data: { id: poolId, accountId: custodian.id, teamId: team.id,
+        await db.machinePool.create({ data: { id: poolId, accountId: requester.id, teamId: team.id,
             name: storedPlainPrivateLabel('Birth pool'),
             members: { create: [{ machineId: controllerMachineId, priorityTier: 0 }] } } });
         const preset = await db.managedMachinePreset.create({ data: { homeId: serverId, teamId: team.id,
@@ -398,16 +400,18 @@ describe("Session lifecycle Automation admission on SQLite", () => {
                 enabled: true, events: ['sessionStarted' as const], policy: { kind: 'everyMatch' as const } } }],
         };
         if (decoys > 0) {
+            const { presetTarget: _preset, ...recipeWithoutPreset } = initialTrigger.executionRecipe;
             await createAutomation({ accountId: requester.id, input: AutomationDefinitionCreateRequestSchema.parse(initialTrigger) });
             for (let index = 0; index < decoys; index++) {
                 const decoyId = randomUUID();
                 const kind = index % 4;
-                const accountId = kind === 3 ? custodian.id : requester.id;
+                const accountId = kind === 3 ? colleague.id : requester.id;
                 await createAutomation({ accountId, input: AutomationDefinitionCreateRequestSchema.parse({
                     ...initialTrigger, automationId: decoyId, enabled: kind !== 0,
                     assignments: kind === 3
-                        ? [{ machineId: controllerMachineId, enabled: true, priority: 0 }]
+                        ? [{ machineId: colleagueMachineId, enabled: true, priority: 0 }]
                         : initialTrigger.assignments,
+                    executionRecipe: kind === 3 ? recipeWithoutPreset : initialTrigger.executionRecipe,
                     triggers: [{ triggerId: `${decoyId}-decoy`, trigger: {
                         ...initialTrigger.triggers[0]!.trigger, enabled: kind !== 2,
                         events: [kind === 1 ? 'sessionArchived' : 'sessionStarted'],
@@ -420,7 +424,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         const io: MachineDaemonPresenceSocketServer = { in: () => ({ fetchSockets: async () => {
             dispatches++;
             await duringPoolPreflight?.();
-            return [{ data: { clientType: 'machine-scoped', userId: custodian.id, machineId: controllerMachineId } }];
+            return [{ data: { clientType: 'machine-scoped', userId: requester.id, machineId: controllerMachineId } }];
         } }) };
         await withAuthenticatedTestApp(app => {
             app.decorate('machineDaemonPresence', io);

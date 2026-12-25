@@ -2,7 +2,6 @@ import { createHostedChannelsArmingSigningInputV1, type AutomationArmingGrantV1 
 import {
     ArmedWorkflowRunMaterialV1Schema,
     prepareAutomationArmingGrantV1,
-    readAutomationDeviceArmingKindV1,
     type ArmedWorkflowRunMaterialScopeV1,
     type PrepareAutomationArmingGrantV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -39,7 +38,6 @@ import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams
 
 import type { withAccountInstallationCapability as WithAccountInstallationCapability } from '@/sync/api/machines/managedInstallationTransport';
 import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
-import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -299,24 +297,18 @@ export async function prepareScopedAutomationArmingGrant(
         const facts = response?.ok ? ResourceCurrentAccountRecipientV1Schema.safeParse(response.result) : null;
         if (!facts?.success || !facts.data.installation) return null;
         const installation = readMachineInstallationBindingPayloadV1(facts.data.installation);
-        const controllerAccountId = installation.accountId;
         if (installation.homeId !== homeId || installation.machineId !== controller.machineId
             || installation.installationId !== controller.installationId) return null;
-
-        const controllerProof = controllerAccountId === accountId ? requesterBinding
-            : await verifyAccountPqCurrentBinding(facts.data.signedXWingRecipient, {
-                homeId, accountId: controllerAccountId, ed25519Pk: facts.data.recipientEd25519Pk,
-            });
-        if (!controllerProof || !authority.isCurrent()) return null;
-        const controllerAccountMlDsa65Pk = controllerProof.binding.mlDsa65Pk;
+        // Another member's computer makes this Preset's computers, but only for a start its member presses.
+        if (installation.accountId !== accountId) {
+            throw Object.assign(new Error('placement_preset_managed_by_other_member'), { code: 'placement_preset_managed_by_other_member' });
+        }
+        if (!authority.isCurrent()) return null;
+        const controllerAccountMlDsa65Pk = requesterBinding.binding.mlDsa65Pk;
         if (!await verifyMachineInstallationBindingV1({ binding: facts.data.installation,
             expected: installation, accountMlDsa65Pk: controllerAccountMlDsa65Pk })) return null;
 
-        const kind = readAutomationDeviceArmingKindV1(accountId, controllerAccountId);
-        if (kind === 'team-device' && !canArmWorkflowAwayFromOwnComputers()) {
-            throw Object.assign(new Error('automation_hosted_escrow_not_supported'), { code: 'automation_hosted_escrow_not_supported' });
-        }
-        return await prepare({ kind, installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
+        return await prepare({ kind: 'personal-device', installation, controllerAccountMlDsa65Pk, requestAttestation: async scope => {
             const attestation = await invoke({ id: 'tool.systemTasks', method: TEAM_CONTROLLER_ARMING_KEY_METHOD_V1, params: scope });
             return attestation?.ok ? attestation.result : null;
         } });

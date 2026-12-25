@@ -191,7 +191,7 @@ describe('scoped Account Automation arm preparation', () => {
     });
 
     it.each(['personal-device', 'team-device'] as const)(
-        'derives %s for a Team Workflow from its verified installed daemon', async kind => {
+        'arms a Team Workflow only on the person’s own verified daemon: %s', async kind => {
         const { account, authoring, credentials, requesterBinding, serverUrl } = await capturedArm(kind);
         const ownerAccountId = kind === 'personal-device' ? accountId : 'controller';
         const ownerSecret = kind === 'personal-device' ? recoverySecret : new Uint8Array(32).fill(54);
@@ -231,27 +231,23 @@ describe('scoped Account Automation arm preparation', () => {
         }, { serverUrl, token: credentials.token });
         try {
             const input = { ...authoring, kind: 'device' as const, controller };
+            if (kind === 'team-device') {
+                await expect(account.prepareAutomationArmingGrant(input)).rejects.toMatchObject({ code: 'placement_preset_managed_by_other_member' });
+                expect(attestedScopes).toEqual([]);
+                return;
+            }
             const prepared = await account.prepareAutomationArmingGrant(input);
             expect(prepared).toMatchObject({ kind,
                 grant: { armingDelegation: { delegate: { kind: 'teamController', accountId: ownerAccountId, ...controller } } },
             });
             const grant = prepared?.grant;
-            // Released builds arm only the person's own computers, and ask another member's for no signature.
-            vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'workflows.hostedEscrow');
-            if (kind === 'team-device') {
-                await expect(account.prepareAutomationArmingGrant(input)).rejects.toMatchObject({ code: 'automation_hosted_escrow_not_supported' });
-            } else {
-                await expect(account.prepareAutomationArmingGrant(input)).resolves.toMatchObject({ kind });
-                attestedScopes.pop();
-            }
-            vi.unstubAllEnvs();
             expect(attestedScopes).toEqual([expect.objectContaining({ ...authoring.material.scope,
                 sealedContentDigest: expect.stringMatching(/^[a-f0-9]{64}$/) })]);
             await expect(verifyRestrictedArmingDelegationV1({ delegation: grant?.armingDelegation,
                 accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
             installationSecret = deriveEd25519KeyPair(new Uint8Array(32).fill(51)).secretKey;
             await expect(account.prepareAutomationArmingGrant(input)).resolves.toBeNull();
-        } finally { vi.unstubAllEnvs(); socket.dispose(); account.dispose(); }
+        } finally { socket.dispose(); account.dispose(); }
     });
 });
 

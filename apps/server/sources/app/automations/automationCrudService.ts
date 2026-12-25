@@ -99,7 +99,7 @@ import { decodeAutomationRunLifecycleConfiguration } from "./automationRunLifecy
 import { catchUpAutomationRunLifecycleSourcesTx, validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycleAdmission";
 import { admitAutomationRunTx, causeCarriesOccurrenceEvidence, prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
 import { resolveAutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
-import { choosesComputerAtAdmission, isMachinePoolRefusalCode, resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
+import { choosesComputerAtAdmission, isMachinePoolRefusalCode, PRESET_MANAGED_BY_OTHER_MEMBER, readPresetsManagedByOtherMembersInTx, resolveAutomationPresetPoolSelections } from "./automationPresetPoolSelection";
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelection";
@@ -5449,6 +5449,11 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
         }
         return;
     }
+    // Saved now, it could only fail later, with nobody there to read why.
+    const presetId = params.enabled && !params.consentOnly && recipe.kind === "available" ? recipe.recipe.presetTarget?.presetId : undefined;
+    if (presetId && (await readPresetsManagedByOtherMembersInTx(tx, { accountId: params.accountId, presetIds: [presetId] })).size > 0) {
+        throw new AutomationValidationError(PRESET_MANAGED_BY_OTHER_MEMBER);
+    }
     // New authoring remains single-project. Drafts and managed presets can
     // have no assignment. An edit can keep its exact existing placement.
     if (!params.consentOnly && params.assignments.length !== 1
@@ -7925,6 +7930,7 @@ export async function runAutomationNow(params: {
             if (admitted.reason === "automationNotFound") return null;
             if (admitted.reason === "automationDisabled") throw new AutomationDisabledError();
             if (admitted.reason === "target_unavailable" || admitted.reason === "seo_crawl_definition_changed"
+                || admitted.reason === PRESET_MANAGED_BY_OTHER_MEMBER
                 || isMachinePoolRefusalCode(admitted.reason) || ManagedRefusalCodeV1Schema.safeParse(admitted.reason).success) {
                 throw new AutomationRunTargetUnavailableError(admitted.reason);
             }

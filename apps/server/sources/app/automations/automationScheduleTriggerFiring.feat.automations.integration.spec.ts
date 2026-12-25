@@ -577,23 +577,21 @@ describe("Automation schedule trigger firing (integration)", () => {
         }
     });
 
-    it('schedules a delegated Team pool preset for its requester and refuses an outsider', async () => {
+    it('schedules a Team preset on its requester’s own pool and refuses an outsider', async () => {
         const homeId = await getOrCreateServerIdentityId();
-        const owner = await db.account.create({ data: { id: `pool-owner-${randomUUID()}`, encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { id: `pool-requester-${randomUUID()}`, encryptionMode: 'plain' } });
         const outsider = await db.account.create({ data: { id: `pool-outsider-${randomUUID()}`, encryptionMode: 'plain' } });
         const team = await db.team.create({ data: { name: 'Automation pool Team' } });
         await db.teamMembership.createMany({ data: [
-            { teamId: team.id, accountId: owner.id, role: 'admin' },
-            { teamId: team.id, accountId: requester.id, role: 'member' },
+            { teamId: team.id, accountId: requester.id, role: 'admin' },
         ] });
         const controller = await db.machine.create({ data: { id: `pool-controller-${randomUUID()}`,
-            accountId: owner.id, metadata: encodePlainMachineStoredContent({}),
+            accountId: requester.id, metadata: encodePlainMachineStoredContent({}),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
             installationId: randomUUID(), installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey),
             pluginMaterializationRevision: BigInt(1) } });
         const poolId = randomUUID();
-        await db.machinePool.create({ data: { id: poolId, accountId: owner.id, teamId: team.id,
+        await db.machinePool.create({ data: { id: poolId, accountId: requester.id, teamId: team.id,
             name: storedPlainPrivateLabel('Automation pool'),
             members: { create: { machineId: controller.id, priorityTier: 0 } } } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, teamId: team.id,
@@ -611,7 +609,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         const allowed = await make(requester.id);
         const denied = await make(outsider.id);
         const io = { in: () => ({ fetchSockets: async () => [{ data: {
-            clientType: 'machine-scoped', userId: owner.id, machineId: controller.id,
+            clientType: 'machine-scoped', userId: requester.id, machineId: controller.id,
         } }] }) };
         await runAutomationScheduleWorkerPass({ now: dueAt, io });
         const run = await db.automationRun.findFirstOrThrow({ where: { automationId: allowed.id } });
