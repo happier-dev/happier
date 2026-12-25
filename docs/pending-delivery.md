@@ -11,6 +11,10 @@ Stop and Session archive do not discard retained Pending inputs. Stop withdraws
 runtime execution; archive withdraws Session activation eligibility. Pending keeps
 its queued or blocked custody until its ordinary acceptance, discard, or recovery
 transition; unarchiving alone does not prove delivery.
+A Stop on the Processes page writes no hold into the Session, and the owner of
+the computer may not write into a guest's Session at all. The daemon therefore
+gives up a start that was asked for before that Stop: its message says that the
+Session wasn't started and can be sent again. Automatic ends by the Guard don't.
 
 The App submits ordinary input for a scoped Session to Home, including input
 that arrives while the Session starts. The Machine holds no sign-in of that

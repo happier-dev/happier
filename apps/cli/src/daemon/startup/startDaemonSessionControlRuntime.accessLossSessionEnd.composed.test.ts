@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -30,6 +31,7 @@ import { readTrackedSessionRequester } from '../sessionEncryption/requesterSessi
 import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { registerMachineAccessLossReceiver } from '../externalActions/registerMachineAccessLossReceiver';
 import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import { reopenWaitingScopedSessions } from '../sessions/reopenScopedSession';
 import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
 import { withProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
@@ -77,7 +79,9 @@ it.each([
   { turn: 'idle', encryptionMode: 'plain', ownerPresses: 'stop' },
   { turn: 'idle', encryptionMode: 'plain', scoped: true, ownerPresses: 'stop' },
   { turn: 'running', encryptionMode: 'plain', scoped: true, ownerPresses: 'kill' },
+  // Their Resume still waits at the Home for this Machine: it was asked for before the owner's Stop.
   { turn: 'idle', encryptionMode: 'plain', scoped: true, restartedOn: 'full', ownerPresses: 'stop' },
+  { turn: 'running', encryptionMode: 'plain', scoped: true, restartedOn: 'full', ownerPresses: 'kill' },
 ] as const)(
   'ends a withdrawn guest Session ($turn, $encryptionMode Machine, scoped $scoped, restarted on $restartedOn, owner presses $ownerPresses) without the guest authority the withdrawal removed',
   async ({ turn, encryptionMode, scoped = false, restartedOn, ownerPresses }: Readonly<{
@@ -102,8 +106,23 @@ it.each([
         ] });
         const sessionId = 'guest-session';
         let raw: ReturnType<typeof createSessionRecordFixture> | undefined;
-        vi.spyOn(axios, 'get').mockImplementation(async (url) => {
+        const admittedTarget = { homeId: 'home-identity', accountId: 'guest', sessionId, machineId: 'machine',
+          installationId: installation.installationId };
+        let resume = { requestId: 'before-the-stop', requestedAt: 5, status: 'waiting', admittedTarget };
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+          const { pathname } = new URL(String(url));
+          if (pathname !== `/v2/sessions/${sessionId}/pending/activation/fail`) throw new Error(`Unexpected Home write ${pathname}`);
+          expect(body).toMatchObject({ requestId: resume.requestId, requestedAt: resume.requestedAt });
+          resume = { ...resume, status: 'failed' };
+          return { status: 200, data: { ok: true, didFail: true } };
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async (url, request) => {
           const path = new URL(String(url)).pathname;
+          // Beside the start the Home signed for the guest, it shows this Machine their Session.
+          if (ownerPresses && restartedOn && request?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] && path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
+            session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, share: null,
+              ownerMetadata: { t: 'plain', v: { v: 1 } }, pendingActivationAuthorization: resume as never }),
+            accessKey: { machineEnvelope: null }, restrictedRuntimeAdmission: { v: 1 } } };
           // Home never gives a guest's Session to the owner of the computer.
           if (path.includes('/v2/sessions/') && ownerPresses)
             throw Object.assign(new Error('Not found'), { isAxiosError: true, response: { status: 404, data: { error: 'Session not found' } } });
@@ -356,6 +375,20 @@ it.each([
             // An asked-for stop: the exit is no crash, so nothing starts it again.
             expect(tracked.stopRequestedAtMs).toEqual(expect.any(Number));
             expect(sessions.size).toBe(0);
+            if (restartedOn) {
+              const started: string[] = [];
+              // What a new daemon does once it is connected.
+              const connect = () => reopenWaitingScopedSessions({ token: credentials.token, serverId: configuration.activeServerId,
+                machineId: 'machine', serverHttpBaseUrl: configuration.apiServerUrl, spawnSession: async options => {
+                  started.push(options.scopedSessionReopen!.waitingMessageId); return { type: 'success', sessionId }; } });
+              await connect();
+              expect(started).toEqual([]);
+              // The guest reads why their message waits no longer, and may ask again.
+              expect(resume.status).toBe('failed');
+              resume = { requestId: 'after-the-stop', requestedAt: 6, status: 'waiting', admittedTarget };
+              await connect();
+              expect(started).toEqual(['after-the-stop']);
+            }
             return;
           }
           if (turn === 'stopped') {

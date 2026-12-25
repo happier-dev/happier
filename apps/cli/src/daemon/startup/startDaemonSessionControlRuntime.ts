@@ -5968,7 +5968,7 @@ export async function startDaemonSessionControlRuntime(
     }));
   };
   /** The daemon starts this runner no more: a message no runner took says so, and can be sent again. */
-  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | undefined): Promise<void> => {
+  const reportGivenUpStart = async (sessionId: string, tracked: TrackedSession | undefined): Promise<void> => await (async () => {
     // Without the person's sign-in only the start their Home signed can read and answer the message.
     if (startsOnlyByItsPerson(tracked)) return await reportScopedSessionGivenUp({ token: params.credentials.token, serverId: params.serverId,
       machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl }, sessionId);
@@ -5980,7 +5980,8 @@ export async function startDaemonSessionControlRuntime(
       await reportWaitingStartFailure({ sessionId, context, attribution, pending: rawSession?.pendingActivationAuthorization,
         failureDetails: { reason: 'ineligible' } });
     }, attribution);
-  };
+  })().catch(error => logger.warn('[DAEMON RUN] The waiting message could not be told that its Session is not started again', {
+    sessionId, error: serializeAxiosErrorForLog(error) }));
   const readStartupFailure: NonNullable<Parameters<typeof createSessionRunnerRespawnManager>[0]['readStartupFailure']> =
     async ({ sessionId, trackedSession: tracked, runnerExitCode }) => {
       if (typeof tracked.processStartTimeMs !== 'number'
@@ -6131,9 +6132,7 @@ export async function startDaemonSessionControlRuntime(
       runnerRespawnScheduledSessions.delete(previousTrackingKey);
       params.connectedServicesRestartRequestedSessions.delete(previousTrackingKey);
       if (reason === 'no_restart' && detail?.startsWith('max_')) {
-        await reportGivenUpStart(sessionId, runnerTerminalCycleBySessionId.get(sessionId)?.entriesByKey.get(previousTrackingKey)?.tracked)
-          .catch(error => logger.warn('[DAEMON RUN] The waiting message could not be told that its Session is not started again', {
-            sessionId, error: serializeAxiosErrorForLog(error) }));
+        await reportGivenUpStart(sessionId, runnerTerminalCycleBySessionId.get(sessionId)?.entriesByKey.get(previousTrackingKey)?.tracked);
       }
       await settleCapturedRunnerTerminal({ sessionId, previousTrackingKey, reason });
       await clearSessionMarkerConnectedServiceRestartIntent(previousTrackingKey);
@@ -17986,6 +17985,7 @@ export async function startDaemonSessionControlRuntime(
       trackedSessionsByKey: params.trackedSessionsByKey,
       markStopRequested: sessionRunnerRespawnManager.markStopRequested,
       registerPhysicalStopEffect: disconnectedTerminalHostResumeLifecycle.registerPhysicalStopEffect,
+      endWaitingStart: reportGivenUpStart,
       prepareStopIntent: async (sessionId, execution, stopIntent) => {
         const actionContext = execution.actionContext;
         const requesterAction = readRequesterAccountActionContext(actionContext?.externalActionExecutionAuthorization);

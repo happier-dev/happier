@@ -68,7 +68,7 @@ describe.skipIf(process.platform === 'win32')('native Session process Action int
     });
     const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions,
       registerPhysicalStopEffect: createSessionStopOperationBarrier().registerPhysicalStopEffect,
-      markStopRequested: respawn.markStopRequested, prepareStopIntent: async () => {},
+      markStopRequested: respawn.markStopRequested, prepareStopIntent: async () => {}, endWaitingStart: async () => {},
       stopSession: createStopSession({ trackedSessionsByKey: sessions }) });
     const actions = createProcessActionExecutor({ ownership, leftBehind,
       requesterForOwner: owner => owner.kind === 'session' ? { accountId: 'guest' } : { accountId: 'custodian' },
@@ -121,7 +121,7 @@ describe.skipIf(process.platform === 'win32')('native Session process Action int
       logDebug: () => {}, logWarn: () => {} });
     const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions,
       registerPhysicalStopEffect: createSessionStopOperationBarrier().registerPhysicalStopEffect,
-      markStopRequested: respawn.markStopRequested, prepareStopIntent: async () => {},
+      markStopRequested: respawn.markStopRequested, prepareStopIntent: async () => {}, endWaitingStart: async () => {},
       stopSession: createStopSession({ trackedSessionsByKey: sessions }) });
     try {
       const stamp = await lifecycle.prepareKill({ targets: capture.capturedTargets });

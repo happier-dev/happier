@@ -1410,7 +1410,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     });
     const processAction = createSessionProcessActionLifecycle({
       trackedSessionsByKey: harness.tracked, stopSession: stop,
-      markStopRequested: () => {}, prepareStopIntent: async () => {}, registerPhysicalStopEffect: () => {},
+      markStopRequested: () => {}, prepareStopIntent: async () => {}, endWaitingStart: async () => {}, registerPhysicalStopEffect: () => {},
     });
     const resource = join(testHome, `${sessionId}-resource`);
     try {
@@ -1481,7 +1481,7 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
       });
       const processAction = createSessionProcessActionLifecycle({
         trackedSessionsByKey: harness.tracked, stopSession: stop,
-        markStopRequested: () => {}, prepareStopIntent: async () => {}, registerPhysicalStopEffect: () => {},
+        markStopRequested: () => {}, prepareStopIntent: async () => {}, endWaitingStart: async () => {}, registerPhysicalStopEffect: () => {},
       });
       if (record.processStartTimeMs === undefined) throw new Error('Expected the hosted process birth');
       refuseNextCaller = true;

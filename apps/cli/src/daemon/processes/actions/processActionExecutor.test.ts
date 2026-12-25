@@ -181,7 +181,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
         const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions,
             markStopRequested: respawn.markStopRequested,
             // Metadata transport is outside the process owner; exact binding and lifecycle stay real.
-            prepareStopIntent: async () => { writes++; }, stopSession: stopCore,
+            prepareStopIntent: async () => { writes++; }, endWaitingStart: async () => {}, stopSession: stopCore,
             registerPhysicalStopEffect: (sessionId, completion) => barrier.registerPhysicalStopEffect(sessionId, completion),
         });
         const f = fixture({ prepareKill: input => lifecycle.prepareKill(input) }, { beforeVerification: async () => {

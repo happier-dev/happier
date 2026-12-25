@@ -29,6 +29,8 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
   trackedSessionsByKey: TrackedSessionMap;
   markStopRequested: SessionRunnerRespawnManager['markStopRequested'];
   prepareStopIntent(sessionId: string, execution: Execution, stopIntent: SessionStopIntent): Promise<void>;
+  /** Best effort: a start that was asked for before this Stop is given up at its Home. */
+  endWaitingStart(sessionId: string, tracked: TrackedSession): Promise<void>;
   registerPhysicalStopEffect(sessionId: string, completion: Promise<void>): void;
   stopSession(sessionId: string, options?: StopSessionOptions, physicalEffect?: Promise<void>): Promise<StopSessionResult>;
 }>): SessionProcessActionLifecycle {
@@ -42,6 +44,13 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
     // does not grant the guest Account's metadata mutation authority.
     return !!admission && isCustodianMachineAdmission(admission)
       && isAnotherAccountsSession(witness.tracked, admission.custodianAccountId);
+  };
+  /** Only a recorded hold keeps an earlier Resume from starting the Session again. Where none is written, that Resume ends here. */
+  const recordStop = async (input: Execution, witness: BoundRunner, sessionId: string, stopIntent: SessionStopIntent) => {
+    if (!isCleanup(input, witness)) await params.prepareStopIntent(sessionId, input, stopIntent);
+    if (!isAutomaticHostCleanup(input) && (isCleanup(input, witness) || stopIntent === 'lifecycle_control')) {
+      await params.endWaitingStart(sessionId, witness.tracked);
+    }
   };
   function bind(target: ExactTarget, sessionId?: string): BoundRunner[] | null {
     const matches = [...params.trackedSessionsByKey.values()].filter(row =>
@@ -97,10 +106,10 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
       return async () => {
         if (!await authorized()) return false;
         for (const witness of witnesses) {
-          if (!current(witness) || !witness.sessionId || isCleanup(input, witness)) continue;
+          if (!current(witness) || !witness.sessionId) continue;
           try {
             if (!recorded.has(witness.sessionId)) {
-              await params.prepareStopIntent(witness.sessionId, input, 'explicit_stop');
+              await recordStop(input, witness, witness.sessionId, 'explicit_stop');
               recorded.add(witness.sessionId);
             }
           } catch {
@@ -135,8 +144,8 @@ export function createSessionProcessActionLifecycle(params: Readonly<{
         beforeSignalExactTrackedRunner: async () => {
           if (!await executionCurrent(input) || !current(witness)) return false;
           try {
-            if (!isCleanup(input, witness) && !recorded.has(input.sessionId)) {
-              await params.prepareStopIntent(input.sessionId, input, 'lifecycle_control');
+            if (!recorded.has(input.sessionId)) {
+              await recordStop(input, witness, input.sessionId, 'lifecycle_control');
               recorded.add(input.sessionId);
             }
           } catch {

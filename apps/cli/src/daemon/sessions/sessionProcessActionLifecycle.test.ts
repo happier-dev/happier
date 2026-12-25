@@ -14,6 +14,7 @@ function fixture(prepareStopIntent: (sessionId: string) => Promise<void> = async
   const peer: TrackedSession = { ...tracked, trackingKey: legacyPidSessionTrackingKey(301), pid: 301, happySessionId: 'session-b' };
   const sessions = new Map([[tracked.trackingKey, tracked], [peer.trackingKey, peer]]);
   let spawned = 0;
+  const endedStarts: string[] = [];
   const respawn = createSessionRunnerRespawnManager({ enabled: true, maxRestarts: 2,
     baseDelayMs: 0, maxDelayMs: 0, jitterMs: 0, random: () => 0,
     isSessionAlreadyRunning: () => false, spawnSession: async () => { spawned++; return { type: 'success' }; },
@@ -22,10 +23,11 @@ function fixture(prepareStopIntent: (sessionId: string) => Promise<void> = async
     markStopRequested: respawn.markStopRequested,
     registerPhysicalStopEffect: createSessionStopOperationBarrier().registerPhysicalStopEffect,
     prepareStopIntent,
+    endWaitingStart: async sessionId => { endedStarts.push(sessionId); },
     stopSession: createStopSession({ trackedSessionsByKey: sessions,
       // Physical exit is an OS boundary; hosted Stop must settle from its own end report instead.
       waitForTrackedRunnersExit: async () => { throw new Error('Hosted Stop must not wait for its shared host process to exit'); } }) });
-  return { tracked, peer, sessions, lifecycle, respawn, spawned: () => spawned };
+  return { tracked, peer, sessions, lifecycle, respawn, endedStarts, spawned: () => spawned };
 }
 
 describe('Session process Action lifecycle', () => {
@@ -66,6 +68,8 @@ describe('Session process Action lifecycle', () => {
     const result = await f.lifecycle.stopExactSession({ sessionId: 'session-b', pid: 300, start: { startTimeMs: 100 } });
     expect(result.status).toBe('stopped');
     expect(stopped).toEqual(['session-b']);
+    // This Stop writes no hold, so an earlier Resume that still waits ends with it.
+    expect(f.endedStarts).toEqual(['session-b']);
     expect(f.sessions.get(f.tracked.trackingKey)).toBe(f.tracked);
     expect(f.tracked.stopRequestedAtMs).toBeUndefined();
   });
@@ -78,6 +82,8 @@ describe('Session process Action lifecycle', () => {
     expect(await stamp?.()).toBe(true);
     expect(f.tracked.stopRequestedAtMs).toEqual(expect.any(Number));
     expect(f.tracked.stopRequestedReason).toBeUndefined();
+    // Nobody asked for this end: a message that waits still starts the Session.
+    expect(f.endedStarts).toEqual([]);
     expect(f.respawn.handleUnexpectedExit(f.tracked, { reason: 'process-exited', code: null, signal: 'SIGKILL' })).toBe('ignored');
   });
 
@@ -98,6 +104,8 @@ describe('Session process Action lifecycle', () => {
     expect(f.tracked.stopRequestedAtMs).toEqual(expect.any(Number));
     expect(f.tracked.stopRequestedReason).toBeUndefined();
     expect(stopped).toEqual(['session-b']);
+    // The owner's own Session keeps its message under the recorded hold.
+    expect(f.endedStarts).toEqual(['session-a']);
     expect(f.peer.stopRequestedReason).toBe('user_process_kill');
     expect(f.respawn.handleUnexpectedExit(f.tracked, { reason: 'process-exited', code: null, signal: 'SIGKILL' })).toBe('ignored');
   });

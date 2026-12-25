@@ -189,7 +189,7 @@ describe.skipIf(process.platform !== 'linux')('Stop exit confirmation', () => {
       const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions,
         markStopRequested: respawn.markStopRequested,
         registerPhysicalStopEffect: createSessionStopOperationBarrier().registerPhysicalStopEffect,
-        prepareStopIntent: async () => { intentPrepared = true; }, stopSession: stop });
+        prepareStopIntent: async () => { intentPrepared = true; }, endWaitingStart: async () => {}, stopSession: stop });
       await expect(lifecycle.stopExactSession({ sessionId: tracked.happySessionId!, pid,
         start: { startTimeMs: identity.processStartTimeMs }, actionContext: { surface: 'cli', authority: 'present_user',
           actionCaller: { kind: 'host' }, defaultSessionId: 'not-the-caller' } })).resolves.toEqual({ status: 'stopped' });
