@@ -2469,6 +2469,26 @@ definition:
         } });
       // The program itself runs the new reviewer; the engine it replaces is in no block.
       expect(JSON.stringify(changedRound.content.definition)).not.toContain('"engineId":"codex"');
+      // The App prepares the round itself; the computer is asked for the start alone, under that Action's own name.
+      const startRound = async (replayInput: Record<string, unknown>) => {
+        const result = await executor.execute('workflow.run.start', { runId: globalThis.crypto.randomUUID(),
+          source: { kind: 'inline', definition: { blocks: ['replay'] }, replay: { runId: priorRunId, intent: 'another_round', ...replayInput } },
+        }, { ...roundContext, surface: 'ui', externalActionExecutionAuthorization: { ...authorization,
+          binding: { ...authorization.binding, actionId: 'workflow.run.start', requestId: 'app-new-round' } },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.run.start': ['ui'] } }) });
+        const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+          envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope),
+          binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: childRunId } });
+        return { result, inputs: accepted.kind === 'available' ? accepted.content.inputs : null };
+      };
+      const appChange = await startRound({ reviewers: { 'step-1-reviewer-1': { kind: 'engine', engineId: 'opencode', modelId: 'app-model' } } });
+      expect.soft(appChange, JSON.stringify(appChange.result)).toMatchObject({ result: { ok: true },
+        inputs: { reviewInput: { reviewers: [{ engineId: 'opencode', modelId: 'app-model' }, { kind: 'session' }] } } });
+      const appDelta = await startRound({ scope: 'new_commits' });
+      expect.soft(appDelta, JSON.stringify(appDelta.result)).toMatchObject({ result: { ok: true },
+        inputs: { previousRoundContext: { scope: 'new_commits' } } });
+      expect.soft((await startRound({ reviewerIds: ['step-1-reviewer-99'] })).result)
+        .toMatchObject({ ok: false, errorCode: 'review_reviewer_retry_unavailable' });
     } else {
       expect(origin).not.toHaveProperty('authenticatedStarterV1');
       expect(confirmation).toMatchObject({ ok: false, errorCode: 'approval_requester_unavailable' });
@@ -5269,7 +5289,10 @@ definition:
     const rounds = { ...definition, inputs: [
       { name: 'reviewInput', valueType: 'json' as const, required: false },
       { name: 'previousRoundContext', valueType: 'json' as const, required: false },
-    ] };
+    ], blocks: [{ kind: 'parallel' as const, id: 'step-1', name: 'Review the code', failurePolicy: 'collect_outcomes' as const,
+      // A reviewer that can be asked again alone.
+      branches: [{ id: 'branch-work', blocks: [{ ...definition.blocks[0]!, onlyWhen: { kind: 'exists' as const,
+        value: { kind: 'input' as const, name: 'reviewInput' } } }] }] }] };
     const reviewInput = { scope: 'repository', instructions: 'Review.', profileId: 'paid-profile',
       profileSourceCustody: { kind: 'development', registeredRootId: 'paid-root' },
       acceptCharge: true, engines: { paid: { acceptCharge: true, effort: 'high' } }, reviewers: [
@@ -5298,7 +5321,7 @@ definition:
     });
     const request = { actionId: 'workflow.run.start' as const, input: WorkflowRunStartRequestV1Schema.parse({
       runId: '22222222-2222-4222-8222-222222222222', source: { kind: 'inline', definition: rounds,
-        replay: { runId, intent: 'another_round', reviewerIds: ['step-1-reviewer-2'] } },
+        replay: { runId, intent: 'another_round', reviewerIds: [definition.blocks[0]!.id] } },
     }), context: { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'default', serverId: 'home',
       externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a' } } };
     await expect(owner.execute({ ...request, context: { ...request.context,
@@ -5311,7 +5334,7 @@ definition:
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: request.input.runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
     expect(opened).toMatchObject({ kind: 'available', content: { workspaceTarget: accepted.workspaceTarget, inputs: { reviewInput,
-      previousRoundContext: { costConsent: false, reviewerIds: ['step-1-reviewer-2'] },
+      previousRoundContext: { costConsent: false, reviewerIds: [definition.blocks[0]!.id] },
     } } });
   });
   it.each(['succeeded', 'cancelled', 'interrupted'] as const)('starts Another round from a %s source with accepted inputs and durable outcomes, and rejoins the same new Run', async state => {

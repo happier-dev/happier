@@ -39,7 +39,7 @@ import { materializeWorkflowAcceptedSnapshotV1, workflowStepStartsAgentV1, resol
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { validateWorkflowDefinition, matchesWorkflowAcceptedDefinitionV1 } from '../../workflows/workflowValidationV1.js';
-import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
@@ -1446,10 +1446,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       args.actionId, input)?.parent.actionId !== args.actionId) throw workflowError('run_access_denied');
     const rawSource = input.source;
     const replayRequest = rawSource.kind === 'inline' ? rawSource.replay : undefined;
-    if (replayRequest?.scope === 'new_commits'
-      && readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) {
-      throw workflowError('invalid_input');
-    }
     const occurrenceReplay = replayRequest?.intent === 'from_occurrence' ? replayRequest : undefined;
     const testStep = rawSource.kind === 'inline' ? rawSource.testStep : undefined;
     const fromOccurrencePath = occurrenceReplay?.fromOccurrencePath ?? testStep?.fromOccurrencePath;
@@ -1487,7 +1483,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
     if (replaySource && replayRequest?.reviewerIds
-      && readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
       && !(await import('../../workflows/builtins/reviewAndConverge.js'))
         .supportsReviewReviewerRetryV1(replaySource.accepted.authoredDefinition, replayRequest.reviewerIds)) {
       throw workflowError('review_reviewer_retry_unavailable');
@@ -1525,8 +1520,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // Another engine is a new choice: its program is admitted like any start, in the place of the round before.
         const { bindReviewWorkflowPreparedScopeV1, changeReviewStepsWorkflowV1 } = await import('../../workflows/builtins/reviewAndConverge.js');
         const { accepted } = replaySource;
-        const changed = readHostReviewedChildRootV1(args.context, args.actionId, input)?.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
-          ? changeReviewStepsWorkflowV1({ inputs: previousInputs, title: accepted.metadata?.title }, replayRequest.reviewers) : null;
+        const changed = changeReviewStepsWorkflowV1({ inputs: previousInputs, title: accepted.metadata?.title }, replayRequest.reviewers);
         if (!changed) throw workflowError('invalid_input');
         const { replay: _replay, ...inlineSource } = rawSource.kind === 'inline' ? rawSource : { kind: 'inline' as const };
         const start = { ...args, context: { ...args.context,
