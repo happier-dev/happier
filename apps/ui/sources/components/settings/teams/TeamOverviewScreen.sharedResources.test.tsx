@@ -193,6 +193,39 @@ describe('Team overview: Shared with this Team', () => {
     await screen.unmount();
   });
 
+  it.each(['page', 'pane'] as const)('lets a manager make the Team\'s first item of every kind it can hold in the %s', async (surface) => {
+    detailsPane.available = surface === 'pane';
+    const serverId = await addHome([
+      { kind: 'machines', status: 'available', count: 1 },
+      { kind: 'workflows', status: 'available', count: 0 },
+      { kind: 'prompts', status: 'available', count: 0 },
+      { kind: 'otherArtifacts', status: 'available', count: 0 },
+    ]);
+    harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({
+      capabilities: teamCapabilitiesFixture({ viewTeam: true, manageSettings: true }),
+    }) });
+    harness.answer(serverId, '/v1/artifacts', { body: artifactPage([]) });
+    const screen = await renderScreen(<InPanes serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen).filter(id => id.startsWith('team-overview-shared:'))).toEqual([
+      'workflows', 'machines', 'documents', 'presets', 'roles', 'crews', 'approvalProfiles', 'skills', 'botTemplates',
+    ].map(kind => `team-overview-shared:${kind}`)));
+    expect(screen.getTextContent()).toContain(t('promptLibrary.surface.promptsLinkDescription'));
+    await screen.pressByTestIdAsync('team-overview-shared:documents');
+    if (surface === 'page') {
+      expect(routerPush).toHaveBeenLastCalledWith(`/settings/teams/${serverId}/team-1/shared?kind=documents`);
+      const { WorkspaceRouteBody } = await import('@/app/(app)/settings/teams/[serverId]/[teamId]/shared');
+      routeParams.current = { serverId, teamId: 'team-1', kind: 'documents' };
+      await screen.update(<WorkspaceRouteBody />);
+    }
+    const create = surface === 'pane' ? 'team-overview-shared-pane-new' : 'team-shared-kind-new';
+    await vi.waitFor(() => expect(ids(screen)).toContain(create));
+    await screen.pressByTestIdAsync(create);
+    const editor = new URL(String(routerPush.mock.lastCall?.[0]), 'https://happier.test');
+    expect(editor.pathname).toBe('/settings/prompts/docs/new');
+    expect(editor.searchParams.get('teamId')).toBe('team-1');
+    await screen.unmount();
+  });
+
   it.each([
     ['documents', () => import('@/app/(app)/settings/prompts/docs/new'), 'promptDoc.owner.trigger', 'promptDoc.header.back'],
     ['crews', () => import('@/app/(app)/settings/crews/new'), 'crew.owner.trigger', 'crew.cancel'],

@@ -60,6 +60,7 @@ import { teamArtifactCreatePath } from '../teamsRoutes';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import {
   TEAM_SHARED_KIND_PRESENTATION,
+  TEAM_SHARED_LIST_KINDS,
   TEAM_SHARED_PAGE_SIZE as PAGE_SIZE,
   readExactTeamSharedKind,
   type TeamSharedListKind,
@@ -196,6 +197,11 @@ function teamSharedKindCreate(context: TeamSectionContext, kind: TeamSharedKindL
   return context.canMutate && canCreateTeamOwnedArtifact(context.team)
     ? TEAM_SHARED_KIND_PRESENTATION[kind].create
     : undefined;
+}
+
+/** The kinds this viewer can create for the Team, each through its own list's New action. */
+export function creatableTeamSharedKinds(context: TeamSectionContext): readonly TeamSharedListKind[] {
+  return TEAM_SHARED_LIST_KINDS.filter(kind => teamSharedKindCreate(context, kind) !== undefined);
 }
 
 export function TeamSharedKindNewAction({ context, kind, testID }: NewActionProps) {

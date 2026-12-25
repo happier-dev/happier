@@ -136,10 +136,11 @@ export const TEAM_SHARED_KIND_PRESENTATION: Readonly<Record<TeamShareableResourc
 export type TeamSharedListKind = Exclude<TeamShareableResourceKindV1, 'sessions' | 'credentials' | 'accountCollections'> | ExactTeamKind;
 
 const PAGE_ELSEWHERE = new Set<TeamShareableResourceKindV1>(['sessions', 'credentials', 'accountCollections']);
-const LIST_KINDS: ReadonlySet<string> = new Set([
+export const TEAM_SHARED_LIST_KINDS = [
     ...TEAM_SHAREABLE_RESOURCE_KINDS_V1.filter(kind => !PAGE_ELSEWHERE.has(kind)),
     ...EXACT_TEAM_KINDS,
-]);
+] as readonly TeamSharedListKind[];
+const LIST_KINDS: ReadonlySet<string> = new Set(TEAM_SHARED_LIST_KINDS);
 
 export function readTeamSharedListKind(value: string | undefined): TeamSharedListKind | null {
     return value !== undefined && LIST_KINDS.has(value) ? value as TeamSharedListKind : null;
