@@ -4,6 +4,7 @@ import { definePlugin, PluginError, type PluginInvocationContext } from '@happie
 import { seoChecksProtocol, seoRedirectSuggestionsRef } from '@happier-dev/seo-protocol/v1';
 import { createSeoAuditInputFixture } from '@happier-dev/seo-protocol/testing/v1';
 import { pluginActionRequiresPresentUserIntent } from '../../../protocol/src/plugins/actions/invocation.js';
+import { PluginActionContributionV2Schema } from '../../../protocol/src/plugins/actions/v2.js';
 import { activate, activateAccount, PLUGIN_MANIFEST as manifest } from './manifest.js';
 
 it('exposes the named manifest and activation required by the artifact publisher', async () => {
@@ -57,8 +58,9 @@ it('requires confirmation for credential-selected billable research', async () =
                 connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'dataforseo-read' }],
             });
             expect(action.readOnly).not.toBe(true);
-            for (const surface of action.surfaces.filter(surface => surface !== 'plugin')) {
-                expect(pluginActionRequiresPresentUserIntent(action, surface)).toBe(true);
+            const declaration = PluginActionContributionV2Schema.parse(action);
+            for (const surface of declaration.surfaces.filter(surface => surface !== 'plugin')) {
+                expect(pluginActionRequiresPresentUserIntent(declaration, surface)).toBe(true);
             }
         }
         await expect(host.invokeAction('keywords/metrics', { credentialRef, keywords: ['research'], ...locale }))
@@ -103,7 +105,7 @@ it('requires paid approval and returns gap, broken destinations and independentl
                 dangerLevel: 'externalSideEffect', confirmation: expect.any(Object),
                 surfaces: expect.arrayContaining(['agent', 'plugin']),
             });
-            expect(action && pluginActionRequiresPresentUserIntent(action, 'agent')).toBe(true);
+            expect(pluginActionRequiresPresentUserIntent(PluginActionContributionV2Schema.parse(action), 'agent')).toBe(true);
         }
         await expect(host.invokeAction('keywords/gap', { credentialRef, ...locale, domain: 'example.test', comparisonDomain: 'other.test' }))
             .resolves.toMatchObject({ keywords: [{ keyword: 'unserved intent', searchVolume: 40 }] });
