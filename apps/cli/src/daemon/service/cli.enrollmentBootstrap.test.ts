@@ -83,8 +83,10 @@ it('enrollment installs then starts only after bootstrap succeeds while the old 
             vi.spyOn(Date, 'now').mockImplementation(() => now + elapsed);
             vi.spyOn(performance, 'now').mockImplementation(() => elapsed);
             const realSetTimeout = globalThis.setTimeout;
-            vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
-                realSetTimeout(() => { elapsed += Number(delay ?? 0); callback(...args); }, 0));
+            // Waits pass at once. The 30 s deadline of a lock is no wait: it is armed and cleared again.
+            vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => Number(delay) >= 30_000
+                ? realSetTimeout(callback, delay, ...args)
+                : realSetTimeout(() => { elapsed += Number(delay ?? 0); callback(...args); }, 0));
             const executor = createHappierJsonExecutorFromTextRunner(async args => {
                 if (args[0] !== 'service' || !['install', 'start'].includes(args[1]!)) {
                     // Remote Home/auth/status IO is outside the guest service owner.

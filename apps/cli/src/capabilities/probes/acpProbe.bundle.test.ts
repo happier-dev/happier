@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -33,6 +33,8 @@ it('retires the native ACP probe tree through the compiled host module', async (
         // The shipped tree owner remains an asset of the compiled CLI module.
         await mkdir(join(root, 'scripts'));
         await copyFile(join(cliDir, 'scripts', 'process_tree.cjs'), join(root, 'scripts', 'process_tree.cjs'));
+        // Packages the host installs stay outside the bundle; an installed CLI carries them beside it.
+        await symlink(join(repoDir, 'node_modules'), join(root, 'node_modules'), 'junction');
         const fixture = createDaemonizingProcessFixture(root);
         const abortPath = join(root, 'abort');
         const controller = new AbortController();

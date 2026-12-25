@@ -1,4 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,7 +61,17 @@ describe("a guest moves an OpenCode Session on somebody else's computer", () => 
     ...(binding ? { callerInputAuthorization: { binding } } : {}),
   } as unknown as RpcHandlerContext);
 
-  const SERVER = { serverBaseUrl: 'http://127.0.0.1:49777', serverBaseUrlExplicit: true };
+  // The named server runs, but no longer has the conversation.
+  const SERVER = { serverBaseUrl: '', serverBaseUrlExplicit: true };
+  const namedServer = createServer((request, response) => {
+    const health = request.url?.split('?')[0] === '/global/health';
+    response.writeHead(health ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(health ? { healthy: true, version: '1.0.0' } : {}));
+  });
+  beforeAll(async () => {
+    await new Promise<void>(resolve => { namedServer.listen(0, '127.0.0.1', resolve); });
+    SERVER.serverBaseUrl = `http://127.0.0.1:${(namedServer.address() as AddressInfo).port}`;
+  });
+  afterAll(async () => { namedServer.closeAllConnections(); await new Promise(resolve => { namedServer.close(resolve); }); });
   function computer(placement: keyof typeof ISOLATION = 'daemon', server: Partial<typeof SERVER> = {}) {
     const handlers = new Map<string, RpcHandler<unknown, unknown>>();
     const loadSessionMetadata = vi.fn(async () => ({ machineId: 'here', path: activeServerDir, opencodeSessionId: CONVERSATION,
