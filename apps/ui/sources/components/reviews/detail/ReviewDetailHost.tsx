@@ -315,7 +315,7 @@ function ReviewFindingDecisionHistory(props: Readonly<{
       onPress={() => setOpen(value => !value)} caret={renderCaret(open)} renderLabel={renderLabel} focusColor={focusColor}
       testID={`review-finding-decision-history:${props.comment.id}`} />
     {open ? <React.Suspense fallback={<ReviewActivityLoading />}>
-      <ReviewActivityFeed events={events} viewerAccountId={props.viewerAccountId} names={names} accessibilityLabel={t('common.history')} />
+      <ReviewActivityFeed events={events} viewerAccountId={props.viewerAccountId} names={names} accessibilityLabel={t('common.history')} ofOneFinding />
     </React.Suspense> : null}
   </>;
 }

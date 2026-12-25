@@ -314,6 +314,11 @@ export type ReviewWalkthroughTranslations = {
         eventFixed: (params: Readonly<{ title: string }>) => string;
         eventReopened: (params: Readonly<{ title: string }>) => string;
         eventFoundAgain: (params: Readonly<{ title: string }>) => string;
+        /** The same events under their own finding, whose title already stands above them. */
+        findingDecided: (params: Readonly<{ decision: string }>) => string;
+        findingFixed: string;
+        findingReopened: string;
+        findingFoundAgain: string;
         eventApproved: string;
         eventRequestedChanges: string;
         eventCommented: string;
@@ -663,6 +668,10 @@ export const en: ReviewWalkthroughTranslations = {
         eventFixed: ({ title }) => `marked “${title}” fixed`,
         eventReopened: ({ title }) => `reopened “${title}”`,
         eventFoundAgain: ({ title }) => `“${title}” was found again and is open again`,
+        findingDecided: ({ decision }) => `chose ${decision}`,
+        findingFixed: 'marked it fixed',
+        findingReopened: 'reopened it',
+        findingFoundAgain: 'Found again, so it is open again',
         eventApproved: 'approved the changes',
         eventRequestedChanges: 'requested changes',
         eventCommented: 'commented',

@@ -8,7 +8,7 @@ import {
   projectReviewCommentStructuralMutationV1,
 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
-import { standardCleanup } from '@/dev/testkit';
+import { collectNodeText, standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
   createSessionFilesViewFixture,
@@ -318,6 +318,11 @@ it.each([390, 1440])('opens the exact finding decision history at %d px', async 
     await vi.waitFor(() => expect(screen.findHostByTestId(oldDecision)).not.toBeNull());
     expect(screen.findHostByTestId('review-activity:transition:review-comment-transition-opened-history-accept')).not.toBeNull();
     expect(screen.findHostByTestId('review-activity:transition:review-comment-transition-other-history-reject')).toBeNull();
+    // The finding's own title stands above its history, so no line repeats it.
+    const { t } = await import('@/text');
+    const said = (testID: string) => screen.findAllByTestId(testID).flatMap(node => collectNodeText(node)).join('');
+    expect(said(oldDecision)).toContain(t('reviewWalkthrough.detail.findingDecided', { decision: t('session.reviewFindings.status.reject') }));
+    expect(said(oldDecision)).not.toContain('Reconnect failure');
     await screen.pressByTestIdAsync(trigger);
     expect(screen.findHostByTestId(oldDecision)).toBeNull();
   } finally { await screen.unmount(); }

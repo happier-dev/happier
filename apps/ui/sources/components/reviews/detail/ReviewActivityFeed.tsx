@@ -44,18 +44,20 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
     events: readonly ReviewActivityEvent[];
     viewerAccountId: string | null;
     accessibilityLabel?: string;
+    /** One finding's own history: its title already stands above these lines, so they leave it out. */
+    ofOneFinding?: boolean;
     /** People's names by share-principal key, from the page's one names read. */
     names: ReadonlyMap<string, string> | null;
   }>,
 ) {
   const { theme } = useUnistyles();
-  const { viewerAccountId, names } = props;
+  const { viewerAccountId, names, ofOneFinding } = props;
   const renderItem = React.useCallback(
     (event: ReviewActivityEvent): TimelineItemContent => {
       const actor = event.actor
         ? presentActor(event.actor, viewerAccountId, names, theme)
         : null;
-      const sentence = eventSentence(event);
+      const sentence = ofOneFinding === true ? findingEventSentence(event) : eventSentence(event);
       return {
         glyph: actor?.mark ?? (
           <Icon
@@ -81,7 +83,8 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
                 {actor.label}
               </Text>
             ) : null}
-            {actor ? ' ' : null}
+            {/* How a run ended is a state, not something it did: "OpenCode 2 · Partial". */}
+            {actor ? (event.kind === 'reviewerFinished' && event.outcome !== 'completed' ? ' \u00B7 ' : ' ') : null}
             {sentence === null ? null : withInlineCode(sentence)}
           </Text>
         ),
@@ -92,7 +95,7 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
         ),
       };
     },
-    [names, theme, viewerAccountId],
+    [names, ofOneFinding, theme, viewerAccountId],
   );
   return (
     // The public Timeline on a core page: the app's theme, type roles and icons, as a plugin surface receives them.
@@ -152,6 +155,20 @@ function presentActor(
   }
   return { label: actor.name, mark: actor.agentId && hasAgentIconMark(actor.agentId, theme)
     ? <AgentIcon agentId={actor.agentId} size={ICON_SIZE.sm} /> : null };
+}
+
+/** A finding's own events without its title; every other event keeps its sentence. */
+function findingEventSentence(event: ReviewActivityEvent) {
+  switch (event.kind) {
+    case 'decided':
+      return t('reviewWalkthrough.detail.findingDecided', { decision: reviewFindingDecisionLabel(event.decision) });
+    case 'fixed':
+      return t('reviewWalkthrough.detail.findingFixed');
+    case 'reopened':
+      return t(event.actor ? 'reviewWalkthrough.detail.findingReopened' : 'reviewWalkthrough.detail.findingFoundAgain');
+    default:
+      return eventSentence(event);
+  }
 }
 
 function eventSentence(event: ReviewActivityEvent) {
