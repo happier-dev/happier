@@ -63,7 +63,7 @@ export function isDirectPeerTransferProtocolError(error: unknown): boolean {
   );
 }
 
-function isRetryableDirectPeerTransferRequestError(error: unknown): boolean {
+export function isRetryableDirectPeerTransferRequestError(error: unknown): boolean {
   if (isDirectPeerTransferProtocolError(error)) {
     return false;
   }

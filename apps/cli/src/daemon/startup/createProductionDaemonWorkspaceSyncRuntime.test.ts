@@ -2485,9 +2485,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       targetFence: { state: 'missing', identity: null },
       signal: remoteSeedCancellation.signal,
     });
-    expect(openMachineCarrierTunnelCalls.map((request) => request.flow)).toEqual([
-      'file_transfer', 'file_transfer', 'file_transfer',
-    ]);
+    // Three files, one connection and so one permission from the Home.
+    expect(openMachineCarrierTunnelCalls.map((request) => request.flow)).toEqual(['file_transfer']);
+    expect(closeTunnel).toHaveBeenCalledTimes(1);
     expect(openMachineCarrierTunnelCalls.every((request) => !('operationId' in request))).toBe(true);
     expect(requestDirectTransferPayloadFile).toHaveBeenCalledTimes(3);
     for (const [request] of requestDirectTransferPayloadFile.mock.calls) {

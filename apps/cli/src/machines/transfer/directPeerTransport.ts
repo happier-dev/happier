@@ -129,11 +129,16 @@ type FiniteDownload = Readonly<{
   start: ReturnType<typeof startFiniteTransfer>;
 }>;
 
+/** The list and the files of one copy share one end; every fetch moves it on, so it only comes when nobody fetches. */
+type TransferLifetime = { expiresAt: number };
+
 type StoredPublishedTransfer = Readonly<{
   requiredEnvelopeFormat: TransferEnvelopeFormat;
   transferToken: string;
   transferTokenDigest: Buffer;
-  expiresAt: number;
+  lifetime: TransferLifetime;
+  /** Part of a copy: when its connection broke, the same Account may fetch it again with a new permission. */
+  ofCopy?: true;
   payloadSource: TransferPayloadSource;
   filesystemScope?: PreparedFilesystemTransferScope;
   requesterAccountId?: string;
@@ -230,7 +235,7 @@ export function buildDirectTransferImportSessionEndpointCandidates(params: Reado
 type StoredOnDemandScope = Readonly<{
   requiredEnvelopeFormat: TransferEnvelopeFormat;
   finiteCarrierGrantId?: string;
-  expiresAt: number;
+  lifetime: TransferLifetime;
   allowTransferId: (transferId: string) => boolean;
   resolvePayloadSourceOnOpen: DirectPeerOnDemandTransferScope['resolvePayloadSourceOnOpen'];
   maxResolvedTransfers: number;
@@ -335,10 +340,10 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
 
     let nextExpiryAt: number | null = null;
     for (const scope of onDemandScopesByToken.values()) {
-      nextExpiryAt = nextExpiryAt === null ? scope.expiresAt : Math.min(nextExpiryAt, scope.expiresAt);
+      nextExpiryAt = nextExpiryAt === null ? scope.lifetime.expiresAt : Math.min(nextExpiryAt, scope.lifetime.expiresAt);
     }
     for (const entry of publishedTransfers.values()) {
-      nextExpiryAt = nextExpiryAt === null ? entry.expiresAt : Math.min(nextExpiryAt, entry.expiresAt);
+      nextExpiryAt = nextExpiryAt === null ? entry.lifetime.expiresAt : Math.min(nextExpiryAt, entry.lifetime.expiresAt);
     }
     return nextExpiryAt;
   }
@@ -351,7 +356,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
 
     const expiredTokens: string[] = [];
     for (const [token, scope] of onDemandScopesByToken.entries()) {
-      if (scope.expiresAt <= nowMs) {
+      if (scope.lifetime.expiresAt <= nowMs) {
         expiredTokens.push(token);
       }
     }
@@ -361,7 +366,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
 
     const expiredPublishedTokens: string[] = [];
     for (const entry of publishedTransfers.values()) {
-      if (entry.expiresAt <= nowMs) {
+      if (entry.lifetime.expiresAt <= nowMs) {
         expiredPublishedTokens.push(entry.transferToken);
       }
     }
@@ -420,12 +425,14 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       : null;
     const carrierFormat = input.finiteCarrierGrantId === undefined
       ? undefined : finiteCarrierPublications.get(input.finiteCarrierGrantId)?.format;
+    const lifetime: TransferLifetime = { expiresAt };
     const requiredEnvelopeFormat = selectTransferEnvelopeFormat(carrierFormat === 'finite_manifest_v1');
     storePublication(input.transferId, {
       requiredEnvelopeFormat,
       transferToken,
       transferTokenDigest: hashTransferToken(transferToken),
-      expiresAt,
+      lifetime,
+      ...(input.onDemandScope ? { ofCopy: true as const } : {}),
       payloadSource: retainFilesystemSourceAuthority(payloadSource, input.filesystemScope),
       ...(input.filesystemScope ? { filesystemScope: input.filesystemScope } : {}),
       ...(input.requesterAccountId === undefined ? {} : { requesterAccountId: input.requesterAccountId }),
@@ -436,7 +443,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     if (input.onDemandScope) {
       onDemandScopesByToken.set(transferToken, {
         requiredEnvelopeFormat,
-        expiresAt,
+        lifetime,
         allowTransferId: input.onDemandScope.allowTransferId,
         resolvePayloadSourceOnOpen: input.onDemandScope.resolvePayloadSourceOnOpen,
         maxResolvedTransfers: input.onDemandScope.maxResolvedTransfers ?? 10_000,
@@ -463,13 +470,14 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     finiteCarrierGrantId?: string;
     requesterAccountId?: string;
   }>): StoredPublishedTransfer | null {
-    const stored = onDemandScopesByToken.get(input.transferToken)?.resolved.get(input.transferId)
+    const copy = onDemandScopesByToken.get(input.transferToken);
+    const stored = copy?.resolved.get(input.transferId)
       ?? publishedTransfers.get(input.transferId);
     if (!stored || stored.finiteCarrierGrantId !== undefined && stored.finiteCarrierGrantId !== input.finiteCarrierGrantId) return null;
     if (stored.requesterAccountId !== undefined && input.requesterAccountId !== stored.requesterAccountId) return null;
     if (input.requesterAccountId && stored.filesystemScope && stored.filesystemScope.requesterAccountId !== input.requesterAccountId) return null;
     // `expiresAt` is generated locally; do not apply requester clock-skew tolerance to auth TTL.
-    if (stored.expiresAt <= now()) {
+    if (stored.lifetime.expiresAt <= now()) {
       const changed = clearPublishedTransfersForToken(stored.transferToken);
       if (changed) emitPublishedTransfersChanged();
       return null;
@@ -480,6 +488,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
     if (!timingSafeEqual(inboundDigest, stored.transferTokenDigest)) {
       return null;
     }
+    if (copy) copy.lifetime.expiresAt = now() + readDirectPeerTtlMs();
     return stored;
   }
 
@@ -499,7 +508,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       return null;
     }
     if (input.requesterAccountId && scope.filesystemScope && scope.filesystemScope.requesterAccountId !== input.requesterAccountId) return null;
-    if (scope.expiresAt < now()) {
+    if (scope.lifetime.expiresAt < now()) {
       onDemandScopesByToken.delete(input.transferToken);
       return null;
     }
@@ -529,7 +538,7 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
       try { await payloadSource.assertCurrentAuthority?.(); }
       catch (error) { disposePayloadSourceBestEffort(payloadSource); throw error; }
       const currentScope = onDemandScopesByToken.get(input.transferToken);
-      if (currentScope !== scope || scope.expiresAt <= now()) {
+      if (currentScope !== scope || scope.lifetime.expiresAt <= now()) {
         disposePayloadSourceBestEffort(payloadSource);
         return null;
       }
@@ -555,7 +564,8 @@ export function createDirectPeerTransferRegistry(params: Readonly<{
         requiredEnvelopeFormat: scope.requiredEnvelopeFormat,
         transferToken: input.transferToken,
         transferTokenDigest: hashTransferToken(input.transferToken),
-        expiresAt: scope.expiresAt,
+        lifetime: scope.lifetime,
+        ofCopy: true,
         payloadSource,
         ...(scope.filesystemScope ? { filesystemScope: scope.filesystemScope } : {}),
         ...(scope.finiteCarrierGrantId !== undefined ? { finiteCarrierGrantId: scope.finiteCarrierGrantId } : {}),
@@ -1163,6 +1173,9 @@ export function createDirectPeerTransferApp(params: Readonly<{
             ? { errorCode: readFilesystemTransferErrorCode(error) } : {}) };
       }
     }
+    const pinned = publication?.ofCopy ? publication.finiteDownload?.admission : undefined;
+    if (publication && pinned && admission && pinned.grantId !== admission.grantId
+      && pinned.homeId === admission.homeId && pinned.accountId === admission.accountId) delete publication.finiteDownload;
     if (!publication || !canReadPublication(publication, envelope)) {
       reply.code(401);
       return { ok: false as const, error: 'Direct peer transfer not available' };

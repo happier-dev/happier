@@ -142,6 +142,8 @@ import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/works
 import { writeTransferPayloadSourceToFile, type TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
 import {
   createTempDirPayloadSourceResolver,
+  createDirectTransferCopy,
+  fetchDirectTransferCopyFile,
   fetchDirectTransferPayloadViaCarrier,
   type DirectTransferPayloadEnvelope,
   parsePreparedDirectTransferExport,
@@ -954,14 +956,16 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         raw: preparedRaw, expectedTransferId: request.operationId,
         createInvalidError: message => compositionError('peer_unavailable', message),
       });
+      const copy = createDirectTransferCopy({ sourceCandidate: prepared.sourceCandidate, localMachineId: input.localMachineId,
+        sourceMachineId: request.sourceMachineId, ...(issuedTunnel ? { issuedTunnel } : openCarrier ? { openCarrier } : {}) });
       return {
         requestPayload: async payload => fetchDirectTransferPayloadViaCarrier({
-          prepared, ...payload, localMachineId: input.localMachineId, sourceMachineId: request.sourceMachineId,
-          ...(issuedTunnel ? { issuedTunnel } : openCarrier ? { openCarrier } : {}), ...(exportSignal ? { signal: exportSignal } : {}),
+          prepared, copy, ...payload, ...(exportSignal ? { signal: exportSignal } : {}),
           fetchPayloadFile: async req => { await input.requestDirectTransferPayloadFile!(req); },
         }),
         release: async () => {
           if (issuedTunnel) return await issuedTunnel.close();
+          await copy.close().catch(() => logger.warnLocalFile('[Workspace Sync] Transfer endpoint cleanup failed'));
           // Its capture is released with the review; the copy handed out here expires at its owner.
           if (callLinkedMachine) return;
           await factories.callMachineRpc({
@@ -1058,27 +1062,30 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               timeoutMs: null,
               ...(request.signal ? { signal: request.signal } : {}),
             }), tunnel: undefined };
+        let copy: ReturnType<typeof createDirectTransferCopy> | undefined;
         try {
           assertWorkspaceSyncSeedExportSucceeded(preparedRaw);
           const prepared = parsePreparedDirectTransferExport({
             raw: preparedRaw, expectedTransferId: request.operationId,
             createInvalidError: message => compositionError('target_bootstrap_offline', message),
           });
+          copy = createDirectTransferCopy({ sourceCandidate: prepared.sourceCandidate, localMachineId: input.localMachineId,
+            sourceMachineId: request.sourceMachineId, ...(issuedTunnel ? { issuedTunnel } : { openCarrier: input.openMachineCarrierTunnel! }) });
+          const seedCopy = copy;
           return await factories.materializeSeedExport({
             operationId: request.operationId, targetPath: request.canonicalRoot,
             ...(request.signal ? { signal: request.signal } : {}),
             materializationReceiptPath: request.materializationReceiptPath,
             originalTargetExists: request.originalTargetExists, targetFence: request.targetFence,
             requestPayload: async payload => fetchDirectTransferPayloadViaCarrier({
-              prepared, ...payload, requireCommitment: true,
+              prepared, copy: seedCopy, ...payload, requireCommitment: true,
               createInvalidCommitmentError: message => compositionError('target_bootstrap_offline', message),
-              localMachineId: input.localMachineId, sourceMachineId: request.sourceMachineId,
-              ...(issuedTunnel ? { issuedTunnel } : { openCarrier: input.openMachineCarrierTunnel! }),
               fetchPayloadFile: input.requestDirectTransferPayloadFile!,
             }),
             materializeWorkspaceExportArtifacts: materializeWorkspaceExportArtifactsWithScmWorkspace,
           });
         } finally {
+          await copy?.close().catch(() => logger.warnLocalFile('[Workspace Sync] Transfer endpoint cleanup failed'));
           await (issuedTunnel ? issuedTunnel.close() : factories.callMachineRpc({
             credentials: input.credentials,
             machineId: request.sourceMachineId,
@@ -1396,14 +1403,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             const staged = await createTempDirPayloadSourceResolver({
               prefix: 'happier-sync-seed-',
               fetchToFile: async ({ transferId, destinationPath }) => {
-                const payload = await prepared.openPayload({ transferId, ...(seed.signal ? { signal: seed.signal } : {}) });
-                try {
+                await fetchDirectTransferCopyFile(prepared.openPayload, { transferId, ...(seed.signal ? { signal: seed.signal } : {}) }, async payload => {
                   await input.requestDirectTransferPayloadFile!({ transferId, destinationPath, envelope: payload.envelope, endpointCandidates: payload.endpointCandidates,
                     ...(transferId === prepared.transferId ? { expectedSizeBytes: prepared.sizeBytes, expectedManifestHash: prepared.manifestHash } : {}),
                     ...(seed.signal ? { signal: seed.signal } : {}) });
-                } finally {
-                  await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
-                }
+                });
               },
               releaseUnderlying: prepared.dispose,
             });

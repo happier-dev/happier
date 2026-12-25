@@ -108,9 +108,11 @@ export type PrivateProjectSyncNetwork = Pick<WorkspaceSyncTargetAuthorityDepende
       manifestHash: string;
       readChunk(input: Readonly<{ offset: number; length: number }>): Promise<Uint8Array>;
     }>>;
-    openPayload(input: Readonly<{ transferId: string; signal?: AbortSignal }>): Promise<Readonly<{
+    /** A file whose connection broke is asked for again with the port that failed. */
+    openPayload(input: Readonly<{ transferId: string; failedPort?: number; signal?: AbortSignal }>): Promise<Readonly<{
       endpointCandidates: readonly TransferEndpointCandidate[];
       envelope: DirectTransferPayloadEnvelope;
+      replaceablePort?: number;
       dispose(): Promise<void>;
     }>>;
     dispose(): Promise<void>;
@@ -308,17 +310,15 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
               if (configuration.localManagedTarget) {
                 throw Object.assign(new Error('Native workspace seed byte source is unavailable'), { code: 'target_bootstrap_offline' });
               }
-              const payload = await seed.openPayload({ transferId: request.transferId, signal: request.signal });
-              try {
+              const { fetchDirectTransferCopyFile } = await import('@/workspaces/sync/directTransferSeedClient');
+              return await fetchDirectTransferCopyFile(seed.openPayload, request, async payload => {
                 if (!payload.envelope) {
                   throw Object.assign(new Error('Native workspace seed byte source is unavailable'), { code: 'target_bootstrap_offline' });
                 }
                 const { requestDirectPeerTransferToFile } = await import('@/machines/transfer/directPeerTransport');
                 return await requestDirectPeerTransferToFile({ ...payloadRequest, envelope: payload.envelope,
                   endpointCandidates: payload.endpointCandidates });
-              } finally {
-                await payload.dispose().catch(() => logger.warnLocalFile('[Workspace Sync] Seed payload cleanup failed'));
-              }
+              });
             },
             materializeWorkspaceExportArtifacts: async request => {
               const { materializeWorkspaceExportArtifactsWithScmWorkspace } = await import('@/scm/workspace/workspaceExportMaterialization');

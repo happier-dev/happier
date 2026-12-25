@@ -29,7 +29,7 @@ import {
   createTempDirPayloadSourceResolver,
   fetchDirectTransferPayloadViaCarrier,
   isValidDirectTransferSizeBytes,
-  openDirectTransferPayloadEndpoint,
+  createDirectTransferCopy,
   parsePreparedDirectTransferExport,
 } from './directTransferSeedClient';
 import type { FiniteTransferMachineTunnel } from './workspaceSyncMachineCarrierStream';
@@ -382,31 +382,31 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
 
     const admission = { homeId: 'home', accountId: 'owner', grantId: 'seed-grant' };
     const openCarrier = vi.fn();
-    const sameMachine = await openDirectTransferPayloadEndpoint({
+    const sameMachine = await createDirectTransferCopy({
       sourceCandidate,
-      transferId: 'xfer-same',
       localMachineId: LOCAL_MACHINE_ID,
       sourceMachineId: LOCAL_MACHINE_ID,
       openCarrier,
-    });
+    }).openPayload({ transferId: 'xfer-same' });
     expect(openCarrier).not.toHaveBeenCalled();
     expect(new URL(sameMachine.endpointCandidates[0]!.url).port).toBe('4444');
     expect(sameMachine.envelope).toBeNull();
     await sameMachine.dispose();
 
     const issuedClose = vi.fn(async () => {});
-    const withIssued = await openDirectTransferPayloadEndpoint({
+    const issuedCopy = createDirectTransferCopy({
       sourceCandidate,
-      transferId: 'xfer-issued',
       localMachineId: LOCAL_MACHINE_ID,
       sourceMachineId: REMOTE_MACHINE_ID,
       issuedTunnel: { localPort: 60001, observedPath: 'direct', finiteAdmission: admission, close: issuedClose },
       openCarrier,
     });
+    const withIssued = await issuedCopy.openPayload({ transferId: 'xfer-issued' });
     expect(openCarrier).not.toHaveBeenCalled();
     expect(new URL(withIssued.endpointCandidates[0]!.url).port).toBe('60001');
     expect(withIssued.envelope).toEqual({ format: 'finite_manifest_v1', admission });
     await withIssued.dispose();
+    await issuedCopy.close();
     expect(issuedClose).not.toHaveBeenCalled();
   });
 
@@ -429,17 +429,19 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
       localPort: 61234, observedPath: 'direct', finiteAdmission, close: tunnelClose,
     }));
     const fetchPayloadFile = vi.fn(async () => {});
+    const copyVia = (open: () => Promise<FiniteTransferMachineTunnel>) => createDirectTransferCopy({
+      sourceCandidate, localMachineId: LOCAL_MACHINE_ID, sourceMachineId: REMOTE_MACHINE_ID, openCarrier: open });
 
+    const copy = copyVia(openCarrier);
     await fetchDirectTransferPayloadViaCarrier({
+      copy,
       prepared,
       transferId: 'xfer-root',
       destinationPath: '/tmp/unused',
       requireCommitment: true,
-      localMachineId: LOCAL_MACHINE_ID,
-      sourceMachineId: REMOTE_MACHINE_ID,
-      openCarrier,
       fetchPayloadFile,
     });
+    await copy.close();
     expect(fetchPayloadFile).toHaveBeenCalledWith(expect.objectContaining({
       transferId: 'xfer-root',
       envelope: { format: 'finite_manifest_v1', admission: finiteAdmission },
@@ -450,29 +452,27 @@ describe('Rank 7 Phase 1 — directTransferSeedClient', () => {
 
     openCarrier.mockClear();
     await expect(fetchDirectTransferPayloadViaCarrier({
+      copy: copyVia(openCarrier),
       prepared,
       transferId: 'xfer-child',
       destinationPath: '/tmp/unused',
       requireCommitment: true,
       createInvalidCommitmentError: msg => Object.assign(new Error(msg), { code: 'commitment_missing' }),
-      localMachineId: LOCAL_MACHINE_ID,
-      sourceMachineId: REMOTE_MACHINE_ID,
-      openCarrier,
       fetchPayloadFile,
     })).rejects.toMatchObject({ code: 'commitment_missing' });
     expect(openCarrier).not.toHaveBeenCalled();
 
     const failingTunnelClose = vi.fn(async () => {});
+    const failingCopy = copyVia(async () => ({ localPort: 61235, observedPath: 'direct', finiteAdmission, close: failingTunnelClose }));
     await expect(fetchDirectTransferPayloadViaCarrier({
+      copy: failingCopy,
       prepared,
       transferId: 'xfer-root',
       destinationPath: '/tmp/unused',
-      localMachineId: LOCAL_MACHINE_ID,
-      sourceMachineId: REMOTE_MACHINE_ID,
-      openCarrier: async () => ({ localPort: 61235, observedPath: 'direct', finiteAdmission, close: failingTunnelClose }),
       fetchPayloadFile: async () => { throw new Error('network drop'); },
       // The first payload arrives before anything is written: the copy failed for certain.
     })).rejects.toMatchObject({ code: 'target_bootstrap_offline', effectAttempted: false, cause: { message: 'network drop' } });
+    await failingCopy.close();
     expect(failingTunnelClose).toHaveBeenCalledTimes(1);
   });
 

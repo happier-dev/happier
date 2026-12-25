@@ -1,6 +1,6 @@
 import { assertWorkspaceSyncSeedExportSucceeded, prepareSignedWorkspaceSyncSeed } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 import {
-  openDirectTransferPayloadEndpoint,
+  createDirectTransferCopy,
   parsePreparedDirectTransferExport,
 } from '@/workspaces/sync/directTransferSeedClient';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -87,23 +87,23 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
       });
       try { request.onPreparedSizeBytes?.(parsed.sizeBytes); }
       catch { logger.warnLocalFile('[Workspace Sync] Failed to publish source seed progress'); }
+      const copy = createDirectTransferCopy({
+        sourceCandidate: parsed.sourceCandidate,
+        localMachineId: request.targetMachineId,
+        sourceMachineId: seed.sourceMachineId,
+        ...(issuedTunnel ? { issuedTunnel } : {}),
+        ...(openCarrier ? { openCarrier } : {}),
+      });
       return {
         transferId: parsed.transferId, sizeBytes: parsed.sizeBytes, manifestHash: parsed.manifestHash,
-        openPayload: payload => openDirectTransferPayloadEndpoint({
-          sourceCandidate: parsed.sourceCandidate,
-          transferId: payload.transferId,
-          localMachineId: request.targetMachineId,
-          sourceMachineId: seed.sourceMachineId,
-          ...(issuedTunnel ? { issuedTunnel } : {}),
-          ...(openCarrier ? { openCarrier } : {}),
-          ...(payload.signal ? { signal: payload.signal } : {}),
-        }),
+        openPayload: copy.openPayload,
         dispose: async () => {
           if (issuedTunnel) {
             // SOURCE retains and expires this publication with its existing bounded export lifecycle.
             await issuedTunnel.close();
             return;
           }
+          await copy.close().catch(() => logger.warnLocalFile('[Workspace Sync] Failed to close the source seed carrier'));
           await dependencies.callMachineRpc({ credentials: request.credentials, machineId: seed.sourceMachineId,
             method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE, request: { transferId: seed.operationId }, timeoutMs: null });
         },

@@ -20,12 +20,69 @@ import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTrans
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
-import { fetchDirectTransferPayloadViaCarrier } from '@/workspaces/sync/directTransferSeedClient';
+import { createDirectTransferCopy, fetchDirectTransferPayloadViaCarrier } from '@/workspaces/sync/directTransferSeedClient';
 import type { MachineCarrierTransportOpenInput } from './machineCarrier';
 import { createWorkspaceMachineCarrierTunnelOpen } from './workspaceMachineCarrierTunnelOpen';
 
 function base64url(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('base64url');
+}
+
+/** Two Machines with the real transfer listeners, admission route and grant checks; only the native stream is replaced. */
+async function twoMachines() {
+  const signingKeyPair = tweetnacl.sign.keyPair();
+  const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
+  const copyingEndpointId = 'a'.repeat(64);
+  const sourceEndpointId = 'b'.repeat(64);
+  const clock = { nowMs: 2_000 };
+  const directory = await mkdtemp(join(tmpdir(), 'happier-first-copy-carrier-'));
+  const sourceLifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+  const copyingLifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+  const app = createPeerMediationLoopbackApp({
+    nowMs: () => clock.nowMs, trustRoots,
+    expected: { accountId: 'source-account', machineId: 'machine-source', flowKind: 'bounded_transfer',
+      routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint' },
+    irohMachineAdmission: { localEndpointId: sourceEndpointId, role: 'acceptor', allowedFlows: ['finite_transfer'],
+      resolveApplicationTarget: ({ handshake, signal }) => sourceLifecycle.resolveFiniteTransferApplicationTarget(
+        handshake.grant.payload.grantId, signal, { homeId: 'home-1', accountId: handshake.accountId }) },
+  });
+  const admissions: { accountId: string; status: number }[] = [];
+  const grants: string[] = [];
+  const tunnels: { close(): Promise<void> }[] = [];
+  const openFor = (accountId: string) => createWorkspaceMachineCarrierTunnelOpen({
+    accountId, localMachineId: 'machine-copying', nowMs: () => clock.nowMs,
+    resolveTrustRoots: () => trustRoots, resolveVerifiedHomeId: async () => 'home-1',
+    runtime: { available: true, endpoint: { endpointId: copyingEndpointId },
+      // Like the native finite tunnel, every local connection asks for its own admission and closes when refused.
+      openTunnel: async (request: MachineCarrierTransportOpenInput) => {
+        const tunnel = await startAdmittedTransferTcpProxy(async () => {
+          const response = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, payload: request.handshake,
+            headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: copyingEndpointId } });
+          admissions.push({ accountId, status: response.statusCode });
+          if (response.statusCode !== 204) throw new Error('Carrier admission refused');
+          return { port: Number(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
+            localCapability: String(response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]) };
+        });
+        tunnels.push(tunnel);
+        return { ...tunnel, remoteEndpointId: sourceEndpointId };
+      } } as never,
+    readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
+      irohMachineEndpoint: { protocolVersions: [1], endpointId: sourceEndpointId, directAddresses: ['10.0.0.2:7777'] } } }),
+    mintGrant: async ({ kind, ttlMs: _ttlMs, ...binding }) => {
+      const grantId = `grant-${accountId}-${grants.length}`;
+      grants.push(grantId);
+      const payload = { ...binding, grantId, accountId, iat: clock.nowMs - 1_000, exp: clock.nowMs + 299_000,
+        aud: 'happier-daemon-route-grant' as const, proofKind: kind };
+      return { payload, signature: { keyId: 'key-1', alg: 'Ed25519' as const, valueBase64Url: base64url(tweetnacl.sign.detached(
+        Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey)) } };
+    },
+  });
+  return { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor,
+    stop: async () => {
+      await app.close();
+      await Promise.all([sourceLifecycle.stop(), copyingLifecycle.stop(), ...tunnels.map(tunnel => tunnel.close())]);
+      await rm(directory, { recursive: true, force: true });
+    } };
 }
 
 describe('createWorkspaceMachineCarrierTunnelOpen', () => {
@@ -131,53 +188,20 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
   });
 
   it('moves a first copy between two Machines of one Account and refuses a Machine of another Account', async () => {
-    const signingKeyPair = tweetnacl.sign.keyPair();
-    const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
-    const copyingEndpointId = 'a'.repeat(64);
-    const sourceEndpointId = 'b'.repeat(64);
-    const directory = await mkdtemp(join(tmpdir(), 'happier-first-copy-carrier-'));
-    const sourceLifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
-    const copyingLifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
-    const app = createPeerMediationLoopbackApp({
-      nowMs: () => 2_000, trustRoots,
-      expected: { accountId: 'source-account', machineId: 'machine-source', flowKind: 'bounded_transfer',
-        routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint' },
-      irohMachineAdmission: { localEndpointId: sourceEndpointId, role: 'acceptor', allowedFlows: ['finite_transfer'],
-        resolveApplicationTarget: ({ handshake, signal }) => sourceLifecycle.resolveFiniteTransferApplicationTarget(
-          handshake.grant.payload.grantId, signal, { homeId: 'home-1', accountId: handshake.accountId }) },
-    });
-    const admissions: { accountId: string; status: number }[] = [];
-    const openFor = (accountId: string) => createWorkspaceMachineCarrierTunnelOpen({
-      accountId, localMachineId: 'machine-copying', nowMs: () => 2_000,
-      resolveTrustRoots: () => trustRoots, resolveVerifiedHomeId: async () => 'home-1',
-      runtime: { available: true, endpoint: { endpointId: copyingEndpointId },
-        // Only the native stream is replaced. The source Machine's admission route stays real.
-        // Like the native finite tunnel, every local connection asks for its own admission and closes when refused.
-        openTunnel: async (request: MachineCarrierTransportOpenInput) => ({ ...await startAdmittedTransferTcpProxy(async () => {
-          const response = await app.inject({ method: 'POST', url: IROH_MACHINE_ADMISSION_PATH, payload: request.handshake,
-            headers: { [IROH_MACHINE_REMOTE_ENDPOINT_HEADER]: copyingEndpointId } });
-          admissions.push({ accountId, status: response.statusCode });
-          if (response.statusCode !== 204) throw new Error('Carrier admission refused');
-          return { port: Number(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
-            localCapability: String(response.headers[IROH_MACHINE_APPLICATION_CAPABILITY_HEADER.toLowerCase()]) };
-        }), remoteEndpointId: sourceEndpointId }) } as never,
-      readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
-        irohMachineEndpoint: { protocolVersions: [1], endpointId: sourceEndpointId, directAddresses: ['10.0.0.2:7777'] } } }),
-      mintGrant: async ({ kind, ttlMs: _ttlMs, ...binding }) => {
-        const payload = { ...binding, grantId: `grant-${accountId}`, accountId, iat: 1_000, exp: 301_000,
-          aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'key-1', alg: 'Ed25519' as const, valueBase64Url: base64url(tweetnacl.sign.detached(
-          Buffer.from(createDirectRouteGrantSigningInputV2(payload), 'utf8'), signingKeyPair.secretKey)) } };
-      },
-    });
+    const { directory, sourceLifecycle, copyingLifecycle, admissions, openFor, stop } = await twoMachines();
     try {
       const payloadSource = createBufferTransferPayloadSource(Buffer.from('first copy bytes'));
       const published = await sourceLifecycle.publishTransferWhenReady({ transferId: 'first-copy', payloadSource });
       const prepared = { transferId: 'first-copy', sizeBytes: payloadSource.payload.length,
         manifestHash: await resolveTransferPayloadManifestHash(payloadSource), sourceCandidate: published.endpointCandidates[0]! };
-      const copyAs = (accountId: string) => fetchDirectTransferPayloadViaCarrier({ prepared, transferId: 'first-copy',
-        destinationPath: join(directory, accountId), localMachineId: 'machine-copying', sourceMachineId: 'machine-source',
-        openCarrier: openFor(accountId), fetchPayloadFile: copyingLifecycle.requestPayloadFile });
+      const copyAs = async (accountId: string) => {
+        const copy = createDirectTransferCopy({ sourceCandidate: prepared.sourceCandidate, localMachineId: 'machine-copying',
+          sourceMachineId: 'machine-source', openCarrier: openFor(accountId) });
+        try {
+          return await fetchDirectTransferPayloadViaCarrier({ copy, prepared, transferId: 'first-copy',
+            destinationPath: join(directory, accountId), fetchPayloadFile: copyingLifecycle.requestPayloadFile });
+        } finally { await copy.close(); }
+      };
 
       await expect(copyAs('other-account')).rejects.toThrow();
       expect(admissions.length).toBeGreaterThan(0);
@@ -187,9 +211,55 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       expect(await readFile(join(directory, 'source-account'), 'utf8')).toBe('first copy bytes');
       expect(admissions.some(admission => admission.accountId === 'source-account' && admission.status === 204)).toBe(true);
     } finally {
-      await app.close();
-      await Promise.all([sourceLifecycle.stop(), copyingLifecycle.stop()]);
-      await rm(directory, { recursive: true, force: true });
+      await stop();
+    }
+  });
+
+  it('asks for one permission per copy, and once more when the connection breaks inside a file', async () => {
+    const { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, stop } = await twoMachines();
+    try {
+      const files = new Map(Array.from({ length: 6 }, (_, index) => [`first-copy:${index}`, Buffer.from(`file ${index}`)] as const));
+      const payloadSource = createBufferTransferPayloadSource(Buffer.from('the list'));
+      const published = await sourceLifecycle.publishTransferWhenReady({ transferId: 'first-copy', payloadSource, onDemandScope: {
+        allowTransferId: transferId => files.has(transferId),
+        resolvePayloadSourceOnOpen: async ({ transferId }) => createBufferTransferPayloadSource(files.get(transferId)!) } });
+      const prepared = { transferId: 'first-copy', sizeBytes: payloadSource.payload.length,
+        manifestHash: await resolveTransferPayloadManifestHash(payloadSource), sourceCandidate: published.endpointCandidates[0]! };
+      const copy = createDirectTransferCopy({ sourceCandidate: prepared.sourceCandidate, localMachineId: 'machine-copying',
+        sourceMachineId: 'machine-source', openCarrier: openFor('source-account') });
+      let breakInside: string | undefined;
+      const fetchFile = async (transferId: string) => {
+        const destinationPath = join(directory, transferId.replace(':', '-'));
+        await fetchDirectTransferPayloadViaCarrier({ copy, prepared, transferId, destinationPath,
+          fetchPayloadFile: request => copyingLifecycle.requestPayloadFile({ ...request, fetchFn: async (url, init) => {
+            if (breakInside === transferId && String(url).includes('/chunks/')) {
+              breakInside = undefined;
+              // The first permission has ended too, so the old connection can't simply be opened again.
+              clock.nowMs += 300_000;
+              await tunnels[0]!.close();
+            }
+            return await fetch(url, init);
+          } }) });
+        return await readFile(destinationPath, 'utf8');
+      };
+
+      expect(await fetchFile('first-copy')).toBe('the list');
+      expect(await Promise.all(['first-copy:0', 'first-copy:1'].map(fetchFile))).toEqual(['file 0', 'file 1']);
+      expect(await fetchFile('first-copy:2')).toBe('file 2');
+      expect(grants).toHaveLength(1);
+
+      breakInside = 'first-copy:3';
+      expect(await fetchFile('first-copy:3')).toBe('file 3');
+      expect(await fetchFile('first-copy:4')).toBe('file 4');
+      expect(await fetchFile('first-copy:5')).toBe('file 5');
+      expect(grants).toHaveLength(2);
+      expect(tunnels).toHaveLength(2);
+      expect(admissions.every(admission => admission.status === 204)).toBe(true);
+      await expect(fetchFile('first-copy:not-on-the-list')).rejects.toThrow('status 401');
+      expect(grants).toHaveLength(2);
+      await copy.close();
+    } finally {
+      await stop();
     }
   });
 

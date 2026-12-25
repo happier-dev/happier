@@ -48,4 +48,41 @@ describe('one copy with many files', () => {
     expect(await fetchFile('copy:file:1', expiring.transferToken)).toBeNull();
     await registry.dispose();
   });
+
+  it('goes on for as long as files are fetched, and ends when nobody fetches', async () => {
+    let nowMs = 1_000;
+    const registry = createDirectPeerTransferRegistry({ advertisedPort: 46001, now: () => nowMs });
+    const copy = registry.publishTransfer({ transferId: 'copy', payload: Buffer.from('list'), onDemandScope: {
+      allowTransferId: transferId => transferId.startsWith('copy:file:'),
+      resolvePayloadSourceOnOpen: async ({ transferId }) => createBufferTransferPayloadSource(Buffer.from(transferId)),
+    } });
+    const single = registry.publishTransfer({ transferId: 'single', payload: Buffer.from('single') });
+    const idleMs = copy.expiresAt - nowMs;
+    const fetchFile = async (transferId: string) => {
+      const lookup = { transferId, transferToken: copy.transferToken };
+      await registry.resolveOnDemandTransferOnOpen({ ...lookup, requestBody: undefined });
+      return registry.readPublishedTransfer(lookup) !== null;
+    };
+
+    for (let index = 0; index < 5; index += 1) {
+      nowMs += idleMs - 1;
+      registry.cleanupExpiredPublishedTransfers();
+      expect(await fetchFile(`copy:file:${index}`)).toBe(true);
+    }
+    // A long file is read piece by piece; that is progress too.
+    nowMs += idleMs - 1;
+    expect(registry.readPublishedTransfer({ transferId: 'copy:file:4', transferToken: copy.transferToken })).not.toBeNull();
+    // A refused request is no progress, and one separate transfer keeps its own end.
+    expect(registry.readPublishedTransfer({ transferId: 'single', transferToken: single.transferToken })).toBeNull();
+
+    nowMs += idleMs - 1;
+    expect(registry.readPublishedTransfer({ transferId: 'copy:file:4', transferToken: 'somebody-else' })).toBeNull();
+    expect(await fetchFile('copy:file-not-on-the-list')).toBe(false);
+    nowMs += 1;
+    expect(await fetchFile('copy:file:0')).toBe(false);
+    expect(await fetchFile('copy:file:9')).toBe(false);
+    registry.cleanupExpiredPublishedTransfers();
+    expect(registry.countPublishedTransfers()).toBe(0);
+    await registry.dispose();
+  });
 });

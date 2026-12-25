@@ -13,7 +13,7 @@ import { logger } from '@/ui/logger';
 import type { TransferPayloadFileResult } from '@/machines/transfer/transferPayloadFileSink';
 import { MACHINE_CARRIER_UNAVAILABLE_CODE } from '@/daemon/peer/iroh/machineCarrier';
 import type { FiniteTransferMachineTunnel, WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
-import { fetchDirectTransferPayloadViaCarrier, parsePreparedDirectTransferExport } from '@/workspaces/sync/directTransferSeedClient';
+import { createDirectTransferCopy, fetchDirectTransferPayloadViaCarrier, parsePreparedDirectTransferExport } from '@/workspaces/sync/directTransferSeedClient';
 import type { prepareAdmittedExternalActionHandoffCarrier } from '@/api/externalActionExecutionAuthorization';
 
 import {
@@ -82,14 +82,15 @@ export async function acquireHandoffPayloadTransport(input: Readonly<{
       await tunnel.close();
       throw handoffTransportUnavailable();
     }
+    const copy = createDirectTransferCopy({ sourceCandidate: exportPublication.sourceCandidate, issuedTunnel: tunnel,
+      localMachineId: request.targetMachineId, sourceMachineId: request.sourceMachineId });
     return {
       strategy: 'direct_peer',
       requestPayload: async ({ onProgress, signal: payloadSignal, ...payload }) => {
         const transferSignal = signal && payloadSignal ? AbortSignal.any([signal, payloadSignal]) : signal ?? payloadSignal;
         try {
           return await fetchDirectTransferPayloadViaCarrier({
-            ...payload, prepared: exportPublication, issuedTunnel: tunnel,
-            localMachineId: request.targetMachineId, sourceMachineId: request.sourceMachineId,
+            ...payload, prepared: exportPublication, copy,
             requireCommitment: true, createInvalidCommitmentError: invalidExport,
             ...(transferSignal ? { signal: transferSignal } : {}),
             fetchPayloadFile: request => requestDirectPeerTransferToFile({ ...request, envelope,
