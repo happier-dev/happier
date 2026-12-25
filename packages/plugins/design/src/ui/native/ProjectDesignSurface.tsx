@@ -150,7 +150,7 @@ export function designStudioProjectOf(
   return {
     projectKey: target.projectKey,
     name: label ? designProjectLabel(label) : 'This Project',
-    ...(source ? { sourceId: source.id } : {}),
+    ...(source ? { sourceId: source.id, ...(source.owner?.kind === 'team' ? { team: true as const } : {}) } : {}),
     ...(target.checkout
       ? {
           checkout: {

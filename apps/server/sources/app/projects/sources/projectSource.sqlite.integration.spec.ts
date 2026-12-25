@@ -881,7 +881,14 @@ describe('Source catalog real SQLite owner', () => {
         expect(await attach(3, created.source.revision, 'published')).toEqual({ ok: false, error: 'artifact_unavailable' });
         const pinned = await attach(1, created.source.revision, 'pinned');
         if (!pinned.ok) throw new Error(pinned.error);
-        const published = await attach(2, pinned.source.revision, 'published');
+        const lasting = await getOrCreateServerIdentityId();
+        const attachQualified = (home: string) => inTx(tx => updateProjectSourceInTx(tx, owner.id, { serverId, sourceId,
+            expectedRevision: pinned.source.revision, patch: { attachment: { kind: 'attach', attachment: { purpose: 'design_system',
+                ref: { ...ref, serverId: home }, revision: { kind: 'pinned', bodyVersion: 1 } } } } }));
+        expect(await attachQualified('another-home')).toEqual({ ok: false, error: 'artifact_unavailable' });
+        const qualified = await attachQualified(lasting);
+        if (!qualified.ok) throw new Error(qualified.error);
+        const published = await attach(2, qualified.source.revision, 'published');
         expect(published).toMatchObject({ ok: true, source: { designBreakpoints: [1200, 390],
             attachments: [{ purpose: 'design_system', ref, revision: { kind: 'published', bodyVersion: 2 } }] } });
         for (const actor of [member, sourceViewer]) {

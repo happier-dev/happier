@@ -21,6 +21,14 @@ const common = {
   surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
 } as const;
 
+/** Choosing the Project's design system on Design's own page. A renamed, shared or moved Source is another change and keeps its question. */
+function attachesOnlyDesignSystem(input: unknown): boolean {
+  const update = ProjectSourcesUpdateInputV1Schema.safeParse(input);
+  if (!update.success) return false;
+  const { attachment, designBreakpoints: _breakpoints, ...others } = update.data.patch;
+  return attachment?.kind === 'attach' && attachment.attachment.purpose === 'design_system' && Object.keys(others).length === 0;
+}
+
 type ProjectSourceActionSchemas = {
   'projects.sources.list': { inputSchema: typeof ProjectSourcesListInputV1Schema; outputSchema: typeof ProjectSourcesListOutputV1Schema };
   'projects.sources.read': { inputSchema: typeof ProjectSourcesReadInputV1Schema; outputSchema: typeof ProjectSourcesReadOutputV1Schema };
@@ -181,6 +189,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
   },
   {
     ...common, id: 'projects.sources.update', approval: {result: 'required'}, title: 'Update repository source',
+    approvalPolicy: { mountedHostedUiDirect: attachesOnlyDesignSystem },
     automationPrimarySubject: { kind: 'app', field: 'sourceId' },
     approvalScope: { subjectKinds: ['app'], project: (input) => {
       const target = ProjectSourcesUpdateInputV1Schema.parse(withoutClientActionInput(input));

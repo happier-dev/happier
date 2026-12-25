@@ -28,6 +28,7 @@ import { defaultRepeatKeyExpiresAt, fetchRepeatKey, lockPostgresRepeatKeyInTx, s
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
 import { markAccountChangesBatch, markAccountsChanged } from '@/app/changes/markAccountChanged';
 import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { retireDeploymentPreviewsForSourceReplacementInTx, type DeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
@@ -562,7 +563,8 @@ async function attachAdmissionInTx(tx: Tx, actorAccountId: string, sourceServerI
     const ref = attachment.purpose === 'context' ? attachment.entry.ref : attachment.ref;
     // Qualified foreign refs are admitted by the canonical Account-side Artifact reader, like opaque E2EE kind semantics.
     // This transaction grants no document rights, and a local same-id Artifact is never a substitute for another Home.
-    if (ref.serverId !== undefined && ref.serverId !== sourceServerId) return attachment.purpose === 'setup' || attachment.purpose === 'design_system'
+    // A device may address this Home by its own name for it while the document carries the Home's lasting one.
+    if (ref.serverId !== undefined && ref.serverId !== sourceServerId && ref.serverId !== readCachedServerIdentityIdForHotPath()) return attachment.purpose === 'setup' || attachment.purpose === 'design_system'
         ? { ok: false, error: 'artifact_unavailable' } : null;
     if (attachment.purpose === 'design_system') {
         // The Artifact fence is the first Account admission. The Source update

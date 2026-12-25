@@ -84,6 +84,36 @@ describe('turning off the webhook of a connection the person just deleted', () =
   });
 });
 
+describe("saving a design system to a Team's Project on Design's page", () => {
+  const share = { artifactId: 'system', principal: { kind: 'team', teamId: 'team' }, accessLevel: 'view', projectSourceId: 'source' };
+  const attachment = { kind: 'attach', attachment: { purpose: 'design_system', ref: { kind: 'design_system', serverId: 'home', artifactId: 'system' },
+    revision: { kind: 'published', bodyVersion: 1 } } };
+  const update = { serverId: 'home', sourceId: 'source', expectedRevision: 1, patch: { attachment } };
+  const mounted = { surface: 'plugin', authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: 'happier.design' } } as const;
+  const asks = (actionId: 'artifact.access.grants.set' | 'projects.sources.update', input: unknown,
+    context: Parameters<typeof resolveActionApprovalRouting>[0]['context'] = { ...mounted, mountedHostedUiEffect: true }, settings = EMPTY_SETTINGS) =>
+    resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings, input, context }).required;
+
+  it('takes the press as the yes to both steps, and still asks an Agent, an unmounted plugin and after a chosen Ask', () => {
+    for (const [actionId, input] of [['artifact.access.grants.set', share], ['projects.sources.update', update]] as const) {
+      expect(asks(actionId, input), actionId).toBe(false);
+      expect(asks(actionId, input, mounted), actionId).toBe(true);
+      expect(asks(actionId, input, { surface: 'agent', authority: 'account_automation', agentAuthoredContent: true }), actionId).toBe(true);
+      expect(asks(actionId, input, undefined, normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['plugin'] } } })), actionId).toBe(true);
+    }
+  });
+
+  it('asks for any other share and any other change of the Project', () => {
+    for (const other of [{ projectSourceId: undefined }, { accessLevel: 'edit' }, { principal: { kind: 'account', accountId: 'someone' } }]) {
+      expect(asks('artifact.access.grants.set', { ...share, ...other })).toBe(true);
+    }
+    for (const patch of [{ attachment, name: 'Renamed' }, { attachment, audience: [] }, { name: 'Renamed' },
+      { attachment: { kind: 'detach', purpose: 'design_system', ref: attachment.attachment.ref } }]) {
+      expect(asks('projects.sources.update', { ...update, patch })).toBe(true);
+    }
+  });
+});
+
 describe('mounted Design Discussion approval', () => {
   const creation = prepareCanvasDiscussionMutationV1({
     target: { v: 1, ref: { serverId: 'home', artifactId: 'design' },

@@ -340,6 +340,7 @@ display:block;overflow:auto;height:100%;user-select:auto;scrollbar-width:thin}
 /* ═══ preview: toolbar, specimen canvas, the Soul panel ═══ */
 .dss-pv{display:flex;flex-direction:column;height:100%;min-height:0}
 .dss-pvbar{display:flex;align-items:center;gap:8px;height:${m.paneHeaderHeightPx}px;padding:0 12px 0 8px;box-shadow:0 1px 0 var(--dce-divider);flex:none;position:relative;z-index:2}
+.dss-pvnote{margin:0;padding:8px 12px;font-size:var(--dce-meta-size);color:var(--dce-text2);flex:none}
 .dss-wt{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:var(--dss-heading-size);line-height:var(--dss-heading-line);font-weight:var(--dce-semi);white-space:nowrap}
 .dss-pvbar .dss-badge{margin-left:4px}
 .dss-pvbar .dce-seg{width:auto}

@@ -574,6 +574,34 @@ describe('ProjectDesignSystemFlow', () => {
         } finally { await view.unmount(); }
     });
 
+    it('says that the Team can use it before the first save to a Project that a Team owns by now', async () => {
+        const calls: string[] = [];
+        const onSaved = vi.fn();
+        const source = { id: 'src-1', revision: 7, attachments: [], owner: { kind: 'team', teamId: 'team' } };
+        const executeAction: ExecuteDesignAction = async (id, input) => {
+            calls.push(id);
+            if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source };
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            if (id === 'artifact.create') return { artifactId: 'sys-1', revision: { headerVersion: 1, bodyVersion: 1 } };
+            if (id === DESIGN_ACTION_IDS.attach) return { source };
+            throw new Error(`unexpected action: ${id}`);
+        };
+        const view = render(<ProjectDesignSystemFlow executeAction={executeAction} signal={new AbortController().signal}
+            serverId="home" project={project} flow="create-repo" phone={false} mode="light" onSaved={onSaved} onLeave={() => undefined} />);
+        try {
+            await view.render(); await flush();
+            await act(async () => view.button('Extract').click()); await flush();
+            expect(view.container.textContent).not.toContain('Team use it too');
+            await act(async () => view.button('Save to Landing').click()); await flush();
+            expect(view.container.textContent).toContain('Team use it too');
+            expect(calls).not.toContain('artifact.create');
+            expect(calls).not.toContain(DESIGN_ACTION_IDS.attach);
+            await act(async () => view.button('Save to Landing').click()); await flush();
+            expect(onSaved.mock.calls).toEqual([['sys-1']]);
+        } finally { await view.unmount(); }
+    });
+
     it('awaits an in-flight Project Source read before creating and attaching on Save to Project', async () => {
         let resolveSource!: (value: unknown) => void;
         const calls: string[] = [];

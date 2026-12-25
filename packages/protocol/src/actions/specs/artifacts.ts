@@ -10,6 +10,12 @@ import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { PublicShareCommentModeV1Schema } from '../../sharing/storedContentPublicShareV1.js';
 
 
+/** Saving a document to a Team's Project from the document's own page lets that Team read it; the page says so beside the button. Any other share asks. */
+function letsProjectTeamRead(input: unknown): boolean {
+  const grant = ArtifactAccessActionInputSchemasV1[ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1].safeParse(input);
+  return grant.success && grant.data.projectSourceId !== undefined && grant.data.accessLevel === 'view' && grant.data.principal.kind === 'team';
+}
+
 export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly<{
   requiredAuthority: 'account_automation';
 }>)[] = lazyActionSpecArray(() => ARTIFACT_ACCESS_ACTION_IDS_V1.map((id) => ({
@@ -21,7 +27,8 @@ export const ARTIFACT_ACCESS_ACTION_SPECS: readonly (PreNormalizedActionSpec & R
   // authority and approval policy as Session access grants, so widening access still asks. The
   // present user pressing Add or Remove in the share sheet is the confirmation, as for Session grants.
   ...(id === 'artifact.access.grants.list' ? {} : {
-    approvalPolicy: { uiConfirmation: 'direct' as const },
+    approvalPolicy: { uiConfirmation: 'direct' as const,
+      ...(id === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 ? { mountedHostedUiDirect: letsProjectTeamRead } : {}) },
     serverTransport: { method: id === ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 ? 'PUT' as const : 'DELETE' as const,
       path: '/v1/artifacts/:artifactId/access/grants', preservePathFieldsInBody: true as const },
   }),

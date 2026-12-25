@@ -127,6 +127,8 @@ export const DesignStudioProjectSchema = z.object({
   projectKey: z.string().min(1),
   name: z.string().min(1),
   sourceId: z.string().min(1).optional(),
+  /** A Team owns the Source, so what is saved to the Project is for its members too. */
+  team: z.literal(true).optional(),
   checkout: z
     .object({
       serverId: z.string().min(1),

@@ -269,6 +269,12 @@ export const designSourceActions = {
             const attachment = ProjectDesignSystemAttachmentV1Schema.parse({
                 purpose: 'design_system', ref: { kind: 'design_system', serverId, artifactId }, revision,
             });
+            // An approved request may have attached it since; asking again would attach the same revision a second time.
+            const current = project.source.attachments?.find(entry => entry.purpose === 'design_system');
+            if (current && breakpoints === undefined && current.ref.artifactId === artifactId
+                && current.revision.kind === revision.kind && current.revision.bodyVersion === revision.bodyVersion) {
+                return { sourceId: project.source.id, revision: project.source.revision, source: project.source };
+            }
             const result = completed(await context.services.actions.execute('projects.sources.update', {
                 serverId, sourceId, expectedRevision,
                 patch: { attachment: { kind: 'attach', attachment }, ...(breakpoints === undefined ? {} : { designBreakpoints: breakpoints }) },

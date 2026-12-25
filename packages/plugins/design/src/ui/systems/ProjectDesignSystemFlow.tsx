@@ -95,6 +95,8 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const title = projectName ? say('plugins.design.ui.designSystem2', '{projectName} design system', { projectName }) : say('plugins.design.ui.newDesignSystem', 'New design system');
   /** The copy an earlier press already made of this result: saving again attaches that one, which a yes may have shared by now. */
   const savedCopy = useRef<Readonly<{ outcome: DesignBlendOutcome; created: Awaited<ReturnType<typeof createDesignSystemArtifact>> }> | null>(null);
+  /** The page says that the Team can use it too; only then is Save the person's yes to that. */
+  const [saysTeam, setSaysTeam] = useState(project?.team === true);
   const save = async (outcome: DesignBlendOutcome) => {
     let targetSource: ProjectSourceV1 | undefined;
     if (sourceId) {
@@ -107,6 +109,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         throw new Error(say('plugins.design.ui.couldNotReadToAttach', 'Could not read {projectName} to attach the design system. Try saving again.', { projectName: projectName ?? '' }));
       }
       targetSource = result.source;
+      // The Project went to a Team while this page was open: say it first, the next press saves.
+      if (targetSource.owner?.kind === 'team' && !saysTeam) {
+        setSaysTeam(true);
+        return;
+      }
     }
     const created = savedCopy.current?.outcome === outcome
       ? savedCopy.current.created
@@ -128,7 +135,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         options,
       ).catch((error: unknown) => {
         throw isPluginError(error) && error.code === 'design_source_approval_required'
-          ? new Error(say('plugins.design.ui.approveTheRequestThenSaveAgain', 'Approve the request in your Inbox, then save again.'))
+          ? new Error(say('plugins.design.ui.approveTheRequestThenSaveAgain', 'Approve the request, then save again.'))
           : error;
       });
       if (isPluginActionApprovalRequestCreated(attached))
@@ -204,6 +211,9 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
           saveLabel={
             sourceId ? say('plugins.design.ui.saveTo3', 'Save to {projectName}', { projectName: projectName ?? '' }) : say('plugins.design.ui.saveDesignSystem', 'Save design system')
           }
+          {...(sourceId && saysTeam ? { notice: <p className="dss-pvnote" role="status">
+            {say('plugins.design.ui.savingLetsTheTeamUseIt', 'Saving lets the Project’s Team use it too.')}
+          </p> } : {})}
           onBack={() => setView(start)}
           onSave={save}
           onRefine={async (request) => {
