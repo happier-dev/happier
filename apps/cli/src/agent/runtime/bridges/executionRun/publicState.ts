@@ -66,6 +66,8 @@ export function projectExecutionRunPublicState(
     status: run.status, lifecycle: resolveExecutionRunLifecycle(run, controller).projection,
     ...(readRetryableSavedReviewWorkCwd(run) ? { reviewSavedWorkAvailable: true } : {}),
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
+    ...(run.status === 'running' && controller?.kind === 'backend' && controller.recoveryWait
+      ? { usageLimitRecovery: controller.recoveryWait.display } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
     // A one-shot Run that keeps its one answer offers no message box, however capable its Agent is.
     ...(controller?.kind === 'backend' && controller.backend.interaction && (run.runClass !== 'bounded' || run.status !== 'running' || controller.boundedInput)

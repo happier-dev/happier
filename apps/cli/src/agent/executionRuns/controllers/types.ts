@@ -75,6 +75,10 @@ export type ExecutionRunBackendController = {
   /** Stable identity for this exact controller lifetime, including resume replacements. */
   controllerOccurrenceId: string;
   backend: ExecutionRunHostRuntime;
+  recoveryWait?: Readonly<{
+    turnId: string;
+    display: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>;
+  }>;
   ownedProcessStop?: ReturnType<typeof import('@/processes/terminate/terminateProcessTree').createProcessTreeStopper>;
   backendSupportsResume: boolean;
   /** Runtime-private address used to deliver input and lifecycle controls. */

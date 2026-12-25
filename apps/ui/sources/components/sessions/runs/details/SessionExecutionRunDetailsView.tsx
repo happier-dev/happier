@@ -123,6 +123,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { presentExecutionRunFailure, presentExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { SessionUsageLimitRecoveryBanner } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { Modal } from '@/modal';
@@ -1019,6 +1020,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && presentExecutionRunResultFailure(transcriptMessage.tool?.result) !== null;
     const turnFailure = presentExecutionRunFailure(runError, state.status === 'loaded'
         ? resolveExecutionRunBackendLabel(state.run.backendTarget, acpCatalogSnapshot) : null);
+    const usageLimitRecovery = state.status === 'loaded' ? state.run.usageLimitRecovery : undefined;
     const lastMessage = runTranscriptMessages.at(-1);
     // The conversation below ends in a row that says the same sentence.
     const conversationStatesFailure = failedTurn !== null && lastMessage?.kind === 'agent-text'
@@ -1126,6 +1128,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     <Text testID="session-run-details-read-only-reason" style={{ color: theme.colors.text.secondary }}>
                         {fallbackReason}
                     </Text>
+                ) : null}
+                {usageLimitRecovery ? (
+                    <SessionUsageLimitRecoveryBanner
+                        testID="session-run-details-usage-limit-recovery"
+                        title={usageLimitRecovery.reason === 'capacity' ? t('session.usageLimitRecovery.overloadTitle')
+                            : usageLimitRecovery.reason === 'temporary_throttle' ? t('session.usageLimitRecovery.status.temporaryThrottle')
+                                : t('session.usageLimitRecovery.banner.waitingTitle')}
+                        body={t('session.usageLimitRecovery.banner.waitingBody')}
+                        quotaRetryAtMs={usageLimitRecovery.nextCheckAtMs}
+                        resetAtMs={usageLimitRecovery.reason === 'usage_limit' ? usageLimitRecovery.resetAtMs : undefined}
+                        waiting
+                    />
                 ) : null}
                 {turnFailure && !transcriptStatesFailure && !conversationStatesFailure ? <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                     {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}

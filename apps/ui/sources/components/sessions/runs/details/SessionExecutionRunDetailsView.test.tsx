@@ -876,6 +876,16 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(submit?.props.accessibilityLabel ?? submit?.props['aria-label']).toBe('common.send');
     });
 
+    it('shows the provider rate limit and scheduled retry in detached Run details', async () => {
+        runState = liveRun({ usageLimitRecovery: {
+            status: 'waiting', reason: 'rate_limit', resetAtMs: null, nextCheckAtMs: Date.now() + 60_000,
+        } });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } });
+        await loaded();
+        expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.waitingTitle');
+        expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.retryAt');
+    });
+
     it('shows a newly settled detached reply in the open inspector after the exact Machine Socket.IO hint', async () => {
         const previousReply = 'The previous reply';
         const newReply = 'The new reply from the settled input';

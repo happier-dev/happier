@@ -1054,6 +1054,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           void this.handleBackendRuntimeEnded(runId, controller, event).catch(() => {
             logger.warnLocalFile('[EXECUTION RUN] Native termination settlement failed', { runId, code: 'execution_run_settlement_failed' });
           });
+        } else if (event.kind === 'recovery-waiting' || event.kind === 'recovery-wait-ended') {
+          if (!isExecutionRunControllerCurrent({ runId, controller, controllers: this.controllers })) return;
+          if (event.kind === 'recovery-waiting') {
+            const { status, resetAtMs, nextCheckAtMs } = event.recovery;
+            controller.recoveryWait = { turnId: event.turnId, display: { status, resetAtMs, nextCheckAtMs, reason: event.reason } };
+          } else {
+            if (controller.recoveryWait?.turnId !== event.turnId) return;
+            delete controller.recoveryWait;
+          }
+          this.emitPublicStateUpdated(runId);
         } else if (event.kind === 'config-options') {
           const run = this.runs.get(runId);
           const effortOptionId = findReasoningEffortOption(event.configOptions)?.id;

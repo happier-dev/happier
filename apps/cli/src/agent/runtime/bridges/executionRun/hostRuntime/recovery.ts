@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import type {
     AgentSessionOpenRequest,
     AgentSessionRuntime,
@@ -21,12 +21,28 @@ type RecoveryWaiting = Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-w
 export async function continueNativeRuntimeAfterFailure(params: Readonly<{
     input: Parameters<RecoveryPreparation>[0];
     prepare: RecoveryPreparation;
+    turnId: string;
+    onRecoveryWaiting(event: RecoveryWaiting): void;
+    onRecoveryWaitEnded(turnId: string): void;
     retireNative(): Promise<void>;
     resumeNative(environment: AgentLaunchEnvironment | undefined): Promise<void>;
     sendContinuation(input: string): Promise<void>;
 }>): Promise<boolean> {
     const { signal } = params.input;
-    const result = await params.prepare(params.input);
+    let waiting = false;
+    const result = await params.prepare({
+        ...params.input,
+        onRecoveryWaiting(recovery) {
+            if (signal.aborted) return;
+            waiting = true;
+            const kind = readConnectedServiceRuntimeFailureFromDiagnostic(params.input.diagnostic)?.kind;
+            const reason = kind === 'capacity' || kind === 'rate_limit' || kind === 'usage_limit' || kind === 'temporary_throttle'
+                ? kind : recovery.issueFingerprint.startsWith('temporary-throttle:') ? 'temporary_throttle' : 'usage_limit';
+            params.onRecoveryWaiting({ kind: 'recovery-waiting', turnId: params.turnId, recovery, reason });
+        },
+    }).finally(() => {
+        if (waiting) params.onRecoveryWaitEnded(params.turnId);
+    });
     signal.throwIfAborted();
     if (result.status !== 'continue') return false;
     await params.retireNative();
@@ -51,7 +67,7 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
     openSession(request: Extract<AgentSessionOpenRequest, { kind: 'resume' }>): Promise<AgentSessionRuntime>;
     recover: NonNullable<CreateCliExecutionRunBackendParams['prepareRuntimeFailureRecovery']>;
     onTurnCompleted?: () => Promise<void>;
-    onRecoveryWaiting?: (turnId: string, recovery: SessionUsageLimitRecoveryV1) => void;
+    onRecoveryProgress?: (event: RecoveryWaiting | Extract<ExecutionRunHostRuntimeEvent, { kind: 'recovery-wait-ended' }>) => void;
     signal: AbortSignal;
 }>): AgentSessionRuntime & Readonly<{ readRecoveryWaiting(): RecoveryWaiting | null }> {
     let session = params.session;
@@ -108,18 +124,22 @@ export function createRecoveringAgentSessionRuntime(params: Readonly<{
                     providerSessionId: nativeIdentity,
                     interruptedOriginId: failure.turnId,
                     signal,
-                    onRecoveryWaiting: waiting => {
-                        recoveryWaiting = { kind: 'recovery-waiting', turnId: interrupted.delivery.turnId, recovery: waiting };
-                        logger.infoFile('[NativeAgentSession] Recovery phase', {
-                            phase: 'recovery_waiting', turnId: interrupted.delivery.turnId,
-                            nativeFailureAtMs: failure.emittedAtMs, armedAtMs: waiting.armedAtMs,
-                        });
-                        params.onRecoveryWaiting?.(interrupted.delivery.turnId, waiting);
-                    },
                 },
                 prepare: params.recover,
-                async retireNative() {
+                turnId: interrupted.delivery.turnId,
+                onRecoveryWaiting(event) {
+                    recoveryWaiting = event;
+                    logger.infoFile('[NativeAgentSession] Recovery phase', {
+                        phase: 'recovery_waiting', turnId: event.turnId,
+                        nativeFailureAtMs: failure.emittedAtMs, armedAtMs: event.recovery.armedAtMs,
+                    });
+                    params.onRecoveryProgress?.(event);
+                },
+                onRecoveryWaitEnded(turnId) {
                     recoveryWaiting = null;
+                    params.onRecoveryProgress?.({ kind: 'recovery-wait-ended', turnId });
+                },
+                async retireNative() {
                     // Retire the native writer before preserving/rematerializing
                     // its state for this exact conversation's continuation.
                     admittedSource = null;

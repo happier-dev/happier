@@ -1447,6 +1447,13 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     signal: recoverySignal,
                 },
                 prepare: params.options.prepareRuntimeFailureRecovery!,
+                turnId: interruptedOriginId,
+                onRecoveryWaiting(event) {
+                    for (const listener of runtimeEventListeners) listener(event);
+                },
+                onRecoveryWaitEnded(turnId) {
+                    for (const listener of runtimeEventListeners) listener({ kind: 'recovery-wait-ended', turnId });
+                },
                 retireNative,
                 resumeNative: environment => resumeNative(nativeIdentity, environment),
                 async sendContinuation(input) {
@@ -2518,8 +2525,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                             }
                         },
                         recover: params.options.prepareRuntimeFailureRecovery,
-                        onRecoveryWaiting: (turnId, recovery) => {
-                            for (const listener of runtimeEventListeners) listener({ kind: 'recovery-waiting', turnId, recovery });
+                        onRecoveryProgress: event => {
+                            for (const listener of runtimeEventListeners) listener(event);
                         },
                         ...(params.options.connectedServiceRuntimeTurnCompleted ? { onTurnCompleted: params.options.connectedServiceRuntimeTurnCompleted } : {}),
                         signal,

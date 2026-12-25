@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { SessionUsageLimitRecoveryV1Schema } from '../../sessions/state/valueSchemas/usageLimitRecovery.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 import { FOREIGN_PAGE_REFUSAL_CAUSE } from '../../actions/executor/foreignPageActionIds.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
@@ -343,6 +344,11 @@ export const ExecutionRunPermissionAttentionSchema = lazyZodSchema(() => z.stric
   && new Set(value.requestIds).size === value.requestIds.length
   && new Set(value.requests.map(request => request.requestId)).size === value.requests.length
   && value.requests.every(request => value.requestIds.includes(request.requestId)), { message: 'Permission occurrence identities must match request ids' })));
+const ExecutionRunUsageLimitRecoverySchema = lazyZodSchema(() => z.strictObject({
+  ...z.pick(SessionUsageLimitRecoveryV1Schema, { status: true, resetAtMs: true, nextCheckAtMs: true }).shape,
+  reason: z.enum(['usage_limit', 'rate_limit', 'capacity', 'temporary_throttle']),
+}));
+
 export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     runId: z.ZodMiniString<string>;
     originWorkflowRunId: z.ZodMiniOptional<z.ZodMiniString<string>>;
@@ -366,6 +372,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
     ioMode: typeof ExecutionRunIoModeSchema;
     status: typeof ExecutionRunStatusSchema;
     turnInFlight: z.ZodMiniOptional<z.ZodMiniBoolean<boolean>>;
+    usageLimitRecovery: z.ZodMiniOptional<typeof ExecutionRunUsageLimitRecoverySchema>;
     inputTurns: z.ZodMiniOptional<typeof ExecutionRunInputTurnsV1Schema>;
     interaction: z.ZodMiniOptional<typeof ExecutionRunInteractionV1Schema>;
     attention: z.ZodMiniOptional<typeof ExecutionRunPermissionAttentionSchema>;
@@ -406,6 +413,7 @@ export const ExecutionRunPublicStateSchema: z.ZodMiniObject<{
   ioMode: ExecutionRunIoModeSchema,
   status: ExecutionRunStatusSchema,
   turnInFlight: z.optional(z.boolean()),
+  usageLimitRecovery: z.optional(ExecutionRunUsageLimitRecoverySchema),
   /** Current/last native turn only; reconstructed history never supplies this proof. */
   inputTurns: z.optional(ExecutionRunInputTurnsV1Schema),
   /**

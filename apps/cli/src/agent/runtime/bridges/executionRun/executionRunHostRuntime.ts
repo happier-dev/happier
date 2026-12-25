@@ -30,7 +30,8 @@ export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => v
 
 /** Host-only recovery progress and scope-neutral detached evidence extend the SDK events. */
 export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
-    | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1 }>
+    | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1; reason: NonNullable<import('@happier-dev/protocol').ExecutionRunPublicState['usageLimitRecovery']>['reason'] }>
+    | Readonly<{ kind: 'recovery-wait-ended'; turnId: string }>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-start' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>, 'sessionId' | 'sequence'>

@@ -281,6 +281,20 @@ async function startAndWaitForRetry(computer: Computer, engine: SimulatedEngine,
   return { ask, runId };
 }
 
+it.each(['bounded', 'long_lived'] as const)('shows why and when a %s Run will retry', runClass =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const { ask, runId } = await startAndWaitForRetry(computer, engine, runClass);
+    const retry = computer.daemon.readRetry(OWNER, runId)!;
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+      status: 'running',
+      usageLimitRecovery: {
+        status: 'waiting', reason: 'rate_limit', nextCheckAtMs: retry.nextRetryAtMs,
+      },
+    }));
+    expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+    expect((await readRun(ask, runId)).run.usageLimitRecovery).toBeUndefined();
+  })), 60_000);
+
 /** Lets Claude finish; the Run then has this one answer, wherever the person looks. */
 async function finishWith(ask: Ask, engine: SimulatedEngine, runId: string, answer: string) {
   await engine.vendor.say(answer);
