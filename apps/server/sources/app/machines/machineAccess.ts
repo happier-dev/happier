@@ -1448,7 +1448,7 @@ async function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineAdmissi
         const placedSessionStart = accountSessionStart && directSessionStart;
         const reviewedWorkflow = start?.kind === 'workflow_review' && start.custodianAccountId === row.accountId
             && input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
-        const backgroundRun = start?.kind === 'background_run' && isBackgroundRunRequestV1(input.actionId) && custodyMethod === undefined;
+        const backgroundRun = start?.kind === 'background_run' && input.actionId !== undefined && isBackgroundRunRequestV1(input.actionId) && custodyMethod === undefined;
         if (placedSessionStart || reviewedWorkflow || backgroundRun) {
             const effectiveAccessClass = await resolveEffectiveMachineAccessClassInTx(tx, {
                 machineId: row.id, actorAccountId: input.actorAccountId,
