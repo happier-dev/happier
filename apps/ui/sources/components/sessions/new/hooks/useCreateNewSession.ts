@@ -2536,12 +2536,15 @@ export function useCreateNewSession(params: Readonly<{
                 const boundSpawnInput = managedCreation ? { ...authoredSpawnInput, ...bindManagedAgentStartV1(authoredSpawnInput, {
                     executionTarget: authoredSpawnInput.executionTarget, managedCreation, projectFiles: managedProjectFiles,
                 }) } : authoredSpawnInput;
-                const spawnInput = { ...boundSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
+                // Retry sends what this attempt sent, unless the person chose something else with it.
+                const submittedStart = opts?.useOwnAccountForPurpose || opts?.managedMachineSetupRecovery || startFreshUnderNewAccount
+                    ? undefined : retryableLaunchAttempt?.submittedStart;
+                const spawnInput = submittedStart ?? { ...boundSpawnInput, ...(birthOrigin ? { authoringOrigin: birthOrigin } : {}),
                     ...(opts?.useOwnAccountForPurpose ? { useOwnAccountForPurpose: opts.useOwnAccountForPurpose } : {}) };
                 authoredFirstInput = spawnInput.initialInput;
                 // Readiness and strict input construction may refuse before dispatch.
                 // Publish spawning only after those synchronous admissions succeed.
-                launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt);
+                launchAttempt = markNewSessionLaunchAttemptSpawning(launchAttempt, spawnInput);
                 submittedLaunch.attempt(launchAttempt);
                 const releaseUserRequestLease = sync.acquireUserRequestLease();
                 for (const requestId of [launchAttempt.attemptId, spawnInput.creationKey]) {
@@ -2635,7 +2638,7 @@ export function useCreateNewSession(params: Readonly<{
                                 : '',
                             userAttemptId: launchAttempt.attemptId,
                             seedNonce: launchAttempt.spawnNonce,
-                            ...(current.authoringOrigin ? { authoringOriginPersistence: birthOrigin
+                            ...(current.authoringOrigin ? { authoringOriginPersistence: spawnInput.authoringOrigin
                                 ? 'daemon-birth' as const : 'legacy-checkpoint' as const } : {}),
                             observation: {
                                 onAccepted: receipt => {

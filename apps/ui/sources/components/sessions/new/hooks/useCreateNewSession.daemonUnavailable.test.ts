@@ -1830,16 +1830,19 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce({ type: 'error', code: 'spawn_failed', retryable: true,
       failureCause: { phase: 'session.creation', errorClass: 'Error', errorCode: 'spawn_failed',
         nativeErrorReason: 'daemon_reconnected_before_session_birth_confirmed', httpStatus: null } });
-    const params = createRetryParams(storageState.settings);
+    let params = createRetryParams(storageState.settings, { transcriptStorage: 'persisted' });
     const hook = await renderHook(() => useCreateNewSession(params));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
     expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('newSession.guestReconnectedBeforeSessionConfirmed');
     const retry = alertRetry(modalAlertSpy);
+    // The computer woke for this start, so the App now reads what its Agent can do. The daemon refuses other input for the same request.
+    params = { ...params, transcriptStorage: 'direct' };
+    await hook.rerender();
     await act(async () => { retry(); });
     await vi.waitFor(() => expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(2));
-    expect(sessionSpawnNewActionBoundarySpy.mock.calls[1]?.[0].creationKey)
-      .toBe(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].creationKey);
+    expect(sessionSpawnNewActionBoundarySpy.mock.calls[1]?.[0])
+      .toEqual(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0]);
     await hook.unmount();
   });
 

@@ -1,4 +1,5 @@
 import { randomUUID } from '@/platform/randomUUID';
+import type { StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { buildSpawnedFirstTurnLocalId } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 
 export type NewSessionLaunchAttemptStatus =
@@ -35,6 +36,11 @@ export type NewSessionLaunchAttempt = Readonly<{
      * the same attempt must carry this exact value.
      */
     configurationUpdatedAtMs: number;
+    /**
+     * The start this attempt sent. What the App reads from a computer changes once that computer wakes, so a Retry
+     * sends this again instead of reading a new one under the same request id.
+     */
+    submittedStart?: StrictSessionSpawnNewInput;
     status: NewSessionLaunchAttemptStatus;
     prompt: Readonly<{
         prompt: string;
@@ -129,9 +135,11 @@ export function markNewSessionLaunchAttemptCreated(
 
 export function markNewSessionLaunchAttemptSpawning(
     attempt: NewSessionLaunchAttempt,
+    submittedStart?: StrictSessionSpawnNewInput,
 ): NewSessionLaunchAttempt {
     return {
         ...attempt,
+        ...(submittedStart ? { submittedStart } : {}),
         status: 'spawning',
     };
 }
