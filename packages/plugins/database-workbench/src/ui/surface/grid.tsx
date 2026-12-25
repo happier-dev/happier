@@ -27,7 +27,7 @@ const KIND_WIDTH: Readonly<Record<GridColumn['kind'], Readonly<{ min: number; ma
 };
 
 /** How many values a narrow row says under its lead: enough to tell rows apart on one line. */
-const BYLINE_VALUES = 3;
+export const BYLINE_VALUES = 3;
 
 /**
  * A character of a value at the table's text size, at the width of its digits and capitals so a code such as

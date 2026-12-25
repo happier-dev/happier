@@ -5087,6 +5087,37 @@ describe('Database workbench surfaces', () => {
       expect(bar).not.toBeNull();
     } finally { await fixture.dispose(); }
   });
+  it('opens a wide result row on a phone, so its last column can be read', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
+    const names = Array.from({ length: 10 }, (_, index) => `field_${index + 1}`);
+    const actions = createPluginUiActionControlTestHost(async () => ({ ok: true, result: { ok: true, operation: 'statement.run', results: [{
+      columns: names.map(name => ({ name, nativeType: 'text', semanticType: 'text' })),
+      rows: [{ cells: names.map((_, index) => ({ type: 'text', value: `value ${index + 1}` })) }],
+      command: 'SELECT', completeness: { complete: true } }] } }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'phone-result', mountNonce: 'phone-result' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation: async ({ subPath }) => subPath,
+        actionControl: actions.handler,
+        deviceState: request => ({ status: 'ready', value: request.key?.includes('database-console')
+          ? { sql: 'SELECT * FROM wide', history: [] } : null }) },
+    });
+    try {
+      await settle(20);
+      await act(async () => { await actions.press('Run'); });
+      await settle(20);
+      expect(document.body.textContent).toContain('value 1');
+      expect(document.body.textContent).not.toContain('value 10');
+      await fixture.press(await fixture.getByRole('button', { name: 'value 1' }));
+      await settle(20);
+      expect(document.body.textContent).toContain('field_10');
+      expect(document.body.textContent).toContain('value 10');
+    } finally { width.mockRestore(); await fixture.dispose(); }
+  });
   it('opens the scoped History menu from the phone run bar and disables it when cleared', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(390);
     const actions = createPluginUiActionControlTestHost(async () => ({ ok: true, result: null }));

@@ -42,7 +42,7 @@ import { CellText, presentCell, previewCellText, RESTING_CELL_PREVIEW_CHARACTERS
 import { InspectedValue } from './InspectedValue.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 import { ExplainResult } from './ExplainResult.js';
-import { GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
+import { BYLINE_VALUES, GRID_MIN_TABLE_WIDTH, gridRowKey, isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 import { databaseWriteAccessReason } from './databaseAccessCopy.js';
 import { renderWorkbenchWriteSetup } from './writeSetup.js';
 import { useWorkbenchReadRecovery } from './readRecovery.js';
@@ -118,12 +118,13 @@ const ResultRows = React.memo(function ResultRows(
   // A later Run or Next page can reuse row positions, but it never reuses their open state.
   if (selection.result !== props.result) setSelection({ result: props.result, key: null });
   const result = props.result;
-  const hasClippedValues = React.useMemo(() => rows.some(row => row.cells.some(cell =>
+  // A row opens when it can't say everything itself: a phone's row names its first values only, any row cuts long ones.
+  const rowsOpen = React.useMemo(() => columns.length > 1 + BYLINE_VALUES || rows.some(row => row.cells.some(cell =>
     cell.type !== 'null' && typeof cell.value === 'string' && cell.value.length > RESTING_CELL_PREVIEW_CHARACTERS
-    && presentCell(cell, props.translate).text.length > RESTING_CELL_PREVIEW_CHARACTERS)), [rows, props.translate]);
+    && presentCell(cell, props.translate).text.length > RESTING_CELL_PREVIEW_CHARACTERS)), [columns, rows, props.translate]);
   const openRow = React.useCallback((key: string | null) => {
-    if (hasClippedValues) setSelection({ result, key });
-  }, [hasClippedValues, result]);
+    if (rowsOpen) setSelection({ result, key });
+  }, [rowsOpen, result]);
   const model = useHappierCollection({
     items: rows,
     keyOf: gridRowKey,
@@ -138,7 +139,7 @@ const ResultRows = React.memo(function ResultRows(
       model={model}
       anatomy={anatomy}
       presentation="table"
-      detail={hasClippedValues ? 'auto' : 'none'}
+      detail={rowsOpen ? 'auto' : 'none'}
       detailOpenIntent="explicit"
       detailBackLabel={resultLabel}
       detailHeader={key => ({
