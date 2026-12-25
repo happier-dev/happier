@@ -1,3 +1,4 @@
+import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import type { AgentCliSessionCommandDeclarationV1, AgentConnectedAccountLaunchContributionV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
@@ -65,6 +66,8 @@ export type SimulatedEngine = Readonly<{
   env?: Readonly<Record<string, string>>;
   launchSecret?: Readonly<{ name: string; value: string }>;
   model: string;
+  /** The Provider the model comes from, for a conversation that a Provider serves. */
+  providerBinding?: SessionProviderBindingMetadataV1;
   /** The person's choice; null when they made none. */
   effort: string | null;
   /** The option in which this Agent offers its effort. */

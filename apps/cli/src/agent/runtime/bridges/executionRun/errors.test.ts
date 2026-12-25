@@ -72,7 +72,7 @@ describe('Run startup failure redaction', () => {
         expect(projected.code).toBe('provider_failed');
         expect(projected.runtimeIssueV1?.failureCause).toMatchObject({ phase: 'turn',
             failureReason: 'unclassified_provider_error' });
-        expect(projected.runtimeIssueV1?.failureCause).not.toHaveProperty('providerErrorMessage');
+        expect(projected.runtimeIssueV1?.failureCause?.providerErrorMessage).toBe('[redacted]');
         expect(JSON.stringify(projected)).not.toContain(privateText);
         const privateIdentity = Object.assign(new Error(privateText), { name: privateText, code: privateText });
         expect(sanitizeExecutionRunError(privateIdentity, text => text.replaceAll(privateText, '[redacted]')))

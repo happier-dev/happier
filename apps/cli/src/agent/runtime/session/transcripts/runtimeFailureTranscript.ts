@@ -1,10 +1,9 @@
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
+import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
-import { projectNativeStartupFailureCauseMessage } from '../errors/nativeStartupFailureDetail';
 import { isForegroundTurnRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
   type RuntimeTranscriptProjectionSession, type RuntimeTranscriptProjectionResult } from './projectRuntimeTranscriptEvent';
@@ -28,14 +27,14 @@ function runtimeIssueFromFailureEvent(event: RuntimeFailureEvent, provider: ACPP
 }
 
 function formatRuntimeIssueTranscriptMessage(
-  issue: SessionRuntimeIssueV1, providerName: string, kind: RuntimeFailureEvent['kind'], startupReason?: string,
+  issue: SessionRuntimeIssueV1, providerName: string, kind: RuntimeFailureEvent['kind'], nativeReason?: string,
 ): string {
   // The Agent's display name ("Muse"), never its id ("muse"); the id only stands in when no name exists.
   const providerLabel = providerName.trim() || issue.agentId?.trim() || 'Agent';
   const detail = issue.sanitizedPreview?.trim() || issue.code.trim() || issue.source;
   if (issue.source === 'permission_blocked' || issue.source === 'team_credential'
     || readSessionRuntimeIssueNativeAuthAgentId(issue)) return detail;
-  return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${startupReason ?? detail}`;
+  return `${providerLabel} ${kind === 'input-rejected' ? 'input rejected' : 'turn failed'}: ${nativeReason ?? detail}`;
 }
 
 /** The host's single failure-history writer, including rejections that never start a turn. */
@@ -43,6 +42,8 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
   session: RuntimeTranscriptProjectionSession;
   provider: ACPProvider;
   providerName: string;
+  /** Adds to a turn's cause what this Machine knows about the Provider that turned the request down. */
+  explainCause?: (cause: SessionRuntimeIssueV1['failureCause']) => Promise<SessionRuntimeIssueV1['failureCause']>;
 }>): (event: RuntimeFailureProjectionEvent, projection?: Readonly<{
   terminalSourceMessage?: FailureMarkerReceipt;
   issue: SessionRuntimeIssueV1;
@@ -69,7 +70,6 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     if (event.kind === 'turn-failed') lastAssistantMessage = null;
     const failure = projection?.issue ?? runtimeIssueFromFailureEvent(event, params.provider);
     const inputRejected = event.kind === 'input-rejected';
-    const startupReason = projectNativeStartupFailureCauseMessage(failure.failureCause);
     const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
     const details = event.diagnostic.details;
     const requestErrorCode = details && typeof details === 'object' && !Array.isArray(details)
@@ -84,13 +84,15 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     };
     const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
     return (async () => {
+      const failureCause = params.explainCause ? await params.explainCause(failure.failureCause) : failure.failureCause;
+      const nativeReason = readNativeFailureReason({ ...failure, failureCause }, issue)?.line;
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
         const diagnosticId = `${id}:runtime_issue`;
         if (!causeAlreadyVisible && !projectedDiagnostics.has(diagnosticId)) {
           await commitRequiredRuntimeTranscriptMessage({
             session: params.session, provider: params.provider,
-            body: { type: 'message', message: formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, startupReason) },
+            body: { type: 'message', message: formatRuntimeIssueTranscriptMessage(issue, params.providerName, event.kind, nativeReason) },
             localId: diagnosticId, meta,
             provenance: { kind: 'non_dependent', source: 'background' }, eventKind: event.kind,
           });

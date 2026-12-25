@@ -6141,9 +6141,9 @@ describe('createPublicAcpSession', () => {
           },
         } });
         for (const event of events) await project(event);
-        expect(history).toMatchObject([{ body: { type: 'message', message: 'Test Agent input rejected: This message was not accepted. Change it, then send again.' },
+        expect(history).toMatchObject([{ body: { type: 'message', message: 'Test Agent input rejected: This message was not accepted: prompt rejected before effect. Change it, then send again.' },
           meta: { runtimeIssueCode: 'acp_input_rejected_before_effect', runtimeIssueRequestErrorCode: -32602 } }]);
-        expect(JSON.stringify(history)).not.toContain('prompt rejected before effect');
+        expect(JSON.stringify(history[0]!.meta)).not.toContain('prompt rejected before effect');
         expect(history.some(row => row.body.type === 'turn_failed')).toBe(false);
       } finally {
         subscription.dispose();
@@ -6242,8 +6242,7 @@ describe('createPublicAcpSession', () => {
           },
         } });
         for (const event of events) await project(event);
-        expect(history).toContainEqual({ type: 'message', message: 'Test Agent turn failed: Provider session failed' });
-        expect(JSON.stringify(history)).not.toContain('prompt response lost after output');
+        expect(history).toContainEqual({ type: 'message', message: 'Test Agent turn failed: prompt response lost after output' });
         expect(history).toContainEqual({ type: 'turn_failed', id: 'turn-prompt-ambiguous' });
       } finally {
         subscription.dispose();

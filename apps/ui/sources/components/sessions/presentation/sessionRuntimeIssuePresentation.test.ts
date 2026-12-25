@@ -91,6 +91,23 @@ it('shows a background Run its known start refusal, and the closed line only wit
     }
     expect(presentExecutionRunFailureSummary({ code: refused.code, runtimeIssueV1: refused }).summary)
         .toBe(t('session.runtimeFailure.inputRejected'));
+    const explained = { ...refused, failureCause: { phase: 'turn_start' as const, code: 'provider_request_rejected' as const,
+        failureReason: 'unclassified_provider_error' as const, providerErrorMessage: reason } };
+    expect(presentExecutionRunFailureSummary({ code: refused.code, runtimeIssueV1: explained }).summary)
+        .toBe(`${t('session.runtimeFailure.inputRejected')} ${reason}`);
+});
+
+it('shows the Agent’s own reason for a failed Run turn instead of a line that only says it failed', async () => {
+    await useLanguage('en');
+    const reason = 'test/model does not support tools';
+    const failed = issue({ code: 'acp_turn_failed', source: 'agent_session_error', sanitizedPreview: 'Provider session failed' });
+    const failureCause = { phase: 'turn' as const, failureReason: 'unclassified_provider_error' as const, providerErrorMessage: reason };
+    const run = { code: 'acp_turn_failed', runtimeIssueV1: { ...failed, failureCause } };
+    expect(presentExecutionRunFailure(run)?.message).toBe(reason);
+    expect(presentExecutionRunFailureSummary(run).summary).toBe(reason);
+    const { providerErrorMessage: _reason, ...unexplained } = failureCause;
+    expect(presentExecutionRunFailureSummary({ ...run, runtimeIssueV1: { ...failed, failureCause: unexplained } }).summary)
+        .toBe(t('errors.agentStoppedWithError'));
 });
 
 it('says that the organization blocks the Agent of a refused start', () => {

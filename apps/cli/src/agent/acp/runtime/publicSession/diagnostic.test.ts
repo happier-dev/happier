@@ -7,6 +7,7 @@ import { expect, it } from 'vitest';
 import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { createPublicAcpDiagnostic } from './diagnostic';
 import { projectQwenProviderRefusal } from '../../../../../../../packages/plugins/qwen/src/agent/providerBinding.js';
 import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/qwen/src/agent/acp/definition.js';
@@ -262,4 +263,29 @@ it.each([false, true])('publishes native refusal stop reason and sanitized error
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'next')).toBe(true);
     } finally { watch.dispose(); await session.dispose(); }
   });
+});
+
+// Recorded from Kilo 7.11.3 whose model address answered 429, 404, 400 and 500 (24 Dec).
+it.each([
+  ['Internal error: test/model:free is temporarily rate-limited', 'Usage limit reached: test/model:free is temporarily rate-limited'],
+  ['Internal error: No endpoints found for test/model:free.', 'No endpoints found for test/model:free.'],
+  ['Internal error: test/model does not support tools', 'test/model does not support tools'],
+  ['Internal error: Internal server error', 'Internal server error'],
+])('gives the person the Agent\'s own reason for a failed turn, in the Session and in a Run (%s)', async (message, reason) => {
+  // The ACP connection adds the error's identity to the message.
+  const received = `${message}: service=session; errorName=APIError`;
+  const diagnostic = createPublicAcpDiagnostic('acp_turn_failed', received, Object.assign(new Error(received), { code: -32603 }));
+  const rows: { message?: unknown; meta: unknown }[] = [];
+  const project = createRuntimeFailureTranscriptProjector({ provider: 'kilo', providerName: 'Kilo', session: {
+    sessionId: 'session', enqueueAgentMessageCommitted: async (_provider, body, options) => {
+      if (body.type === 'message') rows.push({ message: body.message, meta: options.meta });
+      return { persisted: true, delivered: true, committedSequence: rows.length };
+    },
+  } });
+  await project({ sessionId: 'session', kind: 'turn-failed', turnId: 'turn', emittedAtMs: 1, sequence: 1, diagnostic });
+  expect(rows).toEqual([{ message: `Kilo turn failed: ${reason}`, meta: expect.anything() }]);
+  // Home reads the facts beside the row, so the Agent's words stay out of them.
+  expect(JSON.stringify(rows[0]!.meta)).not.toContain(reason);
+  expect(projectExecutionRunError(createExecutionRunDiagnosticError(diagnostic, 1, 'kilo'))).toMatchObject({
+    message: reason, runtimeIssueV1: { failureCause: { phase: 'turn', providerErrorMessage: reason.replace('Usage limit reached: ', '') } } });
 });

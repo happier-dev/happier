@@ -1,4 +1,5 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import { presentModelNotInProviderList } from '@/providers/lifecycle/presentProviderCliRefusal';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -7,7 +8,7 @@ import { join } from 'node:path';
 import { createExecutionRunProviderRefusal } from '../errors';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, TeamCredentialProviderModelSelectionV1, ProviderErrorV1 } from '@happier-dev/protocol';
+import type { AcpConfigOptionOverridesV1, BackendTargetRefV2Input, ConnectedServiceBindingsV2, SessionRuntimeIssueV1, TeamCredentialProviderModelSelectionV1, ProviderErrorV1 } from '@happier-dev/protocol';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
@@ -86,6 +87,7 @@ export type PreparedExecutionRunProviderLaunch = Readonly<{
     unsetEnvKeys: readonly string[];
     connectedServices?: ConnectedServiceBindingsV2 | null;
     providerBinding?: AgentSessionProviderBinding;
+    explainFailure?: (cause: SessionRuntimeIssueV1['failureCause']) => Promise<SessionRuntimeIssueV1['failureCause']>;
     /** Raw binding-selected bytes for native member projection; never persisted host config. */
     memberNativeConfig?: import('@/providers/spawn/compose').ComposedProviderBindingMaterialization['memberNativeConfig'];
     generateBackgroundTaskText?: GenerateBackgroundTaskText;
@@ -373,6 +375,8 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             ? { connectedServices: direct.connectedServices }
             : {}),
         providerBinding: projectedProviderBinding,
+        explainFailure: cause => explainRejectedProviderModel(cause, { happyHomeDir: input.happyHomeDir,
+            machineId: input.machineId, binding: direct.bindingMetadata }),
         memberNativeConfig: direct.memberNativeConfig,
         sanitizeDiagnosticText: direct.sanitizeDiagnosticText,
         additionalRedactionValues: direct.additionalRedactionValues,

@@ -12,7 +12,8 @@ import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/session
 import { AgentRuntimeDiagnosticDataV1Schema, type AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 import { materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { AccountSettings, ActionExecutorContext, SessionCapabilitySelectionV1 } from '@happier-dev/protocol';
+import type { AccountSettings, ActionExecutorContext, SessionCapabilitySelectionV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type {
     AgentExecutionRunEvent,
     AgentExecutionRunConversationEventV1,
@@ -1365,11 +1366,16 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         } else if (normalizedEvent.kind === 'run-failed') {
             if (!usesSharedConversation) turnInteraction.retire();
             terminal = true;
-            rejectTurnCompletion(normalizedEvent.diagnostic ? createExecutionRunDiagnosticError({
-                ...normalizedEvent.diagnostic,
-                message: diagnosticMessage(normalizedEvent.diagnostic, sanitizeProviderDiagnosticText),
-            }, normalizedEvent.emittedAtMs, params.lease.agentId) : createExecutionRunCodedError(
+            const { diagnostic, emittedAtMs } = normalizedEvent;
+            const fail = (failureCause?: SessionRuntimeIssueV1['failureCause']) => rejectTurnCompletion(diagnostic ? createExecutionRunDiagnosticError({
+                ...diagnostic,
+                ...(failureCause ? { details: { ...(diagnostic.details as object), failureCause } } : {}),
+                message: diagnosticMessage(diagnostic, sanitizeProviderDiagnosticText),
+            }, emittedAtMs, params.lease.agentId) : createExecutionRunCodedError(
                 'agent_execution_run_failed', diagnosticMessage(undefined, sanitizeProviderDiagnosticText)));
+            const cause = params.options.explainProviderFailure && diagnostic ? readSessionRuntimeFailureCause(diagnostic) : undefined;
+            if (cause) void params.options.explainProviderFailure!(cause).then(fail, () => fail());
+            else fail();
         }
     }
 

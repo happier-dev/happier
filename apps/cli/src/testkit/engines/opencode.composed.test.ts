@@ -7,14 +7,18 @@ import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { describeEngine } from './engineContract';
-import { openSession, startRun } from './host';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { ENGINE_MACHINE_ID, openSession, startRun } from './host';
 import { withOpenCodeEngine } from './opencode';
 import type { SimulatedEngine } from './types';
 
 describeEngine('OpenCode', withOpenCodeEngine);
 
 const COMPLETED = { status: 'completed', reason: '' };
-const INPUT_REFUSAL = 'This message was not accepted. Change it, then send again.';
+const INPUT_REFUSAL = 'This message was not accepted: The attached file is not supported. Change it, then send again.';
 const PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 
 /** The same engine, whose message `text` brings an uploaded picture: `send` of the conversation takes only text. */
@@ -98,6 +102,34 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     }
   }));
 
+  it('gives the model provider\'s own reason, and says that its loaded list lacks the model', () => withOpenCodeEngine(engine => withTempDir('happier-engine-home-', async home => {
+    const previousHome = process.env.HAPPIER_HOME_DIR;
+    process.env.HAPPIER_HOME_DIR = home;
+    reloadConfiguration();
+    try {
+      const connectionId = 'pc_router';
+      await createProviderRuntimeStateStore({ happyHomeDir: configuration.happyHomeDir, machineId: ENGINE_MACHINE_ID }).update(state => ({ ...state, catalogs: [{
+        key: { machineId: ENGINE_MACHINE_ID, connectionId, catalogFingerprint: 'catalog:v1:a', observationAuthorizationFingerprint: 'observation-authorization:v1:a' },
+        state: { catalogObservationId: 'observation-a', snapshot: { models: [{ id: 'real/model', name: 'Real' }], observedAt: 10, stale: false }, staleProbeModels: [] },
+        lastAccessedAt: 11 }] }));
+      engine.vendor.rejectRequests('nope/nope-model is not a valid model ID');
+      const conversation = await start({ ...engine, providerBinding: SessionProviderBindingMetadataV1Schema.parse({ v: 1, connectionId, contributionKey: null,
+        connectionRevision: 1, model: { id: 'nope/nope-model', name: 'nope' }, protocol: 'openai-chat', materialization: 'spawnEnv',
+        compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding',
+        displaySnapshot: { providerName: 'Router', connectionName: 'My Router', connectionRole: 'named', connectionDisplayNameMode: 'custom' } }) }, 'First message');
+      try {
+        const { status, reason } = await conversation.outcome();
+        expect(status).toBe('failed');
+        expect(reason).toMatch(/nope\/nope-model is not a valid model ID\. The Provider "My Router" has no model "nope\/nope-model" in its model list\./u);
+      } finally {
+        await conversation.dispose();
+      }
+    } finally {
+      if (previousHome === undefined) delete process.env.HAPPIER_HOME_DIR; else process.env.HAPPIER_HOME_DIR = previousHome;
+      reloadConfiguration();
+    }
+  })));
+
   const refusalCases = [{ by: 'server' }, { by: 'model' },
     ...(surface === 'Session' ? [{ by: 'server' as const, resultOnly: true }] : [])] as const;
   for (const refusal of refusalCases) {
@@ -119,14 +151,15 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
           });
         } else {
           await conversation.send('Look at this');
-          expect((await conversation.outcome()).status).toBe('failed');
+          const { status, reason } = await conversation.outcome();
+          expect(status).toBe('failed');
+          if (by === 'model') expect(reason).toContain('The attached file is not supported.');
         }
         if (surface === 'Session' && by === 'server') {
           expect(refusalReasons).toContainEqual(expect.stringContaining('The attached file is not supported.'));
           expect(conversation.shown()).toContain(`input rejected: ${INPUT_REFUSAL}`);
           expect(conversation.shown()).not.toContain('Provider session failed');
           expect(conversation.shown()).not.toContain('"type":"turn_failed"');
-          expect(conversation.shown()).not.toContain('The attached file is not supported.');
         }
         expect(vendor.refusedFiles).toBe(1);
         await conversation.send('Without a picture');

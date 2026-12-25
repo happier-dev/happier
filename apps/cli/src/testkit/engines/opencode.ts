@@ -26,6 +26,8 @@ export type OpenCodeVendor = SimulatedVendor & {
   failNextPromptWithServerError(): void;
   /** The model provider refuses the key; OpenCode answers the message before its event stream tells of the end. */
   refuseKey(): void;
+  /** The model provider turns every request down as wrong, for example for a model it doesn't have. */
+  rejectRequests(reason: string): void;
   releaseStopEvents(): void;
   /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
   refuseFiles(by: 'server' | 'model'): void;
@@ -52,6 +54,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
   let dropPromptResponse = false;
   let failPromptWithServerError = false;
   let keyRefused = false;
+  let rejection: string | null = null;
   let filesRefusedBy: 'server' | 'model' | null = null;
   let refusedFiles = 0;
   let heldEvents: (() => void)[] | null = null;
@@ -143,6 +146,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     if (answerLost) { answerLost = false; server.stop(); }
     if (refusal !== null) endTurn({ error: apiError(refusal, 403) });
     else if (fileRefusedBy) endTurn({ error: apiError('The attached file is not supported.', 400) });
+    else if (rejection !== null) endTurn({ error: apiError(rejection, 400) });
     return answer(await Promise.race([settled, server.stopped]));
   };
   const abort = () => {
@@ -291,6 +295,7 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
       dropNextPromptResponse() { dropPromptResponse = true; },
       failNextPromptWithServerError() { failPromptWithServerError = true; },
       refuseKey() { keyRefused = true; },
+      rejectRequests(reason) { rejection = reason; },
       // OpenCode keeps such a turn open and tries again once the limit has passed.
       async hitUsageLimit() { setStatus(readTurn(), { ...LIMIT, next: Date.now() + 7_200_000 }); },
       holdStopEvents() { heldEvents = []; },

@@ -10,7 +10,7 @@ import { createCursorAgentRuntime } from '../../../../../../../packages/plugins/
 import { createRuntimeFailureTranscriptProjector } from './runtimeFailureTranscript';
 
 describe('Cursor Cloud refusal in the Session transcript', () => {
-  it('keeps the typed usage-limit refusal and request ID while stripping vendor prose', async () => {
+  it('keeps the typed usage-limit refusal and request ID, and gives the vendor\'s reason only to the reader of the row', async () => {
     const sessionId = 'cursor-cloud-refusal';
     const signal = new AbortController().signal;
     const vendorMessage = 'You have reached the Cursor Cloud Agent usage limit for this team.';
@@ -71,9 +71,9 @@ describe('Cursor Cloud refusal in the Session transcript', () => {
       expect(messages).toEqual([expect.objectContaining({ kind: 'agent-text', meta: expect.objectContaining({
         runtimeIssueV1: expect.objectContaining({ code: 'usage_limit' }),
       }) })]);
-      expect(JSON.stringify(stored)).not.toContain(vendorMessage);
+      expect(JSON.stringify(messages[0]!.meta)).not.toContain(vendorMessage);
       expect(messages[0]).toMatchObject({
-        text: expect.stringMatching(/usage limit/i),
+        text: `Cursor input rejected: Usage limit reached: ${vendorMessage} (Cursor request ID ${requestId})`,
         meta: { runtimeIssueV1: {
           source: 'usage_limit',
           failureCause: { requestId },

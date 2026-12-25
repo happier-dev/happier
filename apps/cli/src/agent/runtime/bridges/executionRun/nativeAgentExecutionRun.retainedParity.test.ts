@@ -462,7 +462,10 @@ describe('native Session Run parity', () => {
             const result = await sendBackendLongLivedRun(send);
             expect(result).toMatchObject({ ok: false, errorCode: scenario.actionCode,
                 failureCause: { phase: 'agent.turn', errorCode: scenario.code, requestId: actionRequestId } });
-            expect(JSON.stringify(result)).not.toContain('PRIVATE_STEER_DETAIL');
+            // The sender reads why the Agent refused; an unknown outcome names no refusal.
+            if (scenario.custody === 'rejected') {
+                expect(result).toMatchObject({ error: 'This message was not accepted: PRIVATE_STEER_DETAIL. Change it, then send again.' });
+            } else expect(JSON.stringify(result)).not.toContain('PRIVATE_STEER_DETAIL');
             expect(controller.turnInFlight).toBe(true);
             expect(controller.turnCancelReason).toBe(scenario.custody === 'unknown' ? 'outcome_unknown' : null);
             if (scenario.custody === 'unknown') {

@@ -332,9 +332,17 @@ export function presentSessionStartupFailureCauseFromRedactedText(
 export function presentExecutionRunTurnFailure(
     cause: SessionRuntimeIssueV1['failureCause'],
 ): string | null {
-    if (cause?.phase !== 'turn') return null;
+    if (cause?.phase !== 'turn' && cause?.phase !== 'turn_start') return null;
     const explanation = cause.providerErrorMessage && redactBugReportSensitiveText(cause.providerErrorMessage).trim();
     return explanation || (cause.httpStatus !== undefined ? t('runs.runDetails.httpStatus', { status: cause.httpStatus }) : null);
+}
+
+/** A published line that names no cause only says that the Agent failed or refused; the Agent's own reason, where it gave one, says why. */
+function readUnexplainedTurnReason(presented: Readonly<{ unexplained: boolean; summary: string | null }>, issue: SessionRuntimeIssueV1): string | null {
+    const refused = issue.inputRejected && presented.summary === t('session.runtimeFailure.inputRejected');
+    const reason = (presented.unexplained || refused) && issue.failureCause?.providerErrorMessage
+        ? presentExecutionRunTurnFailure(issue.failureCause) : null;
+    return reason && refused ? `${presented.summary} ${reason}` : reason;
 }
 
 /** Compatibility for older Run responses that only carry a code and a message. */
@@ -379,7 +387,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (teamCredentialFailure) return { message: teamCredentialFailure, reset: null, recovery: null };
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
-        const message = issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
+        const message = readUnexplainedTurnReason(issue, error.runtimeIssueV1)
+            ?? issue.message ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
         if (message) return { message, reset: issue.reset, recovery: issue.recovery };
     }
     return {
@@ -403,7 +412,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
         const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
         if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
-        if (issue.summary) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
+        if (issue.summary && !readUnexplainedTurnReason(issue, error.runtimeIssueV1)) return { summary: issue.summary.split('\n')[0]!, reset: issue.reset };
     }
     const presented = presentExecutionRunFailure(error);
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;

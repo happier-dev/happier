@@ -6,15 +6,37 @@ import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messag
 import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
 
-import { projectNativeStartupFailureCauseMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectNativeStartupFailureCauseMessage, projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import {
     INPUT_REFUSED_PREVIEW,
     INPUT_STOPPED_PREVIEW,
+    presentRefusedInput,
+    SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE,
     presentNativeSessionSignInPreview,
     presentSessionTeamCredentialRefusalPreview,
     presentSessionRuntimeIssueSourcePreview,
 } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+
+/**
+ * What the Agent itself said, redacted, for the person's transcript or Run read: why it could not start, or why it
+ * failed a turn or refused a message where the published line names no cause. `line` is the sentence to show; it keeps
+ * what the published line adds. `published` is this issue's projection below, which never carries the reason.
+ */
+export function readNativeFailureReason(
+    issue: SessionRuntimeIssueV1, published: SessionRuntimeIssueV1,
+): Readonly<{ reason: string; line: string }> | undefined {
+    const startup = projectNativeStartupFailureCauseMessage(issue.failureCause);
+    if (startup) return { reason: startup, line: startup };
+    const unexplained = published.inputRejected
+        || ((issue.source === 'agent_session_error' || issue.source === 'agent_status_error' || issue.source === 'usage_limit')
+            && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);
+    const reason = unexplained ? projectNativeTurnFailureReason(issue.failureCause) : undefined;
+    if (!reason) return undefined;
+    // The Agent's words may not name the limit.
+    return { reason, line: published.inputRejected ? presentRefusedInput(reason)
+        : published.source === 'usage_limit' ? `${published.sanitizedPreview}: ${reason}` : reason };
+}
 
 /** Publish recovery facts and host-authored guidance without forwarding native diagnostics. */
 export function projectRuntimeIssueForServer({ inputRejected: refused, ...issue }: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {

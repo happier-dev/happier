@@ -6981,7 +6981,8 @@ describe('createOpenCodeServerRuntime', () => {
     expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', diagnostic: expect.objectContaining({
       code: 'opencode_provider_session_error',
       details: expect.objectContaining({ nativeProviderFailure: { providerId: 'openai', httpStatus: 400 },
-        failureCause: expect.objectContaining({ providerErrorCode: 'invalid_request_error', httpStatus: 400 }) }),
+        failureCause: expect.objectContaining({ providerErrorCode: 'invalid_request_error', httpStatus: 400,
+          providerErrorMessage: 'Synthetic provider refused the prompt' }) }),
     }) }));
     expect(JSON.stringify(events)).not.toContain('private-provider-prose');
     await native.dispose();

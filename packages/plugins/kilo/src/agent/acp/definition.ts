@@ -14,6 +14,13 @@ export function projectKiloTerminalEvidence(evidence: AgentAcpTerminalEvidence, 
   const unfunded = /\bInsufficient Balance\b/u.exec(evidence.message)?.[0];
   if (unfunded) return { code: 'acp_turn_failed', severity: 'error', message: unfunded, details: { v: 1, source: 'agent_session_error',
     failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: 402, providerErrorMessage: unfunded } } };
+  // OpenRouter's sentence when the model's own host failed or refused; its reason and status don't reach ACP.
+  const hostFailed = /^(?:Internal error: )?(Provider returned error)$/u.exec(evidence.message)?.[1];
+  if (hostFailed) {
+    const message = `${hostFailed}. The company running this model gave no reason. Try again shortly, or choose another model.`;
+    return { code: 'acp_turn_failed', severity: 'error', message, details: { v: 1, source: 'agent_session_error',
+      failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorMessage: message } } };
+  }
   const limit = classifyProviderLimitEvidence(evidence.message);
   // A limit whose sentence doesn't say what it covers stays `unknown`: the account's usage reading decides then.
   return limit.category === 'usage_limit' ? buildAgentProviderLimitDiagnostic({

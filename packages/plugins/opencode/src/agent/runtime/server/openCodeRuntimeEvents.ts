@@ -2,7 +2,7 @@ import { projectSessionRuntimeFailureCause, projectProviderSessionFailureCause, 
 import { classifyProviderLimitEvidence, parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { asRecord, normalizeString } from './openCodeParsing.js';
 import { formatOpenCodeServerPromptErrorMessage } from './formatOpenCodeServerPromptErrorMessage.js';
-import { isOpenCodeServerAuthFailure } from './openCodeServerClient.js';
+import { isOpenCodeServerAuthFailure, OpenCodeServerHttpError } from './openCodeServerClient.js';
 import type {
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -74,15 +74,24 @@ export function projectOpenCodeLimitEvidence(
   };
 }
 
-function safeOpenCodeFailureCause(failureCause: OpenCodeRuntimeIssue['failureCause']) {
-  if (!failureCause) return undefined;
-  const { providerErrorMessage: _privateMessage, ...safeCause } = failureCause;
-  return safeCause;
+/** The sentence in OpenCode's answer to a refused request; its JSON envelope is for logs. */
+function readOpenCodeRefusalReason(error: unknown): string | undefined {
+  if (!(error instanceof OpenCodeServerHttpError)) return undefined;
+  const answer = (error.responseBodyPreview ?? '').replace(/^error: /iu, '');
+  if (!/^[[{]/u.test(answer)) return answer || undefined;
+  try {
+    const body = asRecord(JSON.parse(answer) as unknown);
+    return normalizeString(asRecord(body?.data)?.message) || normalizeString(body?.message) || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** One diagnostic projection for Session and Execution Run input failures. */
 export function createOpenCodeRuntimeDiagnostic(code: string, message?: string | null, error?: unknown) {
-  const failureCause = safeOpenCodeFailureCause(projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn'));
+  const cause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
+  const reason = readOpenCodeRefusalReason(error);
+  const failureCause = cause && reason ? { ...cause, providerErrorMessage: reason } : cause;
   return {
     code,
     severity: 'error' as const,
@@ -118,16 +127,20 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
       ? normalizeString(record.message) || normalizeString(data?.message) || 'OpenCode provider request failed.'
       : params.error,
   );
+  // What the person reads about a failed turn: the model provider's own sentence, where OpenCode passes one on.
+  const reason = (params.phase ?? 'turn') === 'turn'
+    && (normalizeString(record?.message) || normalizeString(data?.message)) ? message.replace(/^error: /iu, '')
+    : readOpenCodeRefusalReason(params.error);
   const nativeAuthEvidence = nativeType === 'provider.auth'
     || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
     ? 'Authentication failed' : '';
-  const failureCause = safeOpenCodeFailureCause(projectProviderSessionFailureCause(params.error, params.phase ?? 'turn', {
+  const failureCause = projectProviderSessionFailureCause(params.error, params.phase ?? 'turn', {
     code: vendorFacts.code ?? (normalizeString(record?.code ?? data?.code ?? response?.code ?? responseError?.type) || nativeType),
     httpStatus: httpStatus ?? vendorFacts.httpStatus,
     ...(typeof data?.isRetryable === 'boolean' ? { retryable: data.isRetryable } : {}),
     authenticationEvidence: [nativeAuthEvidence, record?.name, data?.name, data?.message, message]
       .map(normalizeString).join('\n'),
-  }) ?? projectSessionRuntimeFailureCause(params.error, params.phase ?? 'turn', 'agent.turn'));
+  }) ?? projectSessionRuntimeFailureCause(params.error, params.phase ?? 'turn', 'agent.turn');
   const authFailure = failureCause?.failureReason === 'authentication_required'
     || failureCause?.code === 'client_attestation_denied';
   // Provider attribution retains the native wire evidence contract; generic host HTTP errors are separate.
@@ -163,7 +176,10 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
     occurredAt: params.occurredAt,
     ...limit,
     ...(nativeProviderFailure ? { nativeProviderFailure } : {}),
-    ...(typedFailureCause ? { failureCause: typedFailureCause } : {}),
+    ...(typedFailureCause || reason ? { failureCause: {
+      ...(typedFailureCause ?? { phase: params.phase ?? 'turn' as const, failureReason: 'unclassified_provider_error' as const }),
+      ...(reason ? { providerErrorMessage: reason } : {}),
+    } } : {}),
   });
 }
 

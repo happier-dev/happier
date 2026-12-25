@@ -284,7 +284,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         if (delivery === 'steer' || completion?.epoch !== activeEpoch) {
           const error = projectExecutionRunError(createExecutionRunDiagnosticError(
             result.diagnostic, args.getNowMs(), run.backendId,
-          ), failureContext);
+          ), { ...failureContext, inputRejected: true });
           return { ok: false, errorCode: error.code, error: error.message,
             ...(error.failureCause ? { failureCause: error.failureCause } : {}) };
         }

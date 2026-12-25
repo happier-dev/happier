@@ -274,8 +274,8 @@ describe('projectRuntimeTranscriptEvent', () => {
 
   it.each([
     { phase: 'thread_open', shown: 'Your plan does not include this model.', closed: false },
-    { phase: 'turn_start', shown: 'This message was not accepted.', closed: true },
-  ] as const)('says a known start reason for a refused input and the closed line without one ($phase)', async ({ phase, shown, closed }) => {
+    { phase: 'turn_start', shown: 'This message was not accepted: Your plan does not include this model.', closed: true },
+  ] as const)('says a known start reason alone, and why any other input was refused ($phase)', async ({ phase, shown, closed }) => {
     const { createRuntimeFailureTranscriptProjector } = await import('./runtimeFailureTranscript');
     const rows: { message: string; meta: unknown }[] = [];
     const project = createRuntimeFailureTranscriptProjector({ provider: 'codex', providerName: 'Codex', session: {

@@ -56,7 +56,13 @@ import { resolveSessionUserMessageRequestedAction } from '@/session/services/res
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { resolvePendingPriorityInvocation, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { ExecutionRunSendDelivery } from '@/agent/executionRuns/controllers/types';
+import { SESSION_PROVIDER_BINDING_METADATA_KEY_V1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
+import { configuration } from '@/configuration';
+import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import type { SimulatedEngine } from './types';
+
+/** The Machine whose loaded model lists an engine's Provider is compared with. */
+export const ENGINE_MACHINE_ID = 'engine-machine';
 
 export type PersonAnswer = 'approved' | 'approved_for_session' | 'denied' | 'abort';
 
@@ -192,7 +198,8 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
     outcomes.push({ status, reason: status === 'failed' ? lastMessage : '' });
   };
   const session = createMutableApiSessionClientFixture({ sessionId: 'engine-session',
-    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
+    metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
+      ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       enqueueAgentMessageCommitted: writeAgentRow as never, enqueueUserTextMessageCommitted: write, enqueueSessionEventCommitted: write, enqueueSessionTurnMutation: writeTurn,
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
   let stopTurn: (() => void | Promise<void>) | null = null;
@@ -377,13 +384,17 @@ export async function resolveRunEngine(engine: SimulatedEngine, observeRunMessag
       localAgentId: agent.identity?.localId ?? agent.id, occurrenceId: 'engine-test', isCurrent: () => true },
   });
   if (!engineAdapter) throw new Error(`The host cannot run Agent '${engine.agentId}'`);
-  const observedAdapter = observeRunMessage ? {
+  const { providerBinding } = engine;
+  const observedAdapter = observeRunMessage || providerBinding ? {
     ...engineAdapter,
     runtimeCore: {
       ...engineAdapter.runtimeCore,
       createExecutionRunBackend(options: Parameters<typeof engineAdapter.runtimeCore.createExecutionRunBackend>[0]) {
-        const run = engineAdapter.runtimeCore.createExecutionRunBackend(options);
-        run?.subscribeMessages(observeRunMessage);
+        // Preparing the Provider's sign-in and address is the step a simulated engine skips.
+        const run = engineAdapter.runtimeCore.createExecutionRunBackend({ ...options, ...(providerBinding ? {
+          explainProviderFailure: cause => explainRejectedProviderModel(cause, { happyHomeDir: configuration.happyHomeDir,
+            machineId: ENGINE_MACHINE_ID, binding: providerBinding }) } : {}) });
+        if (observeRunMessage) run?.subscribeMessages(observeRunMessage);
         return run;
       },
     },

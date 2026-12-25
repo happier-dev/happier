@@ -7,7 +7,7 @@ import type { ExternalSessionExecutionSurface } from '@/session/external/provide
 import type { HostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
 import type { AttachSurfaceV1, ForkSurfaceV1, HandoffSurfaceV1 } from '@happier-dev/agents';
 import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV2Input, CodingPromptBehaviorV1, HostSemanticEventV1, PortableRuntimeDescriptorV1, ProviderErrorV1, SessionEnvOverlayV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptReadActionIdV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import type { AccountSettings, AcpConfigOptionOverridesV1, BackendTargetRefV2Input, CodingPromptBehaviorV1, HostSemanticEventV1, PortableRuntimeDescriptorV1, ProviderErrorV1, SessionEnvOverlayV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptReadActionIdV1, SessionRuntimeIssueV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import type {
     AgentSessionConfigurationSnapshot,
     AgentSessionOpenRequest,
@@ -275,6 +275,8 @@ export type CreateCliExecutionRunBackendParams = Readonly<{
     configuration?: AgentSessionConfigurationSnapshot;
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     providerBinding?: AgentSessionProviderBinding;
+    /** Adds to a failed turn's cause what this Machine knows about the Provider that turned the request down. */
+    explainProviderFailure?: (cause: SessionRuntimeIssueV1['failureCause']) => Promise<SessionRuntimeIssueV1['failureCause']>;
     /** Selected-model fact captured once by host runtime preparation. */
     selectedModelSupportsStructuredOutput?: boolean;
     revalidateProviderBeforeOpen?: () => Promise<Readonly<

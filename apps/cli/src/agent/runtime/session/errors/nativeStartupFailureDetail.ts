@@ -11,6 +11,14 @@ export function projectNativeStartupFailureMessage(value: unknown): string | und
   return safe || undefined;
 }
 
+/** An Agent's sentence for a person: without JSON-RPC's fixed opening and the identity the ACP connection adds for logs. */
+export function projectNativeTurnFailureReason(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
+  if (cause?.phase !== 'turn' && cause?.phase !== 'turn_start') return undefined;
+  const sentence = projectNativeStartupFailureMessage(redactTranscriptSecrets(cause.providerErrorMessage ?? ''))
+    ?.replace(/^Internal error(?:: |$)/u, '').replace(/(?:^|[:;] )(?:service|errorName)=[^;]+(?:; errorName=[^;]+)?$/u, '').trim();
+  return sentence?.slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH) || undefined;
+}
+
 export function projectNativeStartupFailureCauseMessage(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
   if (cause?.phase !== 'client_start' && cause?.phase !== 'thread_open') return undefined;
   return projectNativeStartupFailureMessage(redactTranscriptSecrets(cause.providerErrorMessage ?? ''))
