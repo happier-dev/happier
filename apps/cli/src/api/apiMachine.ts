@@ -189,10 +189,8 @@ import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     type WorkspaceSyncSourceRoutingV1, type WorkspaceSyncTargetRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import { createWorkspaceSyncTargetContent } from './rpc/workspaceSyncTargetContent';
 import { createWorkspaceSyncSourceOperationContinuation } from './rpc/workspaceSyncOperationContinuation';
-import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
-    HandoffTargetReplacementPreflightResultV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema,
-    WorkspaceSyncTargetBootstrapReleaseResultV1Schema,
-    type WorkspaceSyncHandoffSourcePhaseRequestV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { HandoffTargetReplacementPreflightResultV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema,
+    WorkspaceSyncTargetBootstrapReleaseResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncResolutionExportPrepareV1Schema, WorkspaceSyncSeedExportPrepareV1Schema, type WorkspaceSyncResolutionExportPrepareV1, type WorkspaceSyncSeedExportPrepareV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext, type RpcActionExecutor, type RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -3156,11 +3154,6 @@ export class ApiMachineClient {
                                 serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
                                 readSourceInstallation: readHandoffSourceInstallation,
                             },
-                            callWorkspaceSourcePhase: async (descriptor, context) => {
-                                const credentials = await readStoredCredentialsForServerId(this.machineRuntimeServerId);
-                                if (!credentials) throw Object.assign(new Error('Workspace source transport is unavailable'), { code: 'peer_unavailable' });
-                                return await this.callWorkspaceSyncHandoffSourcePhase({ ...descriptor, context, credentials });
-                            },
                             callMachine: callHandoffMachine,
                             workspaceSyncAdapter:
                                 this.lifecycleDependencies.workspaceSyncHandoffAdapter,
@@ -5331,30 +5324,6 @@ export class ApiMachineClient {
         }
     }
 
-    /** The installed child's existing socket attests its admitted workspace effect, never parent Account authority. */
-    async callWorkspaceSyncHandoffSourcePhase(input: Readonly<{
-        machineId: string;
-        physicalEndpoint?: MachineInstallationPublicIdentityV1;
-        credentials: import('@/persistence').StoredCredentials;
-        context: RpcActionExecutorContext;
-        request: WorkspaceSyncHandoffSourcePhaseRequestV1;
-        signal?: AbortSignal;
-    }>): Promise<unknown> {
-        const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse(input.request);
-        const workspaceSyncSourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1,
-            phase: request.phase, operationId: request.input.operationId, accountServerId: request.input.accountServerId,
-            sourceMachineId: request.input.sourceMachineId, sourceRootPath: request.input.sourceRootPath,
-            ...(request.input.sourceSessionId ? { sourceSessionId: request.input.sourceSessionId } : {}),
-            sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(input.context) });
-        const effectful = request.phase === 'prepare' || request.phase === 'finalize';
-        return WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await this.callWorkspaceSyncPhysicalMachineRpc({ ...input,
-            method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, request,
-            originalMachineId: request.input.sourceMachineId, accountServerId: request.input.accountServerId,
-            requireCurrentAdmission: effectful, signedEffectActionId: 'session.handoff',
-            routing: { workspaceSyncSourceRouting },
-        }));
-    }
-
     async readRequesterWorkspaceScope(context: RpcHandlerContext): Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRequesterAvailabilityV1> {
         const read = this.lifecycleDependencies.workspaceSync?.readRequesterWorkspaceScope;
         return read ? await read(context) : { kind: 'unavailable', reason: 'requester_authority_unavailable' };
@@ -5670,8 +5639,7 @@ export class ApiMachineClient {
         const signedAuthorization = writerTarget || seedRouting ? input.context.callerInputAuthorization : input.context.externalActionExecutionAuthorization;
         const originalSourceRouting = 'workspaceSyncSourceRouting' in input.routing ? input.routing.workspaceSyncSourceRouting : undefined;
         const admittedSourceRoot = forwardWork && !writerTarget && originalSourceRouting !== undefined
-            && (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE
-                || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
+            && (input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
                 || input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN)
             && signedAuthorization !== undefined && input.context.callerInputAuthorization?.token === signedAuthorization.token
             && isDeepStrictEqual(input.context.callerInputAuthorization?.binding, signedAuthorization.binding)

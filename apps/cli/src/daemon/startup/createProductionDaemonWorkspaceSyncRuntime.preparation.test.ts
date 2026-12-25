@@ -113,20 +113,38 @@ describe('signed Project clean preparation', () => {
       serverHttpBaseUrl: 'https://bind-child-home.invalid', isCurrent: async () => true });
     if (!admitted) throw new Error('Requester custody must be admitted before copy-once Open');
     onTestFinished(() => admitted.dispose());
+    const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: input.operationId,
+      accountServerId: fixture.serverId, sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath,
+      originalActionEnvelope: envelope, sourceContext: { machineAdmission, callerAuthority: 'present_user', workspaceWrites: 'allow' } });
+    const keys = tweetnacl.sign.keyPair();
+    const method = `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
+    const params = await socketRpcCodec.encodeParams(createWorkspaceSyncTargetContent({ destination: {
+      machineId: fixture.sourceRef.machineId, installationId: fixture.controller.installationId,
+      installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') }, method, routing }),
+    envelope.input, { method, callId: 'c'.repeat(32) });
     const context: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
       machineAdmission, callerInputAuthorization: admitted.authorization, verifyMachineAdmissionCurrent: async () => true,
-      originalActionEnvelope: envelope, workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({
-        v: 1, phase: 'prepare', operationId: input.operationId, accountServerId: fixture.serverId,
-        sourceMachineId: input.sourceMachineId, sourceRootPath: input.sourceRootPath, originalActionEnvelope: envelope,
-        sourceContext: { machineAdmission, callerAuthority: 'present_user', workspaceWrites: 'allow' } }) };
-    const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
+      originalActionEnvelope: envelope, workspaceSyncSourceRouting: routing,
+      workspaceSyncSourceExecution: WorkspaceSyncSourceExecutionV1Schema.parse({ method, requestId: 'copy-open-packet', params,
+        externalActionExecution: createExternalActionMachineRpcExecution({ context: {
+          externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target },
+        effectActionId: 'projects.open', installationId: fixture.childInstallationId, method,
+        requestId: 'copy-open-packet', params, workspaceSyncSourceRouting: routing,
+        privateKey: Buffer.from(keys.secretKey).toString('base64url') }) }) };
+    const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => unknown>();
+    registerProjectOpenRpcHandlers({ registerHandler(method, handler) {
+      handlers.set(method, (raw, admittedContext) => handler(raw as Parameters<typeof handler>[0], admittedContext));
+    } }, { serverId: fixture.serverId, machineId: fixture.sourceRef.machineId, runtime: {
+      serverId: fixture.serverId, machineId: fixture.sourceRef.machineId, accountId: 'owner',
+      serverHttpBaseUrl: 'https://bind-child-home.invalid', workspaceSyncAdapter: fixture.parent.handoffAdapter,
+      readCredentials: async () => fixture.credentials } });
+    const receiver = handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN);
     if (!receiver) throw new Error('The registered copy-once SOURCE entry is unavailable');
     const socketStart = socketIo.mock.calls.length;
     observing = true;
     // No signed target transport is installed: the real target owner must refuse
     // rather than borrowing this source controller's Account to reach the target.
-    await expect(receiver({ v: 1, phase: 'prepare', input }, context))
-      .rejects.toMatchObject({ code: 'workspace_sync_update_required' });
+    expect(await receiver(envelope.input, context)).toMatchObject({ kind: 'refused', code: 'workspace_sync_update_required' });
     expect(sentAuthorization).not.toContain(`Bearer ${fixture.credentials.token}`);
     expect(JSON.stringify(socketIo.mock.calls.slice(socketStart))).not.toContain(fixture.credentials.token);
     await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });

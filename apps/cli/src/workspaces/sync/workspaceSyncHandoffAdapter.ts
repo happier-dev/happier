@@ -14,19 +14,14 @@ import {
 } from './workspaceSyncRelationshipOwner';
 import { assertWorkspaceSyncStatusClean, prepareWorkspaceSyncRelationship, type WorkspaceSyncWorkerAdmittedRouteSnapshot } from './workspaceSyncPreparation';
 import {
-  WorkspaceSyncHandoffSourceInputV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
-  type WorkspaceSyncHandoffSourceInputV1, type WorkspaceSyncHandoffSourcePhaseRequestV1,
-  type WorkspaceSyncHandoffSourcePhaseResultV1, type WorkspaceSyncHandoffPreparedV1,
+  type WorkspaceSyncHandoffPreparedV1,
   type WorkspaceSyncHandoffSettledV1, type HandoffTargetReplacementPreflightResultV1,
 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError } from '@happier-dev/protocol/rpcErrors';
 import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isDeepStrictEqual } from 'node:util';
 import type { WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
-import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
 import type { HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -47,7 +42,6 @@ import {
 
 /** Handoff's workspace integration seam; execution tracking lives in WorkspaceSyncExecutionRegistry. */
 export type WorkspaceSyncHandoffAction = HandoffWorkspaceActionV1;
-export type WorkspaceSyncHandoffSourcePhaseAuthority = WorkspaceSyncSourceContextV1;
 
 export type WorkspaceSyncPrivateExecution = Readonly<{
   credentials: StoredCredentials;
@@ -114,12 +108,6 @@ export type PrepareWorkspaceSyncHandoffInput = Readonly<{
   targetRootPath: string;
   signal?: AbortSignal;
   onEffectsIssued?: (phase: 'prepare' | 'finalize' | 'commit') => void;
-  callWorkspaceSourcePhase?: (descriptor: Readonly<{
-    machineId: string;
-    physicalEndpoint?: MachineInstallationPublicIdentityV1;
-    request: WorkspaceSyncHandoffSourcePhaseRequestV1;
-    signal?: AbortSignal;
-  }>) => Promise<unknown>;
 }>;
 
 export type WorkspaceSyncHandoffPrepared = Readonly<WorkspaceSyncHandoffPreparedV1>;
@@ -140,7 +128,6 @@ type WorkspaceSyncHandoffExecutionBasis = Readonly<{
   snapshot: ActiveProjectAccountRowsSnapshot;
   childMachines: readonly WorkspaceSyncChildMachineFacts[];
   targetPreflight?: HandoffTargetReplacementPreflightResultV1;
-  sourcePhysicalEndpoint?: MachineInstallationPublicIdentityV1;
 }>;
 
 export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
@@ -148,8 +135,7 @@ export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
   executionRegistry?: WorkspaceSyncExecutionRegistry;
   preparePrivateExecution?: (input: PrepareWorkspaceSyncPrivateExecutionInput) => Promise<WorkspaceSyncPrivateExecution>;
   resolveRelationshipOwner?: (input: PrepareWorkspaceSyncHandoffInput, context?: RpcHandlerContext) => Promise<Pick<WorkspaceSyncRelationshipOwner, 'materializeEndpoints' | 'prepareCreate'>>;
-  localMachineId?: string;
-  resolveExecutionInput?: (input: PrepareWorkspaceSyncHandoffInput, authority?: WorkspaceSyncHandoffSourcePhaseAuthority,
+  resolveExecutionInput?: (input: PrepareWorkspaceSyncHandoffInput, authority?: WorkspaceSyncSourceContextV1,
     context?: RpcHandlerContext) => Promise<WorkspaceSyncHandoffExecutionBasis>;
   /** Existing-relationship flush; the handoff's admitted context selects whose custody reaches the controller. */
   relationshipController?: Readonly<{
@@ -162,7 +148,7 @@ export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
   ) => Promise<WorkspaceSyncPrepareBetweenResultV1>;
   relationshipOwner?: Pick<WorkspaceSyncRelationshipOwner, 'materializeEndpoints' | 'prepareCreate'>;
   bootstrap: (input: PrepareWorkspaceSyncHandoffInput, admittedInput?: PrepareWorkspaceSyncHandoffInput,
-    authority?: WorkspaceSyncHandoffSourcePhaseAuthority, context?: RpcHandlerContext,
+    authority?: WorkspaceSyncSourceContextV1, context?: RpcHandlerContext,
     basis?: WorkspaceSyncHandoffExecutionBasis, materializedEndpoints?: Pick<MaterializedWorkspaceSyncEndpoints, 'source' | 'target'>) => Promise<Readonly<{
     release(reason: 'abort' | 'commit'): Promise<void>;
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
@@ -186,12 +172,10 @@ export interface WorkspaceSyncHandoffAdapter {
   releaseAllPrivateExecutions?(): Promise<void>;
   resolvePreparedCopyTarget?(operationId: string, workspaceRefId: string): WorkspaceRefV1 | null;
   resolvePreparedManagedCopySource?(operationId: string, workspaceRefId: string): WorkspaceSyncManagedCopySource | null;
-  applySourcePhase?(request: WorkspaceSyncHandoffSourcePhaseRequestV1, signal?: AbortSignal,
-    authority?: WorkspaceSyncHandoffSourcePhaseAuthority, context?: RpcHandlerContext): Promise<WorkspaceSyncHandoffSourcePhaseResultV1>;
   prepareBetween(request: Readonly<{ sourceWorkspaceRefId: string; targetWorkspaceRefId: string }>,
     signal?: AbortSignal, context?: RpcHandlerContext,
     admittedRoute?: WorkspaceSyncWorkerAdmittedRouteSnapshot): Promise<WorkspaceSyncPrepareBetweenResultV1>;
-  prepare(input: PrepareWorkspaceSyncHandoffInput, authority?: WorkspaceSyncHandoffSourcePhaseAuthority,
+  prepare(input: PrepareWorkspaceSyncHandoffInput, authority?: WorkspaceSyncSourceContextV1,
     context?: RpcHandlerContext): Promise<WorkspaceSyncHandoffPrepared>;
   finalize(input: FinalizeWorkspaceSyncHandoffInput): Promise<WorkspaceSyncHandoffFinalized>;
   commit(input: CommitWorkspaceSyncHandoffInput): Promise<WorkspaceSyncHandoffCommitted>;
@@ -215,7 +199,7 @@ function copyPreparationRefusal(request: PrepareWorkspaceSyncHandoffInput, error
 
 /** One containing agent-free Open; the same adapter owns clean bytes, READY and commit custody. */
 export async function materializeWorkspaceSyncForOpen(adapter: WorkspaceSyncHandoffAdapter, request: PrepareWorkspaceSyncHandoffInput,
-  context?: RpcHandlerContext, authority?: WorkspaceSyncHandoffSourcePhaseAuthority): Promise<Pick<WorkspaceSyncHandoffPrepared, 'copyOnceBaseline' | 'copyOnceExcludedPaths'>> {
+  context?: RpcHandlerContext, authority?: WorkspaceSyncSourceContextV1): Promise<Pick<WorkspaceSyncHandoffPrepared, 'copyOnceBaseline' | 'copyOnceExcludedPaths'>> {
   const correlation = { operationId: request.operationId, managedId: request.targetManaged?.managedId };
   const prepared = await measureSessionLaunchPhase('workspace_sync_prepare', correlation, () =>
     adapter.prepare(request, authority, context)).catch((error: unknown) => {
@@ -243,9 +227,8 @@ type PreparedOperation = Readonly<{
   finalized?: boolean;
   relationshipTransaction?: PreparedWorkspaceSyncRelationship;
   materializedEndpoints?: MaterializedWorkspaceSyncEndpoints;
-  remoteSource?: Readonly<{ machineId: string; input: WorkspaceSyncHandoffSourceInputV1; physicalEndpoint?: MachineInstallationPublicIdentityV1 }>;
-  sourcePhaseAuthority?: WorkspaceSyncHandoffSourcePhaseAuthority;
-  sourcePhaseContext?: RpcHandlerContext;
+  /** The admitted requester; the later phases reach the link's controller with it. */
+  context?: RpcHandlerContext;
   hadPrivateExecution?: boolean;
 }>;
 
@@ -253,47 +236,6 @@ export function sameExecutionWorkspace(input: Pick<PrepareWorkspaceSyncHandoffIn
   'sourceWorkspaceRefId' | 'targetWorkspaceRefId' | 'sourceMachineId' | 'targetMachineId' | 'sourceRootPath' | 'targetRootPath' | 'targetManaged'>): boolean {
   return !input.targetManaged && input.sourceWorkspaceRefId !== undefined && input.sourceWorkspaceRefId === input.targetWorkspaceRefId
     && input.sourceMachineId === input.targetMachineId && input.sourceRootPath === input.targetRootPath;
-}
-
-function sourcePhaseInput(input: PrepareWorkspaceSyncHandoffInput): WorkspaceSyncHandoffSourceInputV1 {
-  return WorkspaceSyncHandoffSourceInputV1Schema.parse({
-    operationId: input.operationId, accountServerId: input.accountServerId,
-    ...(input.sourceSessionId !== undefined ? { sourceSessionId: input.sourceSessionId } : {}),
-    action: input.action, sourceMachineId: input.sourceMachineId, targetMachineId: input.targetMachineId,
-    ...(input.sourceWorkspaceRefId !== undefined ? { sourceWorkspaceRefId: input.sourceWorkspaceRefId } : {}),
-    ...(input.targetWorkspaceRefId !== undefined ? { targetWorkspaceRefId: input.targetWorkspaceRefId } : {}),
-    sourceRootPath: input.sourceRootPath, targetRootPath: input.targetRootPath,
-    ...(input.targetReplacementApproval !== undefined ? { targetReplacementApproval: input.targetReplacementApproval } : {}),
-    ...(input.targetReplacementApprovalReceiptId !== undefined ? { targetReplacementApprovalReceiptId: input.targetReplacementApprovalReceiptId } : {}),
-    ...(input.targetReplacementApprovalActionInput !== undefined ? { targetReplacementApprovalActionInput: input.targetReplacementApprovalActionInput } : {}),
-  });
-}
-
-async function callSourcePhase(operation: Pick<PreparedOperation, 'admittedInput' | 'remoteSource'>,
-  request: WorkspaceSyncHandoffSourcePhaseRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncHandoffSourcePhaseResultV1> {
-  if (!operation.remoteSource || !operation.admittedInput.callWorkspaceSourcePhase) {
-    throw adapterError('workspace_sync_update_required', 'Physical source phase transport is unavailable');
-  }
-  try {
-    const result = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await operation.admittedInput.callWorkspaceSourcePhase({
-      machineId: operation.remoteSource.machineId, request,
-      ...(operation.remoteSource.physicalEndpoint ? { physicalEndpoint: operation.remoteSource.physicalEndpoint } : {}),
-      ...(signal ? { signal } : {}),
-    }));
-    const expected = { prepare: 'prepared', finalize: 'finalized', commit: 'committed', abort: 'aborted' } as const;
-    const settled = result.phase === 'prepared' ? result.prepared
-      : result.phase === 'finalized' || result.phase === 'committed' ? result.result : undefined;
-    if (result.phase !== expected[request.phase] || (settled !== undefined
-      && (settled.operationId !== request.input.operationId || settled.kind !== request.input.action.kind))) {
-      throw adapterError('workspace_sync_operation_conflict', 'Source phase response identity mismatch');
-    }
-    return result;
-  } catch (error) {
-    if (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) {
-      throw adapterError('workspace_sync_update_required', 'Physical source controller requires an update');
-    }
-    throw error;
-  }
 }
 
 function copyOnceInput(input: PrepareWorkspaceSyncHandoffInput): WorkspaceSyncCopyOnceV1 {
@@ -380,33 +322,6 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       const target = operation?.fence?.targetWorkspace;
       return operation?.prepared.action.kind === 'copy_once' && target?.id === workspaceRefId ? target : null;
     },
-    async applySourcePhase(request, signal, authority, context) {
-      const existing = preparedOperations.get(request.input.operationId);
-      if (existing && (!sameAdmittedHandoffInput(existing.admittedInput, request.input)
-        || !isDeepStrictEqual(existing.sourcePhaseAuthority, authority)
-        || ('prepared' in request && request.prepared !== undefined && !isDeepStrictEqual(existing.prepared, request.prepared)))) {
-        throw adapterError('workspace_sync_operation_conflict', 'Source phase does not match the retained operation');
-      }
-      if (request.phase === 'prepare') {
-        const prepared = await adapter.prepare({ ...request.input, ...(signal ? { signal } : {}) }, authority, context);
-        const operation = preparedOperations.get(request.input.operationId);
-        if (operation) preparedOperations.set(request.input.operationId, {
-          ...operation, ...(authority ? { sourcePhaseAuthority: authority } : {}), ...(context ? { sourcePhaseContext: context } : {}),
-        });
-        return { v: 1, phase: 'prepared', prepared };
-      }
-      if (!existing) {
-        if (request.phase === 'abort') return { v: 1, phase: 'aborted' };
-        throw adapterError('workspace_sync_prepare_missing', 'Source preparation is unavailable');
-      }
-      if (request.phase === 'abort') {
-        await adapter.abort({ operationId: request.input.operationId, prepared: existing.prepared });
-        return { v: 1, phase: 'aborted' };
-      }
-      const phaseInput = { operationId: request.input.operationId, prepared: existing.prepared, ...(signal ? { signal } : {}) };
-      if (request.phase === 'finalize') return { v: 1, phase: 'finalized', result: await adapter.finalize(phaseInput) };
-      return { v: 1, phase: 'committed', result: await adapter.commit(phaseInput) };
-    },
     async prepareBetween(request, signal, context, admittedRoute) {
       if (!deps.prepareBetween) throw adapterError('workspace_sync_unavailable', 'Linked workspace preparation is unavailable');
       signal?.throwIfAborted();
@@ -434,23 +349,6 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         const admittedInput = input;
         const execution = input.action.kind !== 'none' ? await deps.resolveExecutionInput?.(input, authority, context) : undefined;
         if (execution) input = execution.input;
-        if ((input.action.kind === 'copy_once' || input.action.kind === 'create_relationship')
-          && admittedInput.sourceMachineId !== input.sourceMachineId
-          && deps.localMachineId !== undefined && input.sourceMachineId !== deps.localMachineId
-          && !sameExecutionWorkspace(input)) {
-          const remoteSource = {
-            machineId: input.sourceMachineId, input: sourcePhaseInput(admittedInput),
-            ...(execution?.sourcePhysicalEndpoint ? { physicalEndpoint: execution.sourcePhysicalEndpoint } : {}),
-          };
-          input.onEffectsIssued?.('prepare');
-          const result = await callSourcePhase({ admittedInput, remoteSource }, { v: 1, phase: 'prepare', input: remoteSource.input }, input.signal);
-          if (result.phase !== 'prepared' || result.prepared.operationId !== input.operationId
-            || !isDeepStrictEqual(result.prepared.action, input.action)) {
-            throw adapterError('workspace_sync_operation_conflict', 'Physical source preparation is invalid');
-          }
-          preparedOperations.set(input.operationId, { prepared: result.prepared, admittedInput, executionInput: input, remoteSource });
-          return result.prepared;
-        }
         const relationshipOwner = input.action.kind === 'create_relationship'
           || input.action.kind === 'copy_once' && (!input.sourceWorkspaceRefId || !input.targetWorkspaceRefId)
           ? await deps.resolveRelationshipOwner?.(input, context) ?? deps.relationshipOwner : undefined;
@@ -553,7 +451,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           };
           preparedOperations.set(input.operationId, {
             prepared, admittedInput, executionInput: effectiveInput, hadPrivateExecution,
-            ...(fence ? { fence } : {}), ...(context ? { sourcePhaseContext: context } : {}),
+            ...(fence ? { fence } : {}), ...(context ? { context } : {}),
             ...(materializedEndpoints ? { materializedEndpoints } : {}),
           });
           return prepared;
@@ -587,12 +485,6 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       const prepared = operation?.prepared ?? input.prepared;
       const preparedInput = operation?.executionInput;
       try {
-        if (operation?.remoteSource) {
-          const result = await callSourcePhase(operation, { v: 1, phase: 'finalize', input: operation.remoteSource.input, prepared: operation.prepared }, input.signal);
-          if (result.phase !== 'finalized') throw new Error('Source finalization response mismatch');
-          preparedOperations.set(input.operationId, { ...operation, finalized: true, finalizedStatus: result.result.status, finalizedRoute: result.result.traversed });
-          return result.result;
-        }
         let status = prepared.status;
         let traversed = prepared.traversed;
         if (prepared.action.kind === 'copy_once') {
@@ -602,13 +494,13 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
             status = assertWorkspaceSyncStatusClean(await deps.sync.copyOnce(copyOnceInput(preparedInput), input.signal, operation?.fence?.ownershipHandles));
           }
         } else if (prepared.action.kind === 'relationship' && prepared.action.flushBeforeCommit) {
-          status = await prepareWorkspaceSyncRelationship(relationshipControllerFor(operation?.sourcePhaseContext),
+          status = await prepareWorkspaceSyncRelationship(relationshipControllerFor(operation?.context),
             prepared.action.relationshipId, input.signal);
         } else if (prepared.action.kind === 'create_relationship' && prepared.relationshipId) {
           status = await prepareWorkspaceSyncRelationship(deps.sync, prepared.relationshipId, input.signal);
         } else if (prepared.action.kind === 'linked_workspace') {
           if (!preparedInput) throw adapterError('workspace_sync_prepare_missing', 'Workspace sync preparation authority is unavailable');
-          traversed = await prepareLinkedRoute(deps, operation!.admittedInput, operation!.sourcePhaseContext);
+          traversed = await prepareLinkedRoute(deps, operation!.admittedInput, operation!.context);
         }
         await operation?.relationshipTransaction?.commit();
         if (operation) preparedOperations.set(input.operationId, { ...operation, finalized: true, finalizedStatus: status, finalizedRoute: traversed });
@@ -628,13 +520,6 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       if (prepared.action.kind !== 'none' && !operation?.finalized) {
         throw adapterError('workspace_sync_finalize_missing', 'Workspace sync finalization is required before target resume');
       }
-      if (operation?.remoteSource) {
-        const result = await callSourcePhase(operation, { v: 1, phase: 'commit', input: operation.remoteSource.input, prepared: operation.prepared }, input.signal);
-        if (result.phase !== 'committed') throw new Error('Source commit response mismatch');
-        if (result.result.relationshipId) await registry.bindRelationship(input.operationId, result.result.relationshipId, 'relationship');
-        preparedOperations.delete(input.operationId);
-        return result.result;
-      }
       await operation?.fence?.release('commit');
       if (prepared.relationshipId) await registry.bindRelationship(input.operationId, prepared.relationshipId, 'relationship');
       else if (!operation?.hadPrivateExecution
@@ -647,12 +532,6 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
     },
     async abort(input) {
       const operation = preparedOperations.get(input.operationId);
-      if (operation?.remoteSource) {
-        await callSourcePhase(operation, { v: 1, phase: 'abort', input: operation.remoteSource.input, prepared: operation.prepared });
-        await registry.release(input.operationId);
-        preparedOperations.delete(input.operationId);
-        return;
-      }
       const cleanup = await Promise.allSettled([
         ...(operation?.prepared.action.kind === 'copy_once' && !sameExecutionWorkspace(operation.executionInput) ? [deps.sync.terminate(input.operationId)] : []),
         ...(operation?.relationshipTransaction ? [operation.relationshipTransaction.abort()] : []),

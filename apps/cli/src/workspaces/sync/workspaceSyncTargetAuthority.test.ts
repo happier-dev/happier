@@ -451,21 +451,15 @@ describe('bind-child replacement approval at the physical target owner', () => {
           }
           expect(raw.context).toEqual(binding.routing.source.sourceContext.machineAdmission);
           expect(raw.callerInputAuthorization).toEqual(binding.root);
-          const writerTargetProof = 'workspaceSyncSourceWriterTargetRouting' in raw;
-          if (writerTargetProof) expect(raw.workspaceSyncSourceWriterTargetRouting).toEqual(binding.routing);
-          else {
-            if (!('workspaceSyncSourceRouting' in raw)) throw new Error('Missing physical SOURCE routing');
-            expect(raw.workspaceSyncSourceRouting).toEqual(binding.routing.source);
-          }
+          expect(raw).toMatchObject({ workspaceSyncSourceWriterTargetRouting: binding.routing });
           expect(verifyMachineInstallationProof({ publicKey: sourceKey.publicKey,
             proof: MachineInstallationProofV1Schema.parse(raw.proof), payload: { version: 1,
               ...fixture.controller, accountId: 'owner', rpcAdmission: { context: binding.routing.source.sourceContext.machineAdmission,
                 method: String(raw.method), callerInputAuthorization: binding.root,
-                ...(writerTargetProof ? { workspaceSyncSourceWriterTargetRouting: binding.routing }
-                  : { workspaceSyncSourceRouting: binding.routing.source }) } } })).toBe(true);
-          return { status: 200, data: { v: 1, ok: true, ...(writerTargetProof ? { destinationInstallation: {
+                workspaceSyncSourceWriterTargetRouting: binding.routing } } })).toBe(true);
+          return { status: 200, data: { v: 1, ok: true, destinationInstallation: {
             machineId: wrongDestination ? 'another-target-machine' : 'target-parent', installationId: 'target-parent-installation',
-            installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') } } : {}) } };
+            installationPublicKey: Buffer.from(targetKey.publicKey).toString('base64url') } } };
         }
         if (!binding || !raw || typeof raw !== 'object' || !('context' in raw) || !('method' in raw)
           || !('proof' in raw) || !('callerInputAuthorization' in raw) || !('workspaceSyncSourceWriterTargetRouting' in raw)) {
@@ -613,11 +607,8 @@ describe('bind-child replacement approval at the physical target owner', () => {
         machineAdmission: sourceAdmission, callerAuthority: source.sourceContext!.callerAuthority,
         callerInputAuthorization: root, callerInputConstraints: source.sourceContext!.callerInputConstraints,
         workspaceSyncSourceRouting: source,
-        verifyMachineAdmissionCurrent: async () => await verifyMachineRpcAdmissionCurrent({ context: sourceAdmission,
-          method: `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`,
-          workspaceSyncSourceRouting: source, callerInputAuthorization: root,
-          workspaceSyncSourceReceiver: fixture.controller, privateKey: sourceKey.secretKey,
-          daemonToken: fixture.credentials.token, serverHttpBaseUrl: 'https://bind-child-home.invalid' }) };
+        // The call that started this handoff was admitted at its own ingress; Home still decides each target phase below.
+        verifyMachineAdmissionCurrent: async () => true };
       osIdentity.mockReturnValue(sourceIdentity);
       const preflight = () => sourceClient.callWorkspaceSyncTargetPhase({ machineId: admission.machineId,
         method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT,

@@ -12503,26 +12503,6 @@ fall back to a direct copy or claim that a first completed link prepared the des
 The result records only the links actually traversed and their observed statuses. A later
 retry starts a fresh route check, not a persisted cursor or replay of the second link.
 
-The development-line devcontainer bind-workspace extension keeps the admitted child
-Machine and Session as the execution identity. Only physical workspace work is routed
-to its current controller, through the existing Workspace Sync RPC family. A parent
-without the exact private `daemon.workspaceSync.handoffSourcePhase.v1` member returns
-`workspace_sync_update_required` before Session quiescence or Agent export; there is
-no SSH, legacy-copy, or generic parent-Account fallback. The installed child socket
-retains the original child admission, actor and caller constraints. Home verifies
-that scoped routing, while the parent rechecks the current child relation, controller
-installation and native bind root before preparing or finalizing a write.
-
-Source commit and abort release only the exact operation and original context retained
-by the existing parent preparation owner. They can settle that custody after source
-adoption, cancellation, native replacement or withdrawal of the original actor's grant;
-they do not restore effect authority or reuse a retired borrower credential. Current
-installed-child custodian transport and parent installation/Home authentication remain
-required. An unavailable retired child socket cannot manufacture cleanup authority.
-This private routing does not expand public Session-handoff or Workspace Sync policy:
-a missing scoped chosen-target producer fails closed, and reaching a physical parent
-with the daemon's ambient custodian credential is not admission to the chosen child.
-
 In unreleased 0.3 source, a handoff may write a one-time copy or a new Sync link into a
 folder on another Account's Machine when the requester may manage both Machines. This is
 the decision of a direct Sync link, reached from a handoff: the source sends the original

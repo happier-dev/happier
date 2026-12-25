@@ -8,8 +8,6 @@ import { z } from 'zod/mini';
 import type { RpcHandler, RpcHandlerRegistrar, RpcHandlerContext } from '../rpc/types';
 import { WorkspaceSyncRelationshipCreationObservationV1Schema, WorkspaceSyncStatusWatchRequestV1Schema, WorkspaceSyncStatusWatchResultV1Schema,
   type WorkspaceSyncStatusWatchRequestV1, type WorkspaceSyncStatusWatchResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
-  type WorkspaceSyncHandoffSourcePhaseRequestV1, type WorkspaceSyncHandoffSourcePhaseResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { DirectPeerOnDemandTransferScope } from '@/machines/transfer/directPeerTransport';
 import type { TransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
 import type { WorkspaceSyncRelationshipOwner } from '@/workspaces/sync/workspaceSyncRelationshipOwner';
@@ -64,7 +62,6 @@ export type MachineWorkspaceSyncRpcService = Readonly<{
     Pick<MachineWorkspaceSyncRpcService, 'controller' | 'relationshipOwner'> & Readonly<{
       requesterAvailability?: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncRequesterAvailabilityV1;
     }>>;
-  handoffSourcePhase?(request: WorkspaceSyncHandoffSourcePhaseRequestV1, context?: RpcHandlerContext): Promise<WorkspaceSyncHandoffSourcePhaseResultV1>;
   /** Handoff TARGET member capture; the TARGET decides whether capture applies. */
   captureHandoffWorkspace?(request: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceCaptureRequestV3,
     context: RpcHandlerContext): Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceCaptureResultV3>;
@@ -293,13 +290,6 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
     }
     return capture.execution.nativeSync;
   };
-
-  rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, async (raw, context) => {
-    const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse(raw);
-    const phase = service().handoffSourcePhase;
-    if (!phase) unavailable();
-    return WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await phase(request, context));
-  });
 
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_PROJECT_WORKER_DEPENDENCIES, async (raw, context) => {
     const request = ProjectWorkerDependencyQueryV1Schema.parse(raw);

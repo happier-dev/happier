@@ -83,7 +83,6 @@ import {
     isSessionActionRpcMethodV1,
     readOriginalActionEnvelopeMachineRpcKindV1,
     type SessionActionRpcOriginV1,
-    type WorkspaceSyncSourceRoutingV1,
     type WorkspaceSyncTargetRoutingV1,
 } from "@happier-dev/protocol/socketRpc";
 
@@ -571,48 +570,33 @@ function createCurrentMachineAdmissionTargetGuard(
 
 /** The child retains admission; its retained bind delegates only the physical workspace operation. */
 async function resolveWorkspaceSyncChildAdmission(params: Readonly<{
-    accountId: string; socket: Socket; io: Server; presence?: SessionPublisherPresenceForRpc;
-    routing: WorkspaceSyncSourceRoutingV1 | WorkspaceSyncTargetRoutingV1; parentMachineId: string;
+    accountId: string; socket: Socket;
+    routing: WorkspaceSyncTargetRoutingV1; parentMachineId: string;
     operationRpcMethod: string;
     admittedHandoff?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationBindingV1;
 }>) {
     const routing = params.routing;
-    const isSource = 'sourceMachineId' in routing;
-    const childMachineId = isSource ? routing.sourceMachineId : routing.targetMachineId;
-    const childRootPath = isSource ? routing.sourceRootPath : routing.targetRootPath;
-    const sourceContext = isSource ? routing.sourceContext : routing.targetContext;
+    const { targetMachineId: childMachineId, targetRootPath: childRootPath, targetContext } = routing;
     const data = readSocketData(params.socket);
     const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(data);
     if (readMachineScopedSocketMachineId(params.socket) !== childMachineId
         || !installationId || params.socket.connected !== true || data.authTokenKind !== 'account'
         || data.ephemeralRunnerAdmission != null || data.apiTokenPrincipal != null
         || !await hasCurrentSocketCredential(params.accountId, params.socket)) return null;
-    const claimed = sourceContext?.machineAdmission;
-    if (claimed && (claimed.machineId !== childMachineId || claimed.installationId !== installationId
-        || claimed.custodianAccountId !== params.accountId)) return null;
-    const releaseOnly = routing.phase === 'commit' || routing.phase === 'abort' || routing.phase === 'release';
-    const requester: MachineOperationRequesterContext = { callerAuthority: sourceContext?.callerAuthority
-        ?? readSessionAccessAuthenticationFromSocket(params.socket).authority,
-        ...(sourceContext?.sessionActionOrigin ? { sessionActionOrigin: sourceContext.sessionActionOrigin } : {}) };
+    const claimed = targetContext.machineAdmission;
+    if (claimed.machineId !== childMachineId || claimed.installationId !== installationId
+        || claimed.custodianAccountId !== params.accountId) return null;
+    const releaseOnly = routing.phase === 'release';
+    const requester: MachineOperationRequesterContext = { callerAuthority: targetContext.callerAuthority,
+        ...(targetContext.sessionActionOrigin ? { sessionActionOrigin: targetContext.sessionActionOrigin } : {}) };
     const admission = params.admittedHandoff
         ? await readAdmittedExternalActionHandoffMachineInTx(db, params.admittedHandoff, childMachineId, claimed)
-        : await resolveMachineAdmission({ actorAccountId: releaseOnly ? params.accountId : claimed?.actorAccountId ?? params.accountId,
+        : await resolveMachineAdmission({ actorAccountId: releaseOnly ? params.accountId : claimed.actorAccountId,
         machineId: childMachineId, requiredRole: 'use', operationRpcMethod: params.operationRpcMethod, requireOnline: true, ...requester });
     if (!admission || admission.kind !== 'admitted' || admission.installationId !== installationId) return null;
-    if (claimed && (claimed.custodianAccountId !== admission.custodianAccountId
+    if (claimed.custodianAccountId !== admission.custodianAccountId
         || claimed.encryptionMode !== admission.encryptionMode
-        || !releaseOnly && claimed.role === 'manage' && admission.role !== 'manage')) return null;
-    // Session ownership proves hosting correlation only. The original admitted actor
-    // remains the source context's actor, including shared Sessions and child Machines.
-    const sourceSessions = new Set(isSource && !releaseOnly && !params.admittedHandoff ? [routing.sourceSessionId,
-        sourceContext?.sessionActionOrigin?.caller.sessionId].filter((id): id is string => Boolean(id)) : []);
-    for (const sessionId of sourceSessions) {
-        const session = await db.session.findUnique({ where: { id: sessionId }, select: { accountId: true } });
-        if (!session || !await hasCurrentSessionActionRpcSource({ accountId: session.accountId,
-            socket: params.socket, io: params.io, presence: params.presence,
-            sourceSessionId: sessionId, targetSessionId: sessionId,
-        })) return null;
-    }
+        || !releaseOnly && claimed.role === 'manage' && admission.role !== 'manage') return null;
     const route = await readMachineDevcontainerWorkspaceSyncRouteInTx(db, {
         accountServerId: routing.accountServerId, childMachineId, childRootPath,
         operation: { actorAccountId: admission.actorAccountId, rpcMethod: params.operationRpcMethod, ...requester },
@@ -621,8 +605,7 @@ async function resolveWorkspaceSyncChildAdmission(params: Readonly<{
     // Enrollment owns child admission; the retained bind independently owns
     // physical controller custody, which may belong to a different Account.
     if (!route) return null;
-    const { kind: _kind, ...context } = admission;
-    return { context: claimed ?? context, route };
+    return { context: claimed, route };
 }
 
 function readMachineRuntimeRunnerPrincipal(target: SocketDataCarrier) {
@@ -1519,23 +1502,18 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 return;
             }
             const transferRouting = parsedTransferRouting?.success ? parsedTransferRouting.data : undefined;
-            const sourcePhaseMethod = method.slice(method.indexOf(':') + 1) === RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE;
             const projectSourceMethod = method.slice(method.indexOf(':') + 1) === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
                 || method.slice(method.indexOf(':') + 1) === RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN;
             const rawSourceRouting = (data as { workspaceSyncSourceRouting?: unknown } | undefined)?.workspaceSyncSourceRouting;
             const parsedSourceRouting = rawSourceRouting === undefined ? null : WorkspaceSyncSourceRoutingV1Schema.safeParse(rawSourceRouting);
-            if ((sourcePhaseMethod && (!readMachineIdPrefix(method) || !parsedSourceRouting?.success))
-                || (rawSourceRouting !== undefined && (!(sourcePhaseMethod || projectSourceMethod) || !parsedSourceRouting?.success || transferRouting || viewer))) {
+            // Only a Project's own finite source calls carry a source route, with the person's original request.
+            if (rawSourceRouting !== undefined && (!projectSourceMethod || !parsedSourceRouting?.success
+                || !parsedSourceRouting.data.originalActionEnvelope || transferRouting || viewer)) {
                 callback?.(buildForbiddenRpcResponse());
                 return;
             }
             const workspaceSyncSourceRouting = parsedSourceRouting?.success ? parsedSourceRouting.data : undefined;
-            const isProjectSource = Boolean(projectSourceMethod && workspaceSyncSourceRouting?.originalActionEnvelope);
-            if (projectSourceMethod && workspaceSyncSourceRouting && !isProjectSource
-                || workspaceSyncSourceRouting?.originalActionEnvelope && !isProjectSource) {
-                callback?.(buildForbiddenRpcResponse());
-                return;
-            }
+            const isProjectSource = workspaceSyncSourceRouting !== undefined;
             const rawTargetRouting = (data as { workspaceSyncTargetRouting?: unknown } | undefined)?.workspaceSyncTargetRouting;
             const parsedTargetRouting = rawTargetRouting === undefined ? null : WorkspaceSyncTargetRoutingV1Schema.safeParse(rawTargetRouting);
             if (rawTargetRouting !== undefined && (!parsedTargetRouting?.success || isWorkspaceSyncSourceWriterCleanupPhaseV1(parsedTargetRouting.data.phase) && parsedTargetRouting.data.phase !== 'release' || parsedTargetRouting.data.phase === 'resolve' || workspaceSyncSourceRouting
@@ -1861,10 +1839,9 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 && "kind" in rawSessionAuthorization && rawSessionAuthorization.kind === "session.action") {
                 const parsed = parsedInboundAuthorization;
                 if (parsed?.kind !== "session.action"
-                    || (workspaceSyncSourceRouting
-                        ? parsed.sessionId !== workspaceSyncSourceRouting.sourceSessionId
-                        : !methodSessionAuthorization?.routeToSessionOwnerDaemon || !isSessionActionRpcMethodV1(method)
-                            || parsed.sessionId !== method.slice(0, method.lastIndexOf(":")))
+                    || workspaceSyncSourceRouting
+                    || !methodSessionAuthorization?.routeToSessionOwnerDaemon || !isSessionActionRpcMethodV1(method)
+                    || parsed.sessionId !== method.slice(0, method.lastIndexOf(":"))
                     || viewer || rawExternalActionExecution !== undefined || transferRouting
                     // A hosted member's Session acts only on itself.
                     || hostedMemberAccountId && parsed.sessionId !== parsed.origin.caller.sessionId) {
@@ -1875,13 +1852,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     accountId: hostedMemberAccountId ?? params.userId, socket: params.socket, io: params.io, presence: params.sessionPublisherPresence,
                     sourceSessionId: parsed.origin.caller.sessionId, targetSessionId: parsed.sessionId,
                 };
-                const releasingSource = workspaceSyncSourceRouting?.phase === 'commit' || workspaceSyncSourceRouting?.phase === 'abort';
-                if (!releasingSource && !await hasCurrentSessionActionRpcSource(source)) {
+                if (!await hasCurrentSessionActionRpcSource(source)) {
                     callback?.(buildForbiddenRpcResponse());
                     return;
                 }
                 sessionActionOrigin = parsed.origin;
-                sessionActionSourceGuard = releasingSource ? null : {
+                sessionActionSourceGuard = {
                     filterTargets: async (targets) => targets,
                     runOperation: async ({ operation }) => await hasCurrentSessionActionRpcSource(source)
                         ? { status: "current", value: await operation() }
@@ -2491,33 +2467,29 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         }
                         return { status: 'current', value: await operation() };
                     } };
-            } else if (workspaceSyncRouting && machinePrefix) {
+            } else if (workspaceSyncTargetRouting && machinePrefix) {
                 if (verifiedExternalAction) {
                     const binding = verifiedExternalAction.binding;
                     const claimed = workspaceSyncContext?.machineAdmission;
-                    const childMachineId = workspaceSyncSourceRouting?.sourceMachineId
-                        ?? workspaceSyncTargetRouting?.targetMachineId;
                     // Installed child custody proves routing, not new requester
                     // authority. A supplied Home root is the single origin owner,
                     // including the absence of Session authority on a PAT root.
                     if (!workspaceSyncContext || !claimed
-                        || childMachineId !== binding.machineId
-                        || workspaceSyncRouting.accountServerId !== binding.serverIdentityId
+                        || workspaceSyncTargetRouting.targetMachineId !== binding.machineId
+                        || workspaceSyncTargetRouting.accountServerId !== binding.serverIdentityId
                         || claimed.machineId !== binding.machineId || claimed.installationId !== binding.installationId
                         || claimed.actorAccountId !== binding.accountId || claimed.custodianAccountId !== binding.custodianAccountId
                         || workspaceSyncContext.callerAuthority !== verifiedExternalAction.effectiveAuthority
                         || !isDeepStrictEqual(workspaceSyncContext.sessionActionOrigin, binding.sessionActionOrigin)
                         || ('grant' in binding && !isDeepStrictEqual(workspaceSyncContext.callerInputConstraints, {
                             models: binding.grant.models, permissionModes: binding.grant.permissionModes,
-                        }))
-                        || workspaceSyncSourceRouting && binding.handoffAdmission
-                            && workspaceSyncSourceRouting.sourceSessionId !== binding.handoffAdmission.sessionId) {
+                        }))) {
                         callback?.(buildForbiddenRpcResponse());
                         return;
                     }
                 }
-                const source = { accountId: params.userId, socket: params.socket, io: params.io,
-                    presence: params.sessionPublisherPresence, routing: workspaceSyncRouting, parentMachineId: machinePrefix,
+                const source = { accountId: params.userId, socket: params.socket,
+                    routing: workspaceSyncTargetRouting, parentMachineId: machinePrefix,
                     ...(verifiedExternalAction?.binding.handoffAdmission ? { admittedHandoff: verifiedExternalAction.binding } : {}),
                     operationRpcMethod: method.slice(method.indexOf(':') + 1) };
                 const admitted = await resolveWorkspaceSyncChildAdmission(source);

@@ -986,19 +986,21 @@ describe("registerSocketRpcHandlers", () => {
         expect(effect).not.toHaveBeenCalled();
     });
 
-    async function createWorkspaceSyncSourcePhaseFixture(controllerAccountId = 'user-1') {
+    async function createWorkspaceSyncChildReleaseFixture(controllerAccountId = 'user-1') {
         const fixture = await createSessionActionFixture();
         const homeId = `srv_${'a'.repeat(32)}`;
-        const routing = { v: 1, phase: 'prepare', operationId: 'source-operation', accountServerId: homeId, sourceMachineId: 'machine-source',
-            sourceRootPath: '/child/custom', sourceSessionId: 'lead' };
+        const routing = { v: 1, phase: 'release', operationId: 'source-operation', accountServerId: homeId, targetMachineId: 'machine-source',
+            targetRootPath: '/child/custom', targetContext: { machineAdmission: { actorAccountId: 'user-1', custodianAccountId: 'user-1',
+                machineId: 'machine-source', installationId: 'installation-source', role: 'manage', encryptionMode: 'plain' },
+                callerAuthority: 'present_user' } };
         const managedRow = { id: 'managed-child', homeId, custodianAccountId: controllerAccountId,
             admittedInput: { enrollmentAccountId: 'user-1' },
             controllerMachineId: 'machine-parent', controllerInstallationId: 'installation-parent',
-            enrolledMachineId: routing.sourceMachineId, creationState: 'active', allocation: 'bound', archivedAt: null,
+            enrolledMachineId: routing.targetMachineId, creationState: 'active', allocation: 'bound', archivedAt: null,
             resource: { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' },
                 schemaVersion: 1, value: {}, devcontainerObservation: { nativeResourceId: 'container-current', user: 'coder',
-                    workspaceFolder: routing.sourceRootPath,
-                    storage: { kind: 'bind', hostPath: '/parent/source', childPath: routing.sourceRootPath } } } };
+                    workspaceFolder: routing.targetRootPath,
+                    storage: { kind: 'bind', hostPath: '/parent/source', childPath: routing.targetRootPath } } } };
         managedMachineFindUniqueMock.mockImplementation(async (args: Readonly<{ where: {
             enrolledMachineId?: string; id?: string; controllerMachineId?: string; OR?: unknown;
         } }>) => args.where.enrolledMachineId === managedRow.enrolledMachineId || args.where.id === managedRow.id
@@ -1007,11 +1009,11 @@ describe("registerSocketRpcHandlers", () => {
             const where = args && typeof args === 'object' && 'where' in args ? args.where : undefined;
             const machineId = where && typeof where === 'object' && 'id' in where ? where.id : undefined;
             return { revokedAt: null, replacedByMachineId: null, kind: 'persistent',
-                accountId: machineId === 'machine-parent' ? controllerAccountId : 'user-1',
+                accountId: machineId === 'machine-source' ? 'user-1' : controllerAccountId,
                 operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
                 installationId: machineId === 'machine-parent' ? 'installation-parent' : 'installation-source' };
         });
-        const method = 'machine-parent:daemon.workspaceSync.handoffSourcePhase.v1';
+        const method = `machine-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE}`;
         const effect = vi.fn(async (_event: string, _request: unknown) => ({ prepared: true }));
         const target = { id: 'parent-daemon', data: { clientType: 'machine-scoped', machineId: 'machine-parent',
             verifiedMachineInstallationId: 'installation-parent' }, timeout: () => ({ emitWithAck: effect }) };
@@ -1020,70 +1022,27 @@ describe("registerSocketRpcHandlers", () => {
         return { ...fixture, homeId, routing, managedRow, method, target, effect };
     }
 
-    it.each(['prepare', 'finalize', 'commit', 'abort'])('routes only requester-owned child SOURCE %s release to its foreign bind controller', async phase => {
-        const { source, effect, io, routing, method } = await createWorkspaceSyncSourcePhaseFixture('company');
-        routing.phase = phase;
-        const fresh = phase === 'prepare' || phase === 'finalize';
-        const { db } = await import('@/storage/db');
-        const { readMachineDevcontainerWorkspaceSyncRouteInTx } = await import('@/app/machines/managed/managedRows');
-        expect(await readMachineDevcontainerWorkspaceSyncRouteInTx(db, { accountServerId: routing.accountServerId,
-            operation: { actorAccountId: 'user-1', callerAuthority: 'present_user', rpcMethod: 'daemon.workspaceSync.handoffSourcePhase.v1' },
-            childMachineId: routing.sourceMachineId, childRootPath: routing.sourceRootPath,
-            parentMachineId: 'machine-parent', releaseOnly: !fresh }))
-            .toEqual(fresh ? null : { custodianAccountId: 'company', parentMachineId: 'machine-parent', parentInstallationId: 'installation-parent' });
-        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
-            sessionPublisherPresence: createSessionPublisherPresence() });
-        const ack = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-requester-source',
-            workspaceSyncSourceRouting: routing }, ack);
-        if (fresh) {
-            // Host-bind forwarding was removed (9e0290d5625): no fresh filesystem work reaches the parent.
-            expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-            expect(effect).not.toHaveBeenCalled();
-        } else {
-            expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
-            expect(effect.mock.calls[0]?.[1]).toMatchObject({ machineAdmission: {
-                actorAccountId: 'user-1', custodianAccountId: 'user-1', machineId: 'machine-source' },
-                workspaceSyncSourceRouting: routing });
-        }
-        const { resolveMachineAdmission } = await import('@/app/machines/machineAccess');
-        expect(await resolveMachineAdmission({ actorAccountId: 'user-1', machineId: 'machine-parent',
-            requiredRole: 'use', requireOnline: true })).toMatchObject({ kind: 'denied', code: 'access_denied' });
-        expect(await resolveMachineAdmission({ actorAccountId: 'company', machineId: 'machine-source',
-            requiredRole: 'use', requireOnline: true })).toMatchObject({ kind: 'denied', code: 'access_denied' });
-    });
-
-    it.each(['commit', 'abort'])('routes foreign-controller SOURCE %s through pending replacement custody after enrollment clears', async phase => {
-        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncSourcePhaseFixture('company');
+    it('routes a foreign controller release through pending replacement custody after enrollment clears', async () => {
+        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncChildReleaseFixture('company');
         Object.assign(managedRow, { enrolledMachineId: null, admittedInput: { enrollmentAccountId: 'user-1',
-            replacementEnrollment: { machineId: routing.sourceMachineId } } });
+            replacementEnrollment: { machineId: routing.targetMachineId } } });
         managedRow.resource.devcontainerObservation.storage.kind = 'child';
-        routing.phase = phase;
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
             sessionPublisherPresence: createSessionPublisherPresence() });
         const ack = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-cleanup',
-            workspaceSyncSourceRouting: routing }, ack);
+            workspaceSyncTargetRouting: routing }, ack);
         expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
-        routing.phase = 'prepare';
-        const fresh = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-new-prepare',
-            workspaceSyncSourceRouting: routing }, fresh);
-        expect(fresh).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).toHaveBeenCalledOnce();
     });
 
     it.each(['preflight', 'prepare', 'release'])('routes only requester-owned child TARGET %s release to its foreign bind controller', async phase => {
-        const { source, effect, io, routing, rooms, target } = await createWorkspaceSyncSourcePhaseFixture('company');
+        const { source, effect, io, routing, rooms, target } = await createWorkspaceSyncChildReleaseFixture('company');
         const rpcMethod = phase === 'preflight' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT
             : phase === 'prepare' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE;
         const method = `machine-parent:${rpcMethod}`;
         rooms[`rpc:company:${method}`] = [target];
-        const targetRouting = { v: 1, phase, operationId: routing.operationId, accountServerId: routing.accountServerId,
-            targetMachineId: routing.sourceMachineId, targetRootPath: routing.sourceRootPath,
-            targetContext: { machineAdmission: { actorAccountId: 'user-1', custodianAccountId: 'user-1',
-                machineId: routing.sourceMachineId, installationId: 'installation-source', role: 'manage', encryptionMode: 'plain' },
-                callerAuthority: 'present_user' } };
+        const targetRouting = { ...routing, phase };
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
             sessionPublisherPresence: createSessionPublisherPresence() });
         const ack = vi.fn();
@@ -1099,59 +1058,25 @@ describe("registerSocketRpcHandlers", () => {
             workspaceSyncTargetRouting: targetRouting });
     });
 
-    it.each(['wrong-child', 'wrong-parent', 'wrong-root', 'wrong-account', 'forged-admission'])('refuses foreign-controller fresh workspace routing: %s', async scenario => {
-        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncSourcePhaseFixture('company');
-        if (scenario === 'wrong-child') routing.sourceMachineId = 'unrelated-child';
-        if (scenario === 'wrong-root') routing.sourceRootPath = '/other';
+    it.each(['wrong-child', 'wrong-parent', 'wrong-account', 'forged-admission'])('refuses a foreign controller release that names something else: %s', async scenario => {
+        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncChildReleaseFixture('company');
+        if (scenario === 'wrong-child') routing.targetMachineId = 'unrelated-child';
         if (scenario === 'wrong-account') managedRow.admittedInput.enrollmentAccountId = 'other-requester';
-        const sourceContext = scenario === 'forged-admission' ? { machineAdmission: {
-            actorAccountId: 'company', custodianAccountId: 'company', machineId: routing.sourceMachineId,
+        const targetContext = scenario === 'forged-admission' ? { machineAdmission: {
+            actorAccountId: 'company', custodianAccountId: 'company', machineId: routing.targetMachineId,
             installationId: 'installation-source', role: 'manage', encryptionMode: 'plain' }, callerAuthority: 'present_user' } : undefined;
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
             sessionPublisherPresence: createSessionPublisherPresence() });
         const ack = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, {
             method: scenario === 'wrong-parent' ? method.replace('machine-parent:', 'unrelated-parent:') : method,
-            params: 'sealed-foreign-source', workspaceSyncSourceRouting: { ...routing, ...(sourceContext ? { sourceContext } : {}) } }, ack);
+            params: 'sealed-foreign-release', workspaceSyncTargetRouting: { ...routing, ...(targetContext ? { targetContext } : {}) } }, ack);
         expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).not.toHaveBeenCalled();
     });
 
-    it('routes bind-child Workspace Sync SOURCE release with original child admission and present-user identity', async () => {
-        const { source, effect, io, routing, method } = await createWorkspaceSyncSourcePhaseFixture();
-        routing.phase = 'commit';
-        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
-            sessionPublisherPresence: createSessionPublisherPresence() });
-        const ack = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-source-phase',
-            workspaceSyncSourceRouting: routing }, ack);
-        expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
-        expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            params: 'sealed-source-phase', callerAuthority: 'present_user', workspaceSyncSourceRouting: routing,
-            machineAdmission: { actorAccountId: 'user-1', custodianAccountId: 'user-1', machineId: 'machine-source',
-                installationId: 'installation-source', role: 'manage', encryptionMode: 'plain' },
-        }));
-        expect(effect.mock.calls[0]?.[1]).not.toHaveProperty('sessionActionOrigin');
-    });
-
-    it('preserves genuine Session Action origin through bind-child Workspace Sync SOURCE release', async () => {
-        const { source, effect, io, routing, method } = await createWorkspaceSyncSourcePhaseFixture();
-        routing.phase = 'abort';
-        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
-            sessionPublisherPresence: createSessionPublisherPresence() });
-        const ack = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-source-phase',
-            workspaceSyncSourceRouting: routing,
-            authorization: { kind: 'session.action', sessionId: 'lead', origin: sessionActionOrigin } }, ack);
-        expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
-        expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            callerAuthority: 'account_automation', sessionActionOrigin,
-            machineAdmission: expect.objectContaining({ machineId: 'machine-source', installationId: 'installation-source' }),
-        }));
-    });
-
-    it('preserves the Home-admitted shared child actor through SOURCE release without a parent grant', async () => {
-        const { source, effect, io, routing, method } = await createWorkspaceSyncSourcePhaseFixture();
+    it('preserves the Home-admitted shared child actor through release without a parent grant', async () => {
+        const { source, effect, io, routing, method } = await createWorkspaceSyncChildReleaseFixture();
         const originalMachineRead = machineFindFirstMock.getMockImplementation()!;
         let grantLevel: 'view' | 'admin' | null = 'view';
         machineFindFirstMock.mockImplementation(async args => {
@@ -1159,112 +1084,74 @@ describe("registerSocketRpcHandlers", () => {
             const machineId = where && typeof where === 'object' && 'id' in where ? where.id : undefined;
             const machine = await originalMachineRead(args);
             if (!machine) return null;
-            return { ...machine, grants: machineId === routing.sourceMachineId && grantLevel
+            return { ...machine, grants: machineId === routing.targetMachineId && grantLevel
                 ? [machineAccountGrantFixture('requester', grantLevel)] : [] };
         });
         const { resolveMachineAdmission } = await import('@/app/machines/machineAccess');
         expect(await resolveMachineAdmission({ actorAccountId: 'requester', machineId: 'machine-parent',
             requiredRole: 'use', requireOnline: true })).toMatchObject({ kind: 'denied', code: 'access_denied' });
-        const admitted = await resolveMachineAdmission({ actorAccountId: 'requester', machineId: routing.sourceMachineId,
+        const admitted = await resolveMachineAdmission({ actorAccountId: 'requester', machineId: routing.targetMachineId,
             requiredRole: 'use', requireOnline: true });
         expect(admitted.kind).toBe('admitted');
         if (admitted.kind !== 'admitted') throw new Error('Shared child fixture must use real current Machine admission');
         const { kind: _kind, ...machineAdmission } = admitted;
-        const sourceRouting = { ...routing, sourceContext: { machineAdmission, callerAuthority: 'account_automation',
+        const releaseRouting = { ...routing, targetContext: { machineAdmission, callerAuthority: 'account_automation',
             callerInputConstraints: { models: [{ agentTargetKey: 'agent:codex', providerConnectionId: null,
                 modelId: 'allowed-model' }], permissionModes: ['read-only'] } } };
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
             sessionPublisherPresence: createSessionPublisherPresence() });
-        const fresh = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-shared-source',
-            workspaceSyncSourceRouting: sourceRouting }, fresh);
-        // Host-bind forwarding was removed (9e0290d5625): only retained work may release.
-        expect(fresh).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-        expect(effect).not.toHaveBeenCalled();
         grantLevel = null;
-        const releaseRouting = { ...sourceRouting, phase: 'abort' };
         const release = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-shared-abort',
-            workspaceSyncSourceRouting: releaseRouting }, release);
+            workspaceSyncTargetRouting: releaseRouting }, release);
         expect(release).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
         expect(effect.mock.calls[0]?.[1]).toMatchObject({ machineAdmission, callerAuthority: 'account_automation',
-            callerInputConstraints: sourceRouting.sourceContext.callerInputConstraints, workspaceSyncSourceRouting: releaseRouting });
+            callerInputConstraints: releaseRouting.targetContext.callerInputConstraints, workspaceSyncTargetRouting: releaseRouting });
         expect(machineAdmission).toMatchObject({ actorAccountId: 'requester', role: 'use', machineId: 'machine-source' });
         expect(effect.mock.calls[0]?.[1]).not.toHaveProperty('sessionActionOrigin');
         source.data!.clientType = 'user-scoped';
         const refused = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-shared-abort',
-            workspaceSyncSourceRouting: releaseRouting }, refused);
+            workspaceSyncTargetRouting: releaseRouting }, refused);
         expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).toHaveBeenCalledOnce();
     });
 
-    it.each(['user-socket', 'foreign-child', 'stale-source', 'wrong-home', 'wrong-root', 'child-volume', 'retired-relation', 'replaced-parent'])
-    ('refuses invalid bind-child Workspace Sync SOURCE routing before a parent effect: %s', async (scenario) => {
-        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncSourcePhaseFixture();
+    it.each(['user-socket', 'foreign-child', 'stale-source', 'wrong-home'])
+    ('refuses an invalid bind-child release before a parent effect: %s', async (scenario) => {
+        const { source, effect, io, routing, method } = await createWorkspaceSyncChildReleaseFixture();
         if (scenario === 'user-socket') source.data!.clientType = 'user-scoped';
-        if (scenario === 'foreign-child') routing.sourceMachineId = 'foreign-child';
+        if (scenario === 'foreign-child') routing.targetMachineId = 'foreign-child';
         if (scenario === 'stale-source') source.data!.verifiedMachineInstallationId = 'old-child-installation';
         if (scenario === 'wrong-home') routing.accountServerId = `srv_${'b'.repeat(32)}`;
-        if (scenario === 'wrong-root') routing.sourceRootPath = '/child/other';
-        if (scenario === 'child-volume') managedRow.resource.devcontainerObservation.storage.kind = 'child';
-        if (scenario === 'retired-relation') managedRow.creationState = 'retired';
-        if (scenario === 'replaced-parent') managedRow.controllerInstallationId = 'old-parent-installation';
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
             sessionPublisherPresence: createSessionPublisherPresence() });
         const ack = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-source-phase',
-            workspaceSyncSourceRouting: routing }, ack);
+            workspaceSyncTargetRouting: routing }, ack);
         expect(ack).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).not.toHaveBeenCalled();
     });
 
-    it.each(['commit', 'abort'])('routes only retained SOURCE %s cleanup after Session adoption and native root drift', async phase => {
-        const { source, effect, io, routing, managedRow, publisher, method } = await createWorkspaceSyncSourcePhaseFixture();
-        routing.phase = phase;
+    it('routes a retained release after Session adoption and native root drift', async () => {
+        const { source, effect, io, routing, managedRow, publisher, method } = await createWorkspaceSyncChildReleaseFixture();
         publisher.data.sessionPublisherAuthority.machineId = 'adopted-target';
         managedRow.resource.devcontainerObservation.storage.kind = 'child';
         registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
             sessionPublisherPresence: createSessionPublisherPresence() });
         const ack = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-cleanup',
-            workspaceSyncSourceRouting: routing }, ack);
+            workspaceSyncTargetRouting: routing }, ack);
         expect(ack).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
         expect(effect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
-            workspaceSyncSourceRouting: routing,
+            workspaceSyncTargetRouting: routing,
             machineAdmission: expect.objectContaining({ machineId: 'machine-source', installationId: 'installation-source' }),
         }));
         source.connected = false; // B4: credential retirement evicts the connection.
         const refused = vi.fn();
         await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-cleanup',
-            workspaceSyncSourceRouting: routing }, refused);
+            workspaceSyncTargetRouting: routing }, refused);
         expect(refused).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-        expect(effect).toHaveBeenCalledOnce();
-    });
-
-    it.each(['commit', 'abort'])('routes retained SOURCE %s cleanup after replacement clears child enrollment', async phase => {
-        const { source, effect, io, routing, managedRow, method } = await createWorkspaceSyncSourcePhaseFixture();
-        registerSocketRpcHandlers({ userId: 'user-1', socket: source as unknown as Socket, io,
-            sessionPublisherPresence: createSessionPublisherPresence() });
-        const prepare = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-source-prepare',
-            workspaceSyncSourceRouting: routing }, prepare);
-        expect(prepare).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
-        // reportManagedIntent's replacement transition clears the inverse enrollment,
-        // while the original installed child can still run until fresh enrollment.
-        Object.assign(managedRow, { enrolledMachineId: null, replacementEnrollment: { machineId: routing.sourceMachineId } });
-        routing.phase = phase;
-        const cleanup = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-retained-cleanup',
-            workspaceSyncSourceRouting: routing }, cleanup);
-        expect(cleanup).toHaveBeenCalledWith({ ok: true, result: { prepared: true } });
-        expect(effect.mock.calls[0]?.[1]).toMatchObject({ workspaceSyncSourceRouting: routing,
-            machineAdmission: { machineId: 'machine-source', installationId: 'installation-source' } });
-        routing.phase = 'prepare';
-        const fresh = vi.fn();
-        await triggerSocketHandler(source, SOCKET_RPC_EVENTS.CALL, { method, params: 'sealed-new-prepare',
-            workspaceSyncSourceRouting: routing }, fresh);
-        expect(fresh).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN }));
         expect(effect).toHaveBeenCalledOnce();
     });
 

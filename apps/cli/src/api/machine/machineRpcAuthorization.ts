@@ -90,7 +90,6 @@ import {
   isWorkspaceSyncTargetReadMethodV1,
 } from '@happier-dev/protocol/socketRpc';
 import {
-  WorkspaceSyncHandoffSourcePhaseRequestV1Schema,
   HandoffTargetReplacementPreflightV1Schema,
   WorkspaceSyncTargetBootstrapPrepareV1Schema,
   type WorkspaceSyncTargetBootstrapPrepareV1,
@@ -1040,20 +1039,16 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
     if (
       (sourceRouting &&
         (!sourceReceiver ||
+          !(projectSource || finiteSource) ||
           input.method !==
-            `${sourceReceiver.destinationMachineId ?? sourceReceiver.machineId}:${
-              projectSource || finiteSource
-                ? projectSourceMethod
-                : RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE
-            }` ||
+            `${sourceReceiver.destinationMachineId ?? sourceReceiver.machineId}:${projectSourceMethod}` ||
           sourceRouting.sourceMachineId !== context.machineId)) ||
       (sourceReceiver && !sourceRouting)
     )
       return null;
     if (
       sourceReceiver?.destinationMachineId !== undefined &&
-      (!(projectSource || finiteSource) ||
-        !originalRoot ||
+      (!originalRoot ||
         originalRoot.binding.machineId !== sourceReceiver.machineId ||
         originalRoot.binding.installationId !== sourceReceiver.installationId ||
         !doesWorkspaceSyncSourceRootMatchRouting(originalRoot, sourceRouting!))
@@ -1158,14 +1153,7 @@ export async function readMachineRpcAdmissionCurrentOrThrow(
       (!sourceRouting ||
         !sourceReceiver ||
         (sourceRouting.phase !== 'prepare' &&
-          sourceRouting.phase !== 'finalize') ||
-        !(
-          originalRoot.binding.actionId === 'session.handoff' ||
-          isProjectWorkspaceSyncOpenActionV1(originalRoot.binding.actionId) ||
-          isProjectWorkspaceSyncPreparationActionV1(
-            originalRoot.binding.actionId,
-          )
-        ))
+          sourceRouting.phase !== 'finalize'))
     )
       return null;
     const retainedRoot = originalRoot
@@ -1905,11 +1893,6 @@ async function authorizeMachineRpcRoute(
     // Read scope is stamped by the authenticated Home, never the generic client CALL parser.
     // Keep any additional installed-Machine admission below intact.
   }
-  const isSourcePhase =
-    request.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE ||
-    request.method.endsWith(
-      `:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`,
-    );
   const isProjectSource = request.method.endsWith(
     `:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`,
   );
@@ -2069,40 +2052,8 @@ async function authorizeMachineRpcRoute(
     )
       return forbidden();
     sourceRouting = routing.data;
-  } else if (
-    isSourcePhase ||
-    request.workspaceSyncSourceRouting !== undefined
-  ) {
-    const routing = safeParseTrustedMachineRpcStruct(
-      request.workspaceSyncSourceRouting,
-      'workspaceSyncSourceRouting',
-      WorkspaceSyncSourceRoutingV1Schema,
-    );
-    const phase = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.safeParse(
-      request.params,
-    );
-    if (
-      !machine ||
-      !request.machineAdmission ||
-      !routing.success ||
-      !phase.success ||
-      request.method !==
-        `${machine.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}` ||
-      routing.data.phase !== phase.data.phase ||
-      routing.data.operationId !== phase.data.input.operationId ||
-      routing.data.accountServerId !== phase.data.input.accountServerId ||
-      routing.data.sourceMachineId !== phase.data.input.sourceMachineId ||
-      routing.data.sourceRootPath !== phase.data.input.sourceRootPath ||
-      routing.data.sourceSessionId !== phase.data.input.sourceSessionId ||
-      routing.data.sourceMachineId !== request.machineAdmission.machineId ||
-      (routing.data.sourceContext &&
-        !sameStrictJsonValue(
-          routing.data.sourceContext.machineAdmission,
-          request.machineAdmission,
-        ))
-    )
-      return forbidden();
-    sourceRouting = routing.data;
+  } else if (request.workspaceSyncSourceRouting !== undefined) {
+    return forbidden();
   }
   if (request.workspaceSyncTargetRouting !== undefined) {
     const routing = safeParseTrustedMachineRpcStruct(
@@ -2380,8 +2331,7 @@ async function authorizeMachineRpcRoute(
         !isProjectWorkspaceSyncPreparationActionV1(
           request.callerInputAuthorization?.binding.actionId,
         ) &&
-        ((isSourcePhase && sourceRouting?.sourceContext !== undefined) ||
-          targetRouting !== undefined);
+        targetRouting !== undefined;
       const nativeSessionEffect = resolveMachineRpcExternalActionEffectV1(
         rpcMethod,
         request.callerInputAuthorization?.binding,

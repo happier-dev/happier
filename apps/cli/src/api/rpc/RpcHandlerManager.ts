@@ -59,7 +59,7 @@ import { isHandoffFiniteExportServerOrigin, isSocketRpcLocalServicesPreviewAdmis
 import { isSocketRpcMachineReadServerOriginAuthorizationContext, SOCKET_RPC_SERVER_ORIGIN_MACHINE_READ_METHODS } from '@happier-dev/protocol/socketRpc';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema,
     WorkspaceSyncSeedRoutingV1Schema, isWorkspaceSyncSourceWriterTargetMethodV1, isWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
-import { SessionHandoffWorkspaceEndpointsSettledV1Schema, WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { SessionHandoffWorkspaceEndpointsSettledV1Schema, WorkspaceSyncPrepareBetweenRequestV1Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { isDeepStrictEqual } from 'node:util';
 import { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
@@ -630,8 +630,7 @@ export class RpcHandlerManager {
             ? null : WorkspaceSyncSourceWriterTargetRoutingV1Schema.safeParse(request.workspaceSyncSourceWriterTargetRouting);
         const workspaceSyncSeedRouting = request.workspaceSyncSeedRouting === undefined
             ? null : WorkspaceSyncSeedRoutingV1Schema.safeParse(request.workspaceSyncSeedRouting);
-        const isWorkspaceSourcePhase = isProjectSource || isFiniteSource
-            || this.readUnprefixedMethod(request.method) === RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE;
+        const isWorkspaceSourcePhase = isProjectSource || isFiniteSource;
         const targetMethod = this.readUnprefixedMethod(request.method);
         const isWorkspaceTargetPhase = isWorkspaceSyncTargetMethodV1(targetMethod);
         if (workspaceSyncSeedRouting && (!workspaceSyncSeedRouting.success || !machineAdmission?.success
@@ -670,11 +669,10 @@ export class RpcHandlerManager {
             && (!isWorkspaceSourcePhase
             || !workspaceSyncSourceRouting?.success || !machineAdmission?.success || !this.authorizeRequest
             || request.method !== `${this.scopePrefix}:${isFiniteSource ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN
-                : isProjectSource ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
-                : RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`
-            || (isProjectSource || isFiniteSource) && (!workspaceSyncSourceExecution?.success
-                || workspaceSyncSourceExecution.data.method !== request.method
-                || isFiniteSource && workspaceSyncSourceExecution.data.params !== request.params))) {
+                : RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`
+            || !workspaceSyncSourceExecution?.success
+            || workspaceSyncSourceExecution.data.method !== request.method
+            || isFiniteSource && workspaceSyncSourceExecution.data.params !== request.params)) {
             return await deny('workspace_source_routing');
         }
         const workspaceContext = workspaceSyncSourceRouting?.success ? workspaceSyncSourceRouting.data.sourceContext
@@ -1266,19 +1264,12 @@ export class RpcHandlerManager {
             }
 
             if (sourceInputAuthorizationMatchesRequest && parsedInputAuthorization?.success) {
-                // The actual parent has now verified its installation and the original child admission
-                // at Home. Bind the decrypted chosen target before retaining the child's root.
-                const phase = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.safeParse(decryptedParams);
-                const handoff = parsedInputAuthorization.data.binding.handoffAdmission;
-                const sourceBodyMatches = isFiniteSource
-                    ? workspaceSyncSourceRouting?.success && doesWorkspaceSyncFinitePrepareRequestMatchRouting(decryptedParams,
-                        parsedInputAuthorization.data, workspaceSyncSourceRouting.data)
-                    : isProjectSource
-                    ? workspaceSyncSourceRouting?.success && doesWorkspaceSyncProjectSourceRequestMatchRouting(decryptedParams,
-                        parsedInputAuthorization.data, workspaceSyncSourceRouting.data)
-                    : phase.success && handoff && phase.data.input.targetMachineId === handoff.targetMachineId
-                        && phase.data.input.sourceMachineId === handoff.sourceMachineId && phase.data.input.sourceSessionId === handoff.sessionId;
-                if (!sourceBodyMatches) {
+                // Home has verified this installation and the original admission. Bind the decrypted
+                // body before retaining the requester's root.
+                const matchesRouting = isFiniteSource ? doesWorkspaceSyncFinitePrepareRequestMatchRouting
+                    : doesWorkspaceSyncProjectSourceRequestMatchRouting;
+                if (!workspaceSyncSourceRouting?.success
+                    || !matchesRouting(decryptedParams, parsedInputAuthorization.data, workspaceSyncSourceRouting.data)) {
                     return await deny('workspace_source_body');
                 }
             }

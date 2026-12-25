@@ -541,91 +541,6 @@ it.each(['ordinary Account-codec baseline', 'installation-sealed request', 'phys
   } finally { post.mockRestore(); identity.mockRestore(); }
 });
 
-it.each(['scoped PAT', 'terminal', 'narrowed Account'] as const)(
-  'retains the original Home handoff root through verified physical SOURCE ingress without making the parent its signer: %s', async rootKind => {
-  const parent = tweetnacl.sign.keyPair();
-  const machineAdmission = { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: 'source-child',
-    installationId: 'source-child-installation', role: 'use' as const, encryptionMode: 'plain' as const };
-  const constraints = rootKind === 'scoped PAT' ? { models: [boundWorkspaceModel], permissionModes: null } : undefined;
-  const principal = rootKind === 'scoped PAT'
-    ? { principalId: 'borrower', credentialId: 'pat', grant: { ...API_TOKEN_FULL_GRANT_V1, models: [boundWorkspaceModel] } }
-    : { authentication: { kind: rootKind === 'terminal' ? 'terminal' as const : 'account' as const, tokenEpoch: 1 } };
-  // The Home response is the network boundary; the real issuer is exercised by the server integration suite.
-  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-root', binding: {
-    accountId: 'borrower', ...principal,
-    custodianAccountId: 'owner', serverIdentityId: 'srv_source_writer_home', machineId: 'source-child',
-    installationId: 'source-child-installation', actionId: 'session.handoff', requestId: 'workspace-operation',
-    requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'source-child' },
-    handoffAdmission: { sessionId: 'source-session', sourceMachineId: 'source-child', targetMachineId: 'target-child',
-      sourceInstallationId: 'source-child-installation', targetInstallationId: 'target-child-installation' },
-  } });
-  const routing = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare', operationId: 'workspace-operation',
-    accountServerId: 'srv_source_writer_home', sourceMachineId: 'source-child', sourceRootPath: '/child/workspace',
-    sourceSessionId: 'source-session', sourceContext: { machineAdmission, callerAuthority: 'account_automation',
-      ...(constraints ? { callerInputConstraints: constraints } : {}), workspaceWrites: 'allow' } });
-  if (!routing.sourceContext) throw new Error('SOURCE fixture requires its original context');
-  const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-  const params = { v: 1, phase: 'prepare', input: { operationId: routing.operationId, accountServerId: routing.accountServerId,
-    sourceMachineId: routing.sourceMachineId, sourceRootPath: routing.sourceRootPath, sourceSessionId: routing.sourceSessionId,
-    targetMachineId: 'target-child', targetRootPath: '/target/workspace',
-    action: { kind: 'copy_once', contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } };
-  let verifiedParent = false;
-  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
-    expect(String(url)).toBe('https://source-writer-home.invalid/v1/machines/physical-parent/admission/verify');
-    const body = raw as { context: typeof machineAdmission; method: string; workspaceSyncSourceRouting: typeof routing;
-      callerInputAuthorization: typeof root;
-      proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
-    expect(body.context).toEqual(machineAdmission);
-    expect(body.callerInputAuthorization).toEqual(root);
-    expect(verifyMachineInstallationProof({ payload: { version: 1, machineId: 'physical-parent',
-      installationId: 'physical-parent-installation', accountId: 'owner', rpcAdmission: { context: machineAdmission,
-        method: body.method, workspaceSyncSourceRouting: routing, callerInputAuthorization: root } }, proof: body.proof, publicKey: parent.publicKey })).toBe(true);
-    verifiedParent = true;
-    return { status: 200, data: { v: 1, ok: true } };
-  });
-  const rpc = new RpcHandlerManager({ scopePrefix: 'physical-parent', localMachineId: 'physical-parent',
-    encryptionMode: 'plain', logger: () => {}, authorizeRequest: request => authorizeMachineRpcRequest(request, {
-      machineId: 'physical-parent', resolveCustodianAccountId: async () => 'owner',
-      resolveInstallationId: () => 'physical-parent-installation', verifyMachineAdmission: received =>
-        verifyMachineRpcAdmissionCurrent({ ...received, privateKey: parent.secretKey, daemonToken: 'installed-parent-token',
-          serverHttpBaseUrl: 'https://source-writer-home.invalid',
-          workspaceSyncSourceReceiver: { machineId: 'physical-parent', installationId: 'physical-parent-installation' } }),
-    }) });
-  let effects = 0;
-  rpc.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, async (_params, context) => {
-    effects += 1;
-    expect(verifiedParent).toBe(true);
-    expect(context?.callerInputAuthorization).toEqual(root);
-    expect(context?.workspaceSyncSourceRouting).toEqual(routing);
-    expect(context?.machineAdmission).toEqual(machineAdmission);
-    expect(context?.callerAuthority).toBe('account_automation');
-    return { retained: true, signerMachineId: 'physical-parent', originalMachineId: context?.callerInputAuthorization?.binding.machineId };
-  });
-  try {
-    const request = { method: `physical-parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`,
-      params, machineAdmission, workspaceSyncSourceRouting: routing, callerAuthority: 'account_automation',
-      callerInputConstraints: constraints, callerInputAuthorization: root } as const;
-    await expect(rpc.handleRequest({ ...request, params: { ...params,
-      input: { ...params.input, targetMachineId: 'unrelated-child' } } })).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-    if (rootKind !== 'narrowed Account') {
-      await expect(rpc.handleRequest({ ...request, callerAuthority: 'present_user', workspaceSyncSourceRouting: {
-        ...routing, sourceContext: { ...routing.sourceContext, callerAuthority: 'present_user' },
-      } })).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-    }
-    if (constraints) {
-      const widenedConstraints = { models: null, permissionModes: null };
-      await expect(rpc.handleRequest({ ...request, callerInputConstraints: widenedConstraints,
-        workspaceSyncSourceRouting: { ...routing, sourceContext: { ...routing.sourceContext,
-          callerInputConstraints: widenedConstraints } } })).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-    }
-    expect(effects).toBe(0);
-    await expect(rpc.handleRequest(request)).resolves.toMatchObject({
-        retained: true, signerMachineId: 'physical-parent', originalMachineId: 'source-child',
-      });
-    expect(effects).toBe(1);
-  } finally { post.mockRestore(); }
-});
-
 it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existing RPC carrier without sending Account keys', async mode => {
   const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(18));
   const machineKey = new Uint8Array(32).fill(7);
@@ -941,27 +856,6 @@ it('refuses unverified physical TARGET routing before exposing the existing pref
     workspaceSyncTargetRouting, callerAuthority: 'account_automation' as const };
   expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   expect(await rpc.handleRequest({ ...request, machineAdmission })).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
-});
-
-it('refuses the private workspace SOURCE member without Home-verified child routing before exposing its receiver', async () => {
-  const method = `parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`;
-  const machineAdmission = { actorAccountId: 'actor', custodianAccountId: 'owner', machineId: 'child',
-    installationId: 'child-installation', role: 'use' as const, encryptionMode: 'plain' as const };
-  const workspaceSyncSourceRouting = { v: 1 as const, phase: 'prepare' as const, operationId: 'move-1',
-    accountServerId: 'home-1', sourceMachineId: 'child', sourceRootPath: '/child/workspace', sourceSessionId: 'session-1' };
-  const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-  const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
-  const params = { v: 1, phase: 'prepare', input: { operationId: 'move-1', accountServerId: 'home-1',
-    sourceMachineId: 'child', sourceRootPath: '/child/workspace', sourceSessionId: 'session-1',
-    action: { kind: 'copy_once', contentPolicy }, targetMachineId: 'target', targetRootPath: '/target' } };
-  const rpc = new RpcHandlerManager({ scopePrefix: 'parent', encryptionMode: 'plain', logger: () => {} });
-  rpc.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE, () => ({ effect: 'receiver-reached' }));
-  for (const request of [
-    { method, params },
-    { method, params, workspaceSyncSourceRouting },
-    { method, params, machineAdmission },
-    { method, params, machineAdmission, workspaceSyncSourceRouting },
-  ]) expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
 });
 
 it('keeps admitted current-service preparation on E2EE Machines while refusing the next withdrawn request', async () => {

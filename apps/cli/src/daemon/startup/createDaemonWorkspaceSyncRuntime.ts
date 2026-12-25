@@ -264,7 +264,6 @@ export function createDaemonWorkspaceSyncRuntime(
   });
   const handoffAdapter = createWorkspaceSyncHandoffAdapter({
     sync: controller,
-    localMachineId: dependencies.localMachineId,
     ...(dependencies.handoffRelationshipController
       ? { relationshipController: dependencies.handoffRelationshipController }
       : {}),

@@ -1121,7 +1121,7 @@ export async function composeInstalledBindTargetTransport(
       targetInstallationId: targetAdmission.installationId },
   } });
   const sourceAdmissionMethod = options.sourceExecution?.method
-    ?? `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`;
+    ?? `${fixture.sourceRef.machineId}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN}`;
   const observed = { preflightEndpoint: undefined as import('@happier-dev/protocol/machines/identity/installationIdentity').MachineInstallationPublicIdentityV1 | undefined,
     prepared: false, releaseDestination: undefined as string | undefined, rootRetired: false,
     sourceAdmissionChecks: 0,

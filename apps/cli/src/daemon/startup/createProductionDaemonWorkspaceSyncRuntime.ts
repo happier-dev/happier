@@ -66,7 +66,7 @@ import { WorkspaceSyncConflictResolveActionInputV1Schema, WorkspaceSyncStatusV1S
   type WorkspaceSyncRelationshipCreateRpcRequestV1, type WorkspaceSyncTargetBootstrapPrepareResultV1,
   type HandoffTargetReplacementPreflightResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { computeActionInputApprovalDigestV1, resolveCredentialActionAdmissionV1, resolveWorkspaceWriteActionAdmissionV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { sameHandoffTargetReplacementApproval } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, type WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { MachineInstallationPublicIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -2102,12 +2102,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       executionInput = { ...accepted.input, targetWorkspaceRefId: target.id,
         targetMachineId: resolveWorkspaceSyncExecutionMachineIdV1(target), targetRootPath: target.rootPath };
     }
-    const sourceChild = accepted.childMachines.find(child => child.machineId === request.sourceMachineId);
-    const sourceControllerAccess = sourceChild?.managedMachine?.controllerAccess;
-    const sourcePhysicalEndpoint = sourceChild && sourceControllerAccess && executionInput.sourceMachineId !== request.sourceMachineId
-      ? { machineId: sourceChild.controller.machineId, installationId: sourceChild.controller.installationId,
-        installationPublicKey: sourceControllerAccess.installationPublicKey } : undefined;
-    return { input: executionInput, snapshot: accepted.snapshot, childMachines: accepted.childMachines, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
+    return { input: executionInput, snapshot: accepted.snapshot, childMachines: accepted.childMachines,
       ...(targetPreflight ? { targetPreflight } : {}) };
   };
 
@@ -3908,45 +3903,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           create: createLink,
         },
       };
-    },
-    handoffSourcePhase: async (request, context) => {
-      const serverId = semanticServerId;
-      const admission = context?.machineAdmission;
-      if (request.input.accountServerId !== serverId || !admission || !context) {
-        throw compositionError('workspace_sync_child_unavailable', 'Physical source admission is unavailable');
-      }
-      context.signal.throwIfAborted();
-      // The RPC receiver refuses a call without a source route.
-      const routing = WorkspaceSyncSourceRoutingV1Schema.parse(context.workspaceSyncSourceRouting);
-      const authority = routing.sourceContext;
-      if (!authority || routing.accountServerId !== serverId || routing.phase !== request.phase
-        || routing.operationId !== request.input.operationId
-        || routing.sourceMachineId !== request.input.sourceMachineId
-        || routing.sourceRootPath !== request.input.sourceRootPath
-        || routing.sourceSessionId !== request.input.sourceSessionId
-        || admission.machineId !== request.input.sourceMachineId
-        || !isDeepStrictEqual(authority.machineAdmission, admission)
-        || authority.callerAuthority !== context.callerAuthority
-        || !isDeepStrictEqual(authority.sessionActionOrigin, context.sessionActionOrigin)
-        || !isDeepStrictEqual(authority.callerInputConstraints, context.callerInputConstraints)) {
-        throw compositionError('workspace_sync_child_unavailable', 'Physical source routing does not match the original admission');
-      }
-      if (request.phase === 'prepare' || request.phase === 'finalize') {
-        const actionInput = { workspaceAction: request.input.action };
-        const spec = getActionSpec('session.handoff');
-        const writeAdmission = resolveWorkspaceWriteActionAdmissionV1({ spec, actionInput,
-          workspaceWrites: authority.workspaceWrites, currentWorkspaceWrites: authority.sessionActionOrigin?.workspaceWrites,
-          agentCaller: authority.sessionActionOrigin !== undefined });
-        if (!writeAdmission.ok) throw compositionError(writeAdmission.errorCode, writeAdmission.errorCode);
-        const requiredAuthority = resolveCredentialActionAdmissionV1({ spec, actionInput, grant: null, surface: 'rpc',
-          authority: authority.sessionActionOrigin ? 'account_automation' : authority.callerAuthority });
-        if (!requiredAuthority.ok) throw compositionError(requiredAuthority.errorCode, requiredAuthority.errorCode);
-      }
-      if (!runtime.handoffAdapter.applySourcePhase) {
-        throw compositionError('workspace_sync_update_required', 'Physical source phases are unavailable');
-      }
-      return await runtime.handoffAdapter.applySourcePhase(request,
-        request.phase === 'abort' ? undefined : context.signal, authority, context);
     },
     controller: runtime.managedWorkspaceSync,
     prepareBetween: prepareBetweenAtController,

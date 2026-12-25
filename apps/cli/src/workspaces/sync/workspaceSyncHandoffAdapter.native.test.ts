@@ -90,7 +90,7 @@ describe('native Workspace Sync handoff', () => {
       terminateRelationshipRuntime: async () => undefined, commitRelationshipTarget: nativeEffect,
     });
     const adapter = createWorkspaceSyncHandoffAdapter({ sync: controller, relationshipOwner: owner,
-      localMachineId: 'source', bootstrap: nativeEffect });
+      bootstrap: nativeEffect });
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const input: PrepareWorkspaceSyncHandoffInput = { operationId: 'refused-release', accountServerId: 'home', sourceMachineId: 'source',
       sourceRootPath, targetMachineId: 'target', targetRootPath: destination, action: { kind: 'create_relationship',
@@ -232,7 +232,7 @@ describe('native Workspace Sync handoff', () => {
       terminateRelationshipRuntime: unusedRelationshipEffect, commitRelationshipTarget: unusedRelationshipEffect,
       createId: () => 'native-target', nowMs: () => 2,
     });
-    const source = createWorkspaceSyncHandoffAdapter({ sync: sourceSync, relationshipOwner, localMachineId: 'source',
+    const source = createWorkspaceSyncHandoffAdapter({ sync: sourceSync, relationshipOwner,
       bootstrap: async input => {
         // Signed TARGET transport is the boundary. Its retained receiver resolves the native ref.
         expect(input.targetManaged).toEqual(managed);

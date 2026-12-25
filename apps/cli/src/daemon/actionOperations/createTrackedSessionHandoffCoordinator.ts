@@ -47,7 +47,7 @@ import { resolveSessionHandoffWorkspaceContext } from './sessionHandoffWorkspace
 import { buildTrackedSessionHandoffMachineCall } from './trackedSessionHandoffMachineCall';
 import { createSessionHandoffPreflightMachineRpc } from '@/session/handoff/sessionHandoffPreflightMachineRpc';
 import { prepareSessionHandoffRequesterBootstrap } from '@/session/handoff/prepareSessionHandoffRequesterBootstrap';
-import type { WorkspaceSyncHandoffAdapter, PrepareWorkspaceSyncHandoffInput } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
+import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 
 type SourceContext =
   | Readonly<{
@@ -89,9 +89,6 @@ type CoordinatorDeps = Readonly<{
     signal: AbortSignal;
   }>) => Promise<AwaitSpawnedSessionIdResult>;
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
-  /** Actual installed Machine socket; context stays host-private and is never an Action field. */
-  callWorkspaceSourcePhase?: (input: Parameters<NonNullable<PrepareWorkspaceSyncHandoffInput['callWorkspaceSourcePhase']>>[0],
-    context: RpcActionExecutorContext) => Promise<unknown>;
   resolveWorkspaceTransferRoot?: typeof resolveWorkspaceTransferRootWithScmWorkspace;
   refreshProjectSnapshot?: typeof readProjectAccountRows;
 }>;
@@ -694,9 +691,6 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         } : {}),
       },
       signal: hostInput.signal,
-      ...(deps.callWorkspaceSourcePhase && hostInput.context ? {
-        callWorkspaceSourcePhase: descriptor => deps.callWorkspaceSourcePhase!(descriptor, hostInput.context!),
-      } : {}),
       start: async () => await hostInput.start(privateStartInput),
       resolveSource: async () => source,
       prepareTarget: async (request, signal) => {

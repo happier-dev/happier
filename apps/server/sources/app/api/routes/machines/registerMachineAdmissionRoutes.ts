@@ -11,7 +11,7 @@ import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/a
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema,
     WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncSourceExecutionV1Schema, WorkspaceSyncSeedRoutingV1Schema,
     isSignedWorkspaceSyncRequesterPhaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1, readWorkspaceSyncTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
-import { verifyWorkspaceSyncHandoffSourceAuthorization, isStampedMachineAdmissionCurrent, readCurrentWorkspaceSyncHandoffWriterTarget,
+import { isStampedMachineAdmissionCurrent, readCurrentWorkspaceSyncHandoffWriterTarget,
     readCurrentWorkspaceSyncCopyAuthorization,
     resolveWorkspaceSyncSourceWriterCleanupDestination,
     verifyWorkspaceSyncProjectSourceAuthorization, readCurrentWorkspaceSyncProjectSourceAuthorization,
@@ -404,17 +404,12 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
         };
         const prefix = `${request.params.id}:`;
         const isCustodyCleanup = method === `${prefix}${RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS}`;
-        const isWorkspaceSyncSource = workspaceSyncSourceRouting !== undefined
-            && method === `${prefix}${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`;
-        const isWorkspaceSyncTarget = workspaceSyncTargetRouting !== undefined
+        const isWorkspaceSyncChild = workspaceSyncTargetRouting !== undefined
             && method === `${prefix}${readWorkspaceSyncTargetMethodV1(workspaceSyncTargetRouting.phase)}`;
-        const isWorkspaceSyncChild = isWorkspaceSyncSource || isWorkspaceSyncTarget;
-        const workspaceSyncRouting = workspaceSyncSourceRouting ?? workspaceSyncTargetRouting;
-        const workspaceSyncContext = workspaceSyncSourceRouting?.sourceContext ?? workspaceSyncTargetRouting?.targetContext;
-        const childMachineId = workspaceSyncSourceRouting?.sourceMachineId ?? workspaceSyncTargetRouting?.targetMachineId;
-        const childRootPath = workspaceSyncSourceRouting?.sourceRootPath ?? workspaceSyncTargetRouting?.targetRootPath;
-        const isWorkspaceSyncChildRelease = isWorkspaceSyncChild && (workspaceSyncRouting?.phase === 'commit'
-            || workspaceSyncRouting?.phase === 'abort' || workspaceSyncRouting?.phase === 'release');
+        const workspaceSyncContext = workspaceSyncTargetRouting?.targetContext;
+        const childMachineId = workspaceSyncTargetRouting?.targetMachineId;
+        const childRootPath = workspaceSyncTargetRouting?.targetRootPath;
+        const isWorkspaceSyncChildRelease = isWorkspaceSyncChild && workspaceSyncTargetRouting?.phase === 'release';
         const requester = { callerAuthority: workspaceSyncContext?.callerAuthority
                 ?? readTeamOperationAuthenticationFromRequest(request).authenticationAuthority,
             sessionActionOrigin: workspaceSyncContext?.sessionActionOrigin };
@@ -422,19 +417,17 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             || !isWorkspaceSyncChild && request.userId !== context.custodianAccountId
             || (isRequesterSessionCurrentness
                 ? request.body.method !== undefined || custodySubjectAccountId !== undefined
-                    || workspaceSyncSourceRouting !== undefined || workspaceSyncTargetRouting !== undefined
+                    || workspaceSyncTargetRouting !== undefined
                 : !method.startsWith(prefix) || method.length === prefix.length)
             || (isCustodyCleanup ? context.actorAccountId !== context.custodianAccountId
                 : custodySubjectAccountId !== undefined)
-            || (workspaceSyncSourceRouting !== undefined && !isWorkspaceSyncSource)
-            || (workspaceSyncTargetRouting !== undefined && !isWorkspaceSyncTarget)
-            || (workspaceSyncSourceRouting && workspaceSyncTargetRouting)
-            || (callerInputAuthorization && (!isWorkspaceSyncSource || isWorkspaceSyncChildRelease))
-            || (workspaceSyncRouting && (childMachineId !== context.machineId
+            || workspaceSyncSourceRouting !== undefined || callerInputAuthorization !== undefined
+            || (workspaceSyncTargetRouting !== undefined && !isWorkspaceSyncChild)
+            || (workspaceSyncTargetRouting && (childMachineId !== context.machineId
                 || (workspaceSyncContext && !isDeepStrictEqual(workspaceSyncContext.machineAdmission, context))))) {
             return refuse('request_binding');
         }
-        const reuseMachineAdmissionFacts = !isWorkspaceSyncChild && !purpose && !callerInputAuthorization;
+        const reuseMachineAdmissionFacts = !isWorkspaceSyncChild && !purpose;
         const admissionFacts = reuseMachineAdmissionFacts
             ? await db.machine.findUnique({
                 where: { id: request.params.id },
@@ -456,18 +449,13 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
                 payload: { version: 1, machineId: request.params.id, installationId: machine.installationId,
                     accountId: machine.accountId, rpcAdmission: { context,
                         ...(purpose ? { purpose } : { method }),
-                        ...(workspaceSyncSourceRouting ? { workspaceSyncSourceRouting } : {}),
                         ...(workspaceSyncTargetRouting ? { workspaceSyncTargetRouting } : {}),
-                        ...(callerInputAuthorization ? { callerInputAuthorization } : {}),
                         ...(custodySubjectAccountId ? { custodySubjectAccountId } : {}) } },
                 publicKey: encodeBase64(machine.installationPublicKey, 'base64url'),
                 proof,
             })) {
             return refuse('installation_proof');
         }
-        const verifiedSource = callerInputAuthorization && workspaceSyncSourceRouting
-            ? await verifyWorkspaceSyncHandoffSourceAuthorization(callerInputAuthorization, workspaceSyncSourceRouting) : null;
-        if (callerInputAuthorization && !verifiedSource) return reply.code(403).send({ error: 'access_denied' });
         const operation = {
             actorAccountId: isWorkspaceSyncChildRelease ? context.custodianAccountId : context.actorAccountId,
             ...requester,
@@ -482,24 +470,24 @@ export function registerMachineAdmissionRoutes(app: Fastify): void {
             return resolveMachineAdmissionFromFactsInTx(tx, access.machine, {
                 ...operation, requiredRole: context.role, actionId: 'session.open',
             });
-        }) : verifiedSource?.sourceMachineAdmission ?? (admissionFacts !== undefined
+        }) : admissionFacts !== undefined
             ? await resolveMachineAdmissionFromFactsInTx(db, admissionFacts, {
                 ...operation, rpcMethod: operation.operationRpcMethod,
             })
             : await resolveMachineAdmission({
                 ...operation,
                 ...(isWorkspaceSyncChild ? { requiredRole: 'use' as const } : { rpcMethod: operation.operationRpcMethod }),
-            }));
+            });
         if (!current) return refuse('session_binding');
-        if (current.kind !== 'admitted' || !verifiedSource && (
-            current.custodianAccountId !== context.custodianAccountId
+        if (current.kind !== 'admitted'
+            || current.custodianAccountId !== context.custodianAccountId
             || current.installationId !== context.installationId
             || current.encryptionMode !== context.encryptionMode
             || (isWorkspaceSyncChild && !isWorkspaceSyncChildRelease && context.role === 'manage' && current.role !== 'manage')
-        )) return refuse('machine_admission');
-        if (workspaceSyncRouting && childMachineId && childRootPath) {
+        ) return refuse('machine_admission');
+        if (workspaceSyncTargetRouting && childMachineId && childRootPath) {
             const route = await readMachineDevcontainerWorkspaceSyncRouteInTx(db, {
-                accountServerId: workspaceSyncRouting.accountServerId,
+                accountServerId: workspaceSyncTargetRouting.accountServerId,
                 operation: { actorAccountId: isWorkspaceSyncChildRelease ? context.custodianAccountId : context.actorAccountId,
                     ...requester,
                     rpcMethod: method.slice(prefix.length) },

@@ -12,7 +12,7 @@ import { RpcError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/prot
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS,
-  resolveSocketRpcSessionWriteAuthorizationMethod, type WorkspaceSyncSourceRoutingV1 } from '@happier-dev/protocol/socketRpc';
+  resolveSocketRpcSessionWriteAuthorizationMethod } from '@happier-dev/protocol/socketRpc';
 
 import { authorizeMachineRpcRequest, doesWorkspaceSyncSeedRootMatchRouting, verifyMachineRpcAdmissionCurrent, type MachineRpcAdmissionBoundary } from './machineRpcAuthorization';
 import { logger } from '@/ui/logger';
@@ -1136,80 +1136,6 @@ describe('authorizeMachineRpcRequest', () => {
     } finally { network.mockRestore(); }
   });
 
-  it.each(['owner', 'requester'])('verifies physical SOURCE custody with parent custody independent of child Account %s', async childAccountId => {
-    const machineAdmission = { actorAccountId: 'shared-actor', custodianAccountId: childAccountId, machineId: 'child',
-      installationId: 'child-installation', role: 'use' as const, encryptionMode: 'plain' as const };
-    const receiver = { machineId: 'parent', installationId: 'parent-installation', accountId: 'owner' };
-    const workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1 = { v: 1, phase: 'prepare', operationId: 'move-1',
-      accountServerId: 'home-1', sourceMachineId: 'child', sourceRootPath: '/child/workspace', sourceSessionId: 'session-1',
-      sourceContext: { machineAdmission, callerAuthority: 'present_user' } };
-    const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-    const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
-    const params = { v: 1 as const, phase: 'prepare' as const, input: {
-      operationId: 'move-1', accountServerId: 'home-1', sourceSessionId: 'session-1', action: { kind: 'copy_once' as const, contentPolicy },
-      sourceMachineId: 'child', sourceRootPath: '/child/workspace', targetMachineId: 'target', targetRootPath: '/target/workspace',
-    } };
-    const method = `parent:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`;
-    const keyPair = tweetnacl.sign.keyPair();
-    let parentInstallation = receiver.installationId;
-    let sourceCurrent = true;
-    const admittedProofs: unknown[] = [];
-    // Only the Home HTTP boundary is substituted; the actual admission owner and signing are exercised.
-    const network = vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
-      const signer = receiver;
-      expect(url).toBe(`https://home.invalid/v1/machines/${signer.machineId}/admission/verify`);
-      const body = raw as { context: typeof machineAdmission; method: string; workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1;
-        proof: Parameters<typeof verifyMachineInstallationProof>[0]['proof'] };
-      expect(body.context).toEqual(machineAdmission);
-      expect(body.workspaceSyncSourceRouting.operationId).toBe('move-1');
-      const payload = { version: 1 as const, machineId: signer.machineId, installationId: signer.installationId, accountId: signer.accountId,
-        rpcAdmission: { context: body.context, method: body.method, workspaceSyncSourceRouting: body.workspaceSyncSourceRouting } };
-      expect(verifyMachineInstallationProof({ payload, proof: body.proof, publicKey: keyPair.publicKey })).toBe(true);
-      expect(verifyMachineInstallationProof({ payload: { ...payload, rpcAdmission: { ...payload.rpcAdmission,
-        workspaceSyncSourceRouting: { ...body.workspaceSyncSourceRouting, sourceRootPath: '/foreign' } } },
-        proof: body.proof, publicKey: keyPair.publicKey })).toBe(false);
-      admittedProofs.push(body);
-      const cleanup = body.workspaceSyncSourceRouting.phase === 'abort' || body.workspaceSyncSourceRouting.phase === 'commit';
-      const current = (sourceCurrent || cleanup) && parentInstallation === receiver.installationId;
-      return { status: current ? 200 : 403, data: { v: 1, ok: current },
-        statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } };
-    });
-    const boundary = { machineId: receiver.machineId, resolveCustodianAccountId: async () => 'owner',
-      resolveHomeServerIdentityId: async () => 'home',
-      resolveInstallationId: () => parentInstallation,
-      verifyMachineAdmission: async (input) => {
-        const verification = { ...input, workspaceSyncSourceReceiver: receiver, privateKey: keyPair.secretKey,
-          daemonToken: 'parent-daemon-token', serverHttpBaseUrl: 'https://home.invalid' };
-        return await verifyMachineRpcAdmissionCurrent(verification);
-      } } satisfies MachineRpcAdmissionBoundary;
-    try {
-      const request = { method, params, machineAdmission, workspaceSyncSourceRouting, callerAuthority: 'present_user' as const };
-      expect(await authorizeMachineRpcRequest(request, boundary)).toEqual({ ok: true });
-      const admitted = admittedProofs.splice(0);
-      expect(admitted).toHaveLength(1);
-      admittedProofs.splice(0);
-      for (const refused of [
-        { ...request, workspaceSyncSourceRouting: undefined },
-        { ...request, method: 'parent:spawn-happy-session' },
-        { ...request, machineAdmission: { ...machineAdmission, machineId: 'foreign-child' } },
-        { ...request, workspaceSyncSourceRouting: { ...workspaceSyncSourceRouting, operationId: 'foreign-operation' } },
-        { ...request, params: { ...params, input: { ...params.input, sourceRootPath: '/foreign' } } },
-        { ...request, params: { ...params, input: { ...params.input, sourceSessionId: 'foreign-session' } } },
-      ]) expect(await authorizeMachineRpcRequest(refused, boundary)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
-      expect(admittedProofs).toEqual([]);
-      expect(await authorizeMachineRpcRequest({ ...request,
-        workspaceSyncSourceRouting: { ...workspaceSyncSourceRouting, sourceContext: undefined } }, boundary))
-        .toMatchObject({ ok: false, errorCode: 'agent_isolation_unavailable' });
-      admittedProofs.splice(0);
-      sourceCurrent = false;
-      expect(await authorizeMachineRpcRequest(request, boundary)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
-      const abortRequest = { ...request, params: { ...params, phase: 'abort' as const },
-        workspaceSyncSourceRouting: { ...workspaceSyncSourceRouting, phase: 'abort' as const } };
-      expect(await authorizeMachineRpcRequest(abortRequest, boundary)).toEqual({ ok: true });
-      parentInstallation = 'replacement-parent-installation';
-      expect(await authorizeMachineRpcRequest(abortRequest, boundary)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
-    } finally { network.mockRestore(); }
-  });
   it('binds protected current-service admission to the current installation without substituting the custodian actor', async () => {
     const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine-a',
       installationId: 'installation-a', role: 'use' as const, encryptionMode: 'e2ee' as const };
@@ -1298,6 +1224,37 @@ describe('authorizeMachineRpcRequest', () => {
         statusText: 'Forbidden', headers: {}, config: { headers: new AxiosHeaders() } });
       expect(await verifyMachineRpcAdmissionCurrent({ context: machineAdmission, method,
         privateKey: keyPair.secretKey, daemonToken: 'alice-daemon-token', serverHttpBaseUrl: 'https://home.invalid' })).toBe(false);
+    } finally { network.mockRestore(); }
+  });
+  it.each([
+    { actionId: 'projects.open', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, admitted: true },
+    { actionId: 'projects.script.run', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN, admitted: true },
+    { actionId: 'projects.trust.list', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, admitted: false },
+    { actionId: 'projects.trust.list', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN, admitted: false },
+    { actionId: 'session.handoff', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, admitted: false },
+    { actionId: 'session.handoff', method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN, admitted: false },
+  ])('lets a source computer ask Home about $method only for a Project open or preparation, not $actionId: $admitted', async ({ actionId, method, admitted }) => {
+    const machineAdmission = { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'source',
+      installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const target = { kind: 'machine' as const, machineId: 'target' };
+    const originalActionEnvelope = { v: 1 as const, requestId: 'root-request', target, input: { serverId: 'home', machineId: 'target' } };
+    const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', admittedMachineRole: 'manage', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'target', installationId: 'target-installation',
+      actionId, requestId: originalActionEnvelope.requestId, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+    } });
+    // Axios is the Home network boundary. This Home agrees to everything, so only the computer's own check can refuse.
+    const network = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { v: 1, ok: true },
+      statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
+    try {
+      expect(await verifyMachineRpcAdmissionCurrent({ context: machineAdmission, method: `source:${method}`, callerInputAuthorization,
+        workspaceSyncSourceRouting: { v: 1, phase: 'prepare', operationId: 'operation', accountServerId: 'home', sourceMachineId: 'source',
+          sourceRootPath: '/source/repo', originalActionEnvelope, sourceContext: { machineAdmission, callerAuthority: 'present_user' } },
+        // Without destinationMachineId: the source computer asks for itself.
+        workspaceSyncSourceReceiver: { machineId: 'source', installationId: 'source-installation', accountId: 'owner' },
+        privateKey: tweetnacl.sign.keyPair().secretKey, daemonToken: 'source-token', serverHttpBaseUrl: 'https://home.invalid' })).toBe(admitted);
+      expect(network).toHaveBeenCalledTimes(admitted ? 1 : 0);
     } finally { network.mockRestore(); }
   });
   it('admits the authenticated actor on the exact custodian installation and refuses revoked admission', async () => {

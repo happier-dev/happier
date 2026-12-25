@@ -19,8 +19,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { WorkspaceSyncHandoffSourcePhaseRequestV1Schema, WorkspaceSyncHandoffSourcePhaseResultV1Schema,
-  WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { WorkspaceSyncTargetBootstrapPrepareV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncConflictResolutionResultV1Schema, WorkspaceSyncRelationshipCreateResultV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema, WorkspaceSyncSourceContextV1Schema,
   SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -2923,121 +2922,30 @@ describe('source handoff through real daemon controllers', () => {
         workspaceSyncSourceRouting: sourceRouting, privateKey: installedTarget.privateKey }) });
     transport = await composeInstalledBindTargetTransport(fixture, { operationId, releaseReason: 'copy_committed',
       originalRoot: authorization, sourceRouting, sourceExecution, installedIdentities });
-    const source = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
+    const handlers = new Map<string, (request: unknown, context?: RpcHandlerContext) => unknown>();
+    registerProjectOpenRpcHandlers({ registerHandler(method, handler) {
+      handlers.set(method, (request, admitted) => handler(request as Parameters<typeof handler>[0], admitted));
+    } }, { serverId: fixture.serverId, machineId: selected.machineId, runtime: {
+      serverId: fixture.serverId, machineId: selected.machineId, accountId: 'owner',
+      serverHttpBaseUrl: 'https://bind-child-home.invalid', workspaceSyncAdapter: fixture.parent.handoffAdapter,
+      readCredentials: async () => fixture.credentials } });
+    const source = handlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN);
     if (!source) throw new Error('The production SOURCE ingress is unavailable');
-    const input = { operationId, accountServerId: fixture.serverId, action: fixture.prepareInput.action,
-      sourceMachineId: selected.machineId, sourceWorkspaceRefId: selected.id, sourceRootPath: selected.rootPath,
-      targetMachineId: fixture.targetRef.machineId, targetRootPath: fixture.targetRef.rootPath };
-    const context = (phase: 'prepare' | 'finalize' | 'commit'): RpcHandlerContext => ({ ...transport!.sourceContext,
-      signal: new AbortController().signal,
-      workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ ...sourceRouting, phase }) });
+    const context: RpcHandlerContext = { ...transport.sourceContext, signal: new AbortController().signal };
     observeSourceReads = true;
     const wrongRelationship = ExternalActionExecutionAuthorizationV1Schema.parse({ ...authorization, binding: {
       ...authorization.binding, workspaceSyncAdmission: { ...authorization.binding.workspaceSyncAdmission!, relationshipId: 'another-relationship' },
     } });
-    await expect(source({ v: 1, phase: 'prepare', input }, { ...context('prepare'), callerInputAuthorization: wrongRelationship }))
-      .rejects.toMatchObject({ code: 'workspace_sync_source_admission_unavailable' });
-    const prepared = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await Promise.resolve(
-      source({ v: 1, phase: 'prepare', input }, context('prepare')),
-    ).catch(error => {
-      if (error instanceof Error) error.message += `; SOURCE admission checks: ${transport!.observed.sourceAdmissionChecks}; TARGET phases: ${JSON.stringify(transport!.observed.phaseOutcomes)}`;
-      throw error;
-    }));
-    expect(prepared.phase).toBe('prepared');
-    if (prepared.phase !== 'prepared') throw new Error('The admitted SOURCE did not prepare');
-    await writeFile(join(fixture.sourcePath, 'payload.txt'), 'admitted SOURCE final bytes');
-    expect(await source({ v: 1, phase: 'finalize', input, prepared: prepared.prepared }, context('finalize'))).toMatchObject({ phase: 'finalized' });
-    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('admitted SOURCE final bytes');
-    expect(await source({ v: 1, phase: 'commit', input, prepared: prepared.prepared }, context('commit'))).toMatchObject({ phase: 'committed' });
+    expect(await source(projectInput, { ...context, callerInputAuthorization: wrongRelationship }))
+      .toMatchObject({ kind: 'refused', code: 'machine_admission_unavailable' });
+    expect(await source(projectInput, context), JSON.stringify(transport.observed.phaseOutcomes)).toMatchObject({ kind: 'materialized' });
+    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     expect(sourceReads).toEqual([]);
     expect(transport.observed.sourceAdmissionChecks).toBe(0);
     for (const probe of [fixture.probeSource, fixture.probeTarget]) {
       const loan = await probe();
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();
-    }
-  });
-
-  it('refuses unavailable original target admission before borrowing the custodian physical target authority', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true });
-    if (!fixture.targetParent) throw new Error('The second physical target controller was not composed');
-    const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
-    if (!receiver) throw new Error('Production source phase receiver was not registered');
-    const operationId = 'borrower-source-to-unadmitted-target';
-    const originalInput = { operationId, accountServerId: fixture.serverId, action: fixture.prepareInput.action,
-      sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath,
-      targetMachineId: fixture.targetRef.machineId, targetWorkspaceRefId: fixture.targetRef.id,
-      targetRootPath: fixture.targetRef.rootPath };
-    const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: originalInput });
-    const sourceContext = WorkspaceSyncSourceContextV1Schema.parse({
-      machineAdmission: { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
-        installationId: fixture.controller.installationId, role: 'use', encryptionMode: 'plain' },
-      callerAuthority: 'present_user', workspaceWrites: 'allow',
-      callerInputConstraints: { models: null, permissionModes: ['default'] },
-    });
-    const context: RpcHandlerContext = { signal: new AbortController().signal,
-      machineAdmission: sourceContext.machineAdmission, callerAuthority: sourceContext.callerAuthority,
-      callerInputConstraints: sourceContext.callerInputConstraints,
-      workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: request.phase,
-        operationId, accountServerId: fixture.serverId, sourceMachineId: fixture.sourceRef.machineId,
-        sourceRootPath: fixture.sourceRef.rootPath, sourceContext }),
-      verifyMachineAdmissionCurrent: async () => true };
-    // Home admitted the borrower only on the source. The daemon's own custodian
-    // can reach the target too, but that access is never lent to the borrower.
-    await expect(receiver(request, context)).rejects.toMatchObject({ code: 'workspace_sync_source_admission_unavailable' });
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-      const loan = await probe();
-      expect(loan).not.toHaveProperty('kind');
-      if (!('kind' in loan)) await loan.release();
-    }
-  });
-
-  it('refuses a routed borrower write ceiling before custody', async () => {
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo });
-    const receiver = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE);
-    if (!receiver) throw new Error('Production source phase receiver was not registered');
-    const sourceSessionId = 'source-session';
-    const { operationId, accountServerId, action, targetMachineId, targetWorkspaceRefId, targetRootPath } = fixture.prepareInput;
-    const { machineId: sourceMachineId, id: sourceWorkspaceRefId, rootPath: sourceRootPath } = fixture.sourceRef;
-    const request = WorkspaceSyncHandoffSourcePhaseRequestV1Schema.parse({ v: 1, phase: 'prepare', input: {
-      operationId, accountServerId, sourceSessionId, action, sourceMachineId, targetMachineId,
-      sourceWorkspaceRefId, targetWorkspaceRefId, sourceRootPath, targetRootPath,
-    } });
-    const machineAdmission = { actorAccountId: 'borrower', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
-      installationId: fixture.controller.installationId, role: 'use' as const, encryptionMode: 'plain' as const };
-    const deniedOrigin = SessionActionRpcOriginV1Schema.parse({
-      v: 1, caller: { kind: 'session', sessionId: sourceSessionId, starterDepth: 0, turnDepth: 0 },
-      sourceTurnId: 'source-turn', requestId: operationId, callerPermissionMode: 'read-only', workspaceWrites: 'deny',
-    });
-    // Genuine Home ingress boundary vector: workspaceWrites deny is the deciding ceiling; permission facts travel unchanged.
-    const deniedSourceContext = WorkspaceSyncSourceContextV1Schema.parse({ machineAdmission,
-      callerAuthority: 'account_automation', sessionActionOrigin: deniedOrigin,
-      callerPermissionMode: 'read-only', workspaceWrites: 'deny',
-      callerInputConstraints: { models: null, permissionModes: ['read-only'] },
-    });
-    const routing = (phase: 'prepare', sourceContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>) =>
-      WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase, operationId, accountServerId,
-        sourceMachineId, sourceRootPath, sourceSessionId, sourceContext });
-    const context = (phase: 'prepare', sourceContext: ReturnType<typeof WorkspaceSyncSourceContextV1Schema.parse>): RpcHandlerContext => ({
-      signal: new AbortController().signal, machineAdmission: sourceContext.machineAdmission,
-      callerAuthority: sourceContext.callerAuthority,
-      ...(sourceContext.sessionActionOrigin ? { sessionActionOrigin: sourceContext.sessionActionOrigin } : {}),
-      ...(sourceContext.callerInputConstraints ? { callerInputConstraints: sourceContext.callerInputConstraints } : {}),
-      workspaceSyncSourceRouting: routing(phase, sourceContext), verifyMachineAdmissionCurrent: async () => true,
-    });
-    const { workspaceWrites: _redundantSourceCeiling, ...deniedOriginOnly } = deniedSourceContext;
-    for (const sourceContext of [deniedSourceContext, WorkspaceSyncSourceContextV1Schema.parse(deniedOriginOnly)]) {
-      await expect(receiver(request, context('prepare', sourceContext)))
-        .rejects.toMatchObject({ code: 'workspace_write_denied' });
-    }
-    await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
-      const unacquired = await probe();
-      expect(unacquired).not.toHaveProperty('kind');
-      if (!('kind' in unacquired)) await unacquired.release();
     }
   });
 

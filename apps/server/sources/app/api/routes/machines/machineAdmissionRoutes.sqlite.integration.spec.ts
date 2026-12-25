@@ -6,7 +6,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredCo
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/actions/externalActionApi';
 import { signExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceRoutingV1Schema, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
+import { SOCKET_RPC_EVENTS, WorkspaceSyncSourceWriterTargetRoutingV1Schema, WorkspaceSyncTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { auth } from '@/app/auth/auth';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
@@ -147,39 +147,32 @@ describe('Machine receiver current admission on SQLite', () => {
         return { homeId, custodian, actor, parentKey, childKey, parent, child, context, row };
     }
 
-    it.each(['source', 'target'] as const)('admits requester-owned %s workspace work on the guest and retains controller cleanup after rebuild', async kind => {
+    it('admits requester-owned workspace work on the guest and retains controller cleanup after rebuild', async () => {
         const { homeId, custodian, actor, parentKey, childKey, parent, child, context, row } = await createSharedChildParentFixture(true);
         const operationId = randomUUID();
-        const body = (phase: 'prepare' | 'abort' | 'preflight' | 'release') => {
-            const routing = kind === 'source' ? { workspaceSyncSourceRouting: WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase, operationId,
-                accountServerId: homeId, sourceMachineId: child.id, sourceRootPath: '/child/source',
-                sourceContext: { machineAdmission: context, callerAuthority: 'present_user' } }) }
-                : { workspaceSyncTargetRouting: WorkspaceSyncTargetRoutingV1Schema.parse({ v: 1, phase, operationId, accountServerId: homeId,
-                    targetMachineId: child.id, targetRootPath: '/child/source',
-                    targetContext: { machineAdmission: context, callerAuthority: 'present_user' } }) };
-            const method = `${parent.id}:${kind === 'source' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE
-                : phase === 'release' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
+        const body = (phase: 'preflight' | 'release') => {
+            const routing = { workspaceSyncTargetRouting: WorkspaceSyncTargetRoutingV1Schema.parse({ v: 1, phase, operationId, accountServerId: homeId,
+                targetMachineId: child.id, targetRootPath: '/child/source',
+                targetContext: { machineAdmission: context, callerAuthority: 'present_user' } }) };
+            const method = `${parent.id}:${phase === 'release' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
             return { v: 1, context, method, ...routing, proof: signMachineInstallationProof({ payload: {
                 version: 1, machineId: parent.id, installationId: parent.installationId!, accountId: custodian.id,
                 rpcAdmission: { context, method, ...routing } }, privateKey: parentKey.secretKey }) };
         };
-        const freshPhase = kind === 'source' ? 'prepare' : 'preflight';
-        const releasePhase = kind === 'source' ? 'abort' : 'release';
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
         try {
             const verify = (machineId: string, accountId: string, payload: InjectOptions["payload"]) => app.inject({ method: 'POST',
                 url: `/v1/machines/${machineId}/admission/verify`,
                 headers: { authorization: 'Bearer authenticated-test', 'x-test-user-id': accountId }, payload });
-            const method = `${child.id}:${kind === 'source' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE
-                : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
+            const method = `${child.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
             const guestProof = signMachineInstallationProof({ payload: { version: 1, machineId: child.id,
                 installationId: child.installationId!, accountId: actor.id, rpcAdmission: { context, method } },
                 privateKey: childKey.secretKey });
             const guest = await verify(child.id, actor.id, { v: 1, context, method, proof: guestProof });
             expect(guest.statusCode).toBe(200);
             expect(guest.json()).toEqual({ v: 1, ok: true });
-            const refused = await verify(parent.id, custodian.id, body(freshPhase));
+            const refused = await verify(parent.id, custodian.id, body('preflight'));
             expect(refused.statusCode).toBe(403);
             expect(refused.json()).toEqual({ error: 'access_denied' });
             await db.managedMachine.update({ where: { id: row.id }, data: { enrolledMachineId: null,
@@ -187,26 +180,27 @@ describe('Machine receiver current admission on SQLite', () => {
                 resource: { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1,
                     value: {}, devcontainerObservation: { nativeResourceId: 'replacement', user: 'coder', workspaceFolder: '/new',
                         storage: { kind: 'child', childPath: '/new' } } } } });
-            expect((await verify(parent.id, custodian.id, body(releasePhase))).statusCode).toBe(200);
+            expect((await verify(parent.id, custodian.id, body('release'))).statusCode).toBe(200);
             await db.managedMachine.update({ where: { id: row.id }, data: { admittedInput: { enrollmentAccountId: custodian.id,
                 replacementEnrollment: { machineId: child.id } } } });
-            expect((await verify(parent.id, custodian.id, body(releasePhase))).statusCode).toBe(403);
+            expect((await verify(parent.id, custodian.id, body('release'))).statusCode).toBe(403);
             expect(await resolveMachineAdmission({ actorAccountId: custodian.id, machineId: child.id })).toMatchObject({ kind: 'denied' });
         } finally { await app.close(); }
     });
 
-    it('allows the original shared-child SOURCE custodian to abort after the actor loses access', async () => {
+    it('allows the original shared-child custodian to release after the actor loses access', async () => {
         const { homeId, custodian, actor, parentKey, childKey, parent, child, context } = await createSharedChildParentFixture();
-        const routing = { v: 1 as const, phase: 'abort' as const, operationId: randomUUID(), accountServerId: homeId,
-            sourceMachineId: child.id, sourceRootPath: '/child/source',
-            sourceContext: { machineAdmission: context, callerAuthority: 'account_automation' as const } };
-        const method = `${parent.id}:${RPC_METHODS.DAEMON_WORKSPACE_SYNC_HANDOFF_SOURCE_PHASE}`;
-        const body = (phase: 'prepare' | 'abort', privateKey = parentKey.secretKey) => {
-            const workspaceSyncSourceRouting = { ...routing, phase };
+        const routing = { v: 1 as const, operationId: randomUUID(), accountServerId: homeId,
+            targetMachineId: child.id, targetRootPath: '/child/source',
+            targetContext: { machineAdmission: context, callerAuthority: 'account_automation' as const } };
+        const body = (phase: 'preflight' | 'release', privateKey = parentKey.secretKey) => {
+            const method = `${parent.id}:${phase === 'release' ? RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE
+                : RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT}`;
+            const workspaceSyncTargetRouting = { ...routing, phase };
             const proof = signMachineInstallationProof({ payload: { version: 1, machineId: parent.id,
                 installationId: parent.installationId!, accountId: custodian.id,
-                rpcAdmission: { context, method, workspaceSyncSourceRouting } }, privateKey });
-            return { v: 1, context, method, workspaceSyncSourceRouting, proof };
+                rpcAdmission: { context, method, workspaceSyncTargetRouting } }, privateKey });
+            return { v: 1, context, method, workspaceSyncTargetRouting, proof };
         };
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
@@ -214,12 +208,12 @@ describe('Machine receiver current admission on SQLite', () => {
             const verify = (payload: InjectOptions["payload"]) => app.inject({ method: 'POST',
                 url: `/v1/machines/${parent.id}/admission/verify`,
                 headers: { authorization: 'Bearer authenticated-test', 'x-test-user-id': custodian.id }, payload });
-            const refused = await verify(body('prepare'));
+            const refused = await verify(body('preflight'));
             expect(refused.statusCode).toBe(403);
             expect(refused.json()).toEqual({ error: 'access_denied' });
             await db.machineGrant.delete({ where: { principalKind: 'account', machineId_accountId: { machineId: child.id, accountId: actor.id } } });
-            expect((await verify(body('abort', childKey.secretKey))).statusCode).toBe(403);
-            const released = await verify(body('abort'));
+            expect((await verify(body('release', childKey.secretKey))).statusCode).toBe(403);
+            const released = await verify(body('release'));
             expect(released.statusCode).toBe(200);
             expect(released.json()).toEqual({ v: 1, ok: true });
         } finally { await app.close(); }

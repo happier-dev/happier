@@ -76,7 +76,6 @@ type CoordinatorInput = Readonly<{
   workspaceSyncAdapter: WorkspaceSyncHandoffAdapter;
   /** The ingress-admitted requester; workspace preparation observes the other endpoint with its custody. */
   workspaceSyncContext?: RpcHandlerContext;
-  callWorkspaceSourcePhase?: PrepareWorkspaceSyncHandoffInput['callWorkspaceSourcePhase'];
 }>;
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -333,7 +332,6 @@ export async function coordinateTrackedSessionHandoff(
       sourceRootPath,
       targetRootPath,
       signal: input.signal,
-      ...(input.callWorkspaceSourcePhase ? { callWorkspaceSourcePhase: input.callWorkspaceSourcePhase } : {}),
     };
     try {
       if (workspaceSyncAction.kind === 'linked_workspace') {

@@ -1644,25 +1644,6 @@ export const WorkspaceSyncPrepareBetweenResultV1Schema = lazyZodSchema(() => z.d
 ]));
 export type WorkspaceSyncPrepareBetweenResultV1 = z.infer<typeof WorkspaceSyncPrepareBetweenResultV1Schema>;
 
-/** Private source workspace phases retain the admitted child namespace, not physical aliases. */
-export const WorkspaceSyncHandoffSourceInputV1Schema = lazyZodSchema(() => z.strictObject({
-  operationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
-  accountServerId: z.string().check(z.trim(), z.minLength(1)),
-  sourceSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  action: HandoffWorkspaceActionV1Schema.check(z.refine(action => action.kind === 'copy_once' || action.kind === 'create_relationship')),
-  sourceMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
-  targetMachineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_MACHINE_ID_LENGTH)),
-  sourceWorkspaceRefId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH))),
-  targetWorkspaceRefId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_WORKSPACE_REF_ID_LENGTH))),
-  sourceRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
-  targetRootPath: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_PATH_LENGTH)),
-  targetReplacementApproval: z.optional(HandoffTargetReplacementApprovalV1Schema),
-  targetReplacementApprovalReceiptId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH))),
-  // The incumbent receipt authorizer parses this original Action, never the physical mapping.
-  targetReplacementApprovalActionInput: z.optional(z.unknown()),
-}));
-export type WorkspaceSyncHandoffSourceInputV1 = z.infer<typeof WorkspaceSyncHandoffSourceInputV1Schema>;
-
 export const WorkspaceSyncHandoffPreparedV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.enum(['none', 'copy_once', 'create_relationship', 'relationship', 'linked_workspace']),
   operationId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
@@ -1684,20 +1665,3 @@ export const WorkspaceSyncHandoffSettledV1Schema = lazyZodSchema(() => z.strictO
   traversed: z.optional(z.readonly(z.array(WorkspaceSyncTraversedRelationshipV1Schema).check(z.maxLength(2)))),
 }));
 export type WorkspaceSyncHandoffSettledV1 = z.infer<typeof WorkspaceSyncHandoffSettledV1Schema>;
-export const WorkspaceSyncHandoffSourcePhaseRequestV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
-  z.strictObject({ v: z.literal(1), phase: z.literal('prepare'), input: WorkspaceSyncHandoffSourceInputV1Schema }),
-  z.strictObject({ v: z.literal(1), phase: z.literal('finalize'), input: WorkspaceSyncHandoffSourceInputV1Schema,
-    prepared: WorkspaceSyncHandoffPreparedV1Schema }),
-  z.strictObject({ v: z.literal(1), phase: z.literal('commit'), input: WorkspaceSyncHandoffSourceInputV1Schema,
-    prepared: WorkspaceSyncHandoffPreparedV1Schema }),
-  z.strictObject({ v: z.literal(1), phase: z.literal('abort'), input: WorkspaceSyncHandoffSourceInputV1Schema,
-    prepared: z.optional(WorkspaceSyncHandoffPreparedV1Schema) }),
-]));
-export type WorkspaceSyncHandoffSourcePhaseRequestV1 = z.infer<typeof WorkspaceSyncHandoffSourcePhaseRequestV1Schema>;
-export const WorkspaceSyncHandoffSourcePhaseResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('phase', [
-  z.strictObject({ v: z.literal(1), phase: z.literal('prepared'), prepared: WorkspaceSyncHandoffPreparedV1Schema }),
-  z.strictObject({ v: z.literal(1), phase: z.literal('finalized'), result: WorkspaceSyncHandoffSettledV1Schema }),
-  z.strictObject({ v: z.literal(1), phase: z.literal('committed'), result: WorkspaceSyncHandoffSettledV1Schema }),
-  z.strictObject({ v: z.literal(1), phase: z.literal('aborted') }),
-]));
-export type WorkspaceSyncHandoffSourcePhaseResultV1 = z.infer<typeof WorkspaceSyncHandoffSourcePhaseResultV1Schema>;

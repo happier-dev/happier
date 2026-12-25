@@ -17529,7 +17529,7 @@ describe("external Action execution authorization", () => {
         if (admitted.kind !== 'admitted') throw new Error('Real original shared-child admission required');
         const { kind: _kind, ...context } = admitted;
         const homeId = await getOrCreateServerIdentityId();
-        const sourceRow = await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
+        await db.managedMachine.create({ data: { homeId, custodianAccountId: custodian.id,
             controllerMachineId: parent.id, controllerInstallationId: parent.installationId!, enrolledMachineId: child.id,
             admittedActionRequestId: crypto.randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
             launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1, name: 'SOURCE proof child', choices: {} },
@@ -17617,36 +17617,6 @@ describe("external Action execution authorization", () => {
             expect(delivered).not.toHaveBeenCalled();
             await auth.revokeApiToken({ accountId: fixture.account.id, tokenId: pat.tokenId });
             expect(await verifyWorkspaceSyncHandoffSourceAuthorization(root, routing)).not.toBeNull();
-            await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: child.id,
-                principal: { kind: 'account', accountId: fixture.account.id } }));
-            // The real replacement writer clears this inverse/native observation
-            // while the original installed guest and controller still exist.
-            await db.managedMachine.update({ where: { id: sourceRow.id }, data: { enrolledMachineId: null,
-                resource: { contributionRef: { pluginId: 'happier.devcontainer', localId: 'devcontainer' }, schemaVersion: 1, value: {} } } });
-            // Only the current custodian's retained release purpose survives:
-            // no retired borrower bearer or restored effect permission.
-            const releaseRouting = { ...routing, phase: 'abort' as const };
-            const releaseVerified = await verify(null, releaseRouting);
-            expect(releaseVerified.statusCode, releaseVerified.body).toBe(200);
-            expect(releaseVerified.json()).toEqual({ v: 1, ok: true });
-            expect((await verify(null, releaseRouting, childKey.secretKey)).statusCode).toBe(403);
-            expect((await verify(root, releaseRouting)).statusCode).toBe(403);
-            callback.mockClear();
-            await getSocketHandler(sourceSocket, SOCKET_RPC_EVENTS.CALL)({ method, params: 'opaque-retained-source-abort',
-                workspaceSyncSourceRouting: releaseRouting }, callback);
-            expect(callback).toHaveBeenCalledWith({ ok: true, result: { success: true } });
-            expect(delivered.mock.calls[0]?.[1]).toMatchObject({ machineAdmission: context, workspaceSyncSourceRouting: releaseRouting });
-            expect(delivered.mock.calls[0]?.[1]).not.toHaveProperty('callerInputAuthorization');
-            callback.mockClear();
-            await getSocketHandler(sourceSocket, SOCKET_RPC_EVENTS.CALL)({ method, params,
-                workspaceSyncSourceRouting: routing }, callback);
-            expect(callback).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
-            sourceSocket.data!.verifiedMachineInstallationId = crypto.randomUUID();
-            callback.mockClear();
-            await getSocketHandler(sourceSocket, SOCKET_RPC_EVENTS.CALL)({ method, params: 'opaque-retained-source-abort',
-                workspaceSyncSourceRouting: releaseRouting }, callback);
-            expect(callback).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
-            expect(delivered).toHaveBeenCalledTimes(1);
         } finally { await app.close(); }
     });
 
@@ -19008,17 +18978,6 @@ describe("external Action execution authorization", () => {
             await call();
             expect(callback).toHaveBeenCalledWith({ ok: true, result: { type: 'not_required' } });
             expect(preflightEffect).toHaveBeenCalledTimes(2);
-            const releaseRouting = { ...workspaceSyncSourceRouting, phase: 'abort' };
-            callback.mockClear();
-            // Release uses the installed custodian's existing SOURCE attestation,
-            // never the retired borrower bearer and never an unsigned fresh effect.
-            await getSocketHandler(socket, SOCKET_RPC_EVENTS.CALL)({ method, params: 'sealed-retained-source-abort',
-                workspaceSyncSourceRouting: releaseRouting }, callback);
-            expect(callback).toHaveBeenCalledWith({ ok: true, result: { success: true } });
-            expect(effect.mock.calls[0]?.[1]).toMatchObject({ machineAdmission,
-                workspaceSyncSourceRouting: releaseRouting, callerAuthority: 'account_automation', callerInputConstraints });
-            expect(effect.mock.calls[0]?.[1]).not.toHaveProperty('callerInputAuthorization');
-            expect(effect).toHaveBeenCalledTimes(1);
         } finally { await app.close(); }
     });
 
