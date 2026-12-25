@@ -326,6 +326,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const account = { name, auth, terminal, credentials,
           ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: cliAuthMode }), cliAuthMode,
+          /** Only post-quantum enrollment switches an Account's sign-in proof. */
+          terminalProofSuite: plain || options.encryption === 'predecessor' ? 'ed25519' as const : 'ml-dsa-65' as const,
           /** Use the real terminal sign-in of this Account's selected paired profile. */
           async actionsFromEnrolledCli(machine: Readonly<{ homeDir: string; cliServerId: string;
             target: Readonly<{ serverId: string; machineId: string }> }>) {
@@ -526,8 +528,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const enrollment = await (async () => {
           if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
           if (params.daemonAuthentication === 'existing-terminal') {
-            const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth,
-              account.cliAuthMode === 'tokenOnly' ? 'ed25519' : 'ml-dsa-65');
+            const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth, account.terminalProofSuite);
             return seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: actionServerApiUrl,
               auth: terminal, mode: account.cliAuthMode, expectedHomeServerIdentityId: serverId });
           }
