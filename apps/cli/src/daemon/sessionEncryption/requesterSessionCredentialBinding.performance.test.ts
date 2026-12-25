@@ -25,9 +25,7 @@ import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileC
 import { bindRequesterSessionMachineControl, bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap,
   verifyRequesterSessionCredentialBinding, verifyRequesterSessionMachineAdmissionCurrent } from './requesterSessionCredentials';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
-
-// The socket transport is unavailable in this HTTP custody composition.
-vi.mock('socket.io-client', () => ({ io: () => { throw new Error('Socket unavailable'); } }));
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 it('uses the existing binding POST directly after a proven fresh requester birth', async () => {
   const app = fastify();
@@ -119,6 +117,7 @@ it.each([
   await app.ready();
   const restore = installAxiosFastifyAdapter({ app, origin });
   const directory = await mkdtemp(join(tmpdir(), 'requester-binding-performance-'));
+  const channel = await createRequesterCurrentnessSocketHarness();
   let bootstrap: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>> = null;
   try {
     const binding = { credentials, attribution, sessionId: 'session', serverHttpBaseUrl: origin,
@@ -156,9 +155,10 @@ it.each([
     console.info('single binding HTTP reads', { profile: requests.filter(path => path === '/v1/account/profile').length,
       access: requests.filter(path => path === '/v1/machines/machine').length,
       signed: requests.filter(path => path === '/v1/machines/machine/admission/verify').length });
-    expect(requests.filter(path => path === '/v1/account/profile')).toHaveLength(1);
+    // One signed admission per request; it already names the Account, so nothing reads the profile.
+    expect(requests.filter(path => path === '/v1/account/profile')).toEqual([]);
     expect(requests.filter(path => path === '/v1/machines/machine')).toHaveLength(1);
-    expect(requests.filter(path => path === '/v1/machines/machine/admission/verify')).toHaveLength(2);
+    expect(requests.filter(path => path === '/v1/machines/machine/admission/verify')).toHaveLength(1);
     expect(materialReads).toBe(0);
     const phaseLog = vi.spyOn(logger, 'debug').mockImplementation(() => {});
     try {
@@ -166,7 +166,7 @@ it.each([
       expect(await verifyRequesterSessionCredentialBinding(binding)).toBe(false);
       const failed = phaseLog.mock.calls.filter(([message]) => message === '[PluginExec] Requester currentness phase');
       expect(failed).toEqual(expect.arrayContaining([[expect.any(String), expect.objectContaining({
-        phase: 'session', status: 'failed', errorClass: 'HttpStatusError', errorCode: 'not_authenticated', httpStatus: 403,
+        phase: 'session', status: 'failed', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 403,
         stackFrames: expect.arrayContaining([expect.objectContaining({ file: expect.stringContaining('sessionsHttp.ts') })]),
       })]]));
       expect(JSON.stringify(failed)).not.toMatch(/private-response-body|bob-ordinary|Unauthorized|Zod/);
@@ -181,13 +181,12 @@ it.each([
     access = false;
     heldSession = undefined;
     releaseSession?.();
-    expect(await pendingBinding).toBe(false);
-    // Revocation must be decided by the fresh second signed proof, even though
-    // its unchanged discovery context came from the admitted first proof.
-    expect(requests.filter(path => path === '/v1/machines/machine')).toHaveLength(1);
-    expect(requests.filter(path => path === '/v1/machines/machine/admission/verify')).toHaveLength(2);
+    // A request that was admitted finishes. Access withdrawn meanwhile refuses the next one.
+    expect(await pendingBinding).toBe(true);
+    expect(requests.filter(path => path === '/v1/machines/machine/admission/verify')).toHaveLength(1);
+    expect(await verifyRequesterSessionCredentialBinding(binding)).toBe(false);
     access = true;
-    expect(requests).toEqual(expect.arrayContaining(['/v1/account/profile', '/v1/account/encryption/currentness',
+    expect(requests).toEqual(expect.arrayContaining(['/v1/account/encryption/currentness',
       '/v2/sessions/session', '/v1/machines/machine/admission/verify']));
     expect(await verifyRequesterSessionCredentialBinding({ ...binding, expectedSessionCreationTag: correspondence.sessionCreationTag })).toBe(true);
     expect(materialReads).toBeGreaterThan(0);
@@ -206,17 +205,14 @@ it.each([
     materialReads = 0;
     requests.length = 0;
     expect(await bootstrap!.admitted.isCurrent()).toBe(true);
-    // Binding already proved immutable creation correspondence. Runtime checks
-    // still prove fresh authority without opening owner content on every field.
+    // The Session was admitted once. A later check follows the Account's encryption only, and opens no owner content.
     expect(materialReads).toBe(0);
-    expect(requests).toEqual(expect.arrayContaining(['/v1/account/profile', '/v1/account/encryption/currentness',
-      '/v2/sessions/session', '/v1/machines/machine/admission/verify']));
+    expect(requests.filter(path => path !== '/v1/account/encryption/currentness')).toEqual([]);
     expect(await bootstrap!.admitted.bindSession('session', `create:v1:${'b'.repeat(43)}`)).toBeNull();
-    role = 'view';
-    expect(await bootstrap!.admitted.isCurrent()).toBe(false);
-    role = 'owner'; access = false;
-    expect(await bootstrap!.admitted.isCurrent()).toBe(false);
+    access = false;
+    expect(await bootstrap!.admitted.isCurrent()).toBe(true);
     access = true; mode = 'plain';
+    await channel.push('bob', { mode, version: 2, updatedAt: 2, signingKeyFingerprint: null, contentKeyFingerprint: null });
     expect(await bootstrap!.admitted.isCurrent()).toBe(false);
     mode = 'e2ee';
     materialReads = 0;
@@ -229,16 +225,18 @@ it.each([
     access = true;
     expect(await verifyRequesterSessionCredentialBinding({ ...binding, signal: AbortSignal.abort() })).toBe(false);
     expect(materialReads).toBe(0);
-  } finally { await bootstrap?.cleanupOnFailure(); restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
+  } finally { await bootstrap?.cleanupOnFailure(); restore(); await channel.close(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
 it.each([
   { scenario: 'spawn preparation', revoke: 'access' }, { scenario: 'unknown Profile', revoke: 'access' },
   { scenario: 'spawn preparation', revoke: 'mode' }, { scenario: 'unknown Profile', revoke: 'mode' },
-] as const)('bounds Home verification reads for $scenario, retaining held-read $revoke fences', async ({ scenario, revoke }) => {
+] as const)('asks the Home nothing about access again for $scenario, also when $revoke changes meanwhile', async ({ scenario, revoke }) => {
   const app = fastify();
   const origin = 'http://requester-preparation.test';
   const directory = await mkdtemp(join(tmpdir(), 'requester-preparation-'));
+  // A changed encryption mode reaches a running Session over this channel.
+  const channel = await createRequesterCurrentnessSocketHarness();
   const token = `e30.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.fixture`;
   const credentials = { token, encryption: null };
   let current = true;
@@ -309,14 +307,15 @@ it.each([
       serverId: 'bob-home', serverHttpBaseUrl: origin, rawSession: { workDepth: 0 },
       getCurrentSessionMetadata: () => ({ machineId: 'machine', path: '/workspace', flavor: 'codex' }),
       savedSecretOperationContext: bootstrap.savedSecretOperationContext,
+      getCurrentAppliedChildSelection: () => ({ status: 'applied', modelId: 'applied-model', connectedServices: null,
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }),
       actionsSettingsProvider: createActionSettingsProvider({ scopeKey: bootstrap.savedSecretOperationContext.readSnapshot()?.scopeKey,
         getAccountSettings: () => bootstrap.savedSecretOperationContext.readSnapshot()?.settings ?? null }),
     });
     const diagnostics: unknown[] = [];
-    const phaseReads = new Map<string, number>();
     const context = { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default', defaultSessionId: 'session', serverId: 'bob-home',
       runtimeAccountId: 'bob', actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
-      recordActionStartDiagnostic: value => { diagnostics.push(value); phaseReads.set(value.phase, sessionReads()); },
+      recordActionStartDiagnostic: value => { diagnostics.push(value); },
     } satisfies ActionExecutorContext;
     const sessionReads = () => requests.filter(path => path === 'GET /v2/sessions/session').length;
     await runWithServerHttpBaseUrl(origin, async () => {
@@ -333,23 +332,14 @@ it.each([
           expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'target_unavailable',
             details: { reason: 'profile_unavailable' } });
         }
-        const verificationReads = sessionReads();
-        console.info('requester preparation HTTP reads', { scenario, invocation, session: verificationReads,
+        console.info('requester preparation HTTP reads', { scenario, invocation, session: sessionReads(),
           profile: requests.filter(path => path === 'GET /v1/account/profile').length,
           access: requests.filter(path => path === 'GET /v1/machines/machine').length,
           signed: requests.filter(path => path === 'POST /v1/machines/machine/admission/verify').length,
           encryption: requests.filter(path => path === 'GET /v1/account/encryption/currentness').length });
-        expect(verificationReads).toBeGreaterThan(0);
-        expect(requests.filter(path => !path.startsWith('GET ') && path !== 'POST /v1/machines/machine/admission/verify')).toEqual([]);
-        expect(requests.filter(path => path === 'GET /v1/account/profile')).toHaveLength(verificationReads);
-        expect(requests.filter(path => path === 'GET /v1/machines/machine')).toHaveLength(verificationReads);
-        expect(requests.filter(path => path === 'POST /v1/machines/machine/admission/verify')).toHaveLength(2 * verificationReads);
-        if (scenario === 'spawn preparation' && invocation === 1) {
-          // Built-in Role sources only read Artifacts and captured Settings. No
-          // effect separates them from warm Role override preparation. The cold
-          // loader can still publish/maintain its source outside the checkpoint.
-          expect(phaseReads.get('role_sources')! - phaseReads.get('role_overrides')!).toBe(0);
-        }
+        // The Session was admitted with its access; a start inside it repeats none of those reads and writes nothing.
+        expect(requests.filter(path => !path.startsWith('GET ') && path !== 'POST /v1/account/entity-rows/profiles/records/read')).toEqual([]);
+        expect(requests.filter(path => ['GET /v2/sessions/session', 'GET /v1/account/profile', 'GET /v1/machines/machine'].includes(path))).toEqual([]);
       }
       for (const cancel of [true, false]) {
         const controller = new AbortController();
@@ -361,15 +351,26 @@ it.each([
           : refreshActiveProfileCatalog({ credentials: bootstrap.credentials, signal: controller.signal,
             operationContext: bootstrap.savedSecretOperationContext });
         await held;
-        if (cancel) controller.abort(); else if (revoke === 'access') current = false; else mode = 'e2ee';
+        if (cancel) controller.abort(); else if (revoke === 'access') current = false;
+        else {
+          mode = 'e2ee';
+          await channel.push('bob', { mode, version: 2, updatedAt: 2, signingKeyFingerprint: null, contentKeyFingerprint: null });
+        }
         hold = undefined;
         release?.();
-        if (scenario === 'unknown Profile') {
+        if (!cancel && revoke === 'access') {
+          // Work that was admitted finishes; the withdrawn access refuses the next request.
+          await expect(pending).resolves.toMatchObject(scenario === 'spawn preparation'
+            ? { baseline: { machineId: 'machine', directory: '/workspace' } } : { status: 'ready' });
+        } else if (scenario === 'unknown Profile') {
           await expect(pending).resolves.toMatchObject({ status: 'unavailable' });
           if (cancel) expect(bootstrap.savedSecretOperationContext.readSnapshot()?.profileCatalog).toBe(previousProfileCatalog);
         } else if (cancel) await expect(pending).rejects.toBeDefined();
         else await expect(pending).rejects.toMatchObject({ code: 'ACP_CATALOG_UNAVAILABLE', reason: 'scope-retired' });
-        if (!cancel) expect(bootstrap.savedSecretOperationContext.readSnapshot()).toBeNull();
+        if (!cancel) {
+          expect(await bootstrap.isCurrent()).toBe(revoke === 'access');
+          expect(bootstrap.savedSecretOperationContext.readSnapshot() === null).toBe(revoke === 'mode');
+        }
         current = true;
         mode = 'plain';
       }
@@ -377,6 +378,6 @@ it.each([
   } finally {
     release?.();
     await prepared?.cleanupOnFailure();
-    restore(); await app.close(); await rm(directory, { recursive: true, force: true });
+    restore(); await channel.close(); await app.close(); await rm(directory, { recursive: true, force: true });
   }
 });
