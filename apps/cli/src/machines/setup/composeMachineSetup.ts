@@ -263,7 +263,7 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
     const selected = resolveCombinedActionWorkflowHostV1({ actionId: 'machines.setup.apply', ...facts,
       targetMachineIds: input.targets.map(target => target.machineId), selectedMachineId: input.machineId });
     if (selected.kind !== 'ready') return failure('machine_unavailable');
-    return { input, host: selected, preview: { kind: 'machineSetup', host: projectNativeJsonValueForTransport(selected.review),
+    return { input, placement: { machineId: selected.machineId }, preview: { kind: 'machineSetup', host: projectNativeJsonValueForTransport(selected.review),
       targets: projectNativeJsonValueForTransport(input.targets), appReviews: projectNativeJsonValueForTransport(appReviews),
       appDeployments: projectNativeJsonValueForTransport(appDeployments),
       scripts: projectNativeJsonValueForTransport(scripts),
@@ -332,11 +332,13 @@ export function createCombinedMachineSetupActionDeps(host: Readonly<{
       if (selected.kind !== 'ready') return failure('machine_unavailable');
       return MachineSetupCombinedPlanResultV1Schema.parse({ targets, review: selected.review });
     },
-    machineSetupApply: async ({ input, context }) => {
-      const prepared = await prepare({ input, context });
-      if ('errorCode' in prepared) return prepared;
-      const reviewed = prepared.input;
-      const { machineId } = prepared.host;
+    machineSetupApply: async ({ input: reviewed, context, placement }) => {
+      if (!placement) {
+        const prepared = await prepare({ input: reviewed, context });
+        if ('errorCode' in prepared) return prepared;
+        placement = prepared.placement;
+      }
+      const { machineId } = placement;
       const acceptance = context.operationAcceptance;
       if (!acceptance || acceptance.actionId !== 'machines.setup.apply' || !context.runtimeAccountId || !context.actionRequestId)
         return failure('admission_unavailable');

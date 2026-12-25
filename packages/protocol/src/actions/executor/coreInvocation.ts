@@ -4,7 +4,7 @@ import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import type { ActionsSettingsV1 } from '../actionSettings.js';
 import { type MemoryWriteAdmissionV1 } from './memoryDocumentActions.js';
 import { type DiscussionModelParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
-import type { ActionExecutorDeps } from './types.js';
+import type { ActionExecutorDeps, MachineSetupApplyPlacement } from './types.js';
 import type { ActionSpec } from '../actionSpecs.js';
 import type { DiscussionAnswerPolicyV1 } from '../../discussions/participants.js';
 import type { ActionExecuteFailure } from '../actionExecutionResult.js';
@@ -57,6 +57,8 @@ export type PreparedCoreAdmission = Readonly<{
     memoryAdmissionAtExecution?: true;
     /** Exact host preparation retained across the person's review and dispatch. */
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
+    /** Placement retained only for immediate dispatch of this Setup Apply. */
+    machineSetupPlacement?: MachineSetupApplyPlacement;
     /** Workflow-step-local approved-operation read reused from prepare to dispatch; never crosses steps/replay. */
     workflowApprovedOperationResolved?: true;
     workflowApprovedOperation?: import('./types.js').ActionApprovedOperationAdmissionV1 | null;

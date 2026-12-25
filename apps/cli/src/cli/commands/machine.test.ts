@@ -143,7 +143,10 @@ describe('handleMachineCommand', () => {
     expect(stdoutChunks.join('')).not.toContain('transient-password');
   });
 
-  it('streams remote setup task events/results in json mode and forwards parsed relay/task options, including --require-local-approval', async () => {
+  it.each([
+    { subcommand: 'enroll', approvalFlags: ['--require-local-approval'] },
+    { subcommand: 'setup', approvalFlags: [] },
+  ])('streams $subcommand task events and results in JSON and forwards SSH and relay options', async ({ subcommand, approvalFlags }) => {
     const event: SystemTaskEvent = {
       protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION,
       taskId: 'task-1',
@@ -182,7 +185,7 @@ describe('handleMachineCommand', () => {
 
     await handleMachineCommand(
       [
-        'enroll',
+        subcommand,
         '--ssh',
         'dev@example.test',
         '--identity-file',
@@ -199,7 +202,7 @@ describe('handleMachineCommand', () => {
         '--service-mode',
         'none',
         '--preview',
-        '--require-local-approval',
+        ...approvalFlags,
         '--json',
       ],
       {
@@ -262,7 +265,7 @@ describe('handleMachineCommand', () => {
             mode: 'system',
             switchRelayUrl: true,
           },
-          requireLocalApproval: true,
+          ...(approvalFlags.length ? { requireLocalApproval: true } : {}),
         },
       },
     });
@@ -1186,9 +1189,12 @@ describe('handleMachineCommand', () => {
     expect(promptMessage).toContain('[y/N]');
   });
 
-  it('rejects unknown setup flags instead of ignoring them', async () => {
+  it.each([
+    ['enroll', 'machine_enroll'],
+    ['setup', 'machine_setup'],
+  ])('rejects unknown %s flags with its JSON error envelope', async (subcommand, kind) => {
     await handleMachineCommand(
-      ['enroll', '--ssh', 'dev@example.test', '--bogus', '--json'],
+      [subcommand, '--ssh', 'dev@example.test', '--bogus', '--json'],
       {
         createRunner: () => ({
           start: vi.fn(async () => ({ taskId: 'task-1' })),
@@ -1213,8 +1219,9 @@ describe('handleMachineCommand', () => {
       },
     );
 
-    expect(stdoutChunks.join('')).toContain('"ok":false');
-    expect(stdoutChunks.join('')).toContain('invalid_arguments');
+    expect(JSON.parse(stdoutChunks.join(''))).toMatchObject({
+      ok: false, kind, error: { code: 'invalid_arguments' },
+    });
   });
 
   it('rejects multi-line --trusted-host-key values', async () => {

@@ -1918,6 +1918,8 @@ type PlanClientActionDeps = {
   }>) => Promise<unknown>;
 };
 
+export type MachineSetupApplyPlacement = Readonly<{ machineId: string }>;
+
 export type ActionExecutorDeps = Readonly<{
   /** Whether the message this person's turn ran for brought a name for commits. */
   hasRequesterGitIdentity?: (turn: Readonly<{ sessionId: string; accountId: string; messageId: string }>, signal?: AbortSignal) => Promise<boolean>;
@@ -4382,6 +4384,7 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<Readonly<{
     input: import('../../machines/managed/actionsV1.js').MachineSetupApplyInputV1;
     preview: import('../../json/strictJsonValue.js').JsonValue;
+    placement?: MachineSetupApplyPlacement;
   }> | ActionExecuteFailure>;
   /** Scalar target reads and combined exact-target preparation share one Action entry. */
   machineSetupPlan?: (args: Readonly<{
@@ -4395,6 +4398,8 @@ export type ActionExecutorDeps = Readonly<{
   machineSetupApply?: (args: Readonly<{
     input: import('../../machines/managed/actionsV1.js').MachineSetupApplyInputV1;
     context: ActionExecutorContext;
+    /** Placement already prepared in this invocation by the combined Setup owner. */
+    placement?: MachineSetupApplyPlacement;
     /** What the Run's own review already said yes to for this step, read when the step was admitted. */
     approvedOperation?: ActionApprovedOperationAdmissionV1;
     signal?: AbortSignal;

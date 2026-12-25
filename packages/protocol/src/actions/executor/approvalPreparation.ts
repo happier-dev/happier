@@ -205,7 +205,8 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
   context: ActionExecutorContext, retainedReview?: JsonValue,
   executeCanonicalAction?: ExecutePreparationAction,
 ): Promise<
-  | Readonly<{ input: unknown; preview: JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1 }>
+  | Readonly<{ input: unknown; preview: JsonValue; hostReviewedChildren?: HostReviewedChildrenPreparationV1;
+    placement?: import('./types.js').MachineSetupApplyPlacement }>
   | ActionExecuteFailure
   | Extract<Awaited<ReturnType<NonNullable<ActionExecutorDeps['prepareDeploymentAction']>>>, { observePendingOperation: unknown }>
   | null
@@ -300,7 +301,7 @@ export async function readDeploymentPreparation(deps: ActionExecutorDeps, action
     const prepared = await deps.prepareMachineSetupApply({ input: parsed.data, context });
     if ('errorCode' in prepared) return prepared;
     if (!sameStrictJsonValue(parsed.data, prepared.input)) return { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' };
-    return { input: prepared.input, preview: prepared.preview };
+    return prepared;
   }
   if (actionId === 'deployments.templates.instantiate' && deps.prepareDeploymentTemplateInstantiation) {
     const schema = DeploymentActionInputSchemasV1[actionId];

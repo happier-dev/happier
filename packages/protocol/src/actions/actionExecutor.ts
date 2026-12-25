@@ -4498,6 +4498,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let deploymentReview: JsonValue | undefined = retainedDeploymentReview;
     let preparedHostReviewedChildren: HostReviewedChildrenPreparationV1 | undefined;
     let observePendingOperation = existingAdmission?.observePendingOperation;
+    let machineSetupPlacement = existingAdmission?.machineSetupPlacement;
     const deploymentAuthorization = ctx.externalActionExecutionAuthorization;
     // Reviewed provider children inherit the signed root. The candidate belongs to that root's admission.
     const authorizedCandidate = deploymentAuthorization?.binding.actionId === actionId
@@ -4568,6 +4569,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ctx = retainHostReviewedChildAdmissionV1(ctx, actionId, admittedInput, prepared.input) ?? ctx;
         admittedInput = prepared.input;
         deploymentReview = prepared.preview;
+        machineSetupPlacement = prepared.placement;
         if ('hostReviewedChildren' in prepared) preparedHostReviewedChildren = prepared.hostReviewedChildren;
         }
       }
@@ -5847,6 +5849,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
       ...(memoryAdmission && options?.dispatchImmediately ? { memoryAdmissionAtExecution: true as const } : {}),
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
+      ...(machineSetupPlacement && options?.dispatchImmediately ? { machineSetupPlacement } : {}),
       ...(workflowRunId && options?.approvalReplay !== true && workflowApprovedOperationResolved
         ? { workflowApprovedOperationResolved: true as const, workflowApprovedOperation } : {}),
       ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
@@ -6356,6 +6359,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
         ...(memoryAdmission ? { memoryAdmissionAtExecution: true as const } : {}),
         ...(deploymentReview === undefined ? {} : { deploymentReview }),
+        ...(machineSetupPlacement ? { machineSetupPlacement } : {}),
         ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
         ...(childPolicies ? { hostReviewedChildPolicies: childPolicies } : {}),
         ...(executeAdmittedAction ? { executeAdmittedAction } : {}),
@@ -7952,6 +7956,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       const dispatchMachineManagedResult = await dispatchMachineManaged({ actionId, deps, admittedInput,
         ctx: actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? withOrdinaryChildAction(ctx) : ctx, isDeferredApprovalResult, workflowApprovedOperation,
+        machineSetupPlacement,
         retireOpenManagedDeleteApprovals: (input, context) => retireOpenSubjectApprovals({ kind: 'managedMachine', ...input }, context) });
       if (dispatchMachineManagedResult !== null) return dispatchMachineManagedResult;
 

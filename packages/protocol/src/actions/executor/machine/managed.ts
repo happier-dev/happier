@@ -20,6 +20,7 @@ import type { z } from '../../../zodRuntimePolicy.js';
 export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId' | 'deps' | 'admittedInput' | 'ctx'> & Readonly<{
   isDeferredApprovalResult: (result: ActionExecuteResult) => boolean;
   workflowApprovedOperation?: ActionApprovedOperationAdmissionV1 | null;
+  machineSetupPlacement?: PreparedCoreAdmission['machineSetupPlacement'];
   retireOpenManagedDeleteApprovals: (input: Readonly<{ homeId: string; managedId: string }>, ctx: ActionExecutorContext) => Promise<void>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, admittedInput, ctx, isDeferredApprovalResult, workflowApprovedOperation, retireOpenManagedDeleteApprovals } = inv;
@@ -35,7 +36,8 @@ export async function dispatchMachineManaged(inv: Pick<CoreInvocation, 'actionId
         if (managedMachineActionId === 'machines.setup.apply') {
           if (!deps.machineSetupApply) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           const result = await deps.machineSetupApply({ input: admittedInput as z.infer<(typeof ManagedMachineActionInputSchemasV1)['machines.setup.apply']>,
-            context: ctx, ...(workflowApprovedOperation ? { approvedOperation: workflowApprovedOperation } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            context: ctx, ...(inv.machineSetupPlacement ? { placement: inv.machineSetupPlacement } : {}),
+            ...(workflowApprovedOperation ? { approvedOperation: workflowApprovedOperation } : {}), ...(ctx.signal ? { signal: ctx.signal } : {}) });
           return readActionFailureEnvelope(result) ?? { ok: true, result };
         }
         if (managedMachineActionId === MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1) {

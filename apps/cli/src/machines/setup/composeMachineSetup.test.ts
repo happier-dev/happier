@@ -154,6 +154,57 @@ function tokenContext(context: ActionExecutorContext, machineId: string): Action
 }
 
 describe('Combined Machine setup child settlement', () => {
+  it.each(['approve', 'deny', 'changed'] as const)('prepares a two-computer Apply once against the current Plan (%s)', async decision => {
+    const fixture = await retainedSetup('succeeded', 'completed');
+    const { homeId, machineId } = fixture.input;
+    const machineIds = [machineId, 'second'];
+    const sources = [{ kind: 'accountPresetOpaque' as const, presetId: 'saved', presetRevision: 1,
+      contentEncryptionMode: 'plain' as const }, { kind: 'direct' as const, setup: {} }];
+    const input = MachineSetupApplyInputV1Schema.parse({ homeId, machineId,
+      targets: machineIds.map(id => ({ homeId, machineId: id, desiredRevision: 0, sources, exclusions: [], recipePlans: [] })) });
+    const planRequests: string[] = [];
+    let revision = 0;
+    const readHostFacts = vi.fn(async () => ({ machines: machineIds.map(id => ({ machineId: id, online: true })) }));
+    const startCombined = vi.fn(async () => ({ run: fixture.storage.run(), admission: 'created' }));
+    const setup = createCombinedMachineSetupActionDeps({ readDeps: createUnavailableActionTransportDeps,
+      targetPlan: async ({ input: planInput }) => {
+        if ('targets' in planInput) throw new Error('Expected the target Plan RPC');
+        planRequests.push(planInput.machineId);
+        return { desiredRevision: planInput.machineId === 'second' ? revision : 0, sources, exclusions: [], support: [] };
+      },
+      readHostFacts, orchestrationDirectory: '/setup', startCombined,
+      waitForRun: async () => ({ run: fixture.storage.run() }),
+      readInvocations: async () => { throw new Error('Successful Run has no failure to read'); },
+    });
+    const presentUserActionConfirmation = vi.fn(async () => {
+      expect(startCombined).not.toHaveBeenCalled();
+      return decision === 'approve';
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...setup, presentUserActionConfirmation });
+    const context: ActionExecutorContext = { ...fixture.context, surface: 'ui', serverIdentityId: homeId,
+      approvedActionReplay: undefined, presentUserApproval: undefined };
+    const reviewed = await executor.prepare('machines.setup.apply', input, context, { reviewOnly: true });
+    expect(reviewed.kind).toBe('ready');
+    expect(planRequests.splice(0)).toEqual(machineIds);
+    expect(startCombined).not.toHaveBeenCalled();
+    expect(presentUserActionConfirmation).not.toHaveBeenCalled();
+    readHostFacts.mockClear();
+    revision = decision === 'changed' ? 1 : 0;
+
+    const result = await executor.execute('machines.setup.apply', input, context);
+
+    expect(result, JSON.stringify(result)).toMatchObject(decision === 'approve' ? { ok: true }
+      : { ok: false, errorCode: decision === 'changed' ? 'plan_changed' : 'approval_canceled' });
+    expect(planRequests).toEqual(machineIds);
+    expect(readHostFacts).toHaveBeenCalledTimes(decision === 'changed' ? 0 : 1);
+    expect(presentUserActionConfirmation).toHaveBeenCalledTimes(decision === 'changed' ? 0 : 1);
+    expect(startCombined).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+    if (decision === 'approve') expect(startCombined).toHaveBeenCalledWith(expect.objectContaining({
+      orchestrationTarget: { machineId, directory: '/setup' },
+      parent: { actionId: 'machines.setup.apply', input },
+    }));
+  });
+
   it('returns the settled Workflow refusal when no Setup Action was invoked', async () => {
     const fixture = await retainedSetup('failed', { run: 'content_unavailable' });
     expect(fixture.storage.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });

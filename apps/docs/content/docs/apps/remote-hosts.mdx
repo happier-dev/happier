@@ -114,6 +114,8 @@ Bootstrap a remote machine:
 happier machine enroll --ssh user@host
 ```
 
+The 0.3 development CLI also accepts `happier machine setup --ssh user@host`, the command spelling from 0.2.28.
+
 Machine setup works differently: in a non-interactive run, `machine enroll --yes` also accepts replacing conflicting Happier background services on the remote host. Pass `--service-mode none` if you want its existing services left untouched.
 
 Machine setup uses the current selected Home. To target another saved Home without changing the default, put the global selector before the command:

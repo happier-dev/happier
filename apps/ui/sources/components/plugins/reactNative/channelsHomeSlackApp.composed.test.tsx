@@ -33,7 +33,7 @@ const { createCanonicalPluginReactNativeHostApiAdapter } = await import('./hostA
 const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
 const { buildConversationConnectionEndpointRequiredResult, mintConversationConnectionWebhookEndpointAttemptIdentity, resolveConversationConnectionWebhookSetup } =
     await import('../../../../../../packages/plugins/channels/src/connectionWebhookEndpoint');
-const { recordHomeChannelAppReturn } = await import('@/components/plugins/homeChannelApps/homeChannelAppReturn');
+const { readHomeChannelAppReturn, recordHomeChannelAppReturn } = await import('@/components/plugins/homeChannelApps/homeChannelAppReturn');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
@@ -78,24 +78,26 @@ function answerFeatures(homeChannelApps?: readonly string[], publicWebhooks?: tr
 }
 
 /** The page with no connection yet. The computer's own answers (setup, create) are the boundary; the rest is real. */
-async function mountPage(pluginId = SLACK, needsEndpoint = true) {
+async function mountPage(pluginId = SLACK, needsEndpoint = true, machineId: string | null = MACHINE.machineId) {
     const execute = createFrontDoorActionExecute();
     const selections: unknown[] = [];
     const creations: Record<string, unknown>[] = [];
     const contributor = { pluginId, contributionId: 'slack-provider', occurrenceId: 'slack-occurrence',
         sourceCustody: { kind: 'managed', immutableGenerationId: 'slack-generation', installSource: 'npm' } } as const;
     const operation = { point, contributor, role: 'setup', action: { pluginId, localId: 'connection-setup' } } as const;
-    const requestSurface = { pluginId: 'happier.channels', contributionId: 'channels-renderer', surfaceId: 'surface_channels_slack',
-        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] } as const;
+    const requestSurface: Parameters<typeof createPluginSurfaceHostApi>[0]['surfaceContext'] = {
+        pluginId: 'happier.channels', contributionId: 'channels-renderer', surfaceId: 'surface_channels_slack',
+        placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+    };
     const target = { pluginId: 'happier.channels', sourceCustody: { kind: 'development', registeredRootId: 'channels-root' } } as const;
     const owner = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: {
-        readResource: async request => {
+        ...(machineId ? { readResource: async request => {
             const resource = (request.payload as { resource: { localId: string } }).resource;
             const body = resource.localId === 'connections-v1' ? { connections: [] } : { bindings: [] };
             return { contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`,
                 bytesBase64: Buffer.from(JSON.stringify(body)).toString('base64') };
         },
-        watchResource: () => ({}),
+        watchResource: () => ({}) } : {}),
         disposeHostResource: () => ({}),
         selectActionInput: async request => {
             const { draft } = request.payload as { draft?: { credentialRef?: unknown; homeInstallation?: unknown } };
@@ -133,7 +135,8 @@ async function mountPage(pluginId = SLACK, needsEndpoint = true) {
     } });
     const mount = { kind: 'destination', destination: { pluginId: 'happier.channels', localId: 'connections' },
         container: 'settingsPage' } as const satisfies SurfaceContext['mount'];
-    const surface = createPluginSurfaceContextFixture({ mount, target: { kind: 'app' }, targetedContributions: {
+    const surface = createPluginSurfaceContextFixture({ mount, target: { kind: 'app' }, machineExecutionReady: machineId !== null,
+        requesterExecutionReady: true, targetedContributions: {
         target: { ...target, occurrenceId: 'channels-occurrence' },
         points: [{ pointId: point.pointId, protocols: [{ protocol: point.protocol, contributions: [{ contributor, descriptor: { v: 1, displayName: pluginId === DISCORD ? 'Discord' : pluginId === TELEGRAM ? 'Telegram' : 'Slack' }, protocol: point.protocol,
             operations: [operation], surfaces: [] }] }] }] } } as never);
@@ -151,8 +154,8 @@ async function mountPage(pluginId = SLACK, needsEndpoint = true) {
         const { binding } = useServerCredentialAccountScopeBinding(serverId);
         const presentationHost = React.useMemo(() => createMountedPluginUiPresentationHost({ displayName: 'Channels' }, {
             pluginId: 'happier.channels',
-            automations: { accountLifetime: binding ?? undefined, target: { kind: 'app' }, isCurrent: () => true,
-                context: { externalActionTarget: { kind: 'machine', machineId: MACHINE.machineId } } },
+            automations: { accountLifetime: binding ?? null, target: { kind: 'app' }, isCurrent: () => true,
+                context: machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {} },
         }), [binding]);
         return React.cloneElement(element, { presentationHost, dataClient });
     }
@@ -161,6 +164,24 @@ async function mountPage(pluginId = SLACK, needsEndpoint = true) {
 
 const HOME_ROW = `channels-provider-setup-${SLACK}-slack-provider-home`;
 const OWN_ROW = `channels-provider-setup-${SLACK}-slack-provider`;
+
+it.each([SLACK, DISCORD])('does not consume the %s Home approval on return without a connection target', async pluginId => {
+    answerFeatures([SLACK, DISCORD]);
+    machineRpc.mockClear();
+    const { screen } = await mountPage(pluginId, true, null);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('channels-provider-setup-unavailable')).not.toBeNull());
+    await screen.unmount();
+    const returned = { pluginId, installation: pluginId === SLACK ? 'pending-approval' : JSON.stringify({
+        applicationId: '100', scope: { kind: 'guildChannel', guildId: '200', channelId: '300' }, installationAuthorizationRef: APPROVAL,
+    }) };
+    recordHomeChannelAppReturn(returned);
+    const resumed = await mountPage(pluginId, true, null);
+    await waitForHomeGovernance(() => expect(resumed.screen.findByTestId('channels-provider-setup-unavailable')).not.toBeNull());
+    expect(readHomeChannelAppReturn()).toEqual(returned);
+    expect(home.requestsFor('/v1/plugins/webhooks/slack/complete')).toEqual([]);
+    expect(resumed.creations).toEqual([]);
+    expect(machineRpc).not.toHaveBeenCalled();
+});
 
 describe('connecting Slack with the app this Home runs', () => {
     it('opens the approval, and back on the page creates the connection with that approval and its own account', async () => {

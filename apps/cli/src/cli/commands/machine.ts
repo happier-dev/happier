@@ -550,7 +550,7 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
       return;
     }
 
-    if (subcommand !== 'enroll') {
+    if (subcommand !== 'enroll' && subcommand !== 'setup') {
       throw new Error(`Unknown machine subcommand: ${subcommand}`);
     }
 
@@ -562,7 +562,7 @@ export async function handleMachineCommand(args: string[], deps: Partial<Machine
       await printJsonEnvelope(
         {
           ok: false,
-          kind: 'machine_enroll',
+          kind: subcommand === 'setup' ? 'machine_setup' : 'machine_enroll',
           error: { code: mapped.code, ...(mapped.message ? { message: mapped.message } : {}) },
         },
         { exitCode: mapped.unexpected ? 2 : 1 },
