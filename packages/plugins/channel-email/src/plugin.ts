@@ -79,7 +79,8 @@ export const emailPlugin = definePlugin({
       resultSchema: providers.operations.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
       // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
       inputHints: { description: { key: 'plugins.channelEmail.text.findTheMailboxHappierSendsNotificationsTo', fallback: 'Find the mailbox Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
-        fields: [{ path: 'query', title: { key: 'plugins.channelEmail.text.address', fallback: 'Address' }, description: { key: 'plugins.channelEmail.text.theEmailAddressToNotify', fallback: 'The email address to notify.' }, placeholder: 'team@example.com', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+        fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } } },
+          { path: 'query', title: { key: 'plugins.channelEmail.text.address', fallback: 'Address' }, description: { key: 'plugins.channelEmail.text.theEmailAddressToNotify', fallback: 'The email address to notify.' }, placeholder: 'team@example.com', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
       run: setupEmailNotificationDestination,
     },
     ...imapSmtpActions,

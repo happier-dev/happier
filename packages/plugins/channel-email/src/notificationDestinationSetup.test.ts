@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveEffectiveInputFields } from '@happier-dev/plugin-sdk/actions';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { PLUGIN_MANIFEST } from './plugin.js';
 
@@ -9,6 +10,9 @@ describe('notification destination picker admission', () => {
 
   it('asks only for the place, never for the connection the picker already supplied', () => {
     const setup = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === 'notifications/setup');
-    expect(setup?.inputHints?.fields.map(field => field.path)).toEqual(['query']);
+    // The host draws a schema field nobody declared under a generic name, so the connection stays declared.
+    expect(setup?.inputHints?.fields.map(field => field.path)).toEqual(['connectionId', 'query']);
+    expect(resolveEffectiveInputFields({ inputHints: setup?.inputHints }, { connectionId: 'connection-1' }).map(field => field.path))
+      .toEqual(['query']);
   });
 });

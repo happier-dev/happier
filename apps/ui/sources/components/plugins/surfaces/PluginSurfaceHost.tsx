@@ -3254,14 +3254,16 @@ function PluginSurfaceHostMount(props: Readonly<(
         return openPluginConnectedAccountSheet({ request, scope: accountLifetime?.scope ?? null,
             machineId, serverId });
     }, [accountLifetime, machineId, serverId]);
+    const insideSheet = ephemeralBinding !== null;
     const controllerBindingWithConnectedAccounts = React.useMemo<BoundPluginSurfaceBinding>(() => Object.freeze({
         ...(controllerBinding ?? {}),
         openConnectedAccounts,
-        readActionInputAnchor,
+        // A page's form hangs from the control that opened it; one opened inside a sheet is the next sheet, as wide as it.
+        ...(insideSheet ? {} : { readActionInputAnchor }),
         ...(targetedMount?.isExecutionOriginCurrent
             ? { isExecutionOriginCurrent: targetedMount.isExecutionOriginCurrent }
             : needsMachineExecution ? { isExecutionOriginCurrent: pluginExecution.isExecutionOriginCurrent } : {}),
-    }), [controllerBinding, needsMachineExecution, openConnectedAccounts, readActionInputAnchor, pluginExecution.isExecutionOriginCurrent, targetedMount?.isExecutionOriginCurrent]);
+    }), [controllerBinding, insideSheet, needsMachineExecution, openConnectedAccounts, readActionInputAnchor, pluginExecution.isExecutionOriginCurrent, targetedMount?.isExecutionOriginCurrent]);
     const baseCreateMountedHostApiHandlers = controllerBindingWithConnectedAccounts.createMountedHostApiHandlers;
     const onCurrentEntityLabel = controllerBindingWithConnectedAccounts.onCurrentEntityLabel;
     const unsavedChanges = usePluginSurfaceUnsavedChanges({

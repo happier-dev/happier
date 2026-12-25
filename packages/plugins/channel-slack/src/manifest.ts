@@ -177,7 +177,8 @@ function createSlackPlugin() {
         resultSchema: roles.notificationDestinationSetup.declaration.resultSchema.jsonSchema,
         // The form a person sees through the Channels picker: the picker supplies the connection, they search for the place.
         inputHints: { description: { key: 'plugins.channelSlack.text.findTheSlackChannelOrPersonHappier', fallback: 'Find the Slack channel or person Happier sends notifications to.' }, submitLabel: { key: 'bundledPlugins.shared.search', fallback: 'Search' },
-          fields: [{ path: 'query', title: { key: 'plugins.channelSlack.text.channelOrPerson', fallback: 'Channel or person' }, description: { key: 'plugins.channelSlack.text.aChannelTheAppIsInOr', fallback: 'A channel the app is in, or a person.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
+          fields: [{ path: 'connectionId', title: { key: 'bundledPlugins.shared.connection', fallback: 'Connection' }, widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'connectionId' } } },
+            { path: 'query', title: { key: 'plugins.channelSlack.text.channelOrPerson', fallback: 'Channel or person' }, description: { key: 'plugins.channelSlack.text.aChannelTheAppIsInOr', fallback: 'A channel the app is in, or a person.' }, placeholder: '#releases', widget: 'text', required: true, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'destination' } } }] },
         hostAccess: webAccess,
         run: setupSlackNotificationDestination,
       },
