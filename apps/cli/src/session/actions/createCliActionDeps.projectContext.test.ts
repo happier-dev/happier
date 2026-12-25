@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createCliActionDeps } from './createCliActionDeps';
 import { reloadConfiguration } from '@/configuration';
@@ -17,7 +18,8 @@ beforeEach(async () => {
   for (const key of ['HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_ID', 'HAPPIER_WEBAPP_URL']) vi.stubEnv(key, '');
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); reloadConfiguration(); await removeTempDir(taskHome); });
-const token = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+const token = (accountId: string) => `header.${Buffer.from(JSON.stringify({ sub: accountId,
+  provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`;
 
 describe('CLI personal context qualified Artifact transport', () => {
   it('reads a foreign attachment with its own saved Home authority and never lends it to delegated provenance', async () => {
@@ -49,14 +51,18 @@ describe('CLI personal context qualified Artifact transport', () => {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
       if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
-      artifactRequests.push({ url: String(url), token: options?.headers?.Authorization });
-      if (String(url) !== 'https://context-home-b.test/v1/artifacts/doc' || options?.headers?.Authorization !== `Bearer ${foreignToken}`) throw new Error('Wrong Artifact authority');
-      return { status: 200, data: { id: 'doc', ownerAccountId: 'account-b', access: 'owner', encryptionMode: 'plain',
+      throw new Error(`Unexpected Home read ${url}`);
+    });
+    const readForeignArtifact = (url: string, body: unknown, authorization: unknown) => {
+      artifactRequests.push({ url, token: authorization });
+      if (url !== 'https://context-home-b.test/v1/artifacts/read' || authorization !== `Bearer ${foreignToken}`) throw new Error('Wrong Artifact authority');
+      return artifactReadResponse(body, artifactId => artifactId !== 'doc' ? null : { id: 'doc', ownerAccountId: 'account-b', access: 'owner', encryptionMode: 'plain',
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Foreign instructions' }),
         body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Instructions', createdAtMs: 0, updatedAtMs: 0 }) }),
-        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 0, createdAt: 0, updatedAt: 0 } };
-    });
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 0, createdAt: 0, updatedAt: 0 });
+    };
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+      if (new URL(String(url)).pathname.startsWith('/v1/artifacts')) return readForeignArtifact(String(url), body, options?.headers?.Authorization);
       expect(String(url)).toMatch(/^https:\/\/context-home-a\.test\/v1\/account\/project-rows\/(list|read|mutate)$/);
       expect(options?.headers?.Authorization).toBe(`Bearer ${homeToken}`);
       if (String(url).endsWith('/list')) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [row] } };
@@ -88,7 +94,7 @@ describe('CLI personal context qualified Artifact transport', () => {
     const attached = await action(input, { surface: 'cli' });
     expect(attached, JSON.stringify({ attached, artifactRequests })).toMatchObject({ ok: true, revision: 4,
       row: { hidden: true, pinned: true, promptStack: [{ id: 'new', ref: { serverId: 'home-b', artifactId: 'doc' } }] } });
-    expect(artifactRequests).toEqual([{ url: 'https://context-home-b.test/v1/artifacts/doc', token: `Bearer ${foreignToken}` }]);
+    expect(artifactRequests).toEqual([{ url: 'https://context-home-b.test/v1/artifacts/read', token: `Bearer ${foreignToken}` }]);
     expect(writes).toBe(1);
   });
 });
