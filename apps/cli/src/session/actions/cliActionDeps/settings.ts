@@ -4,17 +4,17 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 export function createCliSettingsActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'isCredentialCurrent' | 'serverHttpBaseUrl' | 'serverId' | 'savedSecretOperationContext'>,
   { callMachineAction }: Readonly<{
     callMachineAction: CliMachineActionCall;
   }>,
-): Pick<ActionExecutorDeps, 'settingsDeclarationAction'> {
+): Pick<ActionExecutorDeps, 'settingsDeclarationAction' | 'settingsDeclarationWriteRefusal'> {
   const serverId = params.serverId ?? configuration.activeServerId;
-  let execute: ActionExecutorDeps['settingsDeclarationAction'];
-  return {
-    settingsDeclarationAction: async request => {
+  let execute: ReturnType<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction> | undefined;
+  const run: NonNullable<typeof execute> = async request => {
       if (!execute) {
         const { createCliSettingsDeclarationAction } = await import('../settingsDeclarationAction');
         execute ??= createCliSettingsDeclarationAction({ credentials: params.credentials,
@@ -41,6 +41,10 @@ export function createCliSettingsActionDeps(
           } });
       }
       return execute(request);
-    },
+  };
+  return {
+    settingsDeclarationAction: run,
+    settingsDeclarationWriteRefusal: async request => readActionFailureEnvelope(await run({ ...request, refusalOnly: true,
+      executeOwnerAction: async () => ({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }) })),
   };
 }

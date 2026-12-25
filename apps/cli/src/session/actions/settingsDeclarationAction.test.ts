@@ -6,6 +6,8 @@ import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createAc
     type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+import { createCliSettingsActionDeps } from './cliActionDeps/settings';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import fastify from 'fastify';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, buildApprovalProfileArtifactHeaderV1,
@@ -604,6 +606,49 @@ describe('API-token requester Account custody for settings reads', () => {
                 context: await contextFor(tokenRoot('actions.policy.set')) }))
                 .toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
             expect(seen).toEqual([]);
+        } finally { await close(); }
+    });
+
+    it('refuses a token write of an Account setting before anyone is asked, and still asks for a Home setting', async () => {
+        const { seen, close } = setupHome();
+        try {
+            const approvalsCreate = vi.fn(async () => ({ artifactId: 'asked' }));
+            const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), approvalsCreate,
+                actionAutomations: createActionAutomationPortV1({ accountId: requesterId, seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+                ...createCliSettingsActionDeps({ credentials: installed, serverId: 'custodian-home', serverHttpBaseUrl: 'https://custodian-home.test' },
+                    { callMachineAction: async () => { throw new Error('No Machine call expected'); } }) });
+            const price = { anchor: 'usage.modelPrices', value: { 'gpt-5.4': { kind: 'rates', inputUsdPerMillion: 1, outputUsdPerMillion: 1 } } };
+            const refused = { ok: false, errorCode: 'requester_account_material_unavailable' };
+            // The daemon's own facts for a token call: without them no approval can be filed at all.
+            const facts: ActionExecutorContext = { surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+                runtimeAccountId: requesterId, serverId: 'token-home', serverIdentityId, defaultSessionMachineId: target.machineId };
+            const tokenCall = async (actionId: string): Promise<ActionExecutorContext> => ({ ...facts,
+                // The projection travels beside the signed root, never inside what an approval stores.
+                ...await contextFor(Object.defineProperty(tokenRoot(actionId), 'requesterHttpProjection', { enumerable: false })),
+                actionRequestId: `${actionId}-request`, externalActionTarget: target, signExternalActionApprovalInput: () => 'A'.repeat(86) });
+            expect(await executor.execute('settings.set', price, await tokenCall('settings.set'))).toMatchObject(refused);
+            expect(await executor.execute('settings.reset', { anchor: price.anchor }, await tokenCall('settings.reset'))).toMatchObject(refused);
+            expect(await executor.execute('approval.request.create', { actionId: 'settings.set', actionArgs: price,
+                summary: 'Change prices', createdBy: { surface: 'mcp' } }, await tokenCall('approval.request.create'))).toMatchObject(refused);
+            expect(approvalsCreate).not.toHaveBeenCalled();
+            expect(seen).toEqual([]);
+
+            // The same change from the person's own Session, and a Home setting from the token, are still asked about.
+            for (const [input, asking] of [[price, facts],
+                [{ anchor: 'coordination.managerPolicy', value: true }, await tokenCall('settings.set')]] as const) {
+                approvalsCreate.mockClear();
+                const asked = await executor.execute('settings.set', input, asking);
+                expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                expect(approvalsCreate).toHaveBeenCalledOnce();
+            }
+            expect(seen).toEqual([]);
+
+            // Only a token's write asks the owner first: with that owner out of reach the person's Agent is asked as before.
+            approvalsCreate.mockClear();
+            const unreachable = createActionExecutor({ ...createUnavailableActionTransportDeps(), approvalsCreate,
+                settingsDeclarationWriteRefusal: async () => { throw new Error('owner out of reach'); } });
+            await unreachable.execute('settings.set', price, facts);
+            expect(approvalsCreate).toHaveBeenCalledOnce();
         } finally { await close(); }
     });
 

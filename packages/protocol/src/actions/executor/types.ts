@@ -4089,6 +4089,13 @@ export type ActionExecutorDeps = Readonly<{
     executeOwnerAction: SettingsOwnerActionExecuteV1;
   }>) => Promise<unknown>;
 
+  /** What that owner would refuse this caller's write, without writing. */
+  settingsDeclarationWriteRefusal?: (args: Readonly<{
+    actionId: 'settings.set' | 'settings.reset';
+    input: unknown;
+    context: ActionExecutorContext;
+  }>) => Promise<ActionExecuteFailure | null>;
+
   /** The answering client's canonical Voice owner; daemon and headless hosts have no microphone. */
   voiceConversationAction?: (args: Readonly<{
     actionId: VoiceConversationActionId;

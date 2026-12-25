@@ -266,7 +266,7 @@ import { assertMemoryHomeV1, readAccountMemoryRefusalV1, readMemoryWriteAdmissio
 
 import { InputOptionsConsumerV1Schema, inputOptionsConsumerActionId } from '../inputs/inputOptionsConsumer.js';
 import { readRecord, readNonEmptyString, hasOwn } from '../inputs/inputRecords.js';
-import { SETTINGS_SET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
+import { SETTINGS_SET_ACTION_ID_V1, isSettingsDeclarationWriteActionIdV1 } from './settingsDeclarationActionIdsV1.js';
 import { isAccountEncryptionDowngradeSettingsInvocationV1, readBuiltInSettingDeclarationV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from './settings/settingsDeclarations.js';
 import { areServerProfileIdentifiersEquivalent } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { ModelFavoriteMutationV1Schema } from '../providers/modelFavoritesV1.js';
@@ -4190,6 +4190,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const effect = asked && askedId ? getActionSpec(askedId).inputSchema.safeParse(asked.actionArgs ?? {}) : parsed;
       const refusal = askedId && effect.success ? ownerAppRefusal(askedId, effect.data, ctx) : null;
       if (refusal) return refusal;
+      // The settings owner says what an API token can't write before anyone is asked to approve it.
+      if (ctx.externalActionCredential && askedId && effect.success && isSettingsDeclarationWriteActionIdV1(askedId)
+        && resolveActionExecutionPlacementForInput(getActionSpec(askedId), effect.data, ctx.actionCaller, ctx.surface ?? 'ui') !== 'client') {
+        const refused = await deps.settingsDeclarationWriteRefusal?.({ actionId: askedId, input: effect.data, context: ctx });
+        if (refused) return refused;
+      }
     }
     if (missingSecretPaths.length > 0) {
       if (ctx.bypassApprovals) return { ok: false, errorCode: 'confidential_choice_required', error: 'confidential_choice_required' };

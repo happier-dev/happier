@@ -2858,6 +2858,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         ? previewRequesterAppStart(args)
         : approvalActionDeps.buildApprovalPreview?.(args),
     settingsDeclarationAction: settingsDeps.settingsDeclarationAction,
+    settingsDeclarationWriteRefusal: settingsDeps.settingsDeclarationWriteRefusal,
     resetGlobalVoiceAgent: () => {},
   };
   return actionDeps;

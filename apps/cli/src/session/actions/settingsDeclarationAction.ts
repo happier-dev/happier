@@ -129,6 +129,10 @@ async function createApiTokenSettingsAccountReader(authorization: ExternalAction
   };
 }
 
+/** With `refusalOnly` the owner answers its refusal of a write, or null where the write would begin. */
+type SettingsDeclarationActionOwner = (request: Parameters<NonNullable<ActionExecutorDeps['settingsDeclarationAction']>>[0]
+  & Readonly<{ refusalOnly?: true }>) => Promise<unknown>;
+
 /** Shared declarations; Account CAS and nested domain Actions retain mutation ownership. */
 export function createCliSettingsDeclarationAction(params: Readonly<{
   credentials?: StoredCredentials;
@@ -138,7 +142,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   voiceBindingContext?: PortableVoiceSettingsBindingContextV1;
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
-}>): NonNullable<ActionExecutorDeps['settingsDeclarationAction']> {
+}>): SettingsDeclarationActionOwner {
   const readMachineAgentProjection = params.readMachineAgentProjection;
   const readRefreshedSettings = async (credentials: StoredCredentials, signal?: AbortSignal) => {
     const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
@@ -160,7 +164,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     listApprovalProfiles: signal => refreshActiveApprovalProfileCatalog({ credentials,
       operationContext: params.savedSecretOperationContext, signal }),
   });
-  const execute: NonNullable<ActionExecutorDeps['settingsDeclarationAction']> = async ({ actionId, input, context, executeOwnerAction }) => {
+  const execute: SettingsDeclarationActionOwner = async ({ actionId, input, context, executeOwnerAction, refusalOnly }) => {
     context.signal?.throwIfAborted();
     if (isActionPolicyActionId(actionId)) {
       const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
@@ -284,6 +288,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         return { anchor: parsed.anchor, value: keyedOwner.read(accountSettingsParse(current.raw), key.data) };
       }
       if (custody.kind !== 'installed') return refuse('requester_account_material_unavailable');
+      if (refusalOnly) return null;
       const credentials = custody.credentials;
       const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
       if (requested.reversal || requested.expectedSettingsVersion !== undefined) return refuse('setting_conditional_mutation_unsupported');
@@ -339,6 +344,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const ownerActionId = actionId === 'settings.reset' ? 'settings.set' : actionId;
     if (resetExpected !== undefined && storage.scope !== 'account') return refuse('setting_conditional_mutation_unsupported');
     if (storage.scope === 'home' || storage.scope === 'team') {
+      if (refusalOnly) return null;
       if (resetExpected !== undefined || requested?.expectedSettingsVersion !== undefined || requested?.reversal || 'includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
       const binding = readPortableDomainSettingBindingV1(declaration);
       if (!binding) return refuse('setting_not_bound');
@@ -364,6 +370,8 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     if (custody.kind === 'installed' && params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
     // Writes and Automation-owned values stay with the Account credential; a token root reads Account settings only.
     const credentials = custody.kind === 'installed' ? custody.credentials : undefined;
+    if (requested && !credentials) return refuse('requester_account_material_unavailable');
+    if (refusalOnly) return null;
     if (storage.kind === 'automationSettings') {
       if (!credentials) return refuse('requester_account_material_unavailable');
       if (resetExpected !== undefined || requested?.expectedSettingsVersion !== undefined || requested?.reversal || 'includeVersion' in parsed && parsed.includeVersion) return refuse('setting_conditional_mutation_unsupported');
@@ -393,8 +401,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       const settings = projectAccount(raw);
       return catalogBinding ? catalogBinding.read(settings) : readBuiltInAccountSettingValueV1(declaration, settings);
     };
-    if (requested) {
-      if (!credentials) return refuse('requester_account_material_unavailable');
+    if (requested && credentials) {
       const value = catalogBinding ? catalogBinding.parse(requested.value) : parseBuiltInAccountSettingValueV1(declaration, requested.value);
       if (!value.success) return refuse('invalid_setting_value');
       const { createCliSettingsCatalogServices } = await import('./settingsCatalogServices');
