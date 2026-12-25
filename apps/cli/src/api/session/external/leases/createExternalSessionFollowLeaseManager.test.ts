@@ -411,6 +411,26 @@ describe('createExternalSessionFollowLeaseManager', () => {
         expect(secondRelease).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['an account change', (manager: ReturnType<typeof createExternalSessionFollowLeaseManager>) =>
+            manager.releaseSessionsForCredentialInvalidation()],
+        ['the release of a followed session', (manager: ReturnType<typeof createExternalSessionFollowLeaseManager>) =>
+            manager.releaseSession({ sessionId: 'session-takeover' })],
+    ])('keeps a running takeover undisturbed through %s until the takeover itself ends', async (_name, release) => {
+        const acquireFollowLease = vi.fn(async () => ({ release: async () => {} }));
+        const manager = createExternalSessionFollowLeaseManager();
+        await manager.suspendSession({ sessionId: 'session-takeover', reason: 'takeover' });
+
+        await release(manager);
+
+        expect(manager.isSessionSuspended({ sessionId: 'session-takeover', reason: 'takeover' })).toBe(true);
+        await manager.setBackgroundFollowEnabled({ sessionId: 'session-takeover', enabled: true, acquireFollowLease });
+        expect(acquireFollowLease).not.toHaveBeenCalled();
+        await manager.resumeSession({ sessionId: 'session-takeover', reason: 'takeover' });
+        expect(acquireFollowLease).toHaveBeenCalledTimes(1);
+        await manager.dispose();
+    });
+
     it('catches up once from the accepted cursor after suspended observation continuity is restored', async () => {
         const release = vi.fn(async () => {});
         const acquireFollowLease = vi.fn(async () => ({

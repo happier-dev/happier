@@ -1264,6 +1264,10 @@ export function createExternalSessionFollowLeaseManager(params?: ExternalSession
         }
         state?.source?.removeRetirementListener?.();
         statesBySessionId.delete(sessionId);
+        // Only the takeover that paused following may end the pause.
+        if (state?.suspensionReasons.has('takeover')) {
+            stateFor(sessionId).suspensionReasons.add('takeover');
+        }
         return {
             releasedAttachedLeases: attachedLeaseKeys.length,
             releasedBackgroundLease:
