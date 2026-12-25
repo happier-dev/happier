@@ -4,17 +4,21 @@ import { stripVTControlCharacters } from 'node:util';
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
 import type { StoredCredentials } from '@/persistence';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import { recordRequesterMachineNotice, requesterMachineNoticeEnglish, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
+import { recordRequesterMachineNotice, requesterMachineNoticeEnglish, requesterMachineNoticeKey, wasToldOfRequesterMachineUse } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 
-type SettledRequesterNoticeState = 'pending' | 'claimed';
+type SettledRequesterNoticeState = 'pending' | 'claimed' | 'claimed_without_sign_in';
 
 const settledNoticeStateByKey = new Map<string, SettledRequesterNoticeState>();
-const inFlightNoticeByKey = new Map<string, { surface: 'cli' | 'agent'; promise: Promise<void> }>();
+const inFlightNoticeByKey = new Map<string, { surface: 'cli' | 'agent'; sendsSignIn: boolean; promise: Promise<void> }>();
 
 function buildNoticeScopeKey(input: Readonly<{ serverBaseUrl: string; token: string; machineId: string }>): string {
     const normalizedServer = input.serverBaseUrl.replace(/\/+$/, '');
     const tokenDigest = createHash('sha256').update(input.token).digest('hex');
     return `${normalizedServer}\0${tokenDigest}\0${input.machineId}`;
+}
+
+function readToldState(value: unknown): 'claimed' | 'claimed_without_sign_in' | undefined {
+    return wasToldOfRequesterMachineUse(value, true) ? 'claimed' : wasToldOfRequesterMachineUse(value, false) ? 'claimed_without_sign_in' : undefined;
 }
 
 function isPendingNoticeValue(value: unknown): boolean {
@@ -49,16 +53,17 @@ export function reportRequesterMachineUse(input: Readonly<{
         token: input.credentials.token,
         machineId: input.machineId,
     });
+    const sendsSignIn = !input.startsScoped || input.sendsSignIn === true;
     const settled = settledNoticeStateByKey.get(scopeKey);
-    if (settled === 'claimed' || (settled === 'pending' && input.surface === 'agent')) {
+    if (settled === 'claimed' || (settled === 'claimed_without_sign_in' && !sendsSignIn) || (settled === 'pending' && input.surface === 'agent')) {
         return;
     }
     const existingInFlight = inFlightNoticeByKey.get(scopeKey);
     if (existingInFlight) {
-        if (input.surface === 'agent' || existingInFlight.surface === 'cli') {
+        if ((input.surface === 'agent' || existingInFlight.surface === 'cli') && (existingInFlight.sendsSignIn || !sendsSignIn)) {
             return;
         }
-        // Wait for the in-flight agent write, then claim if still pending.
+        // Wait for the in-flight write, then tell what it leaves untold.
         void existingInFlight.promise.then(() => {
             reportRequesterMachineUse(input);
         });
@@ -74,16 +79,15 @@ export function reportRequesterMachineUse(input: Readonly<{
         });
         const trackedCompareAndSet: Parameters<typeof recordRequesterMachineNotice>[0] = async (value, version) => {
             const result = await compareAndSet(value, version);
-            if (result.success) {
-                settledNoticeStateByKey.set(scopeKey, value === true ? 'claimed' : 'pending');
-            } else if (result.value === true) {
-                settledNoticeStateByKey.set(scopeKey, 'claimed');
+            const told = readToldState(result.success ? value : result.value);
+            if (told || result.success) {
+                settledNoticeStateByKey.set(scopeKey, told ?? 'pending');
             } else if (isPendingNoticeValue(result.value) && settledNoticeStateByKey.get(scopeKey) !== 'claimed') {
                 settledNoticeStateByKey.set(scopeKey, 'pending');
             }
             return result;
         };
-        const claimed = await recordRequesterMachineNotice(trackedCompareAndSet, input.surface === 'agent');
+        const claimed = await recordRequesterMachineNotice(trackedCompareAndSet, { pending: input.surface === 'agent', sendsSignIn });
         if (!claimed) return;
         const machine = input.machineLabel || input.machineId;
         const title = input.owner
@@ -100,5 +104,5 @@ export function reportRequesterMachineUse(input: Readonly<{
                 inFlightNoticeByKey.delete(scopeKey);
             }
         });
-    inFlightNoticeByKey.set(scopeKey, { surface: input.surface, promise: pendingWork });
+    inFlightNoticeByKey.set(scopeKey, { surface: input.surface, sendsSignIn, promise: pendingWork });
 }

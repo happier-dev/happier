@@ -4602,7 +4602,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           .executionAuthorization?.requesterAccountContext).toBeUndefined();
         // The claim settles the row, so silence below is an answer and not an unfinished write.
         await vi.waitFor(() => expect(events).toContain('notice-claim'));
-        await vi.waitFor(() => expect(requesterMachineNotices.get(key)?.value).toBe(encoded(true)));
+        await vi.waitFor(() => expect(requesterMachineNotices.get(key)?.value).toBe(encoded(state === 'unseen' ? 'without_sign_in' : true)));
       }
       const written = () => stderr.mock.calls.map(([value]) => String(value));
       const scoped = () => written().filter(line => line.includes(requesterMachineNoticeEnglish.scopedStart));

@@ -80,10 +80,13 @@ function answerAccountKvRows(serverId: string, seeded: readonly Readonly<{ key: 
     const rows = new Map(seeded.map(row => [row.key, { ...row, version: 1 }]));
     const written: string[] = [];
     harness.answer(serverId, 'POST /v1/kv', { select: body => {
-        const { mutations } = body as { mutations: { key: string; value: string }[] };
+        const { mutations } = body as { mutations: { key: string; value: string; version: number }[] };
+        const behind = mutations.filter(({ key, version }) => version !== (rows.get(key)?.version ?? -1));
+        if (behind.length > 0) return { status: 409, body: { success: false, errors: behind.map(({ key }) => ({ key, error: 'version-mismatch' as const,
+            version: rows.get(key)?.version ?? -1, value: rows.get(key)?.value ?? null })) } };
         return { body: { success: true, results: mutations.map(({ key, value }) => {
             written.push(key);
-            const version = (rows.get(key)?.version ?? 0) + 1;
+            const version = (rows.get(key)?.version ?? -1) + 1;
             rows.set(key, { key, value, version });
             return { key, version };
         }) } };
@@ -1028,9 +1031,11 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // PQ-PATH2 U5: a start the Home makes scoped carries no sign-in. Its first use says what the owner can see, on Full
     // and Restricted alike, never that the sign-in is stored there, and offers no Restrict: the start is already scoped.
-    it.each(['full', 'restricted', 'dismissed', 'told'] as const)('tells the person once before their first start that keeps their Account closed (%s)', async choice => {
+    // 'restricted, then Full': that yes was to a start without a sign-in, so a later start that brings one is asked about.
+    it.each(['full', 'restricted', 'restricted, then Full', 'dismissed', 'told'] as const)('tells the person once before their first start that keeps their Account closed (%s)', async choice => {
         // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
         await loadSyncSingletonForTests();
+        const thenFull = choice === 'restricted, then Full';
         const homeId = 'srv_scoped_first_start';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Team Home', serverUrl: 'https://scoped-first-start.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
@@ -1041,16 +1046,18 @@ describe('requester credential disclosure at the human Action front door', () =>
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
         const principal = { kind: 'team' as const, teamId: 'team' };
-        const accessClass = choice === 'restricted' ? 'restricted' as const : 'full' as const;
+        let accessClass = choice === 'restricted' || thenFull ? 'restricted' as const : 'full' as const;
+        let startsScoped = true;
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
             installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
             revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
-        answerMachineAccessClass(serverId, machine, () => accessClass, () => true);
+        answerMachineAccessClass(serverId, machine, () => accessClass, () => startsScoped);
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
             machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
-            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass, sessionStart: 'scoped' },
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: accessClass,
+                ...(startsScoped ? { sessionStart: 'scoped' } : {}) },
             ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted: accessClass === 'restricted' }],
         } }) });
         const noticeKey = requesterMachineNoticeKey('alice-machine');
@@ -1063,12 +1070,14 @@ describe('requester credential disclosure at the human Action front door', () =>
             return { status: 403, body: { error: 'credential_scope_denied' } };
         } });
         const { t } = await import('@/text');
-        choiceAnswer.text = choice === 'full' || choice === 'restricted' ? t('machines.sharing.accessClass.scopedStartContinue') : null;
-        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+        const agrees = choice === 'full' || choice === 'restricted' || thenFull;
+        choiceAnswer.text = agrees ? t('machines.sharing.accessClass.scopedStartContinue') : null;
+        const start = (attempt: string) => createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
             directory: { kind: 'path', path: '/workspace/project' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-        }), { surface: 'ui', serverId, actionRequestId: `scoped-first-start-${choice}` });
+        }), { surface: 'ui', serverId, actionRequestId: `scoped-first-start-${choice}${attempt}` });
+        const result = await start('');
         if (choice === 'told') {
             expect(choiceAnswer.asked).toEqual([]);
         } else {
@@ -1083,10 +1092,21 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(minted, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
         if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
         // Start records the Account-wide row, so another device or the CLI doesn't tell it again.
-        expect(noticeWrites).toEqual(choice === 'full' || choice === 'restricted' ? [noticeKey] : []);
+        expect(noticeWrites).toEqual(agrees ? [noticeKey] : []);
         // The start is checked here first; that asks the Machine about the folder, and only after the person went on.
         expect(machineDispatch.mock.calls.map(([call]) => call.method))
             .toEqual(choice === 'dismissed' ? [] : [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]);
+        if (!thenFull) return;
+        accessClass = 'full';
+        startsScoped = false;
+        await start('-again-restricted-answer');
+        expect(choiceAnswer.asked.map(({ title }) => title)).toEqual([t('machines.sharing.accessClass.scopedStartTitle', { owner: 'Alice' }),
+            t('machines.sharing.accessClass.firstUseTitle', { owner: 'Alice' })]);
+        choiceAnswer.text = t('machines.sharing.accessClass.firstUseContinue');
+        await start('-yes');
+        expect(choiceAnswer.asked).toHaveLength(3);
+        await start('-told');
+        expect(choiceAnswer.asked).toHaveLength(3);
     });
 
     // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home

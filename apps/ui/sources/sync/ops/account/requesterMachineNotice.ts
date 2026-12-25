@@ -3,6 +3,7 @@ import {
     claimPendingRequesterMachineNotice,
     recordRequesterMachineNotice,
     requesterMachineNoticeKey,
+    wasToldOfRequesterMachineUse,
 } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 
@@ -46,7 +47,8 @@ export function tellRequesterMachineUseOnce(
  * (`startsScoped`, PQ-PATH2 U5) says what the Sessions expose and only asks to Start. An encrypted Account's scoped
  * start on a Full Machine brings such a sign-in too, and the question says so; every other scoped start brings none.
  * The Account KV told-once row is the memory, so an answer on any device counts. Continue and Restrict both record
- * it, so the same news isn't told again; Cancel leaves it unrecorded. An unreadable row asks rather than skipping.
+ * it, so the same news isn't told again; Cancel leaves it unrecorded. A yes to a start without a sign-in doesn't cover
+ * one that brings it. An unreadable row asks rather than skipping.
  */
 export async function askBeforeFirstMachineUse(account: NoticeAccount, params: Readonly<{
     serverId: string; machineId: string; owner: string; canRestrict: boolean; startsScoped: boolean; fullAccess: boolean;
@@ -55,7 +57,8 @@ export async function askBeforeFirstMachineUse(account: NoticeAccount, params: R
     const transport = createAccountKvJsonTransport({ credentials: account.credentials, request: account.request,
         shouldContinue: account.accountLifetime.isCurrent, encryption, key: requesterMachineNoticeKey(params.machineId) });
     const row = await transport.read().catch(() => null);
-    if (row?.value === true) return 'told';
+    const sendsSignIn = !params.startsScoped || params.fullAccess && accountMode === 'e2ee';
+    if (wasToldOfRequesterMachineUse(row?.value, sendsSignIn)) return 'told';
     const record = resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     const machine = keepHyphenatedNameTogether(readDisplayedMachineName(record) ?? params.machineId);
     // The buttons' callbacks set it; a plain annotation would narrow it to 'dismissed' at the read below.
@@ -63,7 +66,7 @@ export async function askBeforeFirstMachineUse(account: NoticeAccount, params: R
     const cancel = { text: t('common.cancel'), style: 'cancel' as const };
     if (params.startsScoped) await Modal.alertAsync(
         t('machines.sharing.accessClass.scopedStartTitle', { owner: params.owner }),
-        t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine, sendsSignIn: params.fullAccess && accountMode === 'e2ee' }),
+        t('machines.sharing.accessClass.scopedStartBody', { owner: params.owner, machine, sendsSignIn }),
         [cancel, { text: t('machines.sharing.accessClass.scopedStartContinue'), onPress: () => { answer = 'continue'; } }],
     );
     else await Modal.alertAsync(
@@ -75,7 +78,7 @@ export async function askBeforeFirstMachineUse(account: NoticeAccount, params: R
             { text: t('machines.sharing.accessClass.firstUseContinue'), onPress: () => { answer = 'continue'; } },
         ],
     );
-    if (answer !== 'dismissed') await recordRequesterMachineNotice(transport.compareAndSet).catch(() => false);
+    if (answer !== 'dismissed') await recordRequesterMachineNotice(transport.compareAndSet, { sendsSignIn }).catch(() => false);
     return answer;
 }
 

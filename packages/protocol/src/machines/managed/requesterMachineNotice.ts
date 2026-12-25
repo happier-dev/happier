@@ -19,16 +19,30 @@ export const requesterMachineNoticeEnglish = {
 
 // Object rows mark a pending notice. Discard all fields, including old owner text.
 const PendingNoticeSchema = z.object({});
-type CompareAndSet = (value: true | Record<string, never>, version: number) => Promise<
+/** The person was told of Session starts only, and that no sign-in goes there. `true` means the sign-in was told too. */
+const TOLD_WITHOUT_SIGN_IN = 'without_sign_in';
+type CompareAndSet = (value: true | typeof TOLD_WITHOUT_SIGN_IN | Record<string, never>, version: number) => Promise<
     Readonly<{ success: true }> | Readonly<{ success: false; value: unknown; version: number }>
 >;
 
+/** Whether what the person was told covers this use. */
+export function wasToldOfRequesterMachineUse(value: unknown, sendsSignIn: boolean): boolean {
+    return value === true || (!sendsSignIn && value === TOLD_WITHOUT_SIGN_IN);
+}
+
 /** A new Account row is either immediately claimed by a presenter or left for the app by its Agent. */
-export async function recordRequesterMachineNotice(compareAndSet: CompareAndSet, pending = false): Promise<boolean> {
-    const result = await compareAndSet(pending ? {} : true, -1);
+export async function recordRequesterMachineNotice(
+    compareAndSet: CompareAndSet,
+    { pending = false, sendsSignIn = true }: Readonly<{ pending?: boolean; sendsSignIn?: boolean }> = {},
+): Promise<boolean> {
+    const next = pending ? {} : sendsSignIn ? true : TOLD_WITHOUT_SIGN_IN;
+    let result = await compareAndSet(next, -1);
+    // The sign-in is news to a person who was told that none goes there.
+    if (!result.success && sendsSignIn && result.value === TOLD_WITHOUT_SIGN_IN) result = await compareAndSet(next, result.version);
     if (pending) return false;
     if (result.success) return true;
-    return await claimPendingRequesterMachineNotice(compareAndSet, result);
+    // A pending notice is about a sign-in; a start without one leaves it for whoever can tell it.
+    return sendsSignIn && await claimPendingRequesterMachineNotice(compareAndSet, result);
 }
 
 /** Only one app window or CLI can claim an outstanding notice. */

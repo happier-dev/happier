@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { requesterMachineNoticeKey } from "@happier-dev/protocol/machines/managed/requesterMachineNotice";
+import { requesterMachineNoticeEnglish, requesterMachineNoticeKey } from "@happier-dev/protocol/machines/managed/requesterMachineNotice";
 
 import { reportRequesterMachineUse } from "./requesterMachineNotice";
 
@@ -234,5 +234,29 @@ describe("reportRequesterMachineUse HTTP & 409 storm cost contract", () => {
         });
         await vi.waitFor(() => expect(stderrSpy).toHaveBeenCalledTimes(2));
         expect(kvPosts).toBe(postsAfterClaim + 1);
+    });
+
+    // The first line says no sign-in goes there. A later use that brings one is news, from an Agent too.
+    it("tells about the sign-in although a start without one was told before", async () => {
+        const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+        const machineId = "foreign-machine-scoped-first";
+        const token = "acct-scoped-first";
+        const use = (surface: "cli" | "agent", startsScoped: boolean) => reportRequesterMachineUse({
+            credentials: { token, encryption: null }, serverBaseUrl: baseUrl, machineId, machineLabel: "build-box", owner: "Alice", surface, startsScoped });
+        const lines = () => stderrSpy.mock.calls.map(([line]) => String(line));
+        const row = () => kvStore.get(`Bearer ${token}::${requesterMachineNoticeKey(machineId)}`);
+        use("cli", true);
+        await vi.waitFor(() => expect(lines()).toEqual([expect.stringContaining(requesterMachineNoticeEnglish.scopedStart)]));
+        use("cli", true);
+        use("agent", false);
+        await vi.waitFor(() => expect(row()?.value).toBe(encodePlainKv({})));
+        use("cli", false);
+        await vi.waitFor(() => expect(lines()).toHaveLength(2));
+        expect(lines()[1]).toContain(requesterMachineNoticeEnglish.toldOnce);
+        await vi.waitFor(() => expect(row()?.value).toBe(encodePlainKv(true)));
+        use("cli", true);
+        use("cli", false);
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(lines()).toHaveLength(2);
     });
 });
