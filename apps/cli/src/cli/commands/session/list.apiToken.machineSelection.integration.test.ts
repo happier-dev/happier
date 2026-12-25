@@ -5,6 +5,8 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
+const apiToken = `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`;
+
 describe('happier session list API Token machine selection', () => {
   const envKeys = [
     'HAPPIER_SERVER_URL',
@@ -55,6 +57,7 @@ describe('happier session list API Token machine selection', () => {
           response.setHeader('content-type', 'application/json');
           response.end(JSON.stringify({
             v: 1,
+            requestId: actionRequest.requestId,
             actionId: 'session.list',
             execution: {
               ok: true,
@@ -110,7 +113,7 @@ describe('happier session list API Token machine selection', () => {
     try {
       await handleSessionCommand(['list', '--limit', '1', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'hap_v1_fixture_token',
+          token: apiToken,
           encryption: null,
           credentialProvenance: 'api_token',
         }),
@@ -118,6 +121,7 @@ describe('happier session list API Token machine selection', () => {
 
       expect(actionRequest).toEqual({
         v: 1,
+        requestId: expect.any(String),
         target: { kind: 'machine', machineId: 'machine-remote' },
         input: { limit: 1 },
       });
@@ -139,7 +143,7 @@ describe('happier session list API Token machine selection', () => {
     try {
       await handleSessionCommand(['list', '--machine-id', 'machine-explicit', '--limit', '1', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'hap_v1_fixture_token',
+          token: apiToken,
           encryption: null,
           credentialProvenance: 'api_token',
         }),
@@ -148,6 +152,7 @@ describe('happier session list API Token machine selection', () => {
       expect(machineInventoryRequestCount).toBe(0);
       expect(actionRequest).toEqual({
         v: 1,
+        requestId: expect.any(String),
         target: { kind: 'machine', machineId: 'machine-explicit' },
         input: { limit: 1 },
       });

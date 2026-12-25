@@ -6,6 +6,9 @@ import {
   deriveBoxPublicKeyFromSeed,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
+import {
+  createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture,
+} from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput, captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
@@ -89,6 +92,17 @@ describe('happier session list (integration)', () => {
     );
     const dataEncryptionKeyBase64 = encodeBase64Session(envelope, 'base64');
 
+    const dataEncryptionKey = dataEncryptionKeyBase64;
+    const normalSession = createSessionRecordFixture({
+      id: normalSessionId, seq: 1, createdAt: 1, updatedAt: 2, metadata: normalMetadata, metadataVersion: 0, dataEncryptionKey,
+    });
+    const systemSession = createSessionRecordFixture({
+      id: systemSessionId, seq: 2, createdAt: 3, updatedAt: 4, activeAt: 3, metadata: systemMetadata, metadataVersion: 0, dataEncryptionKey,
+    });
+    const archivedSession = createSessionRecordFixture({
+      id: archivedSessionId, seq: 3, createdAt: 10, updatedAt: 11, archivedAt: 12, metadata: archivedMetadata, metadataVersion: 0, dataEncryptionKey,
+    });
+
     server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`);
       if (req.method === 'GET' && url.pathname === '/v1/account/encryption/currentness') {
@@ -116,80 +130,22 @@ describe('happier session list (integration)', () => {
         });
         return;
       }
-      if (req.method === 'GET' && url.pathname === `/v2/sessions`) {
-        res.statusCode = 200;
+      // The list carries facts only; the records follow for the rows it names.
+      if (req.method === 'GET' && (url.pathname === '/v2/sessions' || url.pathname === '/v2/sessions/archived')) {
+        const rows = url.pathname === '/v2/sessions' ? [normalSession, systemSession] : [archivedSession];
         res.setHeader('content-type', 'application/json');
-        res.end(
-          JSON.stringify({
-            sessions: [
-              {
-                id: normalSessionId,
-                seq: 1,
-                createdAt: 1,
-                updatedAt: 2,
-                active: false,
-                activeAt: 0,
-                metadata: normalMetadata,
-                metadataVersion: 0,
-                agentState: null,
-                agentStateVersion: 0,
-                pendingCount: 0,
-                pendingVersion: 0,
-                dataEncryptionKey: dataEncryptionKeyBase64,
-                share: null,
-              },
-              {
-                id: systemSessionId,
-                seq: 2,
-                createdAt: 3,
-                updatedAt: 4,
-                active: false,
-                activeAt: 3,
-                metadata: systemMetadata,
-                metadataVersion: 0,
-                agentState: null,
-                agentStateVersion: 0,
-                pendingCount: 0,
-                pendingVersion: 0,
-                dataEncryptionKey: dataEncryptionKeyBase64,
-                share: null,
-              },
-            ],
-            nextCursor: null,
-            hasNext: false,
-          }),
-        );
+        res.end(JSON.stringify({ sessions: rows.map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false }));
         return;
       }
-
-      if (req.method === 'GET' && url.pathname === `/v2/sessions/archived`) {
-        res.statusCode = 200;
-        res.setHeader('content-type', 'application/json');
-        res.end(
-          JSON.stringify({
-            sessions: [
-              {
-                id: archivedSessionId,
-                seq: 3,
-                createdAt: 10,
-                updatedAt: 11,
-                active: false,
-                activeAt: 0,
-                archivedAt: 12,
-                metadata: archivedMetadata,
-                metadataVersion: 0,
-                agentState: null,
-                agentStateVersion: 0,
-                pendingCount: 0,
-                pendingVersion: 0,
-                dataEncryptionKey: dataEncryptionKeyBase64,
-                share: null,
-              },
-            ],
-            nextCursor: null,
-            hasNext: false,
-          }),
-        );
+      if (req.method === 'POST' && url.pathname === '/v2/sessions/read-batch') {
+        let body = '';
+        req.on('data', (chunk) => { body += chunk.toString(); });
+        req.on('end', () => {
+          res.setHeader('content-type', 'application/json');
+          res.end(JSON.stringify(createSessionReadBatchResponseFixture({
+            request: JSON.parse(body), sessions: [normalSession, systemSession, archivedSession],
+          })));
+        });
         return;
       }
 
@@ -251,7 +207,7 @@ describe('happier session list (integration)', () => {
 
       const parsed = output.json();
       expect(parsed.v).toBe(1);
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
       expect(parsed.kind).toBe('session_list');
       expect(parsed.data?.sessions?.[0]?.id).toBe('sess_integration_list_123');
       expect(parsed.data?.sessions?.[0]?.tag).toBe('MyTag');
@@ -377,7 +333,7 @@ describe('happier session list (integration)', () => {
       });
 
       const parsed = output.json();
-      expect(parsed.ok).toBe(true);
+      expect(parsed.ok, JSON.stringify(parsed)).toBe(true);
       expect(parsed.kind).toBe('session_list');
       expect(parsed.data?.sessions?.[0]?.id).toBe(archivedSessionId);
       expect(parsed.data?.sessions?.[0]?.tag).toBe('ArchivedTag');

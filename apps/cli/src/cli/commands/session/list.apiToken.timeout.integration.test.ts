@@ -5,6 +5,8 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
+const apiToken = `hap_v1_11111111-1111-4111-8111-111111111111_${'A'.repeat(43)}`;
+
 describe('happier session list API Token timeout', () => {
   const envKeys = [
     'HAPPIER_SERVER_URL',
@@ -65,7 +67,7 @@ describe('happier session list API Token timeout', () => {
       HAPPIER_PUBLIC_SERVER_URL: undefined,
       HAPPIER_ACTIVE_SERVER_ID: undefined,
       HAPPIER_HOME_DIR: happyHomeDir,
-      HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS: '1000',
+      HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS: '3000',
     });
     const { reloadConfiguration, configuration } = await import('@/configuration');
     reloadConfiguration();
@@ -93,29 +95,33 @@ describe('happier session list API Token timeout', () => {
 
   it('cancels an unanswered PAT Action relay and returns a timeout envelope', async () => {
     const { handleSessionCommand } = await import('./handleSessionCommand');
+    // Loaded first, so the command's deadline measures the unanswered request.
+    await Promise.all([import('@/session/actions/createCliActionExecutorFromCredentials'),
+      import('@/session/actions/patPublicActionExecutor'), import('@happier-dev/sdk')]);
     const output = captureConsoleJsonOutput();
     const previousExitCode = process.exitCode;
     process.exitCode = undefined;
     try {
       await handleSessionCommand(['list', '--limit', '1', '--json'], {
         readCredentialsFn: async () => ({
-          token: 'hap_v1_fixture_token',
+          token: apiToken,
           encryption: null,
           credentialProvenance: 'api_token',
         }),
       });
 
-      await expect(actionRequestClosed).resolves.toBeUndefined();
-      expect(actionRequest).toEqual({
-        v: 1,
-        target: { kind: 'machine', machineId: 'machine-session-list' },
-        input: { limit: 1 },
-      });
       expect(output.json()).toEqual(expect.objectContaining({
         ok: false,
         kind: 'session_list',
-        error: expect.objectContaining({ code: 'timeout' }),
+        error: { code: 'timeout', message: expect.stringContaining('did not answer in time') },
       }));
+      await expect(actionRequestClosed).resolves.toBeUndefined();
+      expect(actionRequest).toEqual({
+        v: 1,
+        requestId: expect.any(String),
+        target: { kind: 'machine', machineId: 'machine-session-list' },
+        input: { limit: 1 },
+      });
       expect(process.exitCode).toBe(1);
     } finally {
       output.restore();

@@ -197,6 +197,14 @@ function requestSignalForCommand(
   return callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline;
 }
 
+/** The command's own deadline ended the wait: say so, not that it was cancelled or failed for no known reason. */
+const REQUEST_TIMEOUT_FAILURE = Object.freeze({ ok: false as const, errorCode: 'timeout',
+  error: 'The Home did not answer in time. Try again.' });
+
+function requestTimedOut(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true && signal.reason instanceof Error && signal.reason.name === 'TimeoutError';
+}
+
 async function reportFailure(params: Readonly<{
   actionId?: string;
   json: boolean;
@@ -454,10 +462,10 @@ export async function runParsedActionCliCommand(params: Readonly<{
   const callerSignal = observation
     ? params.signal ? AbortSignal.any([params.signal, observation.signal]) : observation.signal
     : params.signal;
+  const requestSignal = requestSignalForCommand(command, callerSignal);
   try {
     const createServerFeaturesSnapshotStore = deps.createServerFeaturesSnapshotStoreFn
       ?? (await import('@/features/serverFeaturesSnapshotStore')).createServerUrlServerFeaturesSnapshotStore;
-    const requestSignal = requestSignalForCommand(command, callerSignal);
     const serverFeaturesStore = createServerFeaturesSnapshotStore({
       serverUrl: fixedServer?.serverApiUrl ?? resolveServerHttpBaseUrl(),
       token: credentials.token,
@@ -648,6 +656,7 @@ export async function runParsedActionCliCommand(params: Readonly<{
         }),
       } : {}),
     });
+    if (!result.ok && requestTimedOut(requestSignal)) result = REQUEST_TIMEOUT_FAILURE;
   } catch (error) {
     if (error instanceof SavedSecretsInputReadApproval) {
       await tryHandleApprovalRequestCreated({ envelopeKind: kind, json, result: error.result });
@@ -659,7 +668,9 @@ export async function runParsedActionCliCommand(params: Readonly<{
       return;
     }
     const { normalizeCliActionThrownError } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
-    const mapped = normalizeCliActionThrownError(error);
+    const mapped = requestTimedOut(requestSignal)
+      ? { failure: { errorCode: REQUEST_TIMEOUT_FAILURE.errorCode, errorMessage: REQUEST_TIMEOUT_FAILURE.error }, unexpected: false }
+      : normalizeCliActionThrownError(error);
     await reportFailure({
       json,
       kind,
