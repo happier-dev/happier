@@ -288,6 +288,11 @@ export function createBrowserAutomationDaemonService(input: Readonly<{
 
     const requestedBy = request.requestedBy === 'user' ? 'human' : 'agent';
     if (!ownsInput && runtime.inputControl.isClosed()) return failureResult(runtime, request, controlEpoch, 'view_closed');
+    // A form is read to be sent next. While the person has the page that is refused, so it is before the form is read out.
+    if (requestedBy === 'agent' && request.actionKind === 'queryElements' && request.payload?.form === true
+      && runtime.inputControl.getStatus().controller === 'human') {
+      return failureResult(runtime, request, controlEpoch, 'human_interrupted');
+    }
     const requestedGeneration = request.navigationGeneration;
     if ((mutating || requestedGeneration !== undefined) && requestedGeneration !== runtime.navigationGeneration) {
       return failureResult(runtime, request, controlEpoch, 'stale_navigation');

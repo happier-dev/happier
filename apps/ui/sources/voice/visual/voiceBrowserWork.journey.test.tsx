@@ -161,7 +161,13 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     expect(picker?.disclose({ key: 'draft', access: 'use' })?.share()).toBe(true);
     expect(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).not.toBeNull();
     // The mounted Browser holds the tab, which has moved on since it was shared.
-    let view = { ...row, target: { kind: 'externalUrl' }, adapterKind: 'streamedBrowserSurface', currentUrl: 'https://mail.example.test/compose' };
+    let view: typeof row & Readonly<{ target: unknown; adapterKind: string; currentUrl: string; automationController?: unknown }> = {
+        ...row, target: { kind: 'externalUrl' }, adapterKind: 'streamedBrowserSurface', currentUrl: 'https://mail.example.test/compose' };
+    machine.service.subscribeBrowserEvents(event => {
+        if (event.kind !== 'controllerChanged') return;
+        view = { ...view, automationController: event.state };
+        publishRegisteredBrowserViews();
+    });
     const unmountBrowser = registerBrowserRuntimeControlAdapter({ browserSessionId: page.browserSessionId, managedAutomationMachineId: machineId,
         control: { accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             readState: () => ({ viewsById: { [page.viewId]: view } }) } as unknown as BrowserRuntimeControlAdapter }); // The card only reads the view.
@@ -993,6 +999,63 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await draft.personSpeaks();
         await draft.answer(again.artifactId);
         expect(sent).toEqual(['nora@example.test']);
+    });
+
+    /** The person types another address into the open tab; the Machine then holds it for them. */
+    const visitByHand = async () => {
+        const { machine, page } = draft;
+        const command = { kind: 'navigate' as const, commandId: 'by-hand', browserSessionId: page.browserSessionId, viewId: page.viewId,
+            url: 'https://mail.example.test/' };
+        expect(await machine.executeControlCommand(command, 'present_user', async () => ({ v: 1, commandId: 'by-hand', status: 'dispatched',
+            adapterKind: 'externalUrl', events: [] }))).toMatchObject({ ok: true });
+        expect(machine.getStatus(page)).toMatchObject({ controller: 'human' });
+    };
+
+    it('works in a tab the person used before they shared it with "use", and stops again when they use it afterwards', async () => {
+        const { machine, page, controls } = draft;
+        await visitByHand();
+        expect(await draft.fill('#to', 'held@example.test')).toMatchObject({ ok: false, errorCode: 'human_interrupted' });
+        // Letting Voice look hands nothing over.
+        expect(draft.shareAgain('see')).toBe(true);
+        expect(controls).toEqual([]);
+        expect(machine.getStatus(page)).toMatchObject({ controller: 'human' });
+
+        expect(draft.shareAgain('use')).toBe(true);
+        await vi.waitFor(() => expect(machine.getStatus(page)).toMatchObject({ controller: 'none' }));
+        await draft.personSpeaks();
+        expect(await draft.call('browser.automation.semanticSnapshot', {})).toMatchObject({ ok: true });
+        expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true });
+
+        await visitByHand();
+        expect(await draft.fill('#to', 'late@example.test')).toMatchObject({ ok: false, errorCode: 'human_interrupted' });
+        expect(value('#to')).toBe('nora@example.test');
+        expect(controls).toEqual(['handBack']);
+    });
+
+    it('leaves a tab alone that nobody holds when it is shared', async () => {
+        const { machine, page, controls } = draft;
+        const { controlEpoch } = machine.getStatus(page);
+        expect(draft.shareAgain('use')).toBe(true);
+        await draft.personSpeaks();
+        expect(await draft.fill('#to', 'nora@example.test')).toMatchObject({ ok: true });
+        expect(machine.getStatus(page)).toMatchObject({ controller: 'none', controlEpoch });
+        expect(controls).toEqual([]);
+    });
+
+    it('says that the person has the tab before it reads a form out, and asks for the form once it is handed back', async () => {
+        allowSpokenApproval(true);
+        const { sent, work } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        await visitByHand();
+        const refused = await draft.tool('action_execute', { actionId: 'browser.automation.click',
+            input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } });
+        expect(refused).toMatchObject({ status: 'error', errorCode: 'human_interrupted',
+            errorDetails: { explanation: t('voicePresence.browserWork.youHaveControl') } });
+        expect(work.read()).toMatchObject({ phase: 'working', hold: 'taken', review: null });
+
+        await draft.feature.controlSharedWork('continue');
+        expect(work.read()).toMatchObject({ phase: 'review', hold: null, review: { form: { control: 'Send' } } });
+        expect(sent).toEqual([]);
     });
 
     it('forgets the work when the share ends', async () => {

@@ -360,13 +360,21 @@ export async function registerVoiceVisualFeature(
         registered.executeBrowserAction({ actionId, actionRequestId, operands, selection, signal },
             async (id, request, context) => settleBrowserResult(await execute(id, request, context)));
     const executeBrowserControl = createFrontDoorActionExecute();
-    const browserWork = createVoiceBrowserWork({
-        signal: attempt.signal,
-        control: (kind, { target: { browserSessionId, viewId }, accountScope, machineId, signal }) =>
+    const controlBrowser: Parameters<typeof createVoiceBrowserWork>[0]['control'] =
+        (kind, { target: { browserSessionId, viewId }, accountScope, machineId, signal }) =>
             executeBrowserControl(`browser.control.${kind}`, { kind, commandId: randomUUID(), browserSessionId, viewId }, {
                 surface: 'ui', authority: 'present_user', defaultSessionId: null, serverId: accountScope.serverId,
                 expectedAccountId: accountScope.accountId, externalActionTarget: { kind: 'machine', machineId }, signal,
-            }),
+            });
+    // Sharing a tab to be used hands it over: what the person did there before no longer keeps Voice out.
+    registered.subscribeShare(() => {
+        const selection = registered.readVoiceVisualSelection(attempt.attemptId);
+        if (selection?.access !== 'use' || readSharedBrowserView(selection)?.automationController?.controller !== 'human') return;
+        fireAndForget(controlBrowser('handBack', selection), { tag: 'VoiceBrowser.share.handBack' });
+    });
+    const browserWork = createVoiceBrowserWork({
+        signal: attempt.signal,
+        control: controlBrowser,
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
         present: presentVoiceCard,
         withdraw: artifactId => { waitingRequests.withdraw(artifactId); },

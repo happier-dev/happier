@@ -189,6 +189,12 @@ export function createVoiceBrowserWork(host: Readonly<{
         };
     }
 
+    /** The person took the page by using it. Once it is handed back, the draft is read and asked again. */
+    function waitForPerson(): void {
+        holdNextStep();
+        patch({ phase: 'working', hold: 'taken', review: null, messages: [] });
+    }
+
     /** Ask with what the page holds now, never with what was proposed. */
     async function readAndAsk(next: Submit, changed: boolean, spoken: boolean): Promise<VoiceBrowserActionResult> {
         const read = await next.call('browser.automation.queryElements', { locator: next.proposal.locator, form: true });
@@ -196,6 +202,11 @@ export function createVoiceBrowserWork(host: Readonly<{
         if (!state || !current || state.phase === 'cancelled') return cancelled;
         if (interaction?.kind === 'form') return ask(next, interaction.form, changed, spoken);
         const failure = read.ok ? { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const : read;
+        if (failure.errorCode === 'human_interrupted') {
+            submit = next;
+            waitForPerson();
+            return { ...failure, details: { explanation: t('voicePresence.browserWork.youHaveControl') } };
+        }
         // Only a form that was read before has a draft that was not sent.
         if (submit) patch({ phase: 'refused', review: null, messages: describeFailure(failure) });
         else if (failure.errorCode === 'unsupported_action') return NOT_A_FORM;
@@ -217,9 +228,7 @@ export function createVoiceBrowserWork(host: Readonly<{
         }
         if (allowReview && !result.ok && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice');
         if (allowReview && !result.ok && result.errorCode === 'human_interrupted') {
-            // Typing by hand took the page. Once it is handed back, the draft is read and asked again.
-            holdNextStep();
-            patch({ phase: 'working', hold: 'taken', review: null, messages: [] });
+            waitForPerson();
             return result;
         }
         if (!result.ok && NOT_CLICKED.has(result.errorCode)) {

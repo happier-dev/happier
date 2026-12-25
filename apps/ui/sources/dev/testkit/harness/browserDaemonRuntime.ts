@@ -5,6 +5,9 @@ import type { ExternalActionTargetV1} from '@happier-dev/protocol/actions/extern
 import type { ActionId} from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAgentSpawnPolicyV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { SocketRpcAnsweringClientV1 } from '@happier-dev/protocol/socketRpc';
+import type { BrowserAutomationControllerStateV1 } from '@happier-dev/protocol/browser/automation/v1';
+import type { BrowserCommandDispatchResultV1, BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
+import type { BrowserEventV1 } from '@happier-dev/protocol/browser/events/v1';
 
 type View = Readonly<{ browserSessionId: string; viewId: string }>;
 type ReverseClient = Readonly<{
@@ -40,6 +43,11 @@ export async function loadBrowserAutomationMachineForTests(adapter: unknown) {
     type Service = Readonly<{
         recordHumanInput(view: View & Readonly<{ authority: 'present_user' }>): Promise<unknown>;
         handBack(view: View & Readonly<{ authority: 'present_user' }>): Promise<Readonly<{ ok: boolean }>>;
+        /** The address field and the other toolbar commands. */
+        executeControlCommand(command: BrowserCommandV1 & View, authority: 'present_user',
+            dispatch: () => Promise<BrowserCommandDispatchResultV1>): Promise<Readonly<{ ok: boolean }>>;
+        getStatus(view: View): BrowserAutomationControllerStateV1;
+        subscribeBrowserEvents(listener: (event: BrowserEventV1) => void): () => void;
         getInputControl(view: View): Readonly<{ beginConfidentialityHold(): Promise<void>; clearConfidentialityHold(): boolean }>;
         getTimeline(view: View): Readonly<{ entries: readonly Readonly<{ actionKind: string; requesterKind: string; status: string }>[] }>;
         dispose(): void;
