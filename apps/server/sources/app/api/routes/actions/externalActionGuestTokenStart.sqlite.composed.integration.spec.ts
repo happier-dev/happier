@@ -214,11 +214,11 @@ it.each(['full', 'restricted'] as const)("starts a person's Session on a %s comp
         expect((await j.start(key.token)).statusCode).toBe(401);
         expect(j.received).toHaveLength(2);
 
-        // Taking the computer away does end it.
+        // Taking the computer away does end it. On a full one the sign-in the Home made for it ends too.
         expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
             principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
-        expect((await j.installed(signed)('GET', `/v2/sessions/${sessionId}`)).statusCode).toBe(403);
-        expect((await j.readGrants(signed, sessionId)).statusCode).toBe(403);
+        expect((await j.installed(signed)('GET', `/v2/sessions/${sessionId}`)).statusCode).toBe(accessClass === 'full' ? 401 : 403);
+        expect((await j.readGrants(signed, sessionId)).statusCode).toBe(accessClass === 'full' ? 401 : 403);
     } finally { await j.app.close(); }
 });
 
@@ -330,7 +330,7 @@ it.each(['full', 'restricted'] as const)('gives a %s shared computer the saved s
         expect(await readValues(late)).toEqual([]);
         expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: j.owner.id, machineId: j.machineId,
             principal: { kind: 'account', accountId: j.guest.id } }))).toMatchObject({ kind: 'removed' });
-        expect((await j.readGrants(started.signed, started.sessionId)).statusCode).toBe(403);
+        expect((await j.readGrants(started.signed, started.sessionId)).statusCode).toBe(accessClass === 'full' ? 401 : 403);
     } finally { await j.app.close(); }
 });
 

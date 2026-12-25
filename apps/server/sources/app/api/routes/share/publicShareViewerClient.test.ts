@@ -54,11 +54,11 @@ interface RootBoundary {
     textContent: string;
     getAttribute(name: string): string | null;
 }
-interface DocumentBoundary { getElementById(): RootBoundary; createElement(tag: string): ElementBoundary }
+interface DocumentBoundary { getElementById(): RootBoundary; createElement(tag: string): ElementBoundary; addEventListener(): void }
 function createBrowserBoundary(delivery?: string) {
     const elements: ElementBoundary[] = [];
     const detached: string[] = [];
-    const document: DocumentBoundary = { getElementById: () => root, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
+    const document: DocumentBoundary = { getElementById: () => root, addEventListener() {}, createElement: (tag: string): ElementBoundary => ({ tag, textContent: null, ownerDocument: document,
         value: '', hidden: false, disabled: false,
         style: { cssText: '' }, attributes: {}, childNodes: [],
         append(...children) { this.childNodes.push(...children); },

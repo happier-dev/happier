@@ -291,6 +291,8 @@ describe('review across the real worker, coordinator, opaque store and SQLite ow
                     throw error;
                 }
             } });
+        // The daemon starts it with the first connection of its computer.
+        void worker.resume();
         const queuedWake = async (id = runId) => {
             const run = await db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, attempt: true } });
             // Automatic refill may already have claimed this direct Run.

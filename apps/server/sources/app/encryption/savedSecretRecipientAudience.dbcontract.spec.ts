@@ -107,7 +107,8 @@ it("keeps the qualified census read count fixed from two to twenty enrollment-pe
         reads.length = 0;
         const census = await db.$transaction(tx =>
             readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, { teamIds: [team.id] }));
-        const statements = reads.length;
+        // By table, so that a further read says what it asked for.
+        const statements = reads.map(sql => sql.match(/\bFROM\s+([^\s(]+)/i)?.[1] ?? sql);
         const byId = new Map(census.recipients.map(row => [row.account.accountId, row]));
         const pending = accounts.slice(0, size);
         expect(new Set(byId.keys())).toEqual(new Set([ready.id, inconsistent.id, ...pending.map(({ id }) => id)]));
@@ -124,5 +125,6 @@ it("keeps the qualified census read count fixed from two to twenty enrollment-pe
     const two = await observeCensus(2);
     await addMembers(accounts.slice(2));
     const twenty = await observeCensus(20);
-    expect([two, twenty]).toEqual([2, 2]);
+    expect(twenty).toEqual(two);
+    expect(two, JSON.stringify(two)).toHaveLength(2);
 });

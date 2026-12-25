@@ -7028,6 +7028,8 @@ describe('deployment children retain their controller Action authority', () => {
                         machineId: f.controller.id, requesterHomeServerIdentityId: serverId,
                         requesterWorkAttributionV1: { serverId: receiverServerId, accountId: f.controller.accountId,
                             machineId: f.controller.id, installationId: f.controller.installationId } });
+                    // The daemon starts it with the first connection of its computer.
+                    void worker.resume();
                     invalidateObserver(runtime);
                     const selector = eventKey({ automationId: stored.automationId, triggerId: stored.id,
                         triggerRevision: stored.revision, sourceSelectorId: stored.sourceSelectorId });

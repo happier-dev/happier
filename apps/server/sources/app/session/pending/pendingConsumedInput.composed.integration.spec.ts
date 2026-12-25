@@ -704,8 +704,9 @@ describe('consumed ACP input → host turn → Pending', () => {
             return;
         }
         if (scenario === 'ordinary-head') {
+            // This computer still holds the earlier message, so asking again doesn't hand it over a second time.
             expect(await client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
-                .toMatchObject({ type: 'materialized', localId: ordinaryId });
+                .toMatchObject({ type: 'no_pending' });
             expect(await client.reconcilePendingProviderInputCustodyBeforeMaterialization()).toBe(false);
             expect(await transports.at(-1)!.socket.emitWithAck('pending-materialize-next', {
                 sid: session.id, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready',

@@ -14,7 +14,7 @@ const dbMocks = vi.hoisted(() => ({
     inReadSnapshot: vi.fn(),
     acquireAccountFence: vi.fn(),
     resolveEffectiveMachineRoleInTx: vi.fn(),
-    resolveEffectiveMachineAccessForMachinesInTx: vi.fn(),
+    readMachineRoleGraphForMachinesInTx: vi.fn(),
     resolveMachineAdmissionInTx: vi.fn(),
     readMachineAccessKeySessionBindingsInTx: vi.fn(),
     forwardServerOwnedRpc: vi.fn(),
@@ -62,8 +62,12 @@ vi.mock('../../machines/machineAccess', () => ({
     resolveCurrentMachineRecipientAccountIdsInTx: vi.fn(async () => []),
     lockMachinePublicationInTx: vi.fn(async () => {}),
     resolveEffectiveMachineRoleInTx: dbMocks.resolveEffectiveMachineRoleInTx,
-    resolveEffectiveMachineAccessForMachinesInTx: dbMocks.resolveEffectiveMachineAccessForMachinesInTx,
     resolveMachineAdmissionInTx: dbMocks.resolveMachineAdmissionInTx,
+}));
+
+vi.mock('../../machines/machineRole', async importOriginal => ({
+    ...await importOriginal<typeof import('../../machines/machineRole')>(),
+    readMachineRoleGraphForMachinesInTx: dbMocks.readMachineRoleGraphForMachinesInTx,
 }));
 
 vi.mock('@/app/accessKeys/sessionMachineAccessKeyMutations', () => ({
@@ -237,13 +241,12 @@ describe('server machine paths pass 2 cost contracts', () => {
         dbMocks.resolveEffectiveMachineRoleInTx.mockImplementation(async (_tx: unknown, input: { actorAccountId: string }) => (
             input.actorAccountId === 'subject-0' ? 'manage' : input.actorAccountId === 'subject-1' ? 'use' : null
         ));
-        dbMocks.resolveEffectiveMachineAccessForMachinesInTx.mockImplementation(async (_tx: unknown, input: { machineIds: string[]; accountIds: string[] }) => {
-            const perAccount = new Map<string, 'manage' | 'use' | null>();
-            for (const accountId of input.accountIds) {
-                perAccount.set(accountId, accountId === 'subject-0' ? 'manage' : accountId === 'subject-1' ? 'use' : null);
-            }
-            return new Map([[input.machineIds[0]!, perAccount]]);
-        });
+        // subject-0 may still do everything, subject-1 may still use the computer, the others lost it.
+        const grant = (accountId: string, accessLevel: 'admin' | 'view') => ({ id: `grant-${accountId}`, accountId, accessLevel,
+            accessClass: 'full', accountSelfRestricted: false, account: { status: 'active' } });
+        dbMocks.readMachineRoleGraphForMachinesInTx.mockResolvedValue(new Map([['machine-1', { id: 'machine-1', accountId: 'custodian-1',
+            kind: 'persistent', accessClass: 'full', managedResource: null, teamGrants: [], groupGrants: [],
+            accountGrants: [grant('subject-0', 'admin'), grant('subject-1', 'view')] }]]));
         dbMocks.forwardServerOwnedRpc.mockImplementation(async (args: { callParams: { kind?: string } }) => {
             if (args.callParams.kind === 'requesters') {
                 return { ok: true, result: { kind: 'requesters', coverage: 'complete', accountIds: subjectIds } };
