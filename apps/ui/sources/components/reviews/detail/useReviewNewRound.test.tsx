@@ -5,6 +5,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunGetRequestSchema, ExecutionRunGetResponseSchema, ExecutionRunPublicStateSchema, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ScmComparisonSource } from '@happier-dev/protocol/scm/comparison';
 import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -110,10 +111,12 @@ it('goes on from the last Run when the latest round never got one', async () => 
   } finally { await screen.unmount(); }
 });
 
-it.each([
+it.each<{ source: ScmComparisonSource; named: string }>([
   { source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/repo', number: 7 } }, named: '#7' },
   { source: { kind: 'branch', base: 'main', head: 'start-again-head' }, named: 'start-again-head' },
-] as const)('opens the start form for the same comparison when no round ever got a Run ($source.kind)', async ({ source, named }) => {
+])('opens the start form for the same comparison when no round ever got a Run ($source.kind)', async ({ source, named }) => {
+  // The form loads on demand; its first load is slower than the wait below.
+  await import('@/components/sessions/runs/launcher/reviewExecutionRunLaunchSelection');
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
     settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
   const { storage } = await import('@/sync/domains/state/storage');
