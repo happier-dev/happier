@@ -1,12 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { ModuleKind, transpileModule } from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 import { ingestPluginManifestV2 } from '../../../../../packages/protocol/src/plugins/manifest';
 import { QWEN_UI_DESCRIPTOR } from '../../../../../packages/plugins/qwen/src/ui/descriptor';
+import { readIndexedBundledDeclarationManifest } from '../../../src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '../../../src/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { decodePortablePluginBrandPng } from '../../../src/plugins/runtime/invocation/services/resources';
 import { renderBundledBrandAssetsTs } from './brandAssets';
 
 describe('bundled plugin brand assets', () => {
@@ -42,5 +45,23 @@ describe('bundled plugin brand assets', () => {
       expect(exports.CONNECTED_SERVICE_LOGO_SVG_XML?.['example.qwen/account']?.(theme)).toBe(serviceXml.replace('{{accent.orange}}', '#fedcba'));
       expect(exports.CONNECTED_SERVICE_LOGO_SVG_XML?.['example.other/account']).toBeUndefined();
     } finally { rmSync(rootDir, { recursive: true, force: true }); }
+  });
+
+  it('ships only artwork a Machine reads: a refused file is drawn as a letter', async () => {
+    const refused: string[] = [];
+    let read = 0;
+    for (const locator of BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS) {
+      const manifest = readIndexedBundledDeclarationManifest(resolve(import.meta.dirname, '../../..', locator.manifestRelativePath)) as {
+        id: string; brand?: { iconResourceId: string }; contributes: { resources?: { id: string; path?: string }[] };
+      };
+      if (!manifest.brand) continue;
+      const file = manifest.contributes.resources?.find(entry => entry.id === manifest.brand!.iconResourceId)?.path;
+      const directory = BUNDLED_FIRST_PARTY_PLUGIN_METADATA.find(entry => entry.pluginId === manifest.id)?.pluginPackageId;
+      if (!file || !directory) throw new Error(`Missing artwork: ${manifest.id}`);
+      read += 1;
+      if (!await decodePortablePluginBrandPng(readFileSync(resolve(import.meta.dirname, '../../../../../packages/plugins', directory, file)))) refused.push(manifest.id);
+    }
+    expect(read).toBeGreaterThan(20);
+    expect(refused).toEqual([]);
   });
 });
