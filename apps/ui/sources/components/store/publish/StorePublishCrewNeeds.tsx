@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readPortableCrewAccountPurposesV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SetupNeedsV1 } from '@happier-dev/protocol/sessions/creation/setupNeedsV1';
 
 import { emptyNeedAuthoring, type BotTemplateNeedAuthoring } from '@/components/sessions/bots/templates/botTemplateEditorBuffer';
@@ -12,8 +13,10 @@ import { useCrewCatalogMachineId } from '@/components/settings/crews/useCrewBrow
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useProfile } from '@/sync/domains/state/storage';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
+import { getConnectedAccountCatalogValue, subscribeConnectedAccountCatalogSnapshots } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { t } from '@/text';
 
 import { freezeArtifactForStore } from './freezeArtifactForStore';
@@ -40,19 +43,32 @@ export function StorePublishCrewNeeds({ scope, crew, onRevised, onSettled }: Rea
     const [authoring, setAuthoring] = React.useState<BotTemplateNeedAuthoring>(emptyNeedAuthoring);
     const [failure, setFailure] = React.useState<CrewActionFailure | null>(null);
     const machineId = useCrewCatalogMachineId(scope.serverId) ?? null;
-    // The setups name their Agent; the declarations this App already holds say which services it signs in to.
+    // The setups name their Agent; the declarations this App already holds say which services it signs in to. A chosen
+    // account always counts. An untouched one names a service only where the author has an account for it: their own, or
+    // a Team's they use. Both lists are the ones already held; publishing asks for neither.
     const { scope: agentScope, agentEntries } = useConnectedServicesAgents({ agents: 'cached' });
+    const ownAccounts = useProfile(profile => profile.connectedAccountsV4, ['connectedAccountsV4']);
+    const readDefaults = () => getConnectedAccountCatalogValue(scope, 'purposes').value;
+    const defaults = React.useSyncExternalStore(subscribeConnectedAccountCatalogSnapshots, readDefaults, readDefaults);
     const usedServices = React.useMemo(() => {
         if (!areServerAccountScopesEqual(agentScope, scope)) return [];
         const declared = agentEntries.flatMap(({ identity, backendTargetKey, connectedAccounts }) => identity
             ? connectedAccounts.map(({ purpose, service, exclusiveGroup }) => ({ backendTargetKey, service, exclusiveGroup,
                 purpose: { consumer: identity, purpose } })) : []);
-        const used = new Set(readPortableCrewAccountPurposesV1(crew.copy, agentTargetKey => {
+        const read = (declaredBy: Parameters<typeof readPortableCrewAccountPurposesV1>[1]) =>
+            new Set(readPortableCrewAccountPurposesV1(crew.copy, declaredBy).map(qualifiedPurposeKey));
+        const chosen = read(() => []);
+        const used = read(agentTargetKey => {
             const key = readBackendTargetKeyV2(agentTargetKey);
             return declared.filter(entry => key !== null && entry.backendTargetKey === key);
-        }).map(qualifiedPurposeKey));
-        return declared.filter(entry => used.has(qualifiedPurposeKey(entry.purpose))).map(entry => entry.service);
-    }, [agentEntries, agentScope, crew.copy, scope]);
+        });
+        const own = new Set(ownAccounts.map(({ ref }) => buildQualifiedPluginContributionKey(ref.service)));
+        const team = new Set(defaults?.teamResourceSelections?.map(({ purpose }) => qualifiedPurposeKey(purpose)));
+        return declared.filter(({ purpose, service }) => {
+            const key = qualifiedPurposeKey(purpose);
+            return chosen.has(key) || used.has(key) && (team.has(key) || own.has(buildQualifiedPluginContributionKey(service)));
+        }).map(entry => entry.service);
+    }, [agentEntries, agentScope, crew.copy, defaults, ownAccounts, scope]);
     const request = React.useRef(new AbortController());
     React.useEffect(() => {
         request.current = new AbortController();

@@ -17,6 +17,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { CONNECTED_ACCOUNT_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
+import { applyConnectedAccountCatalogSnapshot, resetConnectedAccountCatalogSnapshotsForTests } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 import { installConnectedServicesCommonModuleMocks } from '@/components/settings/connectedServices/connectedServicesTestHelpers';
 import type { StorePublication } from './storePublication';
 import { StorePublishCrewNeeds } from './StorePublishCrewNeeds';
@@ -42,6 +43,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
 
 beforeEach(() => {
     clearDaemonMergedProjectionCacheForTests();
+    resetConnectedAccountCatalogSnapshotsForTests();
     machineRpc.mockReset();
     machineRpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
         ? { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: { codex: {
@@ -79,7 +81,7 @@ async function openNeeds(connectedAccounts: SetupNeedsV1['connectedAccounts'], s
         unknown as NonNullable<StorePublication['crew']>;
     const onSettled = vi.fn();
     const screen = await renderScreen(<StorePublishCrewNeeds scope={scope} crew={crew} onRevised={() => {}} onSettled={onSettled} />, { wrapper });
-    return { screen, onSettled };
+    return { screen, onSettled, scope };
 }
 
 describe('what a published Crew works best with', () => {
@@ -104,15 +106,33 @@ describe('what a published Crew works best with', () => {
         expect(screen.find(node => node.props.testID === row.props.testID && 'title' in node.props).props.title).toBe('ChatGPT plan');
     });
 
-    // The setup shows "Each person's own account" ticked for every service until somebody chooses otherwise.
-    it('proposes the accounts of a setup nobody chose one in, and only the chosen one of several alternatives', async () => {
+    // The setup shows "Each person's own account" ticked for every service until somebody chooses otherwise: that names
+    // a service only once the author has an account for it, their own or a Team's they use.
+    it('proposes an untouched account once the App holds one the author uses, and a chosen one always', async () => {
+        const purposeOf = (purpose: string) => ({ consumer, purpose });
         const shown = (screen: Awaited<ReturnType<typeof openNeeds>>['screen']) => [serviceId, 'happier.connected-account.openai/openai',
             'happier.test.history/history'].map(id => screen.findByTestId(proposalOf(id)) !== null);
-        const untouched = await openNeeds([], {});
-        await vi.waitFor(() => expect(shown(untouched.screen)).toEqual([true, true, true]));
+        const { screen, scope } = await openNeeds([], {});
+        expect(shown(screen)).toEqual([false, false, false]);
+        const connect = () => act(async () => { storage.setState({ profile: { ...storage.getState().profile,
+            connectedAccountsV4: [{ ref: { service: keyService, accountId: 'work' }, revisionSemantics: 'revisioned', credentialRevision: 'revision-1',
+                status: 'connected', kind: 'token', authenticationModeId: 'api-key', configurationReady: true, configurationRevision: null,
+                displayName: 'Work key', scopes: [] }] } }); });
+        await connect();
+        expect(shown(screen)).toEqual([false, true, false]);
+        await act(async () => { applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 1, record: { key: 'purposes', value: {
+            v: 1, bindings: [], teamResourceSelections: [{ purpose: purposeOf('history'), teamId: 'team-a', selection: {
+                source: 'team_resource', resourceId: 'team-history', deliveryMode: 'brokered' } }],
+        } } }, true); });
+        expect(shown(screen)).toEqual([false, true, true]);
+        expect(machineRpc).not.toHaveBeenCalled();
+
+        // Codex signs in with one of its two model accounts at a time: the chosen one stands for both.
         const chosen = await openNeeds([]);
-        await vi.waitFor(() => expect(shown(chosen.screen)).toEqual([true, false, true]));
+        await connect();
+        expect(shown(chosen.screen)).toEqual([true, false, true]);
         const none = await openNeeds([], { connectedAccounts: null });
+        await connect();
         expect(shown(none.screen)).toEqual([false, false, false]);
     });
 
