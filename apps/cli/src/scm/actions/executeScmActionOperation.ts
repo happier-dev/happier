@@ -75,7 +75,7 @@ type RunMutation = <T>(operation: () => Promise<T>) => Promise<T>;
 
 /**
  * Every list of files counts its paths from the repository's own folder, so a write does too, also for a Session in a
- * folder inside it. A caller that may only write in its own folder is refused for a path outside it.
+ * folder inside it. A caller that may only write in its own folder is refused for a path outside it; the Machine's owner is not.
  */
 function atRepositoryRoot(context: ScmBackendContext, paths: readonly string[] = []): ScmBackendContext {
     const cwd = context.detection.rootPath ?? context.cwd;
@@ -128,6 +128,7 @@ export type ExecuteScmActionOperationParams = Readonly<{
     input: unknown;
     workingDirectory: string;
     accessPolicy?: FilesystemAccessPolicy;
+    repositoryPolicy?: FilesystemAccessPolicy;
     signal?: AbortSignal;
     registry?: ScmBackendRegistry;
     hostingProviderRegistry?: ResolvedScmHostingProviderRegistry;
@@ -180,6 +181,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
     const routeBase = {
         workingDirectory: params.workingDirectory,
         ...(params.accessPolicy ? { accessPolicy: params.accessPolicy } : {}),
+        ...(params.repositoryPolicy ? { repositoryPolicy: params.repositoryPolicy } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
         ...(params.registry ? { registry: params.registry } : {}),
     } as const;
@@ -208,7 +210,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
 
     switch (params.actionId) {
         case 'scm.suggestion.apply':
-            return runMutation(() => applySuggestions(params.input as scm.ScmSuggestionApplyRequest, routeBase));
+            return runMutation(() => applySuggestions(params.input as scm.ScmSuggestionApplyRequest, { ...routeBase, repositoryPolicy: undefined }));
         case 'scm.hostingRepository.get':
             return readScmHostingRepository({
                 selector: (params.input as ScmHostingRepositoryGetRequestV1).selector,
@@ -449,6 +451,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 ...routeBase,
                 onNonRepository: async ({ cwd }) => createNonRepositoryScmSnapshotResponse({ workingDirectory: params.workingDirectory, cwd }),
                 runWithBackend: async ({ context, selection }) => {
+                    atRepositoryRoot(context, request.mayWrite);
                     if (!selection.backend.statusSnapshot) {
                         return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.FEATURE_UNSUPPORTED, error: 'SCM backend operation is unavailable' };
                     }

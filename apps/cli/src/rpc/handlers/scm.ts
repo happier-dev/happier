@@ -398,6 +398,7 @@ export function registerScmHandlers(
                             ? { kind: 'restrictedRoots', roots: [scoped.cwd] } : machinePolicy;
                         const execute = () => scmRpcOperationContextStorage.run(
                             { context: operationContext, workingDirectory: scoped?.cwd ?? workingDirectory, accessPolicy,
+                                ...(isCustodian && scoped && !managed ? { repositoryPolicy: machinePolicy } : {}),
                                 ...(managedProject ? { managedProject } : {}) },
                             () => handler((unwrapTarget ? semanticInput : request) as TRequest, operationContext));
                         // Captured comparisons are kept per Account: a direct request reads those of the person admission named.
@@ -459,6 +460,7 @@ export function registerScmHandlers(
         },
         get workingDirectory() { return scmRpcOperationContextStorage.getStore()?.workingDirectory ?? workingDirectory; },
         get accessPolicy() { return scmRpcOperationContextStorage.getStore()?.accessPolicy ?? deps?.accessPolicy; },
+        get repositoryPolicy() { return scmRpcOperationContextStorage.getStore()?.repositoryPolicy; },
         registry: deps?.registry,
         hostingProviderRegistry: deps?.hostingProviderRegistry,
         deliverFileAtRevision: deps?.deliverFileAtRevision,
@@ -627,8 +629,8 @@ export function registerScmHandlers(
             rpcCompatibility: true,
         }) as ScmStatusSnapshotResponse;
     const runStatusSnapshot = (request: ScmStatusSnapshotRequest): Promise<ScmStatusSnapshotResponse> => {
-        // A preflight binds one launch to the checkout at this request.
-        if (request.worktreeComparison) return executeStatusSnapshot(request);
+        // A preflight binds one launch to the checkout at this request, and what may be written depends on who asks.
+        if (request.worktreeComparison || request.mayWrite) return executeStatusSnapshot(request);
         const key = statusSnapshotKey(request);
         const cached = statusSnapshotCache.get(key);
         if (cached && cached.expiresAtMs > Date.now()) {

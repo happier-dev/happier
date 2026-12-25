@@ -11,6 +11,8 @@ export const scmRpcOperationContextStorage = new AsyncLocalStorage<Readonly<{
   context: RpcHandlerContext;
   workingDirectory: string;
   accessPolicy: FilesystemAccessPolicy;
+  /** For this Machine's owner, their own policy: a file they name to change may be anywhere in the repository. */
+  repositoryPolicy?: FilesystemAccessPolicy;
   managedProject?: ManagedProjectRepository;
   workAdmissions?: ReadonlyMap<string, ScmWorkEvidenceAdmission['admissions'][number] | null>;
 }>>();

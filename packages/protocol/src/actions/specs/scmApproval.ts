@@ -19,7 +19,7 @@ const refuseInWords = (errorCode: string, sentence: string): ActionExecuteFailur
   ({ ok: false, errorCode, error: sentence, details: { explanation: sentence } });
 
 async function readRepository(deps: Pick<ActionExecutorDeps, 'scmActionExecute'>, operands: Readonly<Record<string, unknown>>,
-  context: ActionExecutorContext, view: Readonly<{ detail: ScmSnapshotDetail } | { operationStateVersion: 1 }>): Promise<Readonly<{ snapshot: ScmWorkingSnapshot; name: string }> | ActionExecuteFailure> {
+  context: ActionExecutorContext, view: Readonly<{ detail: ScmSnapshotDetail; mayWrite?: readonly string[] } | { operationStateVersion: 1 }>): Promise<Readonly<{ snapshot: ScmWorkingSnapshot; name: string }> | ActionExecuteFailure> {
   if (!deps.scmActionExecute) return refuseInWords('unsupported_action', 'The repository cannot be read from here.');
   let answer: unknown;
   try {
@@ -83,8 +83,18 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
   // Chosen files are counted from the request itself.
   const counted = spoken && question === 'commits' && operands.mode !== 'amend' && !operands.patches
     ? operands.scope === undefined ? 'staged' : readRecord(operands.scope).kind === 'all-pending' ? 'all' : null : null;
-  const read = await readRepository(deps, operands, context, { detail: counted ? 'summary' : 'facts' });
-  if ('ok' in read) return spoken ? read : null;
+  // Nobody is asked about files that would then be refused; the computer decides which those are.
+  const discarded = Array.isArray(operands.entries) ? operands.entries.flatMap(entry => {
+    const { path } = readRecord(entry);
+    return typeof path === 'string' && path ? [path] : [];
+  }) : [];
+  const read = await readRepository(deps, operands, context, { detail: counted ? 'summary' : 'facts', ...(discarded.length ? { mayWrite: discarded } : {}) });
+  if ('ok' in read) {
+    if (discarded.length && read.errorCode === SCM_OPERATION_ERROR_CODES.INVALID_PATH) {
+      return refuseInWords(read.errorCode, 'Not every one of these files is in a folder you may change, so nothing was discarded.');
+    }
+    return spoken ? read : null;
+  }
   const { snapshot, name } = read;
   const { head, upstream } = snapshot.branch;
   const changedFiles = counted === 'staged' ? snapshot.totals.includedFiles : counted ? snapshot.summary?.changedFiles : undefined;

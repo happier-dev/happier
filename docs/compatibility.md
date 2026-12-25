@@ -5774,6 +5774,15 @@ computation. A daemon without the field never produces a revision, so it is
 never sent one; there is no persisted format and no 0.2 reader of this field. Producer: `apps/cli/src/rpc/handlers/scmStatusSnapshotProjection.ts`;
 consumer: `apps/ui/sources/scm/scmRepositoryService.ts`.
 
+## Files a Git Action is about to change (unreleased 0.3)
+
+Before a discard is asked about, the optional `mayWrite` on `scm.status.snapshot`
+names its files. The Machine answers `INVALID_PATH` when the sender may not
+change every one of them, so nobody is asked about files that would then be
+refused. A daemon without the field ignores it and refuses at the write, as
+before. Producer: `packages/protocol/src/actions/specs/scmApproval.ts`;
+consumer: `apps/cli/src/scm/actions/executeScmActionOperation.ts`.
+
 ## Paged SCM capture reads (unreleased 0.3)
 
 Capture inputs add the closed `projection: { kind: 'index', cursor?, path?, limit? }`

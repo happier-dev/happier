@@ -67,6 +67,8 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
     request: TRequest;
     workingDirectory: string;
     accessPolicy?: FilesystemAccessPolicy;
+    /** Named files count from the repository: allowed anywhere in it, as far as this policy goes. Absent: `accessPolicy` decides. */
+    repositoryPolicy?: FilesystemAccessPolicy;
     onNonRepository: (args: { cwd: string; workingDirectory: string }) => Promise<TResponse> | TResponse;
     /** The question comes before the checkout: a folder that doesn't exist yet is no repository, not a lost one. */
     folderMayNotExistYet?: true;
@@ -131,14 +133,20 @@ export async function runScmRoute<TRequest extends ScmRequestBase, TResponse ext
                 context: Object.freeze({
                     ...resolved.context,
                     assertFilesystemPathAuthorized: (targetPath: string) => {
-                        const target = authorizeFilesystemPath({
-                            targetPath,
-                            defaultDirectory: cwdResult.cwd,
-                            accessPolicy: input.accessPolicy ?? resolveFilesystemAccessPolicy(),
-                            ...(currentWorkspaceSource().kind === 'target' ? { platform: 'linux' as const } : {}),
-                        });
-                        if (!target.valid) {
-                            throw Object.assign(new Error(target.error), { errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
+                        const { rootPath } = resolved.context.detection;
+                        const policies: readonly FilesystemAccessPolicy[] = input.repositoryPolicy && rootPath
+                            ? [{ kind: 'restrictedRoots', roots: [rootPath] }, input.repositoryPolicy]
+                            : [input.accessPolicy ?? resolveFilesystemAccessPolicy()];
+                        for (const accessPolicy of policies) {
+                            const target = authorizeFilesystemPath({
+                                targetPath,
+                                defaultDirectory: cwdResult.cwd,
+                                accessPolicy,
+                                ...(currentWorkspaceSource().kind === 'target' ? { platform: 'linux' as const } : {}),
+                            });
+                            if (!target.valid) {
+                                throw Object.assign(new Error(target.error), { errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH });
+                            }
                         }
                     },
                     ...(input.signal ? { signal: input.signal } : {}),
