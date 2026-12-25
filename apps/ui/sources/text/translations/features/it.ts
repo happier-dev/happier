@@ -16475,7 +16475,7 @@ const it: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Round ${round} concluso senza tutti i revisori`,
         eventRoundFailed: ({ round }) => `Il round ${round} non è riuscito a finire`,
         noMachineTitle: 'Apri le modifiche complete su una Machine che puoi usare',
-        noMachineReason: 'Queste modifiche sono su una Machine non condivisa con te. L’estratto di codice di ogni rilievo è qui sotto.',
+        noMachineReason: 'Queste modifiche sono su una Machine non condivisa con te.',
     },
     generated: {
         continues: ({ model }) => `${model} · prosegue la revisione`,

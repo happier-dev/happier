@@ -16467,7 +16467,7 @@ const ca: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Ronda ${round} acabada sense tots els revisors`,
         eventRoundFailed: ({ round }) => `La ronda ${round} no ha pogut acabar`,
         noMachineTitle: 'Obre els canvis complets en una Machine que puguis fer servir',
-        noMachineReason: 'Aquests canvis són en una Machine que no es comparteix amb tu. El fragment de codi de cada troballa és a sota.',
+        noMachineReason: 'Aquests canvis són en una Machine que no es comparteix amb tu.',
     },
     generated: {
         continues: ({ model }) => `${model} · continua la revisió`,

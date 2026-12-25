@@ -16468,7 +16468,7 @@ const de: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Runde ${round} ohne alle Prüfer abgeschlossen`,
         eventRoundFailed: ({ round }) => `Runde ${round} konnte nicht abgeschlossen werden`,
         noMachineTitle: 'Öffne die vollständigen Änderungen auf einem Rechner, den du nutzen kannst',
-        noMachineReason: 'Diese Änderungen liegen auf einem Rechner, der nicht mit dir geteilt ist. Der Codeausschnitt jedes Befunds steht unten.',
+        noMachineReason: 'Diese Änderungen liegen auf einem Rechner, der nicht mit dir geteilt ist.',
     },
     generated: {
         continues: ({ model }) => `${model} · setzt das Review fort`,

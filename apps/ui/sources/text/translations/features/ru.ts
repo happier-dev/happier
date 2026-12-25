@@ -16510,7 +16510,7 @@ const ru: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Раунд ${round} завершён не всеми рецензентами`,
         eventRoundFailed: ({ round }) => `Раунд ${round} не удалось завершить`,
         noMachineTitle: 'Откройте полные изменения на Machine, которой вы можете пользоваться',
-        noMachineReason: 'Эти изменения находятся на Machine, к которой у вас нет доступа. Фрагмент кода каждого замечания — ниже.',
+        noMachineReason: 'Эти изменения находятся на Machine, к которой у вас нет доступа.',
     },
     generated: {
         continues: ({ model }) => `${model} · продолжает ревью`,

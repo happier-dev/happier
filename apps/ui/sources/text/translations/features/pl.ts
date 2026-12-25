@@ -16500,7 +16500,7 @@ const pl: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Runda ${round} zakończona bez wszystkich recenzentów`,
         eventRoundFailed: ({ round }) => `Runda ${round} nie mogła się zakończyć`,
         noMachineTitle: 'Otwórz pełne zmiany na Machine, z której możesz korzystać',
-        noMachineReason: 'Te zmiany są na Machine, która nie jest Ci udostępniona. Fragment kodu każdego ustalenia jest poniżej.',
+        noMachineReason: 'Te zmiany są na Machine, która nie jest Ci udostępniona.',
     },
     generated: {
         continues: ({ model }) => `${model} · kontynuuje przegląd`,

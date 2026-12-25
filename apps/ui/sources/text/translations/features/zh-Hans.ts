@@ -16360,7 +16360,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `第 ${round} 轮已完成，但并非所有审查者都完成了`,
         eventRoundFailed: ({ round }) => `第 ${round} 轮未能完成`,
         noMachineTitle: '在你可用的 Machine 上打开完整更改',
-        noMachineReason: '这些更改位于未与你共享的 Machine 上。每项发现的代码片段在下方。',
+        noMachineReason: '这些更改位于未与你共享的 Machine 上。',
     },
     generated: {
         continues: ({ model }) => `${model} · 延续审查`,

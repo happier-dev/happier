@@ -16503,7 +16503,7 @@ const fr: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Tour ${round} terminé sans tous les relecteurs`,
         eventRoundFailed: ({ round }) => `Le tour ${round} n’a pas pu se terminer`,
         noMachineTitle: 'Ouvrez les modifications complètes sur une Machine que vous pouvez utiliser',
-        noMachineReason: 'Ces changements sont sur une Machine qui n’est pas partagée avec vous. L’extrait de code de chaque constat est ci-dessous.',
+        noMachineReason: 'Ces changements sont sur une Machine qui n’est pas partagée avec vous.',
     },
     generated: {
         continues: ({ model }) => `${model} · poursuit la revue`,

@@ -683,7 +683,7 @@ export const en: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `Round ${round} finished without every reviewer`,
         eventRoundFailed: ({ round }) => `Round ${round} couldn’t finish`,
         noMachineTitle: 'Open the full changes on a Machine you can use',
-        noMachineReason: 'These changes are on a Machine that isn’t shared with you. Each finding’s code excerpt is below.',
+        noMachineReason: 'These changes are on a Machine that isn’t shared with you.',
     },
     generated: {
         continues: ({ model }) => `${model} · continues the review`,

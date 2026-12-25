@@ -16420,7 +16420,7 @@ const ja: ReviewWalkthroughTranslations = {
         eventRoundPartial: ({ round }) => `ラウンド${round}は一部のレビュアーなしで完了`,
         eventRoundFailed: ({ round }) => `ラウンド${round}を完了できませんでした`,
         noMachineTitle: '使えるMachineで変更全体を開いてください',
-        noMachineReason: 'これらの変更は共有されていないMachine上にあります。各指摘のコード抜粋は下にあります。',
+        noMachineReason: 'これらの変更は共有されていないMachine上にあります。',
     },
     generated: {
         continues: ({ model }) => `${model} · レビューの続き`,
