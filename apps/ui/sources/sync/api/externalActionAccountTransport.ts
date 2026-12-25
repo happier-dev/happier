@@ -1247,7 +1247,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     if (!confirmedRun?.success) return failure('invalid_parameters');
                     requesterSettings ??= settingsParse((await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw);
                     workflowRunSources = await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
-                        artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }));
+                        artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }), account.accountId);
                     // A step starts when this device is no longer there, so its Roles and connected accounts go with the start.
                     const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     const choices = { request: confirmedRun.data, savedSources: workflowRunSources };

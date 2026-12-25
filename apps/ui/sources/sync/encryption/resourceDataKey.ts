@@ -38,6 +38,11 @@ export async function createResourceDataKey(input: Readonly<{
         : null;
 }
 
+/** Whether only this Account's own devices could have sealed this key, so the Home can't have put the content there. */
+export function isResourceDataKeyAuthoredByAccount(dataEncryptionKey: string): boolean {
+    return readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
+}
+
 /** Opens only the envelope supplied by the authorized resource, never an anchor key. */
 export async function openResourceDataKey(input: Readonly<{
     mode: 'plain' | 'e2ee';
@@ -50,5 +55,5 @@ export async function openResourceDataKey(input: Readonly<{
     const dataKey = await input.decryptDataEncryptionKey(input.dataEncryptionKey);
     return dataKey?.length === ENCRYPTED_DATA_KEY_V1_BYTES
         ? { mode: 'e2ee', dataKey, dataEncryptionKey: input.dataEncryptionKey,
-            ...(readEncryptedDataKeyEnvelopeV1Base64Tag(input.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG ? { authoredBy: 'account' } : {}) } : null;
+            ...(isResourceDataKeyAuthoredByAccount(input.dataEncryptionKey) ? { authoredBy: 'account' } : {}) } : null;
 }

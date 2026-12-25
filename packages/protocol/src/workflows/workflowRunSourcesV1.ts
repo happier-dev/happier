@@ -1,5 +1,6 @@
 import { ArtifactCallerAccessV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactRevisionProvenanceV1Schema } from '../artifacts/artifactBinaryV1.js';
+import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../artifacts/artifactSavedByV1.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -29,7 +30,8 @@ export type WorkflowRunSavedSourceV1 = Readonly<z.infer<typeof WorkflowRunSavedS
 export async function readWorkflowRunSavedSourcesV1(
   source: WorkflowRunStartRequestV1['source'],
   read: (artifactId: string) => Promise<Omit<WorkflowRunSavedSourceV1, 'header' | 'body'>
-    & Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown }> | null>,
+    & ArtifactAuthorFactsV1 & Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown }> | null>,
+  readerAccountId: string,
 ): Promise<WorkflowRunSavedSourceV1[]> {
   const sources = new Map<string, WorkflowRunSavedSourceV1>();
   const seen = new Set<string>();
@@ -54,7 +56,8 @@ export async function readWorkflowRunSavedSourcesV1(
     if (!artifact || typeof artifact.body !== 'string') continue;
     const { revision, header, body, access, provenance } = artifact;
     sources.set(artifactId, WorkflowRunSavedSourceV1Schema.parse({ artifactId, revision, header, body, access,
-      ...(provenance ? { provenance } : {}) }));
+      // The other computer can't check this any more, so the note leaves here only as far as this device can vouch for it.
+      ...(provenance && readArtifactSavedByV1(artifact, { accountId: readerAccountId, accountMode: artifact.readerAccountMode }) ? { provenance } : {}) }));
     let content: unknown;
     try { content = JSON.parse(body); } catch { continue; }
     const opened = WorkflowDefinitionArtifactBodyV1ReadSchema.safeParse(content);

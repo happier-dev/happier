@@ -963,7 +963,7 @@ function fixture(savedDefinition = definition) {
   let nextId = 0;
   let managedControllerMachineId: string | null = 'controller';
   const artifact = { artifactId: workflow, ownerAccountId: 'owner', access: 'owner' as const,
-    updatedAt: 100, provenance: undefined as ArtifactRevisionProvenanceV1 | undefined,
+    readerAccountMode: 'plain' as const, bodyWrittenBy: 'owner' as string | undefined, updatedAt: 100, provenance: undefined as ArtifactRevisionProvenanceV1 | undefined,
     header: { kind: 'workflow-definition.v1', definitionId: workflow,
       revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } },
     body: JSON.stringify({ kind: 'workflow-definition.v1', definition: savedDefinition }), revision: { headerVersion: 1, bodyVersion: 1 } };
@@ -972,6 +972,7 @@ function fixture(savedDefinition = definition) {
   let sourceReadFailure: Error | null = null;
   // Artifact reads/writes are the external persistent boundary; resolution and validation stay real.
   const artifactStore: WorkflowDefinitionArtifactOperations = {
+    readListScope: () => ({ accountId: 'owner', homeId: 'home-one' }),
     read: async (id) => { definitionReads++; if (sourceReadFailure) throw sourceReadFailure; return artifacts.get(id) ?? null; },
     list: async () => ({ items: [] }),
     create: async () => { throw new Error('Unexpected fixture Artifact write'); },
@@ -1199,6 +1200,8 @@ function fixture(savedDefinition = definition) {
       artifact.revision = { headerVersion: artifact.revision.headerVersion + 1, bodyVersion: artifact.revision.bodyVersion + 1 };
       artifact.header.revision = artifact.revision;
       artifact.provenance = savedBy ? { savedBy } : undefined;
+      // The Home remembers for good that somebody else wrote it.
+      if (savedBy?.accountId !== 'owner') artifact.bodyWrittenBy = undefined;
       artifact.updatedAt = savedAt;
     },
     replaceDefinition: (value: ReturnType<typeof WorkflowDefinitionV1Schema.parse>) => {

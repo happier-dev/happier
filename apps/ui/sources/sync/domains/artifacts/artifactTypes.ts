@@ -45,6 +45,8 @@ export interface Artifact {
     dataEncryptionKey: string;  // Base64 encoded encryption key (encrypted with user key)
     provenance?: string | null;
     provenanceDataEncryptionKey?: string | null;
+    /** The one Account the Home saw write this content. Exact reads only. */
+    bodyWrittenBy?: string;
     seq: number;
     createdAt: number;
     updatedAt: number;
@@ -121,6 +123,8 @@ export interface DecryptedArtifactBase {
     draft?: boolean;      // Optional draft flag - hides artifact from visible list when true
     body?: ArtifactBodyV1 | null;  // Only loaded when viewing full artifact
     provenance?: ArtifactRevisionProvenanceV1;
+    /** The one Account the Home saw write this content. Exact reads only. */
+    bodyWrittenBy?: string;
     /** The exact open-approval revision failed body admission before the body was evicted. */
     evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts';
     headerVersion: number;

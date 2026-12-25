@@ -3896,7 +3896,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       blocks: [{ kind: 'step', id: 'review', document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' } }],
     } });
     const priorBody = JSON.stringify({ ...JSON.parse(workflowBody('Prior review')), unknown: true });
-    let stored = { id: definitionId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
+    let stored = { id: definitionId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', bodyWrittenBy: 'owner',
       header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId, revision, metadata, savedBy, unknown: true }),
       body: encodePlainArtifactStoredContent({ body: workflowBody('Current review'), unknown: true,
         provenance: { savedBy: { kind: 'person', accountId: 'untrusted-actor' } } }),

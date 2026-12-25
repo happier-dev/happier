@@ -30,5 +30,6 @@ export function projectArtifactHttpHeaderRead(artifact: Omit<ArtifactHttpReadInp
         provenanceDataEncryptionKey: artifact.provenanceDataEncryptionKey ? privacyKit.encodeBase64(artifact.provenanceDataEncryptionKey) : null,
         dataEncryptionKey: privacyKit.encodeBase64(artifact.dataEncryptionKey), seq: artifact.seq,
         createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime(),
+        ...(artifact.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: artifact.bodyWrittenBy }),
     };
 }

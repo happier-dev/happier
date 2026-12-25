@@ -88,6 +88,7 @@ import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectRes
 
 import { getRandomBytes } from '@/api/encryption';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -2160,9 +2161,11 @@ export async function resolveWorkflowTriggerClaimSource(params: Readonly<{
   params.signal?.throwIfAborted();
   if (params.target.kind === 'inline') return { kind: 'inline', definition: params.target.definition };
   const artifactStore = openTriggerArtifactStore(params.credentials, params.encryption);
+  const accountId = readAccountIdFromToken(params.credentials.token);
   const definitions = createWorkflowDefinitionActions({
     artifactStore: {
       ...artifactStore,
+      readListScope: () => accountId ? { accountId, homeId: resolveServerHttpBaseUrl() } : null,
       // Trigger execution reads saved content. Artifact sharing owns recipient delivery.
       read: (id, options) => artifactStore.read(id, { ...options, prepareRecipients: false, allowHostedDeploymentRead: false,
         ownerAuthorshipRecovery: 'workflow', expectedOwner: params.expectedOwner }),

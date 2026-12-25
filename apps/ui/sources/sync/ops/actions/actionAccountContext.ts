@@ -1,4 +1,5 @@
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
+import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -1219,6 +1220,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         readGrants }) : {};
                 // Optional presentation never weakens the authoritative shared-input check above.
                 const audience = options?.includeGrants ? await readGrants().catch(() => null) : null;
+                const readerAccountMode = storageMode === 'plain' && artifact.bodyWrittenBy !== undefined
+                    ? await resolveAccountMode(options?.signal) : undefined;
                 assertCurrent();
                 throwIfAborted(options?.signal);
                 return { artifact, artifactId: artifact.id, header, body: artifact.body, storageMode,
@@ -1227,6 +1230,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
                     ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
                     provenance: artifact.provenance, updatedAt: artifact.updatedAt,
+                    ...(readerAccountMode ? { readerAccountMode } : {}),
+                    ...(isResourceDataKeyAuthoredByAccount(artifact.storageIdentity?.contentKeyEnvelope ?? '') ? { authoredBy: 'account' as const } : {}),
+                    ...(artifact.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: artifact.bodyWrittenBy }),
                     ...access, ...sharing,
                     ...(options?.includeGrants ? { grants: audience?.artifactId === artifactId
                         && audience.ownerAccountId === access.ownerAccountId ? audience.grants : null } : {}),

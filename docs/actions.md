@@ -818,6 +818,17 @@ Account wrote before the `writtenByOthers` migration is not marked, because the
 server has no earlier record of who wrote it. The surface's own layout read
 carries the fact (`othersCanWrite` beside `isShared`); a saved definition reads
 it once per revision through the same reader and mounts once it is known.
+
+An exact Artifact read also returns `bodyWrittenBy`: the owner's Account, as long as
+no other Account ever wrote the content. A Team's Artifact has none. A saved version
+names its author in `provenance`, which is only the writer's own word.
+`readArtifactSavedByV1` therefore takes a version for the reader's own only when the
+server names the reader in `bodyWrittenBy` and, on an encrypted Account, the content
+opened with the reader's own key. The reading Account's mode decides that, not the
+item's: an unencrypted item never counts as an encrypted Account's own, and an
+unknown mode counts as encrypted. Otherwise nobody is named, and the steps of that
+Workflow ask like steps somebody else saved.
+
 Static HTML still renders. The id keeps its existing spelling.
 It is not a transport surface: the mounting host supplies the class once, from
 the Session access projection or the surface it read, never from HTML input.

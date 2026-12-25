@@ -30,7 +30,7 @@ import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, readWidgetSurfaceArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
-import { ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -1758,11 +1758,21 @@ describe("Artifact document grants (real SQLite)", () => {
                 expect(listed.statusCode, listed.body).toBe(200);
                 return ArtifactAccessGrantsListResponseV1Schema.parse(listed.json()).writtenByOthers;
             };
+            // An author's note is the client's word. Only the Home can say that nobody else wrote the content.
+            const bodyWriter = async (artifactId: string, reader = owner.id) => {
+                const read = await app.inject({ method: "GET", url: `/v1/artifacts/${artifactId}`, headers: { "x-test-user-id": reader } });
+                expect(read.statusCode, read.body).toBe(200);
+                return ArtifactHttpReadV1Schema.parse(read.json()).bodyWrittenBy;
+            };
             expect(await ownerFact(written.id)).toBe(false);
+            expect(await bodyWriter(written.id)).toBe(owner.id);
+            expect(await bodyWriter(written.id, editor.id)).toBe(owner.id);
             // The editor writes; a header-free classification write by the editor alone would not count.
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: editor.id, artifactId: written.id, body: body("planted", 1) })))
                 .toMatchObject({ ok: true });
             expect(await ownerFact(written.id)).toBe(true);
+            expect(await bodyWriter(written.id)).toBeUndefined();
+            expect(await bodyWriter(written.id, editor.id)).toBeUndefined();
             // A grant change rewrites no content, so it does not forget who wrote it.
             await db.artifactGrant.updateMany({ where: { artifactId: written.id, accountId: editor.id }, data: { accessLevel: "view" } });
             expect(await ownerFact(written.id)).toBe(true);
@@ -1776,6 +1786,7 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: ownerOnly.id, body: body("mine", 1) })))
                 .toMatchObject({ ok: true });
             expect(await ownerFact(ownerOnly.id)).toBe(false);
+            expect(await bodyWriter(ownerOnly.id, viewer.id)).toBe(owner.id);
         });
     });
 

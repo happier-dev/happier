@@ -31,6 +31,7 @@ import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } 
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
+import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
@@ -79,7 +80,7 @@ export type WorkflowDefinitionArtifactReadResult = Readonly<{
   othersCanWrite?: boolean;
   provenance?: ArtifactRevisionProvenanceV1;
   updatedAt?: number;
-}>;
+}> & ArtifactAuthorFactsV1;
 export type WorkflowDefinitionArtifactOperations = Readonly<{
   /** Scope of the Artifact transport, used only for exact-selection continuations. */
   readListScope?: () => Readonly<{ accountId: string; homeId: string }> | null;
@@ -239,10 +240,12 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       throw contentUnavailable('revision_mismatch');
     }
     const definition = openDefinitionBody(artifact.body);
+    const saver = readArtifactSavedByV1(artifact, {
+      accountId: params.artifactStore.readListScope?.()?.accountId, accountMode: artifact.readerAccountMode });
     return { definitionId, revision: artifact.revision, definition, metadata: parsedHeader.data.metadata, access: artifact.access,
       ...(artifact.owner ? { owner: artifact.owner }
         : artifact.ownerAccountId ? { owner: { kind: 'account' as const, accountId: artifact.ownerAccountId } } : {}),
-      ...(artifact.provenance ? { savedBy: artifact.provenance.savedBy } : {}),
+      ...(saver ? { savedBy: saver } : {}),
       ...(artifact.updatedAt === undefined ? {} : { savedAt: artifact.updatedAt }) };
   };
   const read = async ({ definitionId, signal, requireAccountAuthorship }: WorkflowDefinitionRead) => {

@@ -25,6 +25,7 @@ import { ARTIFACT_UPLOAD_PATH_V1, decodeArtifactUploadMetadataV1 } from '@happie
 import { createWorkBoardArtifactPortV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import { artifactIdScopeMatchesAccountV1 } from '@happier-dev/protocol/artifacts/idScope';
+import { readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { createUiPromptLibraryArtifactStore } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { createUiArtifactAction } from './artifactActionDeps';
 import { createUiBotTemplateAction } from './botTemplateActionDeps';
@@ -2329,14 +2330,14 @@ describe('scoped Account workflow Artifact operations', () => {
             if (target.pathname === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
             if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
                 const body = readArtifactFixtureCreate(init);
-                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 9 };
+                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 9, bodyWrittenBy: 'artifact-account' };
                 return json(stored);
             }
             if (target.pathname === '/v1/artifacts') return json(stored ? [stored] : []);
             if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), id => {
                 if (id === 'transport-error') return { artifactId: id, ok: false, error: 'artifact_access_forbidden', status: 403, retryable: false };
                 if (id === 'locked') return { artifactId: id, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false };
-                return stored?.id === id ? { artifactId: id, ok: true, artifact: stored, recipientCensus: mode === 'plain' ? null : recipientCensus() }
+                return stored?.id === id ? { artifactId: id, ok: true, artifact: stored, recipientCensus: stored.encryptionMode === 'plain' ? null : recipientCensus() }
                     : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
             });
             if (target.pathname.endsWith('/transport-error')) return json({ error: 'denied' }, 403);
@@ -2377,7 +2378,20 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(storedHeader).toEqual(mode === 'plain' ? expectedHeader : { ...expectedHeader, sealedFor: { artifactId, ownerAccountId: 'artifact-account' } });
             expect(await port.read(artifactId)).toEqual({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
                 header: expectedHeader, body, storageMode: mode, updatedAt: 9,
+                // Beside the author's note: whom the Home saw write it, and whether it opened with this Account's own key.
+                bodyWrittenBy: 'artifact-account', ...(mode === 'e2ee' ? { authoredBy: 'account' } : { readerAccountMode: 'plain' }),
                 provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } }, revision: { headerVersion: 1, bodyVersion: 1 } });
+            // What this device seals into a start on somebody else's computer: the person's name goes along only as far as it can vouch for it.
+            const sealedName = async () => (await readWorkflowRunSavedSourcesV1({ kind: 'saved', definitionId: artifactId,
+                revision: { headerVersion: 1, bodyVersion: 1 } }, id => port.read(id), 'artifact-account'))[0]?.provenance?.savedBy.accountId;
+            expect(await sealedName()).toBe('artifact-account');
+            const own = stored;
+            // The Home alone calls this unencrypted, shared one the person's.
+            stored = { ...own!, ownerAccountId: 'somebody-else', access: 'edit', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent(expectedHeader), body: encodePlainArtifactStoredContent({ body }), provenanceDataEncryptionKey: null,
+                provenance: encodePlainArtifactStoredContent({ v: 1, artifactId, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId: 'artifact-account' } } }) };
+            expect(await sealedName()).toBe(mode === 'plain' ? 'artifact-account' : undefined);
+            stored = own;
             const page = await port.list({ limit: 1, cursor: 'incoming-cursor' });
             expect(page.items[0]).toMatchObject({ artifactId, ownerAccountId: 'artifact-account', access: 'owner', header: expectedHeader, headerVersion: 1, updatedAt: 9 });
             expect(page.nextCursor).toBe(context.encodeArtifactListCursor(page.items[0]!));

@@ -486,6 +486,8 @@ export interface ArtifactForCaller {
     sharedWithTeamScope?: ResourceTeamShareScopeV1;
     encryptionMode: "plain" | "e2ee";
     ownerEncryptionMode?: "plain" | "e2ee";
+    /** The one Account that wrote this content; absent when somebody else did, or when the Home can't say. */
+    bodyWrittenBy?: string;
     header: Uint8Array<ArrayBuffer>;
     body: Uint8Array<ArrayBuffer>;
     headerVersion: number;
@@ -847,7 +849,7 @@ function artifactRecipientReadSelect(actorAccountId?: string) {
 
 function artifactReadAdmissionSelect(actorAccountId?: string) {
     const facts = artifactAccessFactsSelect(actorAccountId);
-    return { ...facts, ...artifactRecipientReadSelect(actorAccountId) } as const;
+    return { ...facts, ...artifactRecipientReadSelect(actorAccountId), writtenByOthers: true } as const;
 }
 
 type ArtifactRecipientKeys = Prisma.ArtifactGetPayload<{
@@ -935,6 +937,11 @@ export async function readAdmittedArtifactEditorHeadersInTx(tx: Tx, actorAccount
     return readable;
 }
 
+/** Only a personal Artifact remembers whether anybody but its owner ever wrote it; a Team's Artifact names no writer. */
+export function projectArtifactBodyWriter(row: Readonly<{ accountId: string | null; writtenByOthers: boolean }>): Pick<ArtifactForCaller, 'bodyWrittenBy'> {
+    return row.accountId !== null && !row.writtenByOthers ? { bodyWrittenBy: row.accountId } : {};
+}
+
 function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
     & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'> & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference; currentRecipient?: CurrentAccountResourceRecipient }>, actorAccountId: string,
     recipientReadiness?: AccountRecipientEnvelopeReadiness, admittedAccess?: ArtifactAccess): ArtifactHeaderReadResult {
@@ -945,7 +952,7 @@ function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: 
             ...(row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } : {}) };
     }
     const read = projectArtifactHeaderForRecipient(row, actorAccountId, access, recipientReadiness, row.currentRecipient);
-    return read.ok ? { ok: true, artifact: { ...read.artifact,
+    return read.ok ? { ok: true, artifact: { ...read.artifact, ...projectArtifactBodyWriter(row),
         sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantContributionFacts(row), actorAccountId) } } : read;
 }
 
@@ -1461,7 +1468,7 @@ async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefi
 ) {
     const readRows = (ids: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere }, select: {
         ...artifactReadAdmissionSelect(actorAccountId),
-        body: includeBody, bodyVersion: true, provenance: includeProvenance, writtenByOthers: includeBody,
+        body: includeBody, bodyVersion: true, provenance: includeProvenance,
     } });
     const rows: Awaited<ReturnType<typeof readRows>> = [];
     // Admission carries only the caller's grants, memberships and key envelope.

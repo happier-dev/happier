@@ -91,6 +91,7 @@ import {
     type ArtifactMutationAdmission,
     type ArtifactMutationTransactionGuard,
     type ArtifactForCaller,
+    projectArtifactBodyWriter,
 } from "./artifactAccessService";
 import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContext, type MemoryDecisionAdmissionError } from './artifactMemoryDecisionAdmission';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
@@ -924,7 +925,7 @@ type ArtifactRow = {
     updatedAt: Date;
     publicAudience: 'retained' | 'none';
 } & Pick<ArtifactForCaller, 'kind' | 'kindHint' | 'owner' | 'ownerAccountId' | 'ownerDisplayName' | 'access'
-    | 'canManageGrants' | 'canDelete' | 'sharedTeamIds' | 'encryptionMode'>;
+    | 'canManageGrants' | 'canDelete' | 'sharedTeamIds' | 'encryptionMode' | 'bodyWrittenBy'>;
 
 function artifactOwnerScope(owner: ArtifactOwnerV1): Prisma.ArtifactWhereInput {
     return owner.kind === 'account' ? { accountId: owner.accountId } : { ownerTeamId: owner.teamId };
@@ -1100,6 +1101,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
             deletedAt: true,
             provenance: true,
             provenanceDataEncryptionKey: true,
+            writtenByOthers: true,
             pluginUiArtifact: {
                 select: {
                     release: {
@@ -1191,6 +1193,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
                 dataEncryptionKey: existing.dataEncryptionKey,
                 provenance: openedProvenance,
                 provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
+                ...projectArtifactBodyWriter(existing),
                 seq: existing.seq,
                 createdAt: existing.createdAt,
                 updatedAt: existing.updatedAt,
@@ -1434,6 +1437,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             dataEncryptionKey: params.dataEncryptionKey,
             provenance: params.provenance ?? null,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ?? null,
+            ...(teamOwned ? {} : { bodyWrittenBy: params.actorUserId }),
         },
     };
 }

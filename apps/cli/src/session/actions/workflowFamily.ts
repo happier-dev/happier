@@ -228,14 +228,18 @@ export function createCliWorkflowFamily(
   const workflowDefinitions: ReturnType<typeof createWorkflowDefinitionActions> | null = params.credentials
     ? createWorkflowDefinitionActions({ artifactStore: {
       ...roleArtifactStore!,
-      // An encrypted guest's sign-in can't open its saved Workflows here; its own device sent the ones this start uses.
-      read: async (artifactId, options) => params.credentials?.heldWorkflowRun?.savedSources?.find(source => source.artifactId === artifactId)
-        ?? await roleArtifactStore!.read(artifactId, {
-        ...(options?.signal ? { signal: options.signal } : {}),
-        prepareRecipients: false,
-        includeSharedAudience: false,
-        ...(options?.requireAccountAuthorship ? { ownerAuthorshipRecovery: 'workflow' as const } : {}),
-      }),
+      read: async (artifactId, options) => {
+        // An encrypted guest's sign-in can't open its saved Workflows here; its own device sent the ones this start uses.
+        const held = params.credentials?.heldWorkflowRun?.savedSources?.find(source => source.artifactId === artifactId);
+        // That device checked who wrote them before it sealed them, and left out a name it couldn't vouch for.
+        if (held) return { ...held, authoredBy: 'account', ...(held.provenance ? { bodyWrittenBy: held.provenance.savedBy.accountId } : {}) };
+        return await roleArtifactStore!.read(artifactId, {
+          ...(options?.signal ? { signal: options.signal } : {}),
+          prepareRecipients: false,
+          includeSharedAudience: false,
+          ...(options?.requireAccountAuthorship ? { ownerAuthorshipRecovery: 'workflow' as const } : {}),
+        });
+      },
       readPublicLinkResource: (id, signal) => roleArtifactStore!.readKeyholdingContent(id, { signal }),
       readListScope: () => actorAccountId ? { accountId: actorAccountId, homeId: actionHomeId } : null,
     },

@@ -5184,10 +5184,14 @@ describe('production workflow coordinator', () => {
   });
 
   it.each([
-    { who: 'the person', access: 'owner', stored: 'self', savedBy: { kind: 'person', accountId } },
+    { who: 'the person', access: 'owner', stored: 'self', bodyWrittenBy: accountId, savedBy: { kind: 'person', accountId } },
+    { who: 'nobody known, for their own that an editor may have changed', access: 'owner', stored: 'self', savedBy: undefined },
     { who: 'nobody known, for one shared with them', access: 'edit', stored: 'legacy', savedBy: undefined },
     { who: 'nobody known, for one shared with them unencrypted', access: 'edit', stored: 'plain', savedBy: undefined },
-  ] as const)('names $who as the one who saved a Workflow that starts by itself on an encrypted Account', async ({ access, stored, savedBy }) => {
+    { who: 'nobody known, for one shared with them that only the Home calls theirs', access: 'edit', stored: 'legacy', bodyWrittenBy: accountId, savedBy: undefined },
+    { who: 'nobody known, for one shared unencrypted that only the Home calls theirs', access: 'edit', stored: 'plain', bodyWrittenBy: accountId, savedBy: undefined },
+  ] satisfies ReadonlyArray<{ who: string; access: 'owner' | 'edit'; stored: 'self' | 'legacy' | 'plain'; bodyWrittenBy?: string;
+    savedBy: { kind: 'person'; accountId: string } | undefined }>)('names $who as the one who saved a Workflow that starts by itself on an encrypted Account', async ({ access, stored, bodyWrittenBy, savedBy }) => {
     const machineKey = new Uint8Array(32).fill(7);
     const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: {
       type: 'dataKey' as const, publicKey: x25519.getPublicKey(machineKey), machineKey, contentRoot: new Uint8Array(32).fill(17),
@@ -5202,7 +5206,7 @@ describe('production workflow coordinator', () => {
     const note = { v: 1, artifactId: runId, bodyVersion: 3, provenance: { savedBy: { kind: 'person', accountId } } };
     const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
-      id: runId, ownerAccountId: access === 'owner' ? accountId : 'account-2', access,
+      id: runId, ownerAccountId: access === 'owner' ? accountId : 'account-2', access, ...(bodyWrittenBy ? { bodyWrittenBy } : {}),
       ...(plain ? { encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, provenance: encodePlainArtifactStoredContent(note) }
         : { encryptionMode: 'e2ee', dataEncryptionKey: key.dataEncryptionKey, provenanceDataEncryptionKey: noteKey.dataEncryptionKey,
           provenance: encodeBase64(encryptWithDataKey(note, noteKey.dataKey)) }),
@@ -5224,13 +5228,36 @@ describe('production workflow coordinator', () => {
     }
   });
 
+  it('starts nothing from an own Workflow that the Home serves unencrypted to an encrypted Account', async () => {
+    const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
+    const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
+      id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
+      provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: { kind: 'person', accountId } } }),
+      header: encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1', definitionId: runId,
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'From the Home' } }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ kind: 'workflow-definition.v1', definition: { version: 1, inputs: [], defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } }, blocks: [onlyStep] } }) }),
+    } }));
+    const claim = (mode: 'plain' | 'e2ee') => resolveWorkflowTriggerClaimSource({ target: { kind: 'workflow', ref: runId },
+      credentials: { token: 'e30.eyJzdWIiOiJhY2NvdW50LTEifQ.signature', encryption: null },
+      encryption: { kind: 'available', witness: { mode, version: 1, contentKeyFingerprint: null } } });
+    try {
+      await expect(claim('e2ee')).rejects.toMatchObject({ code: 'artifact_account_mode_mismatch' });
+      await expect(claim('plain')).resolves.toMatchObject({ kind: 'saved', savedBy: { kind: 'person', accountId } });
+    } finally {
+      get.mockRestore();
+      release();
+    }
+  });
+
   it('reads a saved trigger source again after an edit through the real definition and Artifact owners', async () => {
     const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
     let version = 2;
     let prompt = 'Before edit';
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
       id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-      ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
+      ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', bodyWrittenBy: accountId,
       headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version,
       provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: version,
         provenance: { savedBy: { kind: 'person', accountId } },
@@ -5963,7 +5990,7 @@ describe('production workflow coordinator', () => {
     const release = publishServerHttpRuntimeOrigin('https://claim-home.example.test/', 'https');
     const get = vi.spyOn(axios, 'get').mockImplementation(async () => ({ status: 200, data: {
       id: runId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId,
       provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: runId, bodyVersion: 1, provenance: { savedBy: artifact.savedBy } }),
       header: encodePlainArtifactStoredContent(artifact.header), body: encodePlainArtifactStoredContent({ body: artifact.body }),
     } }));

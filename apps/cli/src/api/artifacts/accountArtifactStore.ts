@@ -208,6 +208,10 @@ export type AccountArtifact = ArtifactOwnerAccess & Readonly<{
   body: ArtifactBodyV1 | null;
   encryptionMode?: 'plain' | 'e2ee';
   authoredBy?: 'account';
+  /** The one Account the Home saw write this content. */
+  bodyWrittenBy?: string;
+  /** This Account's own mode, read only where an unencrypted item could count as its own. */
+  readerAccountMode?: ConnectedServiceAccountEncryptionMode;
   provenance?: ArtifactRevisionProvenanceV1;
   revision: AccountArtifactRevision;
   seq: number;
@@ -240,6 +244,7 @@ type StoredArtifactHeader = ArtifactOwnerAccess & Readonly<{
   kindHint?: string;
   dataEncryptionKey: string; seq: number; createdAt: number; updatedAt: number;
   provenance?: string | null; provenanceDataEncryptionKey?: string | null;
+  bodyWrittenBy?: string;
 }>;
 type StoredArtifact = StoredArtifactHeader & Readonly<{ body: string; bodyVersion: number }>;
 
@@ -561,6 +566,7 @@ function parseStoredArtifactHeader(raw: unknown): StoredArtifactHeader | null {
     ...(bodyVersion === null ? {} : { bodyVersion }), dataEncryptionKey: value.dataEncryptionKey, seq, createdAt, updatedAt,
     ...(typeof value.provenance === 'string' ? { provenance: value.provenance } : {}),
     ...(typeof value.provenanceDataEncryptionKey === 'string' ? { provenanceDataEncryptionKey: value.provenanceDataEncryptionKey } : {}),
+    ...(typeof value.bodyWrittenBy === 'string' ? { bodyWrittenBy: value.bodyWrittenBy } : {}),
     ...readStoredAccess(value) };
 }
 
@@ -1343,9 +1349,10 @@ export function createAccountArtifactStore(params: Readonly<{
         : sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, options?.signal,
           undefined, options?.authorizationHeaders),
     ]);
-    // What runs by itself on an encrypted Account names the saver only from the Account's own copy: nobody vouches for a shared one.
-    const namesSaver = !options?.ownerAuthorshipRecovery || stored.access === 'owner' || codec.authoredBy === 'account'
-      || await readPassiveAccountMode(options) === 'plain';
+    // Opening an own item already compared it with the Account's mode. For a shared one nothing did.
+    const readerAccountMode = codec.mode !== 'plain' || !provenance || stored.bodyWrittenBy === undefined ? undefined
+      : stored.access === 'owner' && !isHostedDisclosedPlainDeploymentArtifact(stored) ? codec.mode
+        : await readPassiveAccountMode(options).catch(() => 'unknown' as const);
     options?.signal?.throwIfAborted();
     return { artifactId: stored.id, header: header as Readonly<Record<string, unknown>>,
       ...projectOwnerAccess(stored),
@@ -1356,7 +1363,9 @@ export function createAccountArtifactStore(params: Readonly<{
       body,
       encryptionMode: codec.mode,
       ...(codec.authoredBy ? { authoredBy: codec.authoredBy } : {}),
-      ...(provenance && namesSaver ? { provenance } : {}),
+      ...(stored.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: stored.bodyWrittenBy }),
+      ...(readerAccountMode ? { readerAccountMode } : {}),
+      ...(provenance ? { provenance } : {}),
       revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
       seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt };
   };

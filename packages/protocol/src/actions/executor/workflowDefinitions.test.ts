@@ -644,10 +644,12 @@ describe('shared workflow definition create', () => {
       read: async () => artifact,
       // Home answers a repeated id with the row it already holds and writes nothing.
       create: async ({ savedBy, ...input }) => ({ acknowledged: artifact ??= { artifactId: input.artifactId, header: input.header, body: input.body,
-        ...(savedBy ? { provenance: { savedBy } } : {}), ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } } }),
+        ...(savedBy ? { provenance: { savedBy }, readerAccountMode: 'plain', bodyWrittenBy: savedBy.accountId } : {}),
+        ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } } }),
       update: async ({ savedBy, ...input }) => {
         const revision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
-        artifact = { ...input, ...(savedBy ? { provenance: { savedBy } } : {}), ownerAccountId: 'owner', access: 'owner', revision };
+        artifact = { ...input, ...(savedBy ? { provenance: { savedBy }, readerAccountMode: 'plain', bodyWrittenBy: savedBy.accountId } : {}),
+          ownerAccountId: 'owner', access: 'owner', revision };
         return { ok: true, revision };
       },
       list: async () => ({ items: [] }),
@@ -706,6 +708,7 @@ describe('shared workflow definition create', () => {
       body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), bodyVersion: 1,
       headerVersion: 1, updatedAt: 1, ...(provenance ? { provenance } : {}) };
     const store: WorkflowDefinitionArtifactOperations = {
+      readListScope: () => ({ accountId: 'owner', homeId: 'home' }),
       read: async () => ({ ...row, revision }), list: async () => ({ items: [row] }),
       create: async () => {}, update: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }), delete: async () => ({ ok: true }),
     };
@@ -717,6 +720,31 @@ describe('shared workflow definition create', () => {
       if (provenance) expect(result.savedBy).toEqual(provenance.savedBy);
       else expect(result).not.toHaveProperty('savedBy');
     }
+  });
+
+  it.each([
+    ['a plain Workflow only they wrote', { readerAccountMode: 'plain', bodyWrittenBy: 'owner' }, true],
+    ['an encrypted one that opens with their own key', { readerAccountMode: 'e2ee', authoredBy: 'account', bodyWrittenBy: 'owner' }, true],
+    ['one an editor may have changed', { readerAccountMode: 'plain' }, false],
+    ['an encrypted one an editor may have changed', { readerAccountMode: 'e2ee', authoredBy: 'account' }, false],
+    ['an encrypted one under a key somebody else sealed', { readerAccountMode: 'e2ee', bodyWrittenBy: 'owner' }, false],
+    ['an unencrypted one an encrypted Account has only the Home\'s word for', { encryptionMode: 'plain', readerAccountMode: 'e2ee', bodyWrittenBy: 'owner' }, false],
+    ['one read while the Account\'s mode is unknown', { encryptionMode: 'plain', readerAccountMode: 'unknown', bodyWrittenBy: 'owner' }, false],
+    ['one that comes without the Account\'s mode', { encryptionMode: 'plain', bodyWrittenBy: 'owner' }, false],
+    ['one the Home saw another Account write', { readerAccountMode: 'plain', bodyWrittenBy: 'editor' }, false],
+  ] as const)('takes a note that names the reader for their own save: %s', async (_name, facts, named) => {
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const savedBy = { kind: 'person' as const, accountId: 'owner' };
+    const store: WorkflowDefinitionArtifactOperations = {
+      readListScope: () => ({ accountId: 'owner', homeId: 'home' }),
+      read: async artifactId => ({ artifactId, header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision,
+        metadata: { title: 'Shared' }, previewSteps: ['Review'] }, body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
+      ownerAccountId: 'owner', access: 'owner', revision, provenance: { savedBy }, ...facts }),
+      list: async () => ({ items: [] }), create: async () => {}, delete: async () => ({ ok: true }),
+      update: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }),
+    };
+    const opened = await createWorkflowDefinitionActions({ artifactStore: store, encodeListCursor: () => 'cursor' }).read({ definitionId });
+    expect(opened.savedBy).toEqual(named ? savedBy : undefined);
   });
 
   it('discards unknown stored header fields when restoring a Workflow revision', () => {

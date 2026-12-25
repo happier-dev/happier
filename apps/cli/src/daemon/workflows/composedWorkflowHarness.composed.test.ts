@@ -900,7 +900,7 @@ it.each(['ordinary', 'claim-lost-during-startup'] as const)('delivers a saved th
     if (!String(url).endsWith('/v1/artifacts')) return await writeSessionReadiness(String(url), body);
     if (!body || typeof body !== 'object') throw new Error('Invalid Artifact HTTP write');
     artifact = { ...body, id: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId };
     return { status: 200, data: artifact };
   });
   const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
@@ -4412,7 +4412,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       expect(url).toMatch(/\/v1\/artifacts$/);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('artifact_boundary_invalid_write');
       storedArtifact = { ...body, id: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: mode,
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId };
       return { status: 200, data: storedArtifact };
     });
     if (savedSource && enrolled) vi.stubGlobal('fetch', vi.fn(async request => {

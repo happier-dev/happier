@@ -166,7 +166,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
       if (!String(url).endsWith('/v1/artifacts')) return await post(url, body, options);
       if (!body || typeof body !== 'object') throw new Error('Invalid Artifact HTTP write');
       artifact = { ...body, id: definitionId, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain',
-        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: accountId };
       return { status: 200, data: artifact };
     });
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {

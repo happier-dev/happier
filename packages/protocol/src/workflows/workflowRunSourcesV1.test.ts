@@ -24,6 +24,26 @@ it('brings the started Workflow and each saved Workflow inside it once, and leav
   expect(inline.map(source => source.artifactId)).toEqual([id(3)]);
 });
 
+it("brings the person's name along only for a Workflow and a child that they alone wrote", async () => {
+  const bodies = new Map([[id(1), definition(id(2), id(3))], [id(2), definition()], [id(3), definition()]]);
+  const own = { readerAccountMode: 'e2ee' as const, authoredBy: 'account' as const, bodyWrittenBy: 'person' };
+  const saved = await readWorkflowRunSavedSourcesV1({ kind: 'saved', definitionId: id(1), revision: { headerVersion: 1, bodyVersion: 1 } },
+    async artifactId => ({ artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1' },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: bodies.get(artifactId) }), access: 'owner' as const,
+      provenance: { savedBy: { kind: 'person' as const, accountId: artifactId === id(3) ? 'editor' : 'person' } },
+      ...(artifactId === id(1) ? own : { ...own, bodyWrittenBy: undefined }) }), 'person');
+  expect(saved.map(source => source.provenance?.savedBy.accountId)).toEqual(['person', undefined, 'editor']);
+});
+
+it("leaves the person's name behind when an encrypted Account has only the Home's word for it", async () => {
+  const saved = await readWorkflowRunSavedSourcesV1({ kind: 'saved', definitionId: id(1), revision: { headerVersion: 1, bodyVersion: 1 } },
+    async artifactId => ({ artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, header: { kind: 'workflow-definition.v1' },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition: definition(...(artifactId === id(1) ? [id(2)] : [])) }), access: 'edit' as const,
+      provenance: { savedBy: { kind: 'person' as const, accountId: 'person' } }, bodyWrittenBy: 'person',
+      storageMode: 'plain' as const, readerAccountMode: 'e2ee' as const }), 'person');
+  expect(saved.map(source => source.provenance)).toEqual([undefined, undefined]);
+});
+
 it('finds each Session a start names, and takes no other text for one', () => {
   const send = (blockId: string, sessionId: unknown) => ({ kind: 'action', id: blockId, actionId: 'session.message.send',
     input: { sessionId, message: { kind: 'input', name: 'note' } } });
