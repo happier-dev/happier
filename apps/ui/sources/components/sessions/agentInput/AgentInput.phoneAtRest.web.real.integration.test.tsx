@@ -114,10 +114,10 @@ describe('the empty composer at rest, as a browser lays it out', () => {
     expect(Math.abs(statusLineOffset)).toBeLessThanOrEqual(0.5);
   });
 
-  it('keeps the desktop anatomy: content 18 in from the card at 1024', async () => {
+  it('keeps the desktop anatomy: content 16 in from the card at 1024, whose light edge draws no line', async () => {
     const { contentInset } = await measureEmptyComposer(1024);
-    expect(contentInset).toBeGreaterThanOrEqual(17.5);
-    expect(contentInset).toBeLessThanOrEqual(18.5);
+    expect(contentInset).toBeGreaterThanOrEqual(15.5);
+    expect(contentInset).toBeLessThanOrEqual(16.5);
   });
 });
 

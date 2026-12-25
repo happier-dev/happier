@@ -55,7 +55,7 @@ export const AGENT_INPUT_PANEL_PADDING_BOTTOM = 8;
 /**
  * The field's own breathing room above and below its text: the step between the typed line and the chip rail.
  * The card's top padding is derived from its side padding (`resolveAgentInputPanelPaddingTop`), so the typed
- * line sits as far down as it sits in: 12 on a phone (lab D13's content inset), 18 on wider layouts.
+ * line sits as far down as it sits in: 12 on a phone (lab D13's content inset), 16 on wider layouts.
  */
 export const AGENT_INPUT_FIELD_PADDING_Y = 5;
 export const AGENT_INPUT_NATIVE_FIELD_PADDING_Y = 8;
