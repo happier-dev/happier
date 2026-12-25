@@ -82,6 +82,10 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
                 platform: 'web', target: { kind: 'externalUrl', targetId: 'fixture', url } })).toMatchObject({ status: 'dispatched' });
             const handle = capture.resolvePageHandle(view);
             if (!handle) throw new Error('Static view not bound');
+            // Opening returns before the page has replaced the empty one, and a script in that one is cut off.
+            await vi.waitFor(async () => expect(await capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
+                params: { expression: 'document.querySelector("h1") !== null && document.readyState === "complete"', returnByValue: true } }))
+                .toMatchObject({ result: { value: true } }));
             const settle = () => capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
                 params: { expression: 'new Promise(resolve=>setTimeout(resolve,500))', awaitPromise: true } });
             if (existingViewer) viewer = await producer.start({ view, purpose: 'humanViewer', onFrame: () => {} });

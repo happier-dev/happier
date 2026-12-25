@@ -43,7 +43,9 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
                 + '<label>QA password<input type="password"></label><label>CSS masked<input></label>'
                 + '<div><label>Shadow password<input type="password"></label></div>'
                 + '<button id="confirm">Accept input</button><button>Sign in with QA provider</button>'
-                + '<a id="download" href="/download" download="QALOGIN.txt">Download QA file</a>');
+                // Two line fragments at opposite ends, whatever font this computer has.
+                + '<p><span style="display:inline-block;width:400px"></span>'
+                + '<a id="download" href="/download" download="QALOGIN.txt">Download<br>QA file</a></p>');
         });
         await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
         const address = server.address();
