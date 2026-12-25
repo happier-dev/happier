@@ -18,6 +18,7 @@ import {
 } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { registerSessionHumanPresenceAccessChangePublisher } from "@/app/session/humanPresence/sessionHumanPresenceService";
+import { readSessionDataKeyEnvelopePage } from "@/app/session/encryption/sessionDataKeyEnvelopeService";
 import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { buildMessageUpdatedUpdate } from "@/app/events/eventRouter";
 import { createSessionMessageFromPending } from "@/app/session/pending/pendingMessageTranscriptCommit";
@@ -192,6 +193,42 @@ describe("canonical transcript sequence writer on SQLite", () => {
         expect(await inTx(tx => writeSessionTranscriptMessageInTx(tx, noPart))).toMatchObject({ ok: false });
 
         expect(await db.session.count({ where: { id: session.id, seq: 1 } })).toBe(1);
+    });
+
+    it("asks the owner's computer for a Team member's key when the first import makes an encrypted Session visible", async () => {
+        const [owner, member] = await Promise.all([0, 1].map(() => db.account.create({ data: {
+            publicKey: randomUUID(), ...createSignedAccountContentBinding(), encryptionMode: "e2ee",
+        } })));
+        const team = await db.team.create({ data: { name: randomUUID() } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner!.id, role: "owner" },
+            { teamId: team.id, accountId: member!.id, role: "member" },
+        ] });
+        const session = await db.session.create({ data: {
+            accountId: owner!.id, tag: randomUUID(), encryptionMode: "e2ee", metadata: STORED_SHARED_METADATA,
+            currentStorageState: "machine_only",
+        } });
+        await db.sessionGrant.create({ data: { principalKind: "team", sessionId: session.id, teamId: team.id,
+            accessLevel: "view", effectiveAt: new Date() } });
+        const claim = { sessionId: session.id, operationId: randomUUID(), operationClaimId: randomUUID() };
+        const execute = (command: unknown) => executeExternalSessionHistoricalImportCommand({
+            actorUserId: owner!.id, transportMachineId: "historical-shared-fixture", command,
+        });
+        const keyRequests = () => db.accountChange.count({ where: { accountId: owner!.id, kind: "share", entityId: session.id } });
+        const audience = () => readSessionDataKeyEnvelopePage({ actorAccountId: owner!.id, sessionId: session.id,
+            query: { state: "all", limit: 10 }, authentication: createPresentUserSessionAccessAuthentication(owner!.id) });
+
+        await expect(execute({ v: 1, kind: "begin", claim, expectedRevision: 0,
+            expectedPriorStableStorage: { state: "machine_only" },
+        })).resolves.toMatchObject({ kind: "ready" });
+        expect(await keyRequests()).toBe(0);
+        expect(JSON.stringify(await audience())).not.toContain(member!.id);
+
+        await expect(execute({ v: 1, kind: "finalize", claim, expectedRevision: 0,
+            expectedAcceptedThroughServerSeq: 0,
+        })).resolves.toMatchObject({ kind: "finalized" });
+        expect(await keyRequests()).toBe(1);
+        expect(JSON.stringify(await audience())).toContain(member!.id);
     });
 
     it("uses historical overlap evidence only to preserve matching published or staged inline rows", async () => {

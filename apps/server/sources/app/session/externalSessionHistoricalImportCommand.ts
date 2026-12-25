@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ExternalSessionOperationSocketCommandV1Schema, makeExternalSessionHistoricalImportBatchIdV1, validateExternalSessionOperationSocketBatchV1, type ExternalSessionOperationClaimV1, type ExternalSessionOperationSocketBatchLimitsV1, type ExternalSessionOperationSocketCommandV1, type ExternalSessionOperationSocketResponseV1 } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import { ExternalSessionMaterializationPublicationV1Schema, type ExternalSessionMaterializationPublicationV1, type ExternalSessionPriorStableStorageV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 
+import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { prepareSessionAccountCursorLocks } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { initializeExternalLinkedSessionStorage } from "@/app/session/externalLinkedSessionStorageInitialization";
@@ -1699,6 +1700,15 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             });
             if (transitioned.count !== 1) {
                 throw new HistoricalImportStorageStateTransitionConflictError();
+            }
+            // People it was shared with before can open it from now on. Their keys come from
+            // the owner's computer, which counts only people who can see the Session.
+            if (job.priorStorageState === "machine_only" && await tx.session.count({
+                where: { id: session.id, encryptionMode: "e2ee", grants: { some: {} } },
+            }) > 0) {
+                await markAccountChanged(tx, {
+                    accountId: params.actorUserId, kind: "share", entityId: session.id,
+                });
             }
             const visibleSessionSeq = resolveVisibleSessionSeq({
                 ...session,

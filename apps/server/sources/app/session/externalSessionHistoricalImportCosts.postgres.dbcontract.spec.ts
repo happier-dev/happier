@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { inTx } from '@/storage/inTx';
 import { recordDriverStatements } from '@/testkit/driverStatements';
 import { executeExternalSessionHistoricalImportCommand } from './externalSessionHistoricalImportCommand';
 
@@ -96,5 +98,28 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('E
             readsFrom('SessionSystemRecord').length,
             `finalize SessionSystemRecord SELECTs: ${readsFrom('SessionSystemRecord').length}`,
         ).toBe(1);
+    });
+
+    it('publishes a shared encrypted Session while its owner\'s Account changes elsewhere', async () => {
+        const [owner, person] = await Promise.all([0, 1].map(() => db.account.create({ data: { encryptionMode: 'e2ee' } })));
+        const shared = await db.session.create({ data: { accountId: owner!.id, tag: `hist-shared-${randomUUID()}`, metadata: '{}',
+            encryptionMode: 'e2ee', currentStorageState: 'machine_only',
+            grants: { create: { principalKind: 'account', accountId: person!.id, createdByAccountId: owner!.id, accessLevel: 'view' } } } });
+        try {
+            const claim = { sessionId: shared.id, operationId: randomUUID(), operationClaimId: randomUUID() };
+            const execute = (command: object) => executeExternalSessionHistoricalImportCommand({
+                actorUserId: owner!.id, transportMachineId: machineId, limits: { maxItems: 100, maxSerializedBytes: 1_000_000 }, command: { v: 1, claim, expectedRevision: 0, ...command } });
+            expect(await execute({ kind: 'begin', expectedPriorStableStorage: { state: 'machine_only' } })).toMatchObject({ kind: 'ready' });
+            const [finalized] = await Promise.all([
+                execute({ kind: 'finalize', expectedAcceptedThroughServerSeq: 0 }),
+                ...Array.from({ length: 5 }, () => inTx(tx => markAccountChanged(tx, {
+                    accountId: owner!.id, kind: 'session', entityId: shared.id }))),
+            ]);
+            expect(finalized).toMatchObject({ kind: 'finalized' });
+            expect(await db.accountChange.count({ where: { accountId: owner!.id, kind: 'share', entityId: shared.id } })).toBe(1);
+        } finally {
+            await db.session.delete({ where: { id: shared.id } });
+            await db.account.deleteMany({ where: { id: { in: [owner!.id, person!.id] } } });
+        }
     });
 });
