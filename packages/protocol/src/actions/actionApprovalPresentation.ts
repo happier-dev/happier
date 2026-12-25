@@ -63,8 +63,9 @@ import { TEAM_GROUP_UPDATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1, TEAM_SETU
 import { HomeGovernancePolicySetInputV1Schema } from '../home/governance/policy.js';
 import { SERVER_CONFIG_REGISTRY_BASE } from '../serverConfig/registry.js';
 import { MACHINE_PRESET_ACTION_IDS_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
-import { MACHINE_POOL_ACTION_IDS_V1 } from '../machines/pools/actionIdsV1.js';
-import { MachinePoolCreateActionInputV1Schema, MachinePoolUpdateActionInputV1Schema } from '../machines/pools/v1.js';
+import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { MACHINE_POOL_ACTION_IDS_V1, MACHINE_POOL_CREATE_ACTION_ID_V1 } from '../machines/pools/actionIdsV1.js';
+import { MachinePoolUpdateActionInputV1Schema } from '../machines/pools/v1.js';
 import {
   PluginChangePendingReviewResultSchema,
   type PluginChangePendingReviewResult,
@@ -485,6 +486,21 @@ function describeApprovalOperandReference(path: string, value: unknown, inputTyp
     : describeApprovalKeyReference(leaf, value);
 }
 
+/** An identifier assigned by this request cannot be used to read an existing record. */
+function describeCreatedIdentityPath(actionId: string): string | undefined {
+  switch (actionId) {
+    case ARTIFACT_CREATE_ACTION_ID_V1: return 'artifactId';
+    case 'crews.create': return 'crewId';
+    case 'roles.create': return 'roleId';
+    case 'launch_profiles.create': return 'profile.id';
+    case MACHINE_PRESET_CREATE_ACTION_ID_V1:
+    case 'artifact.folders.create': return 'id';
+    case MACHINE_POOL_CREATE_ACTION_ID_V1: return 'poolId';
+    case 'prompt_doc.create': return 'createFolder.id';
+    default: return undefined;
+  }
+}
+
 /** A host Action's own reading of one of its operands, ahead of the readings every Action shares. */
 function describeActionSpecificApprovalReference(actionId: string, field: ActionInputFieldHint, value: unknown, input: unknown): ApprovalActionReference | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined;
@@ -501,7 +517,7 @@ function describeActionSpecificApprovalReference(actionId: string, field: Action
     return { kind: field.path === 'groupId' ? 'group' : 'teamMembership', id: value.trim(), teamId: input.teamId.trim() };
   }
   if (actionId.startsWith('artifact.') && field.path === 'artifactId') return { kind: 'artifact', id: value };
-  if (actionId.startsWith('crews.') && field.path === 'crewId' && actionId !== 'crews.create') return { kind: 'artifact', id: value };
+  if (actionId.startsWith('crews.') && field.path === 'crewId') return { kind: 'artifact', id: value };
   // A saved Role is its Artifact; a built-in one has a readable id and is changed through roles.override.*.
   if ((actionId === 'roles.update' || actionId === 'roles.delete') && field.path === 'roleId') return { kind: 'artifact', id: value };
   if (actionId.startsWith('launch_profiles.') && (field.path === 'id' || field.path === 'profileId')) return { kind: 'launchProfile', id: value };
@@ -1639,7 +1655,9 @@ export function describeApprovalActionFields(input: Readonly<{
       ? (path, value, args, parent) => declaredReferenceForField(path, value, args, parent)
         ?? fallbackReferenceForField(path, value, args)
       : declaredReferenceForField ?? fallbackReferenceForField;
+  const createdIdentityPath = describeCreatedIdentityPath(input.actionId);
   const technicalPaths = [
+    ...(createdIdentityPath ? [createdIdentityPath] : []),
     ...(spec.approvalPresentation?.technicalInputPaths ?? []).flatMap((entry: ApprovalTechnicalInputPath) => {
       if (typeof entry === 'string') return [entry];
       const discriminant = getApprovalFieldValues(presentationInput, entry.when.path);
@@ -1656,8 +1674,6 @@ export function describeApprovalActionFields(input: Readonly<{
         ['basis.operationId', 'basis.admittedInputDigest', 'steps.[].id', 'nativeFacts.[].stepId', 'planDigest']
           .map(path => `machine.targets.[].${plan}.[].plan.${path}`)),
     ] : []),
-    ...(input.actionId === MACHINE_PRESET_CREATE_ACTION_ID_V1 ? ['id'] : []),
-    ...(spec.inputSchema === MachinePoolCreateActionInputV1Schema ? ['poolId'] : []),
   ];
   const codePaths = spec.approvalPresentation?.codeInputPaths ?? [];
   for (const path of [...technicalPaths, ...codePaths, ...(review?.clearInputPaths ?? []), ...(review?.absentInputPaths ?? []),
@@ -1762,7 +1778,9 @@ export function describeApprovalActionFields(input: Readonly<{
       }
     }
     if (value === null) continue;
-    const reference = reachPlace ? describeApprovalPlaceReference(values[0]) : describeApprovalReference(input.actionId, field, values, presentationInput, referenceForField);
+    const reference = field.path === createdIdentityPath ? undefined
+      : reachPlace ? describeApprovalPlaceReference(values[0])
+        : describeApprovalReference(input.actionId, field, values, presentationInput, referenceForField);
     // A typed value that reads as one word or path ("Directory  /repo") needs no entries under it.
     const kindValue = !isMachineCatalogAction && field.widget === 'json' && !reference && !referenceFields.has(field.path) && !place?.success && values.length === 1
       ? readApprovalKindValue(values[0]) : null;

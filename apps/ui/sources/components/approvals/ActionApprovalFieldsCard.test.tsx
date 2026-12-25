@@ -34,6 +34,39 @@ import { DiscussionReplyDestinationResultV1Schema } from '@happier-dev/channels-
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary } from './actionApprovalPresentation';
 
+it('shows the title on a document creation approval without reading its future document', async () => {
+    const actionId = 'artifact.create';
+    const artifactId = '22222222-2222-4222-8222-222222222222';
+    const title = 'Release checklist';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({ artifactId, header: { title }, body: 'Verify the release.' });
+    const request = { actionId, actionArgs, status: 'open' } satisfies ApprovalFieldsRequest;
+    const presentation = describeApprovalActionFields(request);
+    expect(readActionApprovalSubject(request)).toBeUndefined();
+    expect(presentation.rows).toContainEqual(expect.objectContaining({ path: 'header', entries: expect.arrayContaining([
+        expect.objectContaining({ label: 'Title', value: title }),
+    ]) }));
+    const screen = await renderScreen(<ActionApprovalFieldsCard request={request} presentation={presentation} />);
+    expect(screen.getTextContent()).toContain(title);
+    expect(screen.getTextContent()).not.toContain(t('common.loading'));
+    expect(screen.getTextContent()).not.toContain(artifactId);
+
+    expect(readActionApprovalSubject({ actionId: 'artifact.update', actionArgs: { artifactId } }))
+        .toEqual({ kind: 'artifact', id: artifactId });
+});
+
+it.each([
+    { actionId: 'machines.presets.create', path: 'id' },
+    { actionId: 'machines.pools.create', path: 'poolId' },
+    { actionId: 'roles.create', path: 'roleId' },
+    { actionId: 'artifact.folders.create', path: 'id' },
+] as const)('leaves the future identity in Technical details for $actionId', ({ actionId, path }) => {
+    const id = '22222222-2222-4222-8222-222222222222';
+    const presentation = describeApprovalActionFields({ actionId, actionArgs: { [path]: id, name: 'New workspace' } });
+    const identity = presentation.rows.find(row => row.path === path);
+    expect(identity).toMatchObject({ kind: 'value', value: id, technical: true });
+    expect(identity).not.toHaveProperty('reference');
+});
+
 it.each([
     { actionId: 'machines.managed.delete', actionArgs: { homeId: 'home-a', managedId: 'managed-a', expectedRevision: 2,
         intent: 'delete', when: 'now', reviewedDependencies: true } },
