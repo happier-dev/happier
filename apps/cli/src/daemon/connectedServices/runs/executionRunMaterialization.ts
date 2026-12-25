@@ -66,6 +66,8 @@ import {
 import {
     CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES,
     ConnectedServiceRunCurrentnessErrorCodeSchema,
+    type ConnectedServiceRunBroughtAgents,
+    type ConnectedServiceRunBroughtAgentsReader,
     type ConnectedServiceRunMaterializationHandler,
     type ConnectedServiceRunMaterializeRequest,
     type ConnectedServiceRunReleaseHandler,
@@ -114,6 +116,8 @@ type CapturedExecutionRunRunnerIdentity = Readonly<{
      * Such a Run has no refresh or switch target, because the account's own computer renews it.
      */
     lentConnectedAccounts?: ReadLentConnectedAccounts;
+    /** The own Agents a guest's device sent for the Runs of this Session. */
+    broughtAgents?: NonNullable<ConnectedServiceRunBroughtAgents>;
     isCurrent(): boolean;
 }>;
 
@@ -267,6 +271,7 @@ export type LentRunAccounts = Readonly<{ connectedAccountsOwner: ConnectedAccoun
 
 export type ExecutionRunConnectedServicesBridge = Readonly<{
     materialize: ConnectedServiceRunMaterializationHandler;
+    readBroughtAgents: ConnectedServiceRunBroughtAgentsReader;
     /** A Run on lent accounts keeps them until it ends. Null for a Run whose accounts can change, which its target answers. */
     readLentRunCurrent: (input: Readonly<{ runId: string; runnerPid: number }>) => boolean | null;
     /** Where such a Run's Agent finds the accounts opened for it. They may differ from its Session's. */
@@ -1350,6 +1355,14 @@ export function createExecutionRunConnectedServicesBridge(
         return entry?.lent ? entry.runnerPid === runnerPid && entry.authorityActive && !entry.retiring && entry.isCurrent() : null;
     };
 
+    const readBroughtAgents: ConnectedServiceRunBroughtAgentsReader = async ({ definitionId, ...run }) => {
+        const runner = await deps.captureRunnerIdentity(run);
+        if (runner && 'failureCause' in runner) return runStateUnavailable(runner);
+        if (!runner || !runner.isCurrent()) return blocked('Execution-run connected services runner identity is not current');
+        const agents = runner.broughtAgents?.agents.filter(({ definition }) => definition.id === definitionId) ?? [];
+        return { brought: runner.broughtAgents && agents.length > 0 ? { accountId: runner.broughtAgents.accountId, agents } : null };
+    };
+
     const readLentRunAccounts: ExecutionRunConnectedServicesBridge['readLentRunAccounts'] = ({ runId, runnerIdentity }) => {
         const entry = retainedCleanupByRunKey.get(runId);
         return entry?.runnerIdentity === runnerIdentity ? entry.lentAccounts ?? null : null;
@@ -1681,6 +1694,7 @@ export function createExecutionRunConnectedServicesBridge(
     return {
         materialize,
         readLentRunCurrent,
+        readBroughtAgents,
         readLentRunAccounts,
         release,
         recoverRejectedStart,

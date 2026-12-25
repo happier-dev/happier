@@ -1,8 +1,10 @@
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountGroupRefSchema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
+import { readBackgroundRunAgentTargetV1, startsRunOnAgentDefaultAccountV1 } from '../execution/runs/runPrimitives.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -92,28 +94,20 @@ export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy }: Rea
   return { agentTargets: new Map(needs.flatMap(need => [...need.agentTargets])), connectedServices: needs.flatMap(need => need.connectedServices) };
 }
 
-/** The Agent one background Run starts, in the form Agents are chosen in. */
-export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: string; target: AgentExecutionTargetV1 }> | null {
-  const { runnerAgentTarget, backendTarget } = readRecord(input);
-  const key = readBackendTargetKeyV2(runnerAgentTarget ?? backendTarget);
-  const target = key ? parseBackendTargetKeyV2(key) : null;
-  return key && target?.kind === 'agent' ? { key, target } : null;
-}
-
-/** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. */
+/** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. In a Session the default only when it asks for it. */
 export function readBackgroundRunSignInNeedsV1(input: unknown): ReturnType<typeof readWorkflowRunSignInNeedsV1> {
-  const { connectedServices } = readRecord(input);
+  const { connectedServices, sessionId } = readRecord(input);
   if (connectedServices !== undefined) {
     const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
     return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], roleIds: new Set() };
   }
-  const agent = readBackgroundRunAgentTargetV1(input);
+  const agent = sessionId && !startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input) ? null : readBackgroundRunAgentTargetV1(input);
   return { connectedServices: [], roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
 }
 
-/** The own Agent to send along with this background Run. A Run in a Session starts in that Session's process, which takes none yet. */
+/** The own Agent to send along with this background Run. */
 export function listBackgroundRunOwnAgentTargetsV1(input: unknown): readonly AgentExecutionTargetV1[] {
-  const agent = readRecord(input).sessionId ? null : readBackgroundRunAgentTargetV1(input);
+  const agent = readBackgroundRunAgentTargetV1(input);
   return agent ? [agent.target] : [];
 }
 

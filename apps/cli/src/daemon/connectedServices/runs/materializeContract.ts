@@ -6,6 +6,7 @@ import { ConnectedServiceUxDiagnosticV1Schema } from '@happier-dev/protocol/conn
 import { SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import { ExecutionRunConnectedServicesLaunchV1Schema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { ExecutionRunConnectedServicesLaunchV1 } from '@happier-dev/protocol';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
@@ -36,6 +37,12 @@ export const CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH = '/connected-servi
 export const CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH = '/connected-service-run/recover-runtime-failure';
 export const CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH = '/connected-service-run/runtime-turn-completed';
 export const CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH = '/connected-service-run/applied-parent-selection';
+/** The own Agents a guest's device sent for the Runs of their Session. Asked before a Run's accounts, because the Agent decides which it can use. */
+export const CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH = '/connected-service-run/brought-agents';
+export const ConnectedServiceRunBroughtAgentsRequestSchema = z.strictObject({
+    runId: z.string().check(z.trim(), z.minLength(1)), runnerPid: z.number().check(z.int(), z.positive()),
+    controllerOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))), definitionId: z.string().check(z.minLength(1)),
+});
 export const ConnectedServiceAppliedParentSelectionRequestSchema = z.strictObject({
     sessionId: z.string().check(z.trim(), z.minLength(1)), runnerPid: z.number().check(z.int(), z.positive()), agentId: z.string().check(z.trim(), z.minLength(1)),
     /** Startup-only proof from the accepted native open, never a read-time fallback. */
@@ -192,6 +199,16 @@ export const ConnectedServiceRunMaterializationFailureResponseSchema = z.strictO
     uxDiagnostic: z.optional(ConnectedServiceUxDiagnosticV1Schema),
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
 });
+
+/** `brought: null` says that none was sent. Anything that kept the daemon from looking is a failure with its own reason. */
+export const ConnectedServiceRunBroughtAgentsAnswerSchema = z.strictObject({
+    brought: z.nullable(z.strictObject({ accountId: z.string().check(z.minLength(1)), agents: z.array(RunOwnAgentV1Schema) })),
+});
+export type ConnectedServiceRunBroughtAgents = z.infer<typeof ConnectedServiceRunBroughtAgentsAnswerSchema>['brought'];
+export const ConnectedServiceRunBroughtAgentsResultSchema = z.union([
+    ConnectedServiceRunBroughtAgentsAnswerSchema, ConnectedServiceRunMaterializationFailureResponseSchema]);
+export type ConnectedServiceRunBroughtAgentsReader = (input: z.infer<typeof ConnectedServiceRunBroughtAgentsRequestSchema>) =>
+    Promise<z.infer<typeof ConnectedServiceRunBroughtAgentsResultSchema>>;
 
 export const ConnectedServiceRunRejectedStartRequestSchema = z.strictObject({
     runId: z.string().check(z.trim(), z.minLength(1)),

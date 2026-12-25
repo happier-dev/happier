@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 
+import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
 import type { TrackedSession } from '@/daemon/types';
 
-import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, lendAccountsToSessionRuns, type LentConnectedAccounts } from './lentConnectedAccounts';
+import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, keepSignInsForSessionRuns, type LentConnectedAccounts } from './lentConnectedAccounts';
 
 const serviceId = 'happier.voice.openai/openai';
 const chosen = (binding: object) => ({ v: 2, bindingsByServiceId: { [serviceId]: binding } }) as Parameters<ReturnType<typeof createSessionLentConnectedAccountsReader>>[0];
@@ -60,17 +61,21 @@ it.each([['their Session was started with another', work], ['their Session lost 
 
 it('keeps what a Run start brought for that person’s own Session only, the newest of each account', () => {
   const [{ account, content }] = [...work.values()] as [NonNullable<ReturnType<typeof work.get>>];
+  const mine = RunOwnAgentV1Schema.parse({ definition: { id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' }, env: {}, createdAt: 1, updatedAt: 1 },
+    secretEnvironment: { KEY: 'key' } });
   const tracked = { trackingKey: 'pid:1' as never, startedBy: 'daemon', pid: 1, requesterWorkAttributionV1: { accountId: 'guest' } as never } as TrackedSession;
-  lendAccountsToSessionRuns(tracked, 'somebody-else', [{ account, content }]);
-  lendAccountsToSessionRuns(null, 'guest', [{ account, content }]);
-  expect(tracked.lentRunAccounts).toBeUndefined();
-  lendAccountsToSessionRuns(tracked, 'guest', [{ account, content }, { account: { ...account, accountId: 'gone' }, content: { refusal: 'access_only_expired' } }]);
+  keepSignInsForSessionRuns(tracked, 'somebody-else', { accounts: [{ account, content }], ownAgents: [mine] });
+  keepSignInsForSessionRuns(null, 'guest', { accounts: [{ account, content }] });
+  expect(tracked).not.toHaveProperty('lentRunAccounts');
+  expect(tracked).not.toHaveProperty('lentRunOwnAgents');
+  keepSignInsForSessionRuns(tracked, 'guest', { accounts: [{ account, content }, { account: { ...account, accountId: 'gone' }, content: { refusal: 'access_only_expired' } }] });
   expect(tracked.lentRunAccounts).toEqual([{ account, content }]);
   const renewed = { ...content, credentialRevision: `csr_${'b'.repeat(22)}` } as typeof content;
   const other = { ...account, accountId: 'other' };
-  lendAccountsToSessionRuns(tracked, 'guest', [{ account: other, content }]);
-  lendAccountsToSessionRuns(tracked, 'guest', [{ account, content: renewed }]);
+  keepSignInsForSessionRuns(tracked, 'guest', { accounts: [{ account: other, content }], ownAgents: [mine, { ...mine, definition: { ...mine.definition, id: 'second' } }] });
+  keepSignInsForSessionRuns(tracked, 'guest', { accounts: [{ account, content: renewed }], ownAgents: [{ ...mine, secretEnvironment: { KEY: 'new-key' } }] });
   expect(tracked.lentRunAccounts).toEqual([{ account, content: renewed }, { account: other, content }]);
+  expect(tracked.lentRunOwnAgents?.map(({ definition, secretEnvironment }) => [definition.id, secretEnvironment])).toEqual([['mine', { KEY: 'new-key' }], ['second', { KEY: 'key' }]]);
 });
 
 it('gives an encrypted person’s background Run the account its start lent, and none after a restart', () => {

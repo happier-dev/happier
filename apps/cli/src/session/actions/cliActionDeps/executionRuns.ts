@@ -314,14 +314,19 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       sent.effectAttempted === false ? 'noRunCreated' : 'outcomeUnknown') } };
   };
 
-  /** A guest's Session holds none of their accounts but its own. Those their device sent are lent to the Session's Runs, and the default among them is named here. */
-  const withAccountsBroughtAlong = (sessionId: string, request: ExecutionRunStartRequest, opts: ExecutionRunActionTransportOptions | undefined): ExecutionRunStartRequest => {
+  /**
+   * A guest's Session holds nothing of their Account but what its start brought. The accounts and own Agent their device sent
+   * are kept for the Session's Runs, and the default among the accounts is named here.
+   */
+  const withSignInsBroughtAlong = (sessionId: string, request: ExecutionRunStartRequest, opts: ExecutionRunActionTransportOptions | undefined): ExecutionRunStartRequest => {
     const requester = readRequesterAccountActionTransportContext(opts?.externalActionExecutionAuthorization
       ?? opts?.runtimeAccountContext?.externalActionExecutionAuthorization);
     const { childSelection: _childSelection, ...start } = request;
     const agentTargetKey = readBackendTargetKeyV2(start.runnerAgentTarget ?? start.backendTarget);
     if (!requester?.runSignIns || !agentTargetKey || !startsSessionRunOnPersonsAccountV1('execution.run.start', { ...request, sessionId })) return request;
-    params.machineActionDirectTargetTransport?.keepRunAccounts?.(sessionId, requester.authorization.binding.accountId, requester.runSignIns.accounts);
+    params.machineActionDirectTargetTransport?.keepRunSignIns?.(sessionId, requester.authorization.binding.accountId, requester.runSignIns);
+    // An own Agent alone brings no account, so the request stays as it was asked.
+    if (start.connectedServices === undefined && !startsRunOnAgentDefaultAccountV1('execution.run.start', request)) return request;
     const accounts = readBackgroundRunAccountsV1({ agentTargetKey,
       ...(start.connectedServices === undefined ? {} : { connectedServices: ConnectedServiceBindingsV2IngressSchema.parse(start.connectedServices) }) }, requester.runSignIns) ?? null;
     return { ...start, ...(startsRunOnAgentDefaultAccountV1('execution.run.start', request) ? { modelSelection: null } : {}),
@@ -680,7 +685,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         if (ownProcess) {
           const { startExecutionRun } = await import("@/session/services/executionRuns");
           return await withRequesterReviewRunKey(sessionId, opts, () => startExecutionRun({ ...ownProcess,
-            request: withoutInheritedProfile(withAccountsBroughtAlong(sessionId, request, opts), opts) }));
+            request: withoutInheritedProfile(withSignInsBroughtAlong(sessionId, request, opts), opts) }));
         }
         return {
           ...refuseWithoutTransport(transport.code, sessionId, opts),
@@ -723,7 +728,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       // The account goes to the running Session, so a stopped one was started again first.
       const withAccount = request.intent === 'review' ? null : await sendWithItsContent();
       if (withAccount) return withAccount.result;
-      request = withAccountsBroughtAlong(transport.sessionId, request, opts);
+      request = withSignInsBroughtAlong(transport.sessionId, request, opts);
       const { startExecutionRun } = await import("@/session/services/executionRuns");
       const started = await withRequesterReviewRunKey(transport.sessionId, opts, () => startExecutionRun({
         ...transport,

@@ -42,10 +42,12 @@ import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuo
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
+import { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
+import { RunOwnAgentV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedStartAgentV1';
+import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
-import { ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
 
 type ResolveAuthForSpawnInput = Parameters<
     CreateExecutionRunConnectedServicesBridgeDeps['resolveAuthForSpawn']
@@ -911,6 +913,50 @@ describe('createExecutionRunConnectedServicesBridge', () => {
 
             await bridge.releaseForRunnerExit({ runnerPid: hostPid, runnerIdentity: sessionB });
             expect(cleanupOnExit).toHaveBeenCalledOnce();
+        } finally {
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { asks: 'their Session', sessionId: 'guest-session', definitionId: 'mine', gets: true },
+        { asks: 'their Session for another Agent', sessionId: 'guest-session', definitionId: 'other', gets: false },
+        { asks: 'the Session of somebody else in the same process', sessionId: 'owner-session', definitionId: 'mine', gets: false },
+    ])("hands the own Agent a guest's device sent, with its key, to a Run of $asks: $gets", async ({ sessionId, definitionId, gets }) => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-run-own-agent-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
+        try {
+            const runnerPid = 4242;
+            const [guest, owner] = (['guest', 'owner'] as const).map((accountId): TrackedSession => ({
+                trackingKey: mintSessionTrackingKey(), pid: runnerPid, sessionRunnerPid: runnerPid, processStartTimeMs: 1, startedBy: 'daemon',
+                happySessionId: `${accountId}-session`, requesterWorkAttributionV1: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } }));
+            const mine = RunOwnAgentV1Schema.parse({ definition: { id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' },
+                env: {}, createdAt: 1, updatedAt: 1 }, secretEnvironment: { KEY: 'mine-key' } });
+            // The start names the Session it is for.
+            for (const tracked of [guest!, owner!]) keepSignInsForSessionRuns(tracked, 'guest', { accounts: [], ownAgents: [mine] });
+            await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId, depth: 0, intent: 'delegate',
+                backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' }, backendId: 'mine', instructions: 'Inspect', permissionMode: 'read_only',
+                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 });
+            const { bridge } = createBridge({ captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
+                machineId: 'machine', serverId: 'home', externalActionAccountId: 'owner', trackedSessionsByKey: new Map([guest!, owner!].map(tracked => [tracked.trackingKey, tracked])),
+                getApiMachineForSessions: () => null, isCurrent: () => true }) });
+            const app = createDaemonControlApp({ getChildren: () => [], machineId: 'machine', stopSession: async () => ({ status: 'not_found' }),
+                spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+                requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken: 'master-token',
+                verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, 'master-token'),
+                readBroughtAgentsForExecutionRun: bridge.readBroughtAgents });
+            try {
+                const ask = async (token: string) => await app.inject({ method: 'POST', url: CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH,
+                    headers: { 'x-happier-daemon-token': token }, payload: { runId: 'run_abc', runnerPid, definitionId } });
+                expect((await ask('another-token')).statusCode).toBe(401);
+                expect((await ask(deriveConnectedServiceRunMaterializeToken('master-token'))).json())
+                    .toEqual({ brought: gets ? { accountId: 'guest', agents: [mine] } : null });
+                // Not finding this Run's process is another answer than holding no Agent for it.
+                expect((await app.inject({ method: 'POST', url: CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, headers: { 'x-happier-daemon-token': deriveConnectedServiceRunMaterializeToken('master-token') },
+                    payload: { runId: 'run_abc', runnerPid: runnerPid + 1, definitionId } })).json()).toMatchObject({ ok: false, errorCode: 'connected_service_run_materialization_blocked' });
+            } finally { await app.close(); }
         } finally {
             Object.defineProperty(configuration, 'happyHomeDir', originalHome);
             await rm(home, { recursive: true, force: true });

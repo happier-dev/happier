@@ -155,7 +155,8 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   beside it, never in it. A secret that belongs to somebody else isn't sent, and
   the start names the variable. The values reach only that Agent's process, and Happier masks
   them in what the Agent writes. The Machine never uses its owner's Agent of
-  the same id instead. A Run in the guest's Session there gets no own Agent yet.
+  the same id instead. A Run in the guest's Session there gets the Agent too, see
+  [encryption](encryption.md) (`startsSessionRunOnPersonsAccountV1`).
   The Machine keeps the accounts and Agents in
   memory with the Run's requester custody and never writes them to the Run's
   record, so after a daemon restart the Run can't continue and the guest starts

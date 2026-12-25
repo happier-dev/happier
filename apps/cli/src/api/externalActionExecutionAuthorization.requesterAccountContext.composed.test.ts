@@ -4549,7 +4549,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
   });
 
   it.each(['named account', 'saved default', 'saved default inside a Session', 'named account inside a Session', 'named Pool', 'empty Pool',
-    'own Agent', 'own Agent that is gone'] as const)(
+    'own Agent', 'own Agent that is gone', 'own Agent inside a Session', 'own Agent and named account inside a Session'] as const)(
     'lends an encrypted Run on another person’s Machine only the account it uses (%s)', async variant => {
     const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
     const { randomBytes } = await import('node:crypto');
@@ -4573,16 +4573,17 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const pool = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool' } } };
     const attached = variant.endsWith('inside a Session');
     const onDefault = variant.startsWith('saved default');
+    const namesAccount = variant.includes('named account');
     // Two Agents of this person; the Run names one.
     const ownAgents = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: ['mine', 'other'].map(id => ({ id, name: id, title: id,
       launch: { kind: 'command', command: `/guest/${id}` }, env: { MODE: { t: 'literal', v: 'quiet' }, API_KEY: { t: 'literal', v: `${id}-key` } }, createdAt: 1, updatedAt: 1 })) });
     const input = { ...(attached ? { sessionId: 'shared-session', ...(onDefault ? { childSelection: 'agentDefault' } : {}) } : { sessionId: null, cwd: '/tmp' }),
       intent: 'agent', backendTarget: variant.startsWith('own Agent')
-        ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent' ? 'mine' : 'gone' }
+        ? { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: variant === 'own Agent that is gone' ? 'gone' : 'mine' }
         : { kind: 'builtInAgent', agentId: 'codex' },
       instructions: 'Read only', permissionMode: 'read_only', retentionPolicy: 'resumable',
       runClass: 'long_lived', ioMode: 'request_response',
-      ...(onDefault || variant.startsWith('own Agent') ? {} : { connectedServices: variant.startsWith('named account') ? selection : pool }) };
+      ...(onDefault || variant.startsWith('own Agent') && !namesAccount ? {} : { connectedServices: namesAccount ? selection : pool }) };
     const target = await home('e2ee', events, { originalOwnAction: actionId, backgroundRunInstallation: receiver.installation, switchedRequesterInput: input,
       ...(attached ? { publishedMachineContent: true, sessionsWithoutSignIn: true } : {}),
       switchedRequesterFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint,
@@ -4628,11 +4629,12 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(opened?.credentials.token).toBe(tokenOnAliceMachine);
     // The Agent this Run names goes with its key beside it, and no other Agent.
     const { API_KEY: _key, ...env } = ownAgents.definitions[0]!.env;
-    expect(opened?.runSignIns?.ownAgents).toEqual(variant === 'own Agent' ? [{ definition: { ...ownAgents.definitions[0], env }, secretEnvironment: { API_KEY: 'mine-key' } }] : undefined);
+    expect(opened?.runSignIns?.ownAgents).toEqual(variant.startsWith('own Agent') ? [{ definition: { ...ownAgents.definitions[0], env }, secretEnvironment: { API_KEY: 'mine-key' } }] : undefined);
     expect(JSON.stringify([target.readReceived(), opened])).not.toMatch(/other-key|guest\/other/u);
     expect(opened?.runSignIns?.defaultsByAgentTargetKey).toMatchObject(onDefault ? { 'agent:happier.agent.codex/codex': selection } : {});
     expect(opened?.runSignIns?.pools).toEqual(variant === 'named Pool' ? [{ service, groupId: 'pool', accountId: 'current' }] : undefined);
-    expect(opened?.runSignIns?.accounts).toEqual(variant === 'own Agent' ? [] : [{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
+    // Beside an own Agent only an account that is named goes along.
+    expect(opened?.runSignIns?.accounts).toEqual(variant.startsWith('own Agent') && !namesAccount ? [] : [{ account, content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision,
         payload: { v: 1, values: { accessToken: 'current-access', expiresAtMs } } } }]);
     // The computer finds this person's Project of the folder with the setup steps they agreed to, and hears of no other computer's.
     expect(opened?.invocation?.requesterPolicy?.projectRows).toEqual({ workspaceRefs: [here], setups: [{

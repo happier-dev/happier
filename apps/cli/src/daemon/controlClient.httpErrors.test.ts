@@ -141,6 +141,31 @@ describe('daemon control client (HTTP error responses)', () => {
   });
 
   it.each([
+    { daemon: 'holds none', status: 200, body: { brought: null }, expected: { brought: null } },
+    { daemon: 'refuses', status: 200, body: { ok: false, errorCode: 'connected_service_run_materialization_blocked', errorMessage: 'This Run has ended' },
+      expected: { ok: false, errorCode: 'connected_service_run_materialization_blocked', errorMessage: 'This Run has ended' } },
+    { daemon: 'fails', status: 500, body: { error: 'out of memory' }, expected: { ok: false, error: expect.stringContaining('out of memory') } },
+    { daemon: 'answers in a wrong form', status: 200, body: {}, expected: { ok: false } },
+  ])("says that no own Agent was sent for a Run only when the daemon says so (the daemon $daemon)", async ({ status, body, expected }) => {
+    const server = http.createServer((_request, response) => {
+      response.statusCode = status;
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(body));
+    });
+    try {
+      const { port } = await listen(server);
+      tmpHomeDir = await createTempDir('happier-run-own-agent-http-');
+      envScope.patch({ HAPPIER_HOME_DIR: tmpHomeDir });
+      reloadConfiguration();
+      writeDaemonState({ pid: process.pid, httpPort: port, startedAt: Date.now(), startedWithCliVersion: 'test', controlToken: 'test-token' });
+      expect(await controlClient.readExecutionRunBroughtAgents({ runId: 'run', runnerPid: process.pid, definitionId: 'mine' })).toMatchObject(expected);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  it.each([
     { cancelled: false, httpTimeout: '100', expected: { status: 'recorded' } },
     { cancelled: true, httpTimeout: '1000', expected: { status: 'unavailable', reason: 'daemon_unavailable' } },
   ])('keeps optional usage delivery within its host lifetime (cancelled=$cancelled)', async ({ cancelled, httpTimeout, expected }) => {

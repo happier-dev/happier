@@ -5,10 +5,12 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished,
 // The daemon's control route is another process; it answers with the real home preparation or a lent account's home.
 const daemon = vi.hoisted(() => ({
   prepare: vi.fn<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>(),
+  readBroughtAgents: vi.fn<typeof import('@/daemon/controlClient')['readExecutionRunBroughtAgents']>(async () => ({ brought: null })),
 }));
 vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/controlClient')>(),
   requestExecutionRunConnectedServicesMaterialization: daemon.prepare,
+  readExecutionRunBroughtAgents: daemon.readBroughtAgents,
   releaseExecutionRunConnectedServices: async () => ({ ok: true, released: true }),
 }));
 
@@ -24,6 +26,7 @@ import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV, REQUESTER_SESSION_ID_ENV } from 
 import { createRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { AcpCatalogDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers';
 import { buildLaunchEnvironment } from '../nativeAgentExecutionRun';
 import { createExecutionRunRuntime } from './create';
@@ -60,7 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); });
 
-type RunInput = Readonly<{ agentId: string; computerOwner: string; encryptionMode?: 'plain' | 'e2ee'; lent?: true; ownProvider?: true }>;
+type RunInput = Readonly<{ agentId: string; computerOwner: string; encryptionMode?: 'plain' | 'e2ee'; lent?: true; ownProvider?: true; ownAgent?: true }>;
 
 async function provisionRun(input: RunInput) {
   const { agentId } = input;
@@ -73,6 +76,7 @@ async function provisionRun(input: RunInput) {
   const stopped = new Error('Stopped at the Agent boundary');
   let launch: ReturnType<typeof buildLaunchEnvironment> | undefined;
   let chosenProvider: ExecutionRunProviderLaunchRequest | undefined;
+  const suppliedAgents: unknown[] = [];
   const resolution = { backendId: agentId, agentId, provenance: 'first_party', backend: { id: agentId, agentId },
     agent: { id: agentId, provenance: 'first_party', catalogEntry: findCatalogEntry(agentId as CatalogAgentId) },
     engineAdapter: { runtimeCore: { createExecutionRunBackend(options: CreateCliExecutionRunBackendParams) {
@@ -81,6 +85,7 @@ async function provisionRun(input: RunInput) {
     } } }, executionSurfaces: {}, diagnostics: [] };
   const run = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: configuration.happyHomeDir, scope: 'session_owned',
     runId: `run-${sessionId}`, backendId: agentId, permissionMode: 'default',
+    ...(input.ownAgent ? { backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'mine' } } : {}),
     ...(input.ownProvider ? { backendTarget: { kind: 'builtInAgent', agentId }, modelSelection: ProviderBoundModelRefSchema.parse({
       agentTargetKey: `agent:happier.agent.${agentId}/${agentId}`, providerConnectionId: 'pc_own', modelId: 'own-model' }),
       resolveAccountSettingsSnapshot: Object.assign(async () => null, { admittedAccountScopeKey: 'account:guest' }),
@@ -89,13 +94,14 @@ async function provisionRun(input: RunInput) {
       : { connectedServices: input.lent ? lentBindings : null }),
     start: { intent: 'delegate', retentionPolicy: 'ephemeral' },
     engineRegistry: { resolveForBackendId: async () => resolution,
+      resolveForAgentTarget: async (...[, , supplied]: Parameters<ResolvedCliEngineRegistry['resolveForAgentTarget']>) => { suppliedAgents.push(supplied); return resolution; },
       contributions: input.ownProvider ? runtime.registry.contributes
         : { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
   const failure: unknown = await runInHostedSessionScope({ environment: { ...process.env,
     ...Object.fromEntries(AGENTS.map(([, home]) => [home, undefined])), HOME: '/computer-owner', CHOSEN_BY_THE_PERSON: 'dummy-value',
     [REQUESTER_SESSION_ID_ENV]: sessionId, [REQUESTER_SESSION_CREDENTIAL_FILE_ENV]: custody.path } },
   async () => await run.provisionRuntime().then(() => null, (error: unknown) => error));
-  return { failure, stopped, launch, chosenProvider };
+  return { failure, stopped, launch, chosenProvider, suppliedAgents };
 }
 
 async function openRun(input: RunInput) {
@@ -123,6 +129,31 @@ it.each(AGENTS)("starts %s in the ordinary home when the computer is the person'
 it("keeps a guest's background Run on the account lent to it", async () => {
   expect(await openRun({ agentId: 'codex', computerOwner: 'computer-owner', lent: true })).toMatchObject({ CODEX_HOME: '/lent-account/codex-home' });
   expect(daemon.prepare).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { person: 'a guest whose device sent it', computerOwner: 'computer-owner', brought: true },
+  { person: 'a guest whose device sent none', computerOwner: 'computer-owner', brought: false },
+  { person: "the computer's owner", computerOwner: 'guest', brought: false },
+])("starts the own Agent of $person in a Session's Run", async ({ computerOwner, brought }) => {
+  const definition = AcpCatalogDefinitionV1Schema.parse({ id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' }, env: {}, createdAt: 1, updatedAt: 1 });
+  daemon.readBroughtAgents.mockReset().mockResolvedValue({ brought: brought ? { accountId: 'guest', agents: [{ definition, secretEnvironment: { MINE_KEY: 'mine-key' } }] } : null });
+  const { failure, stopped, launch, suppliedAgents } = await provisionRun({ agentId: 'codex', computerOwner, ownAgent: true });
+  expect(failure).toMatchObject({ message: stopped.message });
+  // Without one the Run reads the Account its Session is signed in with, as before.
+  expect(suppliedAgents).toEqual([brought ? { definition, accountId: 'guest' } : undefined]);
+  // The key reaches only this Agent's process.
+  expect(launch?.values.MINE_KEY).toBe(brought ? 'mine-key' : undefined);
+  expect(process.env.MINE_KEY).toBeUndefined();
+  // A person's own computer reads their Account itself.
+  expect(daemon.readBroughtAgents).toHaveBeenCalledTimes(computerOwner === 'guest' ? 0 : 1);
+});
+
+it("says why a guest's own Agent could not be fetched, not that it is missing", async () => {
+  daemon.readBroughtAgents.mockReset().mockResolvedValue({ ok: false, errorCode: 'connected_service_run_materialization_unavailable', errorMessage: 'The daemon is stopping' });
+  const { failure, suppliedAgents } = await provisionRun({ agentId: 'codex', computerOwner: 'computer-owner', ownAgent: true });
+  expect(failure).toMatchObject({ message: 'The daemon is stopping', executionRunErrorCode: 'connected_service_run_materialization_unavailable' });
+  expect(suppliedAgents).toEqual([]);
 });
 
 /** Only the Home's answers are made up: this person's Settings and their default account for one more purpose of Codex. */

@@ -69,12 +69,15 @@ export function createSessionLentConnectedAccountsReader(tracked: TrackedSession
   };
 }
 
-/** The accounts a guest's device sends with a Run start are for that guest's own Session; nobody else's Session gets them. */
-export function lendAccountsToSessionRuns(tracked: TrackedSession | null, requesterAccountId: string, sent: WorkflowRunSignInsV1['accounts']): void {
+/** What a guest's device sends with a Run start is for that guest's own Session; nobody else's Session gets it. */
+export function keepSignInsForSessionRuns(tracked: TrackedSession | null, requesterAccountId: string,
+  { accounts: sent, ownAgents = [] }: Pick<WorkflowRunSignInsV1, 'accounts' | 'ownAgents'>): void {
   if (!tracked || readSessionAccountId(tracked) !== requesterAccountId) return;
   const accounts = sent.flatMap(({ account, content }) => 'refusal' in content ? [] : [{ account, content }]);
   tracked.lentRunAccounts = [...accounts, ...(tracked.lentRunAccounts ?? []).filter(held =>
     !accounts.some(({ account }) => sameQualifiedConnectedAccountRef(account, held.account)))];
+  tracked.lentRunOwnAgents = [...ownAgents, ...(tracked.lentRunOwnAgents ?? []).filter(held =>
+    !ownAgents.some(({ definition }) => definition.id === held.definition.id))];
 }
 
 /** Of the accounts that came along, exactly the asked ones. */

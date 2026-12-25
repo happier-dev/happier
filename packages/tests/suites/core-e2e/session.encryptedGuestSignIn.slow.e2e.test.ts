@@ -10,6 +10,8 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessRes
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionOperationListV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
@@ -437,6 +439,54 @@ it("copies an encrypted guest's Session on somebody else's computer, and the new
     // The first Session still runs.
     await say(sessionId, `guest-after-the-copy-${randomUUID()}`);
   });
+}, 900_000);
+
+it("starts an encrypted guest's own Agent with its key in their Session on somebody else's computer, not the owner's Agent of the same name", async () => {
+  const shared = await shareComputer('echo-user-text');
+  const { owner, guest, machine } = shared;
+  const directory = createRunDirs({ runLabel: 'core' }).testDir(`encrypted-guest-own-agent-${randomUUID()}`);
+  await mkdir(directory, { recursive: true });
+  const [script, startedAs] = [join(directory, 'own-agent.mjs'), join(directory, 'started-as')];
+  // Notes whose Agent it is and with which key it started, and tells that key in its answer.
+  await writeFile(script, `import { appendFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const [, , whose] = process.argv;
+appendFileSync(${JSON.stringify(startedAs)}, whose + ' ' + process.env.OWN_AGENT_API_KEY + '\\n');
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === 'session/prompt') send({ method: 'session/update', params: { sessionId: 'own', update: { sessionUpdate: 'agent_message_chunk',
+    content: { type: 'text', text: JSON.stringify({ summary: 'Done by ' + whose + ' with ' + process.env.OWN_AGENT_API_KEY, deliverables: [{ id: 'one', title: 'One' }] }) } } } });
+  send({ id, result: method === 'initialize' ? { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } }
+    : method === 'session/new' ? { sessionId: 'own' } : method === 'session/prompt' ? { stopReason: 'end_turn' } : {} });
+}
+`);
+  const backend = (whose: string, key: string) => ({ backend: { id: 'mine', name: 'mine', title: 'Mine', createdAt: 1, updatedAt: 1,
+    launch: { kind: 'command', command: process.execPath, args: [script, whose] }, env: { OWN_AGENT_API_KEY: { t: 'literal', v: key } } } });
+  await accept(owner, 'agents.acp.backends.upsert', backend('owner', `owner-key-${randomUUID()}`));
+
+  const key = `guest-key-${randomUUID()}`;
+  await guest.withPersonActionClient(async execute => {
+    const { act, start } = guestCalls(execute, shared);
+    await act('agents.acp.backends.upsert', backend('guest', key));
+    const sessionId = await start();
+    // The Session runs Claude, whose model this Agent can't use, so the guest picks the Agent's own default.
+    const started = await act('subagents.delegate.start', { sessionId, instructions: 'Do one thing.', childSelection: 'agentDefault',
+      backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' })] });
+    const runId = JSON.stringify(started).match(/"runId":"([^"]+)"/u)?.[1];
+    if (!runId) throw new Error(`The Run didn't start: ${JSON.stringify(started)}`);
+    await act('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 120 });
+    const run = await act('execution.run.get', { sessionId, runId, includeStructured: true });
+    expect(run, JSON.stringify(run)).toMatchObject({ run: { status: 'succeeded' } });
+    expect(await readFile(startedAs, 'utf8')).toBe(`guest ${key}\n`);
+    // The Agent said its key; nobody reads it in the Run or the conversation.
+    const read = JSON.stringify([run, await act('session.transcript.get', { sessionId })]);
+    expect(read).toContain('Done by guest with [redacted]');
+    expect(read).not.toContain(key);
+  });
+  // The computer kept it in memory only.
+  expect(await filesContaining(machine.homeDir, [key])).toEqual([]);
 }, 900_000);
 
 it("saves an encrypted guest's Review from somebody else's computer where the guest can read it, and a new round of it", async () => {

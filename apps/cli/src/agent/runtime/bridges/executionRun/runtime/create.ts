@@ -35,6 +35,7 @@ import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/conne
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
+import { readExecutionRunBroughtAgents } from '@/daemon/controlClient';
 import { isSignedInOnAnotherAccountsMachine } from '@/daemon/sessionEncryption/ownMachineAccountKeys';
 import { REQUESTER_SESSION_CREDENTIAL_FILE_ENV } from '@/daemon/sessionEncryption/requesterSessionCustody';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
@@ -233,11 +234,22 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 traceRunPreparationPhase(opts.runId, phase, signal, work);
             // Another person's own Agent comes from their Account. The same id in the computer owner's list is a different program.
             const forAnotherPerson = opts.scope === 'detached' && opts.launchAuthority === 'requester';
+            // The daemon keeps the one sent for a Run in a guest's Session. Without one the Session's own sign-in decides.
+            const ownAgentId = (opts.runnerAgentTarget ?? opts.agentTarget)?.definitionId;
+            const sent = ownAgentId && opts.runId && opts.scope === 'session_owned' && await isSignedInOnAnotherPersonsComputer()
+                ? await readExecutionRunBroughtAgents({ runId: opts.runId, runnerPid: process.pid, definitionId: ownAgentId,
+                    ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }, signal) : null;
+            if (sent && !('brought' in sent)) {
+                signal.throwIfAborted();
+                throw new ExecutionRunConnectedServicesError(sent.errorMessage ?? sent.error ?? 'The own Agent sent for this Run could not be read',
+                    sent.errorCode, sent.uxDiagnostic, sent.failureCause);
+            }
+            const broughtAgents = forAnotherPerson ? opts.broughtAgents : sent?.brought;
             const readBroughtAgent = (agentTarget: AgentExecutionTargetV1 | undefined) =>
-                forAnotherPerson ? selectRunOwnAgentV1(opts.broughtAgents?.agents, agentTarget) : undefined;
+                selectRunOwnAgentV1(broughtAgents?.agents, agentTarget);
             const resolveEngine = (backendId: string, agentTarget?: AgentExecutionTargetV1) => {
                 const brought = readBroughtAgent(agentTarget);
-                const suppliedAcpDefinition = brought && { definition: brought.definition, accountId: opts.broughtAgents!.accountId };
+                const suppliedAcpDefinition = brought && broughtAgents ? { definition: brought.definition, accountId: broughtAgents.accountId } : undefined;
                 const definitionAccount = forAnotherPerson ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined : undefined;
                 if (forAnotherPerson && agentTarget?.definitionId && !definitionAccount && !suppliedAcpDefinition) {
                     throw new AcpCatalogUnavailableError('encryption-material-unavailable');

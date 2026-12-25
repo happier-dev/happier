@@ -67,11 +67,12 @@ describe('Session control catalog initialization', () => {
     const request = { ...asked, ...change };
     for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'review' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', childSelection: 'agentDefault' }],
+      ['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' } }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'a/b': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(allowed);
     }
     // No other Action about a Session, whoever asks.
-    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'delegate' }], ['review.start', { sessionId: 's' }],
+    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }], ['review.start', { sessionId: 's' }],
       ['execution.run.action', { sessionId: 's', runId: 'r', actionId: 'review.new_round' }], ['session.fork', { sessionId: 's' }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(false);
     }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { AcpCatalogRecordV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
-import { listBackgroundRunOwnAgentTargetsV1, WorkflowRunSignInsV1Schema } from '../../workflows/workflowRunSignInsV1.js';
+import { WorkflowRunSignInsV1Schema } from '../../workflows/workflowRunSignInsV1.js';
 import { prepareRunOwnAgentsV1 } from './restrictedSessionStartValuesV1.js';
 
 const own = formatSharedSavedSecretRefV1('own');
@@ -47,11 +47,5 @@ describe('the own Agents a Run takes to another person\'s Machine', () => {
     for (const env of [{ API_KEY: { t: 'literal', v: 'typed-key' } }, { SAVED: { t: 'savedSecret', secretId: own } }]) {
       expect(WorkflowRunSignInsV1Schema.safeParse({ defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{ definition: definition('mine', env) }] }).success).toBe(false);
     }
-  });
-
-  it('sends nothing along with a Run in a Session, whose own process starts it', () => {
-    const input = { backendTarget: target('mine') };
-    expect(listBackgroundRunOwnAgentTargetsV1(input)).toEqual([target('mine')]);
-    expect(listBackgroundRunOwnAgentTargetsV1({ ...input, sessionId: 'shared' })).toEqual([]);
   });
 });

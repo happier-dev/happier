@@ -835,13 +835,14 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
       const accounts = [{ account: { service, accountId: 'work' }, content: { kind: 'connectedService', payload: 'opened' } }];
       const bindings = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } };
+      const signIns = { defaultsByAgentTargetKey: { 'agent:happier.agent.codex/codex': bindings }, accounts };
       const authorization = { v: 1, token: 'signed-start', binding: { accountId: 'owner', custodianAccountId: 'custodian' } };
       const externalActionExecutionAuthorization = { ...authorization, requesterAccountProjection: { [requesterActionContext]: { authorization,
-        runSignIns: { defaultsByAgentTargetKey: { 'agent:happier.agent.codex/codex': bindings }, accounts } } } } as never;
-      const keepRunAccounts = vi.fn();
+        runSignIns: signIns } } } as never;
+      const keepRunSignIns = vi.fn();
       const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null }, sessionId: 'cli-global', mode: 'plain', ctx: null,
         externalActionMachineInstallationId: 'installation-1', externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey,
-        machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: vi.fn(), keepRunAccounts } });
+        machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: vi.fn(), keepRunSignIns } });
       const start = { instructions: 'Inspect', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } };
       const run = (request: object) => deps.executionRunStart('session-1', request, { exactMachineId: 'machine-1', externalActionExecutionAuthorization,
         externalActionTarget: { kind: 'machine', machineId: 'machine-1' } });
@@ -849,16 +850,23 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
       expect(await run({ ...start, childSelection: 'agentDefault' })).toMatchObject({ ok: true });
       expect(callSessionRpc.mock.lastCall?.[0]).toMatchObject({ request: { ...start, modelSelection: null, connectedServices: bindings } });
       expect(callSessionRpc.mock.lastCall?.[0].request).not.toHaveProperty('childSelection');
-      expect(keepRunAccounts.mock.calls).toEqual([['session-1', 'owner', accounts]]);
+      expect(keepRunSignIns.mock.calls).toEqual([['session-1', 'owner', signIns]]);
       // An account they chose is lent the same way, and their other choices stay.
       const chosen = { ...start, modelId: 'chosen-model', connectedServices: bindings };
       expect(await run(chosen)).toMatchObject({ ok: true });
       expect(callSessionRpc.mock.lastCall?.[0].request).toEqual(chosen);
-      expect(keepRunAccounts).toHaveBeenCalledTimes(2);
+      expect(keepRunSignIns).toHaveBeenCalledTimes(2);
       // A Run that runs like its Session is left as it was asked.
       expect(await run(start)).toMatchObject({ ok: true });
       expect(callSessionRpc.mock.lastCall?.[0].request).toEqual(start);
-      expect(keepRunAccounts).toHaveBeenCalledTimes(2);
+      expect(keepRunSignIns).toHaveBeenCalledTimes(2);
+      // Their own Agent is kept for the Session's Runs too, and the request stays as they asked it.
+      const ownAgents = [{ definition: { id: 'mine' }, secretEnvironment: { KEY: 'mine-key' } }];
+      Object.assign(signIns, { ownAgents });
+      const ofOwnAgent = { instructions: 'Inspect', backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' } };
+      expect(await run(ofOwnAgent)).toMatchObject({ ok: true });
+      expect(callSessionRpc.mock.lastCall?.[0].request).toEqual(ofOwnAgent);
+      expect(keepRunSignIns.mock.lastCall).toMatchObject(['session-1', 'owner', { ownAgents }]);
     });
 
   it('carries exact Workflow invocation services only through the local detached start', async () => {

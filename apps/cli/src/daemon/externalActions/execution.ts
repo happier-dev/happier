@@ -68,7 +68,7 @@ import { createWithheldRequesterAccountSettings } from '@/settings/accountSettin
 import { createCommittedInputTypeDeps } from "@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps";
 import { lendRequesterSessionBootstrap, prepareRequesterSessionBootstrap } from "@/daemon/sessionEncryption/requesterSessionCredentials";
 import { findTrackedSessionByHappySessionId } from "@/daemon/sessionEncryption/requesterSessionAccountContextCustody";
-import { lendAccountsToSessionRuns } from "@/daemon/connectedServices/sessionGrants/lentConnectedAccounts";
+import { keepSignInsForSessionRuns } from "@/daemon/connectedServices/sessionGrants/lentConnectedAccounts";
 import { readRequesterHomeWithinActionLifetime } from "@/daemon/sessionEncryption/requesterCurrentness";
 import { createRequesterConnectedAccountPurposeBindingRuntime } from "@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime";
 import { acquireAuthoritativePluginRuntimeRegistryLease } from "@/plugins/runtime/reload/runtimeLease";
@@ -1829,8 +1829,8 @@ resolveServerFeaturesSnapshot?: () =>
                 get workflowRunId() { return workflowReplayRequester?.context.executionRunWorkflowRunId ?? undefined; },
                 hasWorkflowApprovalRequester: context => readWorkflowReplayRequester(context) !== undefined,
                 prepareRequesterCredentials: apiMachineForSessions.prepareRequesterCredentials,
-                keepRunAccounts: (sessionId, requesterAccountId, accounts) => lendAccountsToSessionRuns(
-                  findTrackedSessionByHappySessionId(params.trackedSessionsByKey?.values() ?? [], sessionId), requesterAccountId, accounts),
+                keepRunSignIns: (sessionId, requesterAccountId, signIns) => keepSignInsForSessionRuns(
+                  findTrackedSessionByHappySessionId(params.trackedSessionsByKey?.values() ?? [], sessionId), requesterAccountId, signIns),
                 // The request that asked may end first: its signal never reaches the Run's own requester.
                 acquireInstalledRequester: async admission => {
                   const prepared = await prepareInstalledRequester?.(admission.actorAccountId, undefined, admission);

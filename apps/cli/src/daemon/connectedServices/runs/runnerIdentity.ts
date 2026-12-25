@@ -91,7 +91,9 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const runRequester = record?.state.nativeRequester;
     const othersRun = runRequester !== undefined && ![readSessionAccountId(tracked), params.externalActionAccountId]
       .some(accountId => accountId !== undefined && accountId === runRequester?.requester.accountId);
+    const sessionAccountId = readSessionAccountId(tracked);
     return Object.freeze({ identity: tracked, parentSessionId,
+      ...(!othersRun && sessionAccountId && tracked.lentRunOwnAgents ? { broughtAgents: { accountId: sessionAccountId, agents: [...tracked.lentRunOwnAgents] } } : {}),
       ...(othersRun ? { lentConnectedAccounts: readConnectedAccountsInOthersSession } : keepsAccountContentClosed(tracked, params.externalActionAccountId)
         ? { lentConnectedAccounts: createSessionLentConnectedAccountsReader(tracked) } : {}),
       isCurrent: () => {

@@ -198,6 +198,8 @@ type AdmittedSessionRunOptions = Readonly<{
   agentNativeHome?: true;
   /** What the daemon opens the Connected Accounts of this request with. */
   connectedAccounts?(request: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunMaterializeRequest): Readonly<Record<string, string>>;
+  /** The own Agents the daemon holds for this Session's Runs. */
+  readBroughtAgents?: import('@/daemon/connectedServices/runs/materializeContract').ConnectedServiceRunBroughtAgentsReader;
   /** The daemon's preparation of the Project before a Run's Agent starts, and whether it waits for a person's answer. */
   projectSetup?: Readonly<{ prepare(signal: AbortSignal): Promise<void>;
     watchQuestion(listener: (open: boolean) => void): Readonly<{ dispose(): void }> }>;
@@ -864,6 +866,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     stopSession: async () => ({ status: 'not_found' as const }),
     spawnSession: async () => { throw new Error('Unexpected child spawn'); },
     requestShutdown: () => undefined, onHappySessionWebhook: () => undefined,
+    ...(options?.readBroughtAgents ? { readBroughtAgentsForExecutionRun: options.readBroughtAgents } : {}),
     // The real home preparation; the fixture stands in only for the daemon's identity lookup.
     materializeConnectedServicesForExecutionRun: async input => {
       if (!input.requesterHome && !options?.connectedAccounts) return { ok: false, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable };

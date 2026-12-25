@@ -68,6 +68,10 @@ import { Metadata, type SessionCreationOutcome } from '@/api/types';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import {
   CONNECTED_SERVICE_APPLIED_PARENT_SELECTION_PATH,
+  CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH,
+  ConnectedServiceRunBroughtAgentsRequestSchema,
+  ConnectedServiceRunBroughtAgentsResultSchema,
+  type ConnectedServiceRunBroughtAgentsReader,
   ConnectedServiceAppliedParentSelectionRequestSchema,
   ConnectedServiceAppliedParentSelectionResultSchema,
   type ConnectedServiceAppliedParentSelectionReader,
@@ -791,6 +795,7 @@ export function createDaemonControlApp({
   verifyRunMaterializeToken,
   readAppliedSessionConnectedServices,
   materializeConnectedServicesForExecutionRun,
+  readBroughtAgentsForExecutionRun,
   recoverConnectedServicesRejectedStartForExecutionRun,
   recoverConnectedServiceRuntimeFailureForExecutionRun,
   completeConnectedServiceRuntimeTurnForExecutionRun,
@@ -902,6 +907,7 @@ export function createDaemonControlApp({
    * When unset the materialize endpoint fails closed with 501.
    */
   materializeConnectedServicesForExecutionRun?: ConnectedServiceRunMaterializationHandler;
+  readBroughtAgentsForExecutionRun?: ConnectedServiceRunBroughtAgentsReader;
   recoverConnectedServicesRejectedStartForExecutionRun?: ConnectedServiceRunRejectedStartHandler;
   recoverConnectedServiceRuntimeFailureForExecutionRun?: ConnectedServiceRunRuntimeFailureRecoveryHandler;
   completeConnectedServiceRuntimeTurnForExecutionRun?: ConnectedServiceRunRuntimeTurnCompletedHandler;
@@ -1672,6 +1678,13 @@ export function createDaemonControlApp({
   }, async (request) => readAppliedSessionConnectedServices
     ? await readAppliedSessionConnectedServices(request.body)
     : { status: 'unavailable' as const });
+
+  typed.post(CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, {
+    schema: { body: ConnectedServiceRunBroughtAgentsRequestSchema,
+      response: { 200: ConnectedServiceRunBroughtAgentsResultSchema, 401: authSchema401 } },
+    preHandler: requireRunMaterializeAuth,
+  }, async request => await readBroughtAgentsForExecutionRun?.(request.body)
+    ?? { ok: false as const, errorCode: CONNECTED_SERVICE_RUN_MATERIALIZATION_ERROR_CODES.unavailable });
 
   if (pluginChangeService) {
     registerDaemonPluginChangeRoutes(app, {
@@ -4901,6 +4914,7 @@ export function startDaemonControlServer({
   verifyRunMaterializeToken,
   readAppliedSessionConnectedServices,
   materializeConnectedServicesForExecutionRun,
+  readBroughtAgentsForExecutionRun,
   recoverConnectedServicesRejectedStartForExecutionRun,
   recoverConnectedServiceRuntimeFailureForExecutionRun,
   completeConnectedServiceRuntimeTurnForExecutionRun,
@@ -4970,6 +4984,7 @@ export function startDaemonControlServer({
   readAppliedSessionConnectedServices?: ConnectedServiceAppliedParentSelectionReader;
   /** Execution-run connected-services materialization handler (see createDaemonControlApp). */
   materializeConnectedServicesForExecutionRun?: ConnectedServiceRunMaterializationHandler;
+  readBroughtAgentsForExecutionRun?: ConnectedServiceRunBroughtAgentsReader;
   recoverConnectedServicesRejectedStartForExecutionRun?: ConnectedServiceRunRejectedStartHandler;
   recoverConnectedServiceRuntimeFailureForExecutionRun?: ConnectedServiceRunRuntimeFailureRecoveryHandler;
   completeConnectedServiceRuntimeTurnForExecutionRun?: ConnectedServiceRunRuntimeTurnCompletedHandler;
@@ -5091,6 +5106,7 @@ export function startDaemonControlServer({
       verifyRunMaterializeToken,
       readAppliedSessionConnectedServices,
       materializeConnectedServicesForExecutionRun,
+      readBroughtAgentsForExecutionRun,
       recoverConnectedServicesRejectedStartForExecutionRun,
       recoverConnectedServiceRuntimeFailureForExecutionRun,
       completeConnectedServiceRuntimeTurnForExecutionRun,

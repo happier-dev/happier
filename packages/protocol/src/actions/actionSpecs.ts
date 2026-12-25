@@ -2317,7 +2317,7 @@ export function isActionAboutSessionV1(request: Readonly<{
 
 /**
  * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
- * Only a background Review, its next round, or a Run in their Session on their own account, asked for by the person, where
+ * Only a background Review, its next round, or a Run in their Session on their own account or own Agent, asked for by the person, where
  * their Home says that Machine has full access. No answer counts as no, and so does an Agent, a program or an API key.
  */
 export function bringsPersonSignInToFullMachineV1(request: Readonly<{

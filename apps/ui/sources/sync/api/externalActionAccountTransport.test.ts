@@ -2011,6 +2011,9 @@ describe('captured Account Action response decoding', () => {
         { name: 'other Run work', request: 'delegate', owner: 'custodian', asks: false },
         { name: 'a Run on their default account', request: 'default', owner: 'custodian', asks: true },
         { name: 'a Run on an account they chose', request: 'chosen', owner: 'custodian', asks: true },
+        { name: 'a Run of their own Agent', request: 'own Agent', owner: 'custodian', asks: true },
+        { name: 'a Run of their own Agent on a Machine that is Restricted for them', request: 'own Agent', owner: 'custodian', accessClass: 'restricted', asks: false },
+        { name: 'a Run of their own Agent by a background program', request: 'own Agent', owner: 'custodian', authority: 'account_automation', asks: false },
         { name: 'a Run on their default account on the person’s own Machine', request: 'default', owner: 'owner', asks: false },
         { name: 'a Run on their default account on a Machine that is Restricted for them', request: 'default', owner: 'custodian', accessClass: 'restricted', asks: false },
         { name: 'a Run on their default account by a background program', request: 'default', owner: 'custodian', authority: 'account_automation', asks: false },
@@ -2060,10 +2063,10 @@ describe('captured Account Action response decoding', () => {
             ? await deps.executionRunAction('session-1', { runId: 'run-1', actionId: 'review.new_round',
                 input: { continuedReviewId: 'the-guests-discussion' } }, options)
             : await deps.executionRunStart('session-1', { intent: scenario.request === 'start' ? 'review' : 'delegate', instructions: 'Check this',
-                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
-                runClass: 'bounded', ioMode: 'request_response',
+                backendTarget: scenario.request === 'own Agent' ? { kind: 'configuredAcpBackend', backendId: 'mine' } : { kind: 'builtInAgent', agentId: 'codex' },
+                permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
                 ...(scenario.request === 'default' ? { childSelection: 'agentDefault' } : scenario.request === 'chosen' ? { connectedServices: { v: 2, bindingsByServiceId: {
-                    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } } : scenario.request === 'delegate' ? {}
+                    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } } : scenario.request === 'delegate' || scenario.request === 'own Agent' ? {}
                     : { intentInput: { reviewRound: { reviewId: 'the-guests-discussion', roundOrdinal: 1 } } }),
             } as Parameters<typeof deps.executionRunStart>[1], options);
 

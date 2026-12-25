@@ -101,6 +101,24 @@ const agentsNamedFor = (script: string, owner: string) => AcpCatalogRecordV1Sche
   launch: { kind: 'command', command: process.execPath, args: [script, owner] }, env: {}, createdAt: 1, updatedAt: 1,
   capabilities: { supportsLoadSession: true, supportsModes: 'no', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
 
+/** Notes whose Agent started and with which key, and tells that key in its answer. */
+function writeOwnAgent(directory: string) {
+  return writeAcpTestAgentScript({ dir: directory, fileName: 'my-agent.mjs', source: `
+    import { appendFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + ' ' + process.env.MY_AGENT_KEY + '\\n');
+    for await (const line of createInterface({ input: process.stdin })) {
+      const request = JSON.parse(line);
+      if (request.id === undefined) continue;
+      if (request.method === 'session/prompt') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+        sessionId: 'my-agent', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
+          text: JSON.stringify({ summary: 'My key is ' + process.env.MY_AGENT_KEY + '.', sections: [] }) } } } }) + '\\n');
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
+        ? { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } : request.method === 'session/new' ? { sessionId: 'my-agent' }
+        : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} }) + '\\n');
+    }` });
+}
+
 const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true, agentHome: '/requester' };
 const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true, agentHome: '/machine-owner' };
 
@@ -119,20 +137,7 @@ it.each([
   let guestToken = '';
   await withAdmittedSessionRun({ directOwner: true, machineRunOwner: true,
     ...(ownAgent ? { runtimePluginIds: ['happier.agent.custom-acp'], acpCatalog: (directory: string) => {
-      script = writeAcpTestAgentScript({ dir: directory, fileName: 'my-agent.mjs', source: `
-        import { appendFileSync } from 'node:fs';
-        import { createInterface } from 'node:readline';
-        appendFileSync(${JSON.stringify(join(directory, 'started-as'))}, process.argv[2] + ' ' + process.env.MY_AGENT_KEY + '\\n');
-        for await (const line of createInterface({ input: process.stdin })) {
-          const request = JSON.parse(line);
-          if (request.id === undefined) continue;
-          if (request.method === 'session/prompt') process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
-            sessionId: 'my-agent', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
-              text: JSON.stringify({ summary: 'My key is ' + process.env.MY_AGENT_KEY + '.', sections: [] }) } } } }) + '\\n');
-          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
-            ? { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } : request.method === 'session/new' ? { sessionId: 'my-agent' }
-            : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} }) + '\\n');
-        }` });
+      script = writeOwnAgent(directory);
       return agentsNamedFor(script, 'guest');
     } } : {}),
     registerHomeRoutes: home => {
@@ -380,6 +385,25 @@ it.each([
       await fixture.bridge!.waitForTerminal(runId);
     }
   } });
+});
+
+it.each([true, false])("starts a guest's own Agent in a Run of their Session on another person's computer only when their device sent it (sent: %s)", async sent => {
+  stubEnvironment();
+  let script = '';
+  await runRequesterAttributionCase('protected child', false, { directOwner: true, computerOwnerAccountId: 'computer-owner', runtimePluginIds: ['happier.agent.custom-acp'],
+    // This computer can't read the guest's own Agents.
+    acpCatalog: directory => { script = writeOwnAgent(directory); return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [] }); },
+    readBroughtAgents: async ({ definitionId }) => ({ brought: sent && definitionId === 'my-agent'
+      ? { accountId: 'bob', agents: [{ definition: agentsNamedFor(script, 'guest').definitions[0]!, secretEnvironment: { MY_AGENT_KEY: 'guest-agent-key' } }] } : null }),
+    run: async fixture => {
+      const { runId } = await fixture.start({ intent: 'plan', requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, connectedServices: undefined,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'my-agent' } });
+      const run = await fixture.bridge!.waitForTerminal(runId);
+      expect({ startedAs: await readFile(join(fixture.directory, 'started-as'), 'utf8').catch(() => null), code: fixture.bridge!.getPublic(runId)?.error?.code }, JSON.stringify(run))
+        .toEqual(sent ? { startedAs: 'guest guest-agent-key\n', code: undefined } : { startedAs: null, code: 'ACP_CATALOG_UNAVAILABLE' });
+      expect(JSON.stringify([fixture.bridge!.get(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain('guest-agent-key');
+      expect(Object.values(process.env)).not.toContain('guest-agent-key');
+    } });
 });
 
 it.each([

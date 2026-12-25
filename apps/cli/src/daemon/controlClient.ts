@@ -38,6 +38,8 @@ import type {
 } from './connectedServices/connectedServiceTurnLifecycleContract';
 import type {
   ConnectedServiceAppliedParentSelectionRequest,
+  ConnectedServiceRunBroughtAgents,
+  ConnectedServiceRunBroughtAgentsReader,
   ConnectedServiceAppliedParentSelectionResult,
   ConnectedServiceRunRuntimeFailureRecoveryRequest,
   ConnectedServiceRunRuntimeFailureRecoveryResult,
@@ -893,12 +895,51 @@ export async function readAppliedParentConnectedServices(
   return parsed.success ? parsed.data : { status: 'unavailable' };
 }
 
+type ExecutionRunConnectedServicesRefusal = { ok?: false; error?: string; errorCode?: string; errorMessage?: string; uxDiagnostic?: ConnectedServiceUxDiagnosticV1; failureCause?: SessionRuntimeIssueV1["failureCause"] };
+
+/** Why the daemon did not give a Run what it asked for, without secrets. */
+async function readExecutionRunConnectedServicesRefusal(response: unknown, fallbackMessage: string): Promise<ExecutionRunConnectedServicesRefusal> {
+  const { ConnectedServiceRunRejectedStartResultSchema } = await import('./connectedServices/runs/materializeContract');
+  const { sanitizeConnectedServiceDiagnosticString } = await import('./connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString');
+  const failure = response && typeof response === 'object' ? response as Record<string, unknown> : null;
+  // HTTP failures retain the domain body under response. The materialization
+  // and rejected-start owners share this typed refusal envelope.
+  const refusal = ConnectedServiceRunRejectedStartResultSchema.safeParse(failure?.response ?? response);
+  if (refusal.success && !refusal.data.ok) {
+    return { ok: false, errorCode: refusal.data.errorCode,
+      ...(refusal.data.uxDiagnostic ? { uxDiagnostic: refusal.data.uxDiagnostic } : {}),
+      ...(refusal.data.failureCause ? { failureCause: refusal.data.failureCause } : {}),
+      ...(typeof failure?.error === 'string' ? { error: sanitizeConnectedServiceDiagnosticString(failure.error) } : {}),
+      errorMessage: refusal.data.errorMessage
+        ? sanitizeConnectedServiceDiagnosticString(refusal.data.errorMessage)
+        : fallbackMessage,
+    };
+  }
+  return { ok: false,
+    ...(typeof failure?.errorCode === 'string' ? { errorCode: sanitizeConnectedServiceDiagnosticString(failure.errorCode) } : {}),
+    ...(typeof failure?.error === 'string' ? { error: sanitizeConnectedServiceDiagnosticString(failure.error) } : {}),
+    errorMessage: typeof failure?.errorMessage === 'string' ? sanitizeConnectedServiceDiagnosticString(failure.errorMessage) : fallbackMessage,
+  };
+}
+
+/** Runner → daemon: the own Agent a guest's device sent for this Run of their Session. Null only when the daemon says that it holds none. */
+export async function readExecutionRunBroughtAgents(
+  request: Parameters<ConnectedServiceRunBroughtAgentsReader>[0], signal?: AbortSignal,
+): Promise<Readonly<{ brought: ConnectedServiceRunBroughtAgents }> | ExecutionRunConnectedServicesRefusal> {
+  const { CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, ConnectedServiceRunBroughtAgentsAnswerSchema } =
+    await import('./connectedServices/runs/materializeContract');
+  const response = await daemonPost(CONNECTED_SERVICE_RUN_BROUGHT_AGENTS_PATH, request, {
+    authScope: 'connected-service-run-materialize', signal });
+  const answer = ConnectedServiceRunBroughtAgentsAnswerSchema.safeParse(response);
+  return answer.success ? answer.data : await readExecutionRunConnectedServicesRefusal(response, 'The own Agent sent for this Run could not be read');
+}
+
 export async function requestExecutionRunConnectedServicesMaterialization(
   request: Omit<ConnectedServiceRunMaterializeRequest, 'activationId'>,
   options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<
   | ConnectedServiceRunMaterializeSuccessResponse
-  | { ok?: false; error?: string; errorCode?: string; errorMessage?: string; uxDiagnostic?: ConnectedServiceUxDiagnosticV1; failureCause?: SessionRuntimeIssueV1["failureCause"] }
+  | ExecutionRunConnectedServicesRefusal
 > {
   options.signal?.throwIfAborted();
   // Allocate the existing activation identity before dispatch, so a lost
@@ -910,7 +951,6 @@ export async function requestExecutionRunConnectedServicesMaterialization(
       CONNECTED_SERVICE_RUN_MATERIALIZE_PATH,
       ConnectedServiceRunMaterializeSuccessResponseSchema,
       ConnectedServiceRunReleaseResultSchema,
-      ConnectedServiceRunRejectedStartResultSchema,
     },
   ] = await Promise.all([
     import('@/persistence'),
@@ -951,26 +991,7 @@ export async function requestExecutionRunConnectedServicesMaterialization(
     return { ok: false, errorCode: 'connected_service_run_activation_mismatch',
       errorMessage: 'Execution-run connected-services activation did not match its request' };
   }
-  const { sanitizeConnectedServiceDiagnosticString } = await import('./connectedServices/runtimeAuth/sanitizeConnectedServiceDiagnosticString');
-  const failure = response && typeof response === 'object' ? response as Record<string, unknown> : null;
-  // HTTP failures retain the domain body under response. The materialization
-  // and rejected-start owners share this typed refusal envelope.
-  const refusal = ConnectedServiceRunRejectedStartResultSchema.safeParse(failure?.response ?? response);
-  if (refusal.success && !refusal.data.ok) {
-    return { ok: false, errorCode: refusal.data.errorCode,
-      ...(refusal.data.uxDiagnostic ? { uxDiagnostic: refusal.data.uxDiagnostic } : {}),
-      ...(refusal.data.failureCause ? { failureCause: refusal.data.failureCause } : {}),
-      ...(typeof failure?.error === 'string' ? { error: sanitizeConnectedServiceDiagnosticString(failure.error) } : {}),
-      errorMessage: refusal.data.errorMessage
-        ? sanitizeConnectedServiceDiagnosticString(refusal.data.errorMessage)
-        : 'Execution-run connected-services materialization failed',
-    };
-  }
-  return { ok: false,
-    ...(typeof failure?.errorCode === 'string' ? { errorCode: sanitizeConnectedServiceDiagnosticString(failure.errorCode) } : {}),
-    ...(typeof failure?.error === 'string' ? { error: sanitizeConnectedServiceDiagnosticString(failure.error) } : {}),
-    errorMessage: typeof failure?.errorMessage === 'string' ? sanitizeConnectedServiceDiagnosticString(failure.errorMessage) : 'Execution-run connected-services materialization failed',
-  };
+  return await readExecutionRunConnectedServicesRefusal(response, 'Execution-run connected-services materialization failed');
 }
 
 /**

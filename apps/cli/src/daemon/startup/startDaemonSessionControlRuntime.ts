@@ -17772,6 +17772,7 @@ export async function startDaemonSessionControlRuntime(
       },
       materializeConnectedServicesForExecutionRun:
         executionRunConnectedServicesBridge.materialize,
+      readBroughtAgentsForExecutionRun: executionRunConnectedServicesBridge.readBroughtAgents,
       recoverConnectedServicesRejectedStartForExecutionRun:
         executionRunConnectedServicesBridge.recoverRejectedStart,
       recoverConnectedServiceRuntimeFailureForExecutionRun:

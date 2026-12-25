@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
-import { listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
+import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunAccountsV1, readBackgroundRunSignInNeedsV1, readWorkflowRunPoolAccountsV1, replaceWorkflowRunPoolsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunSignInNeedsV1, selectWorkflowStepSignInGrantsV1, WorkflowRunSignInsV1Schema } from './workflowRunSignInsV1.js';
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });
 const bindings = (binding: Record<string, unknown>) => ({ v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': binding } });
@@ -46,6 +46,16 @@ it('looks up the default of a background Run only when it names no account, and 
   expect(readBackgroundRunSignInRefusalV1(named, signIns({ refusal: 'access_only_expired' }))).toBe('access_only_expired');
   expect(readBackgroundRunSignInRefusalV1(start, signIns({ refusal: 'access_only_expired' }, { [key]: bindings(work.connected) }))).toBe('access_only_expired');
   expect(readBackgroundRunSignInRefusalV1({ ...start, connectedServices: bindings(work.pool) }, undefined)).toBe('connected_account_not_lendable');
+});
+
+it('sends an own Agent into a Session with only the accounts the Run asks for', () => {
+  const own = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' };
+  const start = { sessionId: 's', backendTarget: own };
+  expect(listBackgroundRunOwnAgentTargetsV1(start)).toEqual([own]);
+  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], roleIds: new Set(), agentTargets: new Map() });
+  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: bindings(work.connected) }).connectedServices).toEqual([bindings(work.connected)]);
+  // The Agent's default goes along only when the Run asks for it.
+  expect([...readBackgroundRunSignInNeedsV1({ ...start, childSelection: 'agentDefault' }).agentTargets.values()]).toEqual([own]);
 });
 
 it('starts a Run with the accounts it names, else with the default of its Agent, and a Pool as the account it used', () => {

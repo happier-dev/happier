@@ -2,6 +2,8 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { NativePermissionChoicesV1Schema } from '../../sessions/permissions/nativeChoicesV1.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
 
@@ -45,11 +47,22 @@ export function startsRunOnAgentDefaultAccountV1(actionId: string, input: unknow
     && (start.childSelection === 'agentDefault' || start.modelSelection === null);
 }
 
-/** This start inside a Session uses an account of the person: one it names, or their default. A Team's account or the computer's own sign-in is neither. */
+/** The Agent one background Run starts, in the form Agents are chosen in. */
+export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: string; target: AgentExecutionTargetV1 }> | null {
+  const { runnerAgentTarget, backendTarget } = readRecord(input);
+  const key = readBackendTargetKeyV2(runnerAgentTarget ?? backendTarget);
+  const target = key ? parseBackendTargetKeyV2(key) : null;
+  return key && target?.kind === 'agent' ? { key, target } : null;
+}
+
+/**
+ * This start inside a Session uses something from the person's Account: an account it names, their default one, or an
+ * Agent they set up themselves. A Team's account or the computer's own sign-in is none of these.
+ */
 export function startsSessionRunOnPersonsAccountV1(actionId: string, input: unknown): boolean {
   const start = readRecord(input);
   return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof start.sessionId === 'string'
-    && (startsRunOnAgentDefaultAccountV1(actionId, input) || Object.values(readRecord(readRecord(start.connectedServices).bindingsByServiceId))
+    && (startsRunOnAgentDefaultAccountV1(actionId, input) || readBackgroundRunAgentTargetV1(input)?.target.definitionId !== undefined || Object.values(readRecord(readRecord(start.connectedServices).bindingsByServiceId))
       .some(binding => readRecord(binding).source === 'connected'));
 }
 
