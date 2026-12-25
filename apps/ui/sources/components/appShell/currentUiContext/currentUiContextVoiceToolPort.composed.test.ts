@@ -2320,6 +2320,13 @@ describe('current UI context Voice tool port', () => {
         const accessRead = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1) };
         const accessReadKey = `${accessRead.pluginId}/${accessRead.localId}`;
         const machineId = 'machine-public-authoring-client-action';
+        if (confirm) {
+            const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+            const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+                id: machineId, accountId: lifetime.scope.accountId, machine: { activeAt: Date.now() },
+            })]);
+        }
         const applied = vi.fn();
         const publication = operation?.kind === 'setPublicationSummary' ? await import('./mountGithubReviewPublication.test-support') : null;
         const handler = vi.fn<PluginClientActionHandler>(async (input, context) => {
