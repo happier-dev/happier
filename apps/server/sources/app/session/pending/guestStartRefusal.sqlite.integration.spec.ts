@@ -5,7 +5,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
-import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -58,7 +58,7 @@ describe('a computer says that it cannot start a guest Session', () => {
     }
 
     async function ask(ownerId: string, place: Readonly<{ id: string; installationId: string }>, request: object) {
-        const socket = createFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+        const socket = createFakeSocket({
             data: { clientType: 'machine-scoped', machineId: place.id, authAuthority: 'present_user',
                 [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: place.installationId } });
         // The proven socket is the system boundary; admission and storage remain real.

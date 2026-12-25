@@ -575,7 +575,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 createdByAccountId: owner.id,
                 accountId: viewer.id,
                 accessLevel: "view",
-            }))).map(data => ({ ...data, principalKind: 'account' })),
+            principalKind: 'account' }))),
         });
 
         const publicToken = `c1-recency-public-${randomUUID()}`;
@@ -1334,7 +1334,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
         const directReader = await db.account.create({ data: { publicKey: randomUUID() } });
         await db.sessionGrant.createMany({ data: ([follower, directReader].map(viewer => ({
             sessionId: session.id, createdByAccountId: account.id, accountId: viewer.id, accessLevel: "view" as const,
-        }))).map(data => ({ ...data, principalKind: 'account' })) });
+        principalKind: 'account' }))) });
         await db.accountSessionFollow.create({ data: {
             sessionId: session.id, accountId: follower.id, following: true, followPolicy: JSON.stringify({ preset: "custom", events: {} }),
         } });

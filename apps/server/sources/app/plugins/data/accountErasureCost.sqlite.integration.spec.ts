@@ -47,15 +47,15 @@ describe("Account erasure resource census cost", () => {
             // Ten grants of each kind per resource: 60,000 unrelated grant rows at crowded scale.
             for (let recipient = 0; recipient < 10; recipient++) {
                 await db.machineGrant.createMany({ data: (Array.from({ length: size }, (_, i) => ({ machineId: `erase-machine-${i}`,
-                    accountId: `erase-cost-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view" }))).map(grant => ({ ...grant, principalKind: 'account' as const })) });
+                    accountId: `erase-cost-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view", principalKind: 'account' }))) });
                 await db.discussionGrant.createMany({ data: Array.from({ length: size }, (_, i) => ({ principalKind: 'account', discussionId: `erase-discussion-${i}`,
                     accountId: `erase-cost-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view" })) });
                 await db.machineGrant.createMany({ data: (Array.from({ length: size }, (_, i) => ({ machineId: `erase-machine-${i}`,
-                    teamId: `erase-team-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view" }))).map(grant => ({ ...grant, principalKind: 'team' as const })) });
+                    teamId: `erase-team-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view", principalKind: 'team' }))) });
                 await db.discussionGrant.createMany({ data: Array.from({ length: size }, (_, i) => ({ principalKind: 'team', discussionId: `erase-discussion-${i}`,
                     teamId: `erase-team-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view" })) });
                 await db.machineGrant.createMany({ data: (Array.from({ length: size }, (_, i) => ({ machineId: `erase-machine-${i}`,
-                    teamGroupId: `erase-group-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view" }))).map(grant => ({ ...grant, principalKind: 'group' as const })) });
+                    teamGroupId: `erase-group-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view", principalKind: 'group' }))) });
                 await db.discussionGrant.createMany({ data: Array.from({ length: size }, (_, i) => ({ principalKind: 'group', discussionId: `erase-discussion-${i}`,
                     teamGroupId: `erase-group-${recipient}`, createdByAccountId: `erase-cost-${i % 100}`, accessLevel: "view" })) });
             }

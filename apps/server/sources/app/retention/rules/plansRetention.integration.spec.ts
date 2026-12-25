@@ -83,7 +83,7 @@ describe('plan retention through the production sweep', () => {
     it('prunes Cloud Free sidechains only after each Account notice window', async () => {
         const cloudEnv = { ...env, HAPPIER_PLANS__CONFIG: 'cloud' };
         const policy = readRetentionPolicyFromEnv(cloudEnv);
-        const rows = [];
+        const rows: string[] = [];
         for (const noticeAge of [null, 29, 30]) {
             const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
             const session = await db.session.create({ data: {

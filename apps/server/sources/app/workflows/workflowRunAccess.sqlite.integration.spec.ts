@@ -1,3 +1,4 @@
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { AutomationRunCauseSchema, PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, WORKFLOW_PR_ADMISSION_REVIEW_BLOCK_V1, workflowAdmissionReviewIdV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { sealWorkflowProgressStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -119,7 +120,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
     it.each(['approve', 'stop', 'source disappears before reclaim'] as const)('parks an exact PR claim until %s', async decision => {
         const { owner, viewer, machine, runId } = await fixture();
         const keyPair = tweetnacl.sign.keyPair();
-        await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: keyPair.publicKey } });
+        await db.machine.update({ where: { id: machine.id }, data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
         const workflow = { t: 'plain' as const, v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } };
         const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 1, workflow, triggerEvidence: null });
         if (recipe.kind !== 'available') throw new Error('Expected the plain Workflow recipe');
@@ -132,7 +133,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         } });
         const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
         const eventRef = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' };
-        const sourceSelectorId = crypto.randomUUID();
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
         const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId, occurrenceId: 'pr-opened',
             occurredAt: Date.now(), payload: { pullRequest: { headSha: 'a'.repeat(40) } } };
         const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });

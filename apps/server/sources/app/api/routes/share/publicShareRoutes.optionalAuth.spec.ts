@@ -285,7 +285,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
                 accountStoredContentCompatibility: undefined,
             },
             registerRoutes(app) {
-                app.authenticate.mockImplementation(async (_req: any, reply: any) => {
+                app.authenticate.mockImplementation(async (_req, reply) => {
                     reply.code(401).send({ error: "invalid" });
                     throw new Error("unauthorized");
                 });
@@ -861,7 +861,7 @@ describe("publicShareRoutes optional auth (no reply-already-sent)", () => {
                 },
             },
             registerRoutes(app) {
-                app.authenticate.mockImplementation(async (_req: any, reply: any) => {
+                app.authenticate.mockImplementation(async (_req, reply) => {
                     reply.code(401).send({ error: "invalid" });
                     throw new Error("unauthorized");
                 });

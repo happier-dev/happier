@@ -206,7 +206,7 @@ function persistAccountChange({ accountId, kind, entityId, cursor, hint }: typeo
 }
 
 // Row locks: the fixture database holds every requested row.
-export const txQueryRawUnsafe = vi.fn(async (query: string, ...parameters: unknown[]) => {
+export const txQueryRawUnsafe = vi.fn(async (query: string, ...parameters: unknown[]): Promise<object[]> => {
     if (!/ FOR (?:NO KEY )?(?:UPDATE|SHARE)/.test(query)) throw new Error(`Unexpected fixture SQL: ${query}`);
     return parameters
         .filter((id): id is string => typeof id === "string")

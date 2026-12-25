@@ -1,3 +1,5 @@
+import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -45,7 +47,7 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
     let session: PgliteMigrationSession | undefined;
     let soloAccountId: string;
     let automationId: string;
-    let triggerId: string;
+    let triggerId: AutomationTriggerId;
     let targetRunId: string;
 
     beforeAll(async () => {
@@ -102,7 +104,7 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
                 ...triggerFields,
             },
         });
-        triggerId = trigger.id;
+        triggerId = AutomationTriggerIdSchema.parse(trigger.id);
 
         const now = Date.now();
         const runsToInsert: Prisma.AutomationRunCreateManyInput[] = [];
@@ -310,7 +312,7 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
                     automations: [{
                         id: automationId,
                         enabled: true,
-                        triggers: [triggerRow],
+                        triggers: [triggerRow as AutomationTriggerItem],
                     }],
                 });
             });

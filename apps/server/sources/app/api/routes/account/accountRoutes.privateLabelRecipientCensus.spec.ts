@@ -1,3 +1,4 @@
+import type { FastifyContextConfig } from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createFakeRouteApp, getRouteEntry } from '../../testkit/routeHarness';
@@ -20,20 +21,22 @@ describe('account private-label recipient census route', () => {
       body: expect.anything(),
       response: expect.objectContaining({ 200: expect.anything(), 403: expect.anything(), 409: expect.anything() }),
     }));
+    const normalConfig = normal.opts.config as FastifyContextConfig | undefined;
+    const directoryConfig = directory.opts.config as FastifyContextConfig | undefined;
     expect(isRestrictedAuthTokenDeniedForRoute({
-      authTokenKind: 'account', routeOptions: { config: normal.opts.config },
+      authTokenKind: 'account', routeOptions: { config: normalConfig },
     })).toBe(false);
     expect(isRestrictedAuthTokenDeniedForRoute({
-      authTokenKind: 'terminal', routeOptions: { config: normal.opts.config },
+      authTokenKind: 'terminal', routeOptions: { config: normalConfig },
     })).toBe(false);
     expect(isRestrictedAuthTokenDeniedForRoute({
-      authTokenKind: 'account_directory', routeOptions: { config: normal.opts.config },
+      authTokenKind: 'account_directory', routeOptions: { config: normalConfig },
     })).toBe(true);
     expect(isRestrictedAuthTokenDeniedForRoute({
-      authTokenKind: 'account_directory', routeOptions: { config: directory.opts.config },
+      authTokenKind: 'account_directory', routeOptions: { config: directoryConfig },
     })).toBe(false);
     expect(isRestrictedAuthTokenDeniedForRoute({
-      authTokenKind: 'account', routeOptions: { config: directory.opts.config },
+      authTokenKind: 'account', routeOptions: { config: directoryConfig },
     })).toBe(true);
   });
 

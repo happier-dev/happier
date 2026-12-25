@@ -298,21 +298,21 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
         const directAccountSpy = vi.spyOn(db.account, "findUnique").mockImplementation(((...args: Parameters<typeof rawAccountFind>) => {
             totalDbQueries += 1;
             return rawAccountFind(...args);
-        }) as typeof db.account.findUnique);
+        }) as unknown as typeof db.account.findUnique);
         const directReleaseSpy = vi.spyOn(db.accountPluginRelease, "findUnique").mockImplementation(((...args: Parameters<typeof rawReleaseFind>) => {
             totalDbQueries += 1;
             return rawReleaseFind(...args);
-        }) as typeof db.accountPluginRelease.findUnique);
+        }) as unknown as typeof db.accountPluginRelease.findUnique);
         const directUiLinkSpy = vi.spyOn(db.accountPluginUiArtifact, "findUnique").mockImplementation(((...args: Parameters<typeof rawUiLinkFind>) => {
             totalDbQueries += 1;
             blobFetches += 1;
             return rawUiLinkFind(...args);
-        }) as typeof db.accountPluginUiArtifact.findUnique);
+        }) as unknown as typeof db.accountPluginUiArtifact.findUnique);
         const directArtifactSpy = vi.spyOn(db.artifact, "findUnique").mockImplementation(((...args: Parameters<typeof rawArtifactFind>) => {
             totalDbQueries += 1;
             blobFetches += 1;
             return rawArtifactFind(...args);
-        }) as typeof db.artifact.findUnique);
+        }) as unknown as typeof db.artifact.findUnique);
 
         // Count archive header plain-envelope parses (2 per unpack: openArtifactStoredContentPair + decodePlainArtifactStoredContent).
         const rawJsonParse = JSON.parse;

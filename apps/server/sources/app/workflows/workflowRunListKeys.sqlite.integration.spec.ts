@@ -1,3 +1,4 @@
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { WorkflowRunSummaryV1Schema } from "@happier-dev/protocol/workflows/workflowProgressV1";
 import { WorkflowRunRecipientCensusResponseV1Schema } from "@happier-dev/protocol/workflows/workflowRunKeyV1";
@@ -251,7 +252,7 @@ it('shows all five bodyless trigger outcomes only to the selected Workflow Team 
         accountId: owner.id, name: 'Watch', workflowDefinitionId: artifact.id, templateCiphertext: recipe.serialized,
     } });
     const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
-    const sourceSelectorId = crypto.randomUUID();
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
     const eventRef = FOLDER_FILE_ARRIVED_EVENT_REF_V1;
     const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: 'test' } });
     await db.automationTrigger.create({ data: { id: triggerId, automationId: automation.id, kind: 'pluginEvent',

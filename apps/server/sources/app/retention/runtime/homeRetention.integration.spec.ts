@@ -123,7 +123,7 @@ describe("Home retention", () => {
             { name: "unknown", active: false, pinned: false, plan: "unconfigured-tier" },
             { name: "blocked", active: false, pinned: false, plan: "keep-forever" },
         ];
-        const records = [];
+        const records: { id: string; name: string }[] = [];
         for (const { name, active, pinned, plan } of cases) {
             const owner = await db.account.create({ data: { plan, encryptionMode: "plain" } });
             const record = await db.session.create({ data: {

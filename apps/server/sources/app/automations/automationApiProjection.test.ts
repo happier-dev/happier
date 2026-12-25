@@ -144,7 +144,7 @@ function eventAutomation() {
 
 function eventStatusProjection() {
     return {
-        payloadSchema: { type: "object", properties: { title: { type: "string", title: "Title" } } },
+        payloadSchema: { type: "object" as const, properties: { title: { type: "string" as const, title: "Title" } } },
         durablePushEndpointMaterializationRef: {
             machineId: "observation-machine-1",
             materializationId: "observation-materialization-1",

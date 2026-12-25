@@ -20,6 +20,7 @@ describe('W28-G Pass 3 Server Hop cost contracts (transcript settlement & recipi
                 finalAssistantMessageSeq: end,
             });
             return {
+                turnId: `turn-${i}`,
                 status: 'completed',
                 get transcriptAnchorsJson() {
                     anchorJsonReads += 1;

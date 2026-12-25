@@ -71,7 +71,7 @@ it.each([0, 1, 2])('keeps Direct declaration discovery separate from broker obse
                 sourceMemberKey: `member-${index}`, sourceVersion: `version-${index}`,
             })) },
         ], brokerReadiness: { unavailable: new Map(), poolSnapshots: new Map(),
-            presenceByAccount: new Map([['custodian', { state: 'known', machineIds: new Set(['machine']) }]]) } };
+            presenceByAccount: new Map([['custodian', { state: 'known' as const, machineIds: new Set(['machine']) }]]) } };
     const requests: DaemonProviderModelProjectionRequestV1[] = [];
     // The daemon RPC is the network boundary. Home's route/dedupe owner and
     // strict request/recipient DTO parsers run unchanged beneath it.

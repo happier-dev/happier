@@ -43,6 +43,9 @@ const team = {
     admissionMode: "invite_only",
     authenticationPolicy: null,
     archivedAt: null,
+    paidSeats: 0,
+    autoApproveSeats: false,
+    planEndsAt: null,
 } satisfies TeamRecord;
 
 const source = {

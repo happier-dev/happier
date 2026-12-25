@@ -13,7 +13,7 @@ import { auth } from '@/app/auth/auth';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
-import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
+import { createFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -117,7 +117,7 @@ describe('admitted Pending requester bootstrap custody', () => {
             expect(ordinary.body.includes(sealed.requesterBootstrap.ciphertext)).toBe(false);
 
             const invoke = async (installationId: string, payload: unknown, socketMachineId = machine.id) => {
-                const socket = createFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                const socket = createFakeSocket({
                     data: { clientType: 'machine-scoped', machineId: socketMachineId, authAuthority: 'present_user',
                         [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installationId } });
                 // The authenticated socket is the system boundary; admission and storage remain real.
