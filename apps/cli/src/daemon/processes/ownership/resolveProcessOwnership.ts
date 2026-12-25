@@ -38,7 +38,8 @@ export function resolveProcessOwnership(input: Readonly<{
         const byPid = rootsByPid.get(root.pid);
         if (byPid) byPid.push(entry);
         else rootsByPid.set(root.pid, [entry]);
-        if (!live) {
+        // An ended hosted Session leaves its host running: that process is never what it left behind.
+        if (!live && !root.hostedSession) {
             const endedList = endedByPid.get(root.pid);
             if (endedList) endedList.push(entry);
             else endedByPid.set(root.pid, [entry]);
@@ -215,11 +216,10 @@ export function resolveProcessOwnership(input: Readonly<{
         }
         if (fence?.owner.kind === 'container') evidence[0] = { kind: 'fence', state: 'met', reason: 'linux_container' };
         let selected = fence ?? parent ?? marker;
-        // The daemon's Linux unit contains every provider in a shared host.
-        // Match a descendant to the live hosted Session's own birth-checked marker.
-        if (platform === 'linux' && fence?.owner.kind === 'happier'
-            && marker?.owner.kind === 'session' && indexedByRoot.get(marker)?.live
-            && marker.pid === sharedHostPid && row.pid !== sharedHostPid) selected = marker;
+        // The daemon's Linux unit contains every provider in a shared host, also a program that outlives its
+        // parent or its Session. The hosted Session's own birth-checked marker names it more closely.
+        if (platform === 'linux' && fence?.owner.kind === 'happier' && marker?.owner.kind === 'session'
+            && row.pid !== marker.pid && (sharedHostPid === undefined ? marker.hostedSession : marker.pid === sharedHostPid)) selected = marker;
         // A lifecycle owner can end one captured subtree while its daemon owner
         // remains live. Only the exact native generation is ended; a shared tag
         // or another member of the same process group does not inherit that fact.

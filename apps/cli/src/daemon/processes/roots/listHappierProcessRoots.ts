@@ -99,7 +99,8 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
             ...(session.linuxLaunchUnit === undefined ? {} : { linuxLaunchUnit: session.linuxLaunchUnit }),
             ownerCreatedAtMs: session.ownerCreatedAtMs, ownerCreatedStartTimeMs: session.ownerCreatedStartTimeMs,
             ...(typeof session.stopRequestedAtMs === 'number' && Number.isFinite(session.stopRequestedAtMs) ? { state: 'stopping' as const } : {}),
-            ...(session.hostedSession ? { hostedSession: true } : {}),
+            // The host outlives this Session, so its process says nothing about the Session's end; the host's report does.
+            ...(session.hostedSession ? { hostedSession: true, ...(session.hostedSession.hasReportedCommandEnd() ? { live: false } : {}) } : {}),
             ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
             workspacePath: session.happySessionMetadataFromLocalWebhook?.path ?? session.spawnOptions?.directory });
         if (session.hostedSession) {
