@@ -9,6 +9,8 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { sweepHostedVoiceLeases } from "@/app/voice/hostedVoiceLeaseSweeper";
+import { refreshPriorDayVoiceCosts } from "@/app/economics/operatorCosts";
+import { readOperatorEconomicsPeriod } from "@/app/economics/operatorEconomicsRead";
 import { voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
@@ -335,12 +337,25 @@ it("moves a person's running call to their other device, counted once, and never
 
         // The first device's carrier learns at its next report, and cannot come back or be counted again.
         expect((await bridge(phone, "heartbeat", { sessionId: "phone", durationSeconds: 25 })).statusCode).toBe(404);
+        // The day's costs were already figured when the last counters arrive with the late close.
+        const costEnv = { HAPPIER_PLANS__CONFIG: "cloud", HAPPIER_COST_RATES__CONFIG: JSON.stringify({ v: 1, voice: {
+            inputPerMillionTokens: 0, cachedInputPerMillionTokens: 0, outputPerMillionTokens: 0, sttPerMinute: 0,
+            ttsPerMillionCharacters: 100_000 }, storageUsdPerGiBMonth: 0 }) };
+        const { createdAt } = await db.voiceConversation.findFirstOrThrow({ where: { leaseId: phone } });
+        const callDay = createdAt.toISOString().slice(0, 10);
+        const dayAfter = new Date(Date.parse(callDay) + 86_400_000).toISOString().slice(0, 10);
+        const voiceCents = async () => (await readOperatorEconomicsPeriod(callDay, dayAfter, person.id)).costs.map(cost => cost.voiceCents);
+        await refreshPriorDayVoiceCosts(costEnv, callDay);
+        expect(await voiceCents()).toEqual([0]);
         const used = { inputTokens: 900, outputTokens: 40, cachedInputTokens: 0, sttAudioBytes: 480_000, ttsCharacters: 120, llmUsageIncomplete: false };
         for (const providerUsage of [used, used, { ...used, ttsCharacters: 0 }]) {
             await bridge(phone, "close", { sessionId: "phone", durationSeconds: 25, startedAtMs: startedAt, endedAtMs: Date.now(), providerUsage });
         }
         // What the first device's call used since its last report still counts as cost, once.
         expect(await db.voiceConversation.findMany({ where: { leaseId: phone }, select: { providerUsage: true } })).toEqual([{ providerUsage: used }]);
+        expect(await voiceCents()).toEqual([1200]);
+        await refreshPriorDayVoiceCosts(costEnv, callDay);
+        expect(await db.accountDailyCostRollup.findMany({ where: { accountId: person.id }, select: { voiceCents: true } })).toEqual([{ voiceCents: 1200 }]);
         expect((await bridge(phone, "claim", { sessionId: "phone-again" })).statusCode).toBe(404);
         expect(await settled(phone)).toEqual([{ durationSeconds: 14 }]);
         expect(await settled(stranger)).toEqual([]);

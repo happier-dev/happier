@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { z } from "zod/mini";
 import { hostedVoiceProviderUsageReportSchema, hostedVoiceProviderUsageSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { afterTx, inTx } from "@/storage/inTx";
+import { reopenVoiceDayInTx } from "@/app/economics/operatorVoiceSettlementCoverage";
 import { inHostedVoiceLeaseWrite } from "@/app/voice/inHostedVoiceWrite";
 import { getHostedVoiceLeaseRecoveryDeadlineMs, hostedVoiceHeartbeatCutoff, hostedVoiceImageInputBindingRef,
     mergeHostedVoiceProviderUsage, voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
@@ -139,7 +140,12 @@ export function registerVoiceBridgeLeaseRoutes(
                 if (providerUsage) {
                     const data = { providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) };
                     await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId }, data });
-                    await tx.voiceConversation.updateMany({ where: { leaseId, providerConversationId: sessionId }, data });
+                    const settled = await tx.voiceConversation.findFirst({ where: { leaseId, providerConversationId: sessionId },
+                        select: { id: true, accountId: true, createdAt: true } });
+                    if (settled) {
+                        await tx.voiceConversation.updateMany({ where: { id: settled.id }, data });
+                        await reopenVoiceDayInTx(tx, settled.accountId, settled.createdAt);
+                    }
                 }
                 return true;
             }

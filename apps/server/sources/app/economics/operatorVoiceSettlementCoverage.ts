@@ -15,7 +15,14 @@ export function voiceSql() {
     return { sql, id, createdAt, timestamp, day, textType: sql.raw(mysql ? 'CHAR' : 'TEXT') };
 }
 
-/** Compare immutable settlement coverage without projecting provider JSON. */
+/** A settled call's use grew after its day was figured: have that day figured again. */
+export async function reopenVoiceDayInTx(tx: Tx, accountId: string, settledAt: Date): Promise<void> {
+    await tx.accountDailyCostRollup.updateMany({
+        where: { accountId, dayKey: settledAt.toISOString().slice(0, 10) }, data: { voiceConversationCount: null },
+    });
+}
+
+/** Compare settlement coverage without projecting provider JSON. */
 export async function readUncoveredVoiceDays(tx: Tx, start: Date, end: Date, accountId?: string): Promise<VoiceDay[]> {
     const { sql, id, day, timestamp, createdAt } = voiceSql();
     const account = accountId ? sql.sql`AND v.${id('accountId')} = ${accountId}` : sql.empty;
