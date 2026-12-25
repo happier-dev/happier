@@ -7920,7 +7920,7 @@ export function isStampedMachineAdmissionCurrent(stamped: SocketRpcMachineAdmiss
 async function isHandoffCredentialCurrent(binding: ExternalActionExecutionAuthorizationBindingV1): Promise<boolean> {
     if (binding.workflowActionOrigin) return true;
     if ('authentication' in binding) {
-        return auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch });
+        return Boolean(await auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch }));
     }
     const principal = await auth.verifyCurrentApiTokenPrincipal(binding, undefined, db);
     return Boolean(principal && isApiTokenGrantWithinV1(binding.grant, principal.grant));
