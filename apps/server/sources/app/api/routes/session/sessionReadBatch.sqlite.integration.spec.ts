@@ -134,7 +134,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
             console.info('RUN_I_LIST_SQL', JSON.stringify({ solo, granted, detail: detail.summary }));
             expect(solo.ids).toEqual([own.id]);
             expect(new Set(granted.ids)).toEqual(new Set([own.id, shared.id]));
-            expect(granted.branches).toBe(8);
+            expect(granted.branches).toBe(10);
             await db.sessionGrant.delete({ where: { id: directGrant.id } });
             const team = await db.team.create({ data: { name: 'Listing SQL Team' } });
             await db.teamMembership.create({ data: { teamId: team.id, accountId: reader.id, role: 'member' } });
@@ -146,9 +146,10 @@ describe('Session id-batched reads (SQLite integration)', () => {
             expect(effective.statusCode, effective.body).toBe(200);
             expect(new Set(SessionListQueryResponseV1Schema.parse(effective.json()).sessions.map(row => row.id)))
                 .toEqual(new Set([own.id, shared.id]));
-            // The canonical activity order has four publication/recency partitions
-            // per access arm. Solo Accounts need only the four owner queries.
-            expect(solo.branches).toBe(4);
+            // The canonical activity order has five publication/recency partitions
+            // per access arm (since e45e3f0a4b4 also Sessions whose conversation stays with the Agent).
+            // Solo Accounts need only the five owner queries.
+            expect(solo.branches).toBe(5);
             expect(solo.operations['Session.findMany']).toBe(solo.branches + 1);
             expect(solo.summary?.sqlCount).toBeLessThan(granted.summary?.sqlCount ?? 0);
         });
