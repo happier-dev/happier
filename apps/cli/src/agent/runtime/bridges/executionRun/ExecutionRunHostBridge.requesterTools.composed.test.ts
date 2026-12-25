@@ -12,7 +12,7 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { SESSION_MCP_BEARER_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
@@ -643,6 +643,50 @@ it.each([
       expect(run).toMatchObject({ admittedAccountId: starter, launch: asked });
       expect(child).toMatchObject({ admittedAccountId: childOwner, launch: asked });
     } finally { await agent.close(); }
+  } });
+}, 240_000);
+
+it('a guest\'s own Run stays the guest\'s when it goes on after its process ended', async () => {
+  vi.stubEnv('OPENAI_API_KEY', 'owner-key');
+  const opened: AgentSessionOpenRequest[] = [];
+  const accounts: unknown[] = [];
+  const answers: string[] = [];
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools, parentMetadata: { machineId: 'admitted-machine' },
+    connectedAccounts: request => { accounts.push(request.connectedServices); return { ACME_ACCOUNT: 'owner-work' }; },
+    registerHomeRoutes, async run(fixture) {
+    const { agentIdentity, rpc } = fixture;
+    // Each turn's Agent tries one change that only the owner's own work may make.
+    const failures = serveRunAgents(fixture, async (tools, request) => {
+      opened.push(request);
+      answers.push((await call(tools, ...accountChanges[0])).text);
+    });
+    const settled = async (runId: string, turns: number) => {
+      await vi.waitFor(async () => { expect([failures, answers.length, await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+        { signal: new AbortController().signal, callerAuthority: 'present_user' } as never)]).toMatchObject([[], turns, {
+        run: { status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } } }]); }, { timeout: 60_000, interval: 500 });
+    };
+    const firstRunId = await startAsGuestInApp(fixture, { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity },
+      instructions: 'Tidy up.', permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' });
+    await settled(firstRunId, 1);
+    // What the first process saved, under an id this process has never held: it has only the record to go by.
+    const saved = (await readRetainedExecutionRunRecord(firstRunId))?.state;
+    if (!saved) throw new Error('The Run was not saved');
+    const runId = 'run-of-an-ended-process';
+    await retainExecutionRunState({ ...saved, runId, callId: `${runId}-call`, sidechainId: `${runId}-side` });
+
+    const agent = await openSessionAgent(fixture, 'guest', 'turn-2');
+    try {
+      const sent = await call(agent.client, 'execution.run.send', { runId, message: 'Go on.', resume: true, localInputId: 'second' });
+      expect(sent, sent.text).toMatchObject({ isError: false });
+    } finally { await agent.close(); }
+    await settled(runId, 2);
+
+    for (const answer of answers) expect(answer).toContain('Ask the Session owner to send this request');
+    expect(accounts).toEqual([]);
+    // Only these two values: a failure must not print the whole environment.
+    expect(opened.map(({ launchEnvironment }) => ({ home: launchEnvironment?.values.ATTRIBUTION_AGENT_HOME,
+      hasOwnersKey: 'OPENAI_API_KEY' in (launchEnvironment?.values ?? {}) }))).toEqual(Array(2).fill({
+      home: expect.stringContaining('requester-homes'), hasOwnersKey: false }));
   } });
 }, 240_000);
 
