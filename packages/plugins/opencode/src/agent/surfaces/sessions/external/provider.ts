@@ -32,10 +32,6 @@ async function resolveLaunch(
 ): Promise<AgentExternalSessionTakeoverResolveLaunchResult> {
   const stopped = invocationFailure(request);
   if (stopped) return stopped;
-  // Not shown on a Home yet that the conversation goes on intact without an import.
-  if (request.transcriptStorage === 'direct') {
-    return { ok: false, code: 'unsupported', message: 'OpenCode conversations are taken over with an import.' };
-  }
   const source = projectOpenCodeExternalSessionSource(request.source);
   if (!source) {
     return {
