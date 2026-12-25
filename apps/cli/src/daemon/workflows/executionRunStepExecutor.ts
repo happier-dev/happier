@@ -1,7 +1,7 @@
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
-import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunResumeHandleProviderSessionV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
@@ -41,7 +41,7 @@ import {
 import { resolveWorkflowConversationSelection, type WorkflowConversationBinding } from './workflowConversation';
 import type { WorkflowProducerBinding } from './workflowScopeBinding';
 import { withWorkflowRoleInstructions } from './sessionStepExecutor';
-import { readHeldWorkflowStepAccounts } from './heldWorkflowStepSession';
+import { readHeldWorkflowStepAccounts, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import { holdWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { resolveTokenStartContext, type TokenStartHost } from '@/session/actions/tokenStartContext';
@@ -433,12 +433,14 @@ function validateConversation(
   }
 }
 
-/** An encrypted guest's step starts only with accounts their Run holds. The recorded selection keeps what the Workflow said. */
-function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, chosen: WorkflowRetainedRuntimeSelectionV1):
+/** An encrypted guest's step starts only with accounts and Provider connections their Run holds. The recorded selection keeps what the Workflow said. */
+function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string):
   Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1 }> | Readonly<{ ok: false; code: string; message: string }> {
   const credentials = deps.startHost?.credentials;
   if (!credentials?.heldWorkflowRun) return { ok: true, selection: chosen };
   const { signIns } = credentials.heldWorkflowRun.birth;
+  const provider = selectHeldWorkflowStepProvider(credentials, chosen.modelSelection, machineId);
+  if (provider && !provider.ok) return { ok: false, code: provider.code, message: describeWorkflowStepProviderRefusalV1(provider) };
   const named = readHeldWorkflowStepAccounts(credentials, chosen);
   const lent = selectWorkflowStepSignInGrantsV1(signIns, named);
   // As for a Session step: the Run is told the account its Pool lends, never the Pool, which this computer can't read.
@@ -849,7 +851,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         if (sent.errorCode !== 'execution_run_not_found') {
           return classifyActionFailure(sent, { kind: 'send', id: sendContext.actionRequestId, signal: params.signal });
         }
-        const lent = readStepAccounts(deps, runtimeSelection);
+        const lent = readStepAccounts(deps, runtimeSelection, params.workspace.machineId);
         if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
         const { selection } = lent;
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
@@ -889,7 +891,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         acceptedProviderResumeIdentity = providerResumeIdentity;
       }
     } else {
-      const lent = readStepAccounts(deps, runtimeSelection);
+      const lent = readStepAccounts(deps, runtimeSelection, params.workspace.machineId);
       if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };
       const { selection } = lent;
       if (!selection.agentTarget) return { kind: 'failed', code: 'target_unavailable' };

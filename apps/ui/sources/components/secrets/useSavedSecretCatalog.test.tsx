@@ -597,6 +597,71 @@ describe('useSavedSecretCatalog resource authority', () => {
             .toMatchObject({ v: 2, source });
         expect(home.settingsWrites).toEqual([]);
     });
+    it('ends what the Home may read with every save of the key, and gives it a copy again only after the person says so', async () => {
+        const resourceId = 'resource-a';
+        const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
+        const readCopy = () => {
+            const row = home!.resources[0];
+            return row && 'resourceId' in row && row.storedContent?.t === 'encrypted' ? row.storedContent.homeCopy : undefined;
+        };
+        home = await createSecretSettingsTestHarness({ mode: 'e2ee', settings: settingsParse({ actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+            approvalWaivedSurfaces: { 'secrets.shared.update': ['ui'], 'secrets.update': ['ui'] } }) }), handleRequest: async (path, init) => {
+            if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list']) return null;
+            expect(JSON.parse(String(init?.body))).toEqual({ purpose: 'cloud_session', resourceId });
+            return readCopy() ? Response.json({ resources: [{ resourceId, revision: 1, displayName: 'Key', source: 'standalone' }] })
+                : Response.json({ error: 'hosted_worker_use_not_allowed' }, { status: 403 });
+        } });
+        const { entry } = await home.addOwnerResource('e2ee', resourceId);
+        const { useSavedSecretCatalog } = await import('./useSavedSecretCatalog');
+        const { changeHomeKeyUse } = await import('./homeKeyUse');
+        const { HomeKeyUseSection } = await import('./HomeKeyUseSection');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        try {
+            const hook = await renderHook(() => useSavedSecretCatalog({ includeMaterial: true, scope: home!.scope }));
+            await act(async () => hook.getCurrent().reload());
+            const save = (change: { nextName: string } | { nextValue: string }) => act(async () => {
+                const row = home!.resources[0]!;
+                expect(await hook.getCurrent().updateResource({ resourceId, expectedRevision: 'resourceId' in row ? row.entry.revision! : 0, ...change })).toEqual({ ok: true });
+            });
+            const allow = () => act(async () => { expect(await changeHomeKeyUse(home!.scope, resourceId, 'allow')).toBe(true); });
+
+            // A key that was never allowed: nothing is asked.
+            await save({ nextName: 'First name' });
+            expect(confirm).not.toHaveBeenCalled();
+            await allow();
+            expect(readCopy()).toEqual({ consent: { service: 'always_on', purpose: 'cloud_session' }, value: 'shared-value' });
+
+            // A new name ends it too. The person hears it here, and "Not now" writes nothing.
+            await save({ nextName: 'Second name' });
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+            expect(confirm.mock.calls[0]?.[0]).toBe(t('secretsSettings.homeUseAgainTitle', { name: 'Second name' }));
+            expect(readCopy()).toBeUndefined();
+            expect(home.updates).toHaveLength(3);
+
+            // A replaced key: only the person's yes gives the Home the new one.
+            await allow();
+            confirm.mockImplementationOnce(async () => { expect(readCopy()).toBeUndefined(); return true; });
+            await save({ nextValue: 'new-value' });
+            await vi.waitFor(() => expect(readCopy()).toMatchObject({ value: 'new-value' }));
+
+            // Taking it back on the key's page is one save, and says what the Home could do until now.
+            const row = home.resources[0]!;
+            if (!('resourceId' in row)) throw new Error('Expected the key');
+            const page = await renderScreen(<HomeKeyUseSection testID="key" scope={home.scope} entry={{ ...entry, ...row.entry }} disabled={false} />);
+            await vi.waitFor(() => expect(page.findByTestId('key:withdraw')).not.toBeNull());
+            await page.pressByTestIdAsync('key:withdraw');
+            await vi.waitFor(() => expect(alert).toHaveBeenCalledWith(t('secretsSettings.homeUseWithdrawnTitle'), t('secretsSettings.homeUseWithdrawn')));
+            expect(readCopy()).toBeUndefined();
+            expect(page.findByTestId('key:withdraw')).toBeNull();
+            expect(confirm).toHaveBeenCalledTimes(2);
+        } finally {
+            confirm.mockRestore();
+            alert.mockRestore();
+        }
+    });
     it('keeps private resource selection and personal Actions available while Teams sharing is disabled', async () => {
         home = await createSecretSettingsTestHarness({ sharedEnabled: false, settings: settingsParse({ secrets: [] }) });
         const { entry } = await home.addOwnerResource();

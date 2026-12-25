@@ -68,7 +68,8 @@ export type AdmittedHomeCloudSecretUse = Omit<AdmittedSecretUse<'always_on', 'cl
     readonly domainOwner: 'home_cloud_session';
     readonly transaction: Tx;
     readonly ownerAccountId: string;
-    readonly ref: QualifiedConnectedAccountRef;
+    /** Absent for a Provider key a scheduled start names. */
+    readonly ref?: QualifiedConnectedAccountRef;
 };
 
 export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | AdmittedHomeCloudSecretUse {
@@ -111,7 +112,8 @@ export async function mintHomeCloudSecretUseInTx(tx: Tx, input: Readonly<{
 /** One read for the computer that holds this Run. `sealHeldRunSignIns` has read that claim in the same transaction. */
 export function mintHeldRunSecretUseInTx(tx: Tx, input: Readonly<{
     grant: Readonly<{ accountId: string; runId: string; managedId: string }>;
-    selection: Readonly<{ resourceId: string; revision: number; ref: QualifiedConnectedAccountRef }>;
+    /** Without `ref`: a Provider key the start names, which its owner allowed for the Home. */
+    selection: Readonly<{ resourceId: string; revision: number; ref?: QualifiedConnectedAccountRef }>;
 }>): AdmittedHomeCloudSecretUse {
     const { grant, selection } = input;
     return Object.freeze({
@@ -127,7 +129,7 @@ export function mintHeldRunSecretUseInTx(tx: Tx, input: Readonly<{
         requesterAccountId: grant.accountId,
         resourceId: selection.resourceId,
         expectedRevision: selection.revision,
-        ref: selection.ref,
+        ...(selection.ref ? { ref: selection.ref } : {}),
     });
 }
 

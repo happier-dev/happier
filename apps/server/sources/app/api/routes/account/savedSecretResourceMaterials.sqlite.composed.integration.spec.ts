@@ -14,6 +14,7 @@ import {
     SharedSavedSecretPromoteInputV1Schema,
     VoiceCredentialBindingIdentityV1Schema,
 } from "@happier-dev/protocol";
+import pino from "pino";
 import tweetnacl from "tweetnacl";
 import { savedSecretDisclosureActivityEntityIdV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -22,8 +23,10 @@ import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifi
 import {
     createSavedSecretResourceInTx,
     promoteSavedSecretResourceInTx,
+    readOwnedHostedCredentialPinInTx,
     setSavedSecretResourceGrantsInTx,
 } from "@/app/account/savedSecrets/savedSecretResourceService";
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -664,6 +667,61 @@ describe("Saved Secret material route (SQLite integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it('lets only the person allow one encrypted key, on a Home that requires encryption too, and keeps the copy sealed until the next save', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee' });
+        const owner = await createSavedSecretWriteRecipient(124);
+        const resourceId = 'resource_home_copy', value = 'home-copy-fixture-sentinel';
+        const seal = (allowHomeUse?: boolean) => sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
+            randomBytes: length => new Uint8Array(length).fill(8), content: { v: 1, name: 'My key', kind: 'apiKey', value }, ...(allowHomeUse ? { allowHomeUse } : {}) });
+        const secret = { resourceId, displayName: 'My key', kind: 'apiKey' as const };
+        const keyEnvelopes = [await owner.seal()];
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { ...secret, accountId: owner.id, encryptionMode: 'e2ee', storedContent: seal(), keyEnvelopes })))
+            .toMatchObject({ ok: true });
+        const readColumn = async () => (await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).storedContent;
+        const readPin = (purpose: 'cloud_session' | 'telegram_automation_result' = 'cloud_session') =>
+            inTx(tx => readOwnedHostedCredentialPinInTx(tx, { requesterAccountId: owner.id, resourceId, purpose }));
+
+        const logged: string[] = [];
+        const app = createAuthenticatedTestApp({ loggerInstance: pino({ level: 'trace' }, { write: (line: string) => { logged.push(line); } }) });
+        registerSavedSecretResourceRoutes(app);
+        await app.ready();
+        const save = (expectedRevision: number, change: object, headers: Record<string, string> = {}) => app.inject({ method: 'POST',
+            url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers: { 'x-test-user-id': owner.id, ...headers },
+            payload: { ...secret, expectedRevision, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION }, ...change } });
+        try {
+            // An Agent or a Run signs in as its computer, a script with a token: none of them hands over a key.
+            for (const headers of [{ 'x-test-auth-token-kind': 'terminal' }, { 'x-test-auth-machine-id': 'machine-of-a-run' }]) {
+                const refused = await save(1, { storedContent: seal(true) }, headers);
+                expect([refused.statusCode, refused.json()]).toEqual([403, { error: 'forbidden' }]);
+            }
+            expect((await save(1, { storedContent: seal(true) }, { 'x-test-auth-token-kind': 'api_token', 'x-test-api-token-account-id': owner.id,
+                'x-test-api-token-principal-id': 'principal', 'x-test-api-token-credential-id': 'credential' })).statusCode).toBe(403);
+            expect(await readPin()).toMatchObject({ ok: false });
+
+            const allowed = await save(1, { storedContent: seal(true) });
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            const column = await readColumn();
+            for (const text of [value, Buffer.from(value).toString('base64').slice(0, 24), 'homeCopy']) expect(column).not.toContain(text);
+            expect(await readPin()).toMatchObject({ ok: true });
+            // No other use of the Home gets it.
+            expect(await readPin('telegram_automation_result')).toMatchObject({ ok: false });
+            const served = await app.inject({ method: 'GET', url: `/v1/account/saved-secrets/resources/materials?resourceIds=${resourceId}`, headers: { 'x-test-user-id': owner.id } });
+            expect(SavedSecretResourceMaterialsResponseV1Schema.parse(served.json()).resources).toMatchObject([{ resourceId, storedContent: { t: 'encrypted' } }]);
+            for (const text of [value, 'homeCopy']) expect(`${allowed.body}${served.body}`).not.toContain(text);
+
+            // Letting the Home manage the whole secret stays under its storage policy.
+            const converted = await save(2, { toMode: 'plain', storedContent: { t: 'plain', v: { v: 1, name: 'My key', kind: 'apiKey', value } } });
+            expect([converted.statusCode, converted.json()]).toEqual([403, { error: 'forbidden' }]);
+
+            // Taking the Allow back, a new name and a new key all come without the copy, and the Home doesn't carry the old one over.
+            const withdrawn = await save(2, { displayName: 'New name', storedContent: seal() });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(await readPin()).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
+            expect(logged.length).toBeGreaterThan(0);
+            expect(logged.join('')).not.toContain(value);
+        } finally { await app.close(); }
     });
 
     it("delivers healthy material beside a row whose stored envelope cannot be parsed", async () => {

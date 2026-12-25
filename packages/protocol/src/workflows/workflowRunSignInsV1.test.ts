@@ -33,11 +33,11 @@ it('looks up the default of a background Run only when it names no account, and 
   const key = buildBackendTargetKeyV2(agent('claude'));
   const start = { backendTarget: agent('claude') };
   const named = { ...start, connectedServices: bindings(work.connected) };
-  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], roleIds: new Set(), agentTargets: new Map([[key, agent('claude')]]) });
+  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], roleIds: new Set(), providerConnectionIds: new Set(), agentTargets: new Map([[key, agent('claude')]]) });
   expect(readBackgroundRunSignInNeedsV1(named)).toMatchObject({ connectedServices: [bindings(work.connected)], agentTargets: new Map() });
   expect([...readBackgroundRunSignInNeedsV1({ ...start, runnerAgentTarget: agent('other') }).agentTargets.keys()]).toEqual([buildBackendTargetKeyV2(agent('other'))]);
   // "No account" is a choice, so no default replaces it.
-  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: null })).toEqual({ connectedServices: [], roleIds: new Set(), agentTargets: new Map() });
+  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: null })).toEqual({ connectedServices: [], roleIds: new Set(), providerConnectionIds: new Set(), agentTargets: new Map() });
   const signIns = (content: Record<string, unknown>, defaults = {}) => WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: defaults,
     accounts: [{ account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' }, content }] });
   const lent = { kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1, values: { apiKey: 'fixture' } } };
@@ -52,7 +52,7 @@ it('sends an own Agent into a Session with only the accounts the Run asks for', 
   const own = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' };
   const start = { sessionId: 's', backendTarget: own };
   expect(listBackgroundRunOwnAgentTargetsV1(start)).toEqual([own]);
-  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], roleIds: new Set(), agentTargets: new Map() });
+  expect(readBackgroundRunSignInNeedsV1(start)).toEqual({ connectedServices: [], roleIds: new Set(), providerConnectionIds: new Set(), agentTargets: new Map() });
   expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServices: bindings(work.connected) }).connectedServices).toEqual([bindings(work.connected)]);
   // The Agent's default goes along only when the Run asks for it.
   expect([...readBackgroundRunSignInNeedsV1({ ...start, childSelection: 'agentDefault' }).agentTargets.values()]).toEqual([own]);

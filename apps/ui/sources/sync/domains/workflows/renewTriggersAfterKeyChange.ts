@@ -1,10 +1,11 @@
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { readOwnAgentVersionSourceInContext } from '@/sync/ops/connectedAccounts/lendConnectedAccounts';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { doesPresetArmHoldCloudKeyV1, type ChangedCloudKeyV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
@@ -167,15 +168,30 @@ export async function renewTriggersAfterKeyChange(scope: ServerAccountScope, cha
         : t('workflows.triggers.custody.refusals.keyChangedUnread'));
 }
 
+/** The Provider connections that use this saved key. */
+async function readConnectionsWithKey(account: LazyActionAccountContext, ref: string): Promise<ReadonlySet<string>> {
+    const { readProviderCatalogInContext } = await import('@/sync/api/account/apiProviderCatalog');
+    const snapshot = await readProviderCatalogInContext(account);
+    if (snapshot.status !== 'ready') throw new Error('provider_catalog_unavailable');
+    return new Set(Object.entries(snapshot.catalog.secretBindingsByConnectionId).flatMap(([connectionId, { account: slots, byMachineId }]) =>
+        [slots ?? {}, ...Object.values(byMachineId ?? {})].some(keys => Object.values(keys).includes(ref)) ? [connectionId] : []));
+}
+
 /** `stale` names the workflows whose trigger kept the old key; `unread` says that not every trigger could be looked at. */
 async function renewTriggers(scope: ServerAccountScope, changed: ChangedCloudKeyV1): Promise<Readonly<{ stale: string[]; unread: boolean }>> {
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {
         if (account.accountId !== scope.accountId) throw new Error('action_account_scope_changed');
-        // Without the person's Allow no trigger of theirs is held by Happier, and none may be saved that way.
-        if ((await account.readRawSettings()).hostedWorkflowCustodyAllowed !== true) return { stale: [], unread: false };
+        if ((await account.resolveAccountEncryption()).accountMode === 'plain') return { stale: [], unread: false };
         const options = { accountLifetime: account.accountLifetime };
+        // Without the person's Allow no trigger of theirs is held by Happier, and none may be saved that way.
+        const heldByHappier = (await account.readRawSettings()).hostedWorkflowCustodyAllowed === true;
+        const secretRef = 'savedSecretId' in changed ? formatSharedSavedSecretRefV1(changed.savedSecretId) : null;
+        if (!heldByHappier && !secretRef) return { stale: [], unread: false };
         const sets = await listWorkflowTriggerSets({ scope: 'account_all' }, { ...options, renewal: true });
+        // Another person's computer keeps the Provider key itself beside the start.
+        const keptElsewhere = secretRef === null ? [] : sets.filter(set => set.context?.armedWorkflow?.providerConnections?.length && readKeptAccountsStateV1(set, []) !== null);
+        const changedConnections = secretRef !== null && keptElsewhere.length > 0 ? await readConnectionsWithKey(account, secretRef) : new Set<string>();
         const holders = new Map<string, Promise<boolean>>();
         const holdsKey = async (homeId: string, presetId: string) => {
             const result = await createMachinePresetCollectionClient(scope, homeId)
@@ -183,15 +199,19 @@ async function renewTriggers(scope: ServerAccountScope, changed: ChangedCloudKey
             if (result.kind !== 'succeeded') throw new Error('machine_preset_unavailable');
             return result.value.kind === 'found' && doesPresetArmHoldCloudKeyV1({ account, content: result.value.preset, changed });
         };
+        const renew = (set: WorkflowTriggerSetV1) => renewTrigger(set, account.accountLifetime)
+            .then(() => null, () => set.name ?? t('workflows.page.untitled'));
         const outcomes = await Promise.allSettled(sets.map(async set => {
             const placement = set.project?.sessionPlacement;
-            if (!set.enabled || set.arming?.kind !== 'hosted' || placement?.kind !== 'preset') return null;
+            if (keptElsewhere.includes(set) && set.context?.armedWorkflow?.providerConnections?.some(({ connectionId }) => changedConnections.has(connectionId))) {
+                return await renew(set);
+            }
+            if (!heldByHappier || !set.enabled || set.arming?.kind !== 'hosted' || placement?.kind !== 'preset') return null;
             const { homeId, presetId } = placement;
             const holder = holders.get(presetId) ?? holdsKey(homeId, presetId);
             holders.set(presetId, holder);
             if (!await holder) return null;
-            return renewTrigger(set, account.accountLifetime)
-                .then(() => null, () => set.name ?? t('workflows.page.untitled'));
+            return await renew(set);
         }));
         return {
             stale: outcomes.flatMap(outcome => outcome.status === 'fulfilled' && outcome.value !== null ? [outcome.value] : []),

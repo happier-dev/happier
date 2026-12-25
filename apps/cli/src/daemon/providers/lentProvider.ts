@@ -1,5 +1,5 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { listSelectedProviderCredentialRefsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { listSelectedProviderCredentialRefsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 
 import { LentConnectedAccountsRefusedError, SESSION_RESTART_REFUSAL } from '@/daemon/connectedServices/sessionGrants/lentConnectedAccounts';
 import { readProviderProjectionSnapshot } from '@/providers/settings/read';
@@ -13,8 +13,12 @@ import type { TrackedSession } from '../types';
  */
 export function withLentProvider(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined): SavedSecretOperationContextV1 {
   const lent = readLentProvider(tracked);
-  if (!lent || !context.settingsWithheld) return context;
-  const operation = { ...context, selectedProviderConnection: lent };
+  return lent && context.settingsWithheld ? withSelectedProvider(context, lent) : context;
+}
+
+/** The same Account, whose only Provider is the one that was brought for this use. */
+export function withSelectedProvider(context: SavedSecretOperationContextV1, selected: SelectedProviderConnectionV1): SavedSecretOperationContextV1 {
+  const operation = { ...context, selectedProviderConnection: selected };
   const snapshot = readProviderProjectionSnapshot(operation);
   return { ...operation, readSnapshot: () => context.readSnapshot() && snapshot };
 }

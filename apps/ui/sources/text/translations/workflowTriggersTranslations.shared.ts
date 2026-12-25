@@ -611,6 +611,7 @@ export const en = {
         olderAccounts: "Some of this trigger's AI accounts or custom agents have changed since it was saved. Save it again to use them as they are now.",
         failingSteps: ({ steps }: { steps: string }) => `This Machine can't open your Projects, notification settings or Sessions on other Machines, so these steps will fail (${steps}).`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} needs your Allow for “${account}”. It can then read this sign-in, uses it for these steps and your cloud Sessions, and sees which workflows use it. You can withdraw this on the account’s page.`,
+        providerKeyAsk: ({ home, key }: { home: string; key: string }) => `${home} needs your Allow for the key “${key}”. It can then read this key and uses it when it starts your scheduled workflows and cloud Sessions. You can withdraw this on the key’s page.`,
         accountCannotBeHeld: "Its AI account can’t be used while your computers are offline. Choose one of your own accounts that signs in with a key, or its agent’s own sign-in.",
         computerSignInEnds: ({ account }: { account: string }) => `${account} is a browser sign-in. It ends after a while and can’t be renewed while your devices are off. Open the preset and use an API token instead.`,
         stepWithoutAccount: ({ step }: { step: string }) => `The step “${step}” has no AI account there. Choose one, unless the preset’s setup signs its agent in.`,

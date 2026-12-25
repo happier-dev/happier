@@ -149,6 +149,7 @@ describe('workflowProblemPresentation', () => {
         // A computer without the Account key reports only the code of a refused start.
         ['placement_requires_session_machine', 'workflows.problem.placementRequiresSessionMachine'],
         ['placement_cannot_read_private_session_preset', 'workflows.problem.placementCannotReadPrivateSessionPreset'],
+        ['placement_cannot_use_provider', 'workflows.problem.placementCannotUseProvider'],
     ])('shows %s on a failed Run before its invocation details arrive', (errorCode, message) => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
     });

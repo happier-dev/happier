@@ -1,6 +1,7 @@
 import type { resolvePoolRunTeamAccount } from '@/session/services/poolTeamCredentialLaunch';
 import type { ConnectedServicesDefaultUnavailableDetailsV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { bindDirectVoiceTurn } from '@/agent/voice/agent/directVoiceTurn';
+import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { randomUUID } from 'node:crypto';
 
@@ -187,6 +188,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     /** Already materialized first-launch values; never persisted or used on resume. */
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     broughtAgents?: ExecutionRunBroughtAgents;
+    broughtProvider?: SelectedProviderConnectionV1;
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
@@ -386,6 +388,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                         opts.happyHomeDir ?? configuration.happyHomeDir,
                     resolveProvidersFeatureEnabled: opts.resolveProvidersFeatureEnabled,
                     resolveAccountSettingsSnapshot: opts.resolveAccountSettingsSnapshot,
+                    ...(opts.broughtProvider ? { broughtProvider: opts.broughtProvider } : {}),
                     ...(opts.resolveManagedPurposeBindingIntent ? { resolveManagedPurposeBindingIntent: opts.resolveManagedPurposeBindingIntent } : {}),
                     ...(opts.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: opts.resolveManagedPurposeBindingIntentSelection } : {}),
                     managedProviderAccountAuthority: opts.managedProviderAccountAuthority,
@@ -986,6 +989,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     secretReferenceOverlay?: SecretReferenceOverlayV1;
     secretReferenceEnvironment?: Readonly<Record<string, string>>;
     broughtAgents?: ExecutionRunBroughtAgents;
+    broughtProvider?: SelectedProviderConnectionV1;
     /** The Preset this Run started with. Every launch reads its current plain values. */
     presetId?: string;
     presetInherited?: boolean;
@@ -1098,6 +1102,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
                 ? { secretReferenceEnvironment: opts.secretReferenceEnvironment }
                 : {}),
             ...(opts.broughtAgents ? { broughtAgents: opts.broughtAgents } : {}),
+            ...(opts.broughtProvider ? { broughtProvider: opts.broughtProvider } : {}),
             ...(opts.presetId ? { presetId: opts.presetId, presetInherited: opts.presetInherited } : {}),
             ...(opts.causalPermissionAuthority
                 ? { causalPermissionAuthority: opts.causalPermissionAuthority }

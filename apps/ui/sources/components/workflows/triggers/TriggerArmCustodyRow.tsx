@@ -322,7 +322,9 @@ export function useTriggerPresetCustody(props: Readonly<{
     held && preset?.launch ? readHomeRunnableProviderAccount(preset.launch.provider, preset.launch.credentials, preset.contentEncryptionMode) : null);
   const refusal = stepRefusal ?? (signIns.computerSignInEnds
     ? t('workflows.triggers.custody.computerSignInEnds', { account: signIns.computerSignInEnds }) : signIns.unusableStep
-    ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
+    ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}`
+    : signIns.stepWithoutProvider
+      ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.stepWithoutProvider })}\n${t('workflows.problem.placementCannotUseProvider')}` : null);
   // The preset's own page holds the permission; nothing here gives it again.
   if (cloudRunsEnded && scope) return { value: t('machinePresets.cloudRunsEnded'), description: t('machinePresets.cloudRunsEndedByEncryption'), cannotStart: true,
     action: { id: 'preset', title: t('machinePresets.openPreset'), loading: false,
@@ -339,8 +341,8 @@ export function useTriggerPresetCustody(props: Readonly<{
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;
     if (signIns.ask) {
-      const { home, account, pending, allow } = signIns.ask;
-      return { value: custody.value, description: t('workflows.triggers.custody.accountAsk', { home, account }),
+      const { text, pending, allow } = signIns.ask;
+      return { value: custody.value, description: text,
         action: { id: 'allow', title: t('workflows.triggers.custody.optIn.allow'), loading: pending, onPress: allow } };
     }
     if (unheldSet && kind && kind !== 'hosted-unavailable') return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description));

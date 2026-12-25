@@ -15,7 +15,7 @@ import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -33,7 +33,7 @@ import { encodeRequesterCredentials, type StoredCredentials } from '@/persistenc
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import { readDefaultSessionAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 
-import { deriveHeldWorkflowStepSessionId } from './heldWorkflowStepSession';
+import { deriveHeldWorkflowStepSessionId, selectHeldWorkflowStepProvider } from './heldWorkflowStepSession';
 import { WorkflowSessionCompositionError } from './workflowConversation';
 import type { WorkflowSessionStartup } from './sessionStepExecutor';
 
@@ -128,9 +128,13 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     ? { ...input.admission.input, connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : input.admission.input;
   // This computer can't read the guest's own Agents either. As for a Session they start themselves, its keys are the Session's own.
   const ownAgent = selectRunOwnAgentV1(signIns?.ownAgents, sessionInput.agentTarget);
-  const agentKeys = ownAgent?.secretEnvironment;
-  const selected = [...lent.selected, ...(agentKeys ? [{ credential: { kind: 'startEnvironment' as const },
-    open: async () => ({ kind: 'startEnvironment' as const, values: agentKeys }) }] : [])];
+  // Nor can it read their Providers: the one the step's model names comes with the start, and its keys apart from it.
+  const named = selectHeldWorkflowStepProvider(credentials, sessionInput.modelSelection, machineId);
+  if (named && !named.ok) throw new WorkflowSessionCompositionError(named.code, describeWorkflowStepProviderRefusalV1(named));
+  const startKeys = { ...ownAgent?.secretEnvironment, ...named?.keys };
+  const startKeyNames = Object.keys(startKeys);
+  const selected = [...lent.selected, ...(startKeyNames.length > 0 ? [{ credential: { kind: 'startEnvironment' as const },
+    open: async () => ({ kind: 'startEnvironment' as const, values: startKeys }) }] : [])];
   const checkCurrent = async () => {
     signal?.throwIfAborted();
     if (!await input.isCurrent()) throw new WorkflowSessionCompositionError('credential_scope_denied');
@@ -197,7 +201,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
     if (!authorization || !authority) throw new WorkflowSessionCompositionError('credential_scope_denied');
     retainRestrictedSessionBirthCarrier(authorization, { birth,
-      ...(ownAgent ? { startValues: { agent: ownAgent.definition, ...(agentKeys ? { secretEnvironmentNames: Object.keys(agentKeys) } : {}) } } : {}),
+      ...(ownAgent || named ? { startValues: { ...(ownAgent ? { agent: ownAgent.definition } : {}), ...(named ? { provider: named.provider } : {}),
+        ...(startKeyNames.length > 0 ? { secretEnvironmentNames: startKeyNames } : {}) } } : {}),
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
       // The Session's own process reads its key back from here, as every Session of another person does.
       publishKey: async bornSessionId => {

@@ -1276,11 +1276,14 @@ export async function createSavedSecretResource(params: Readonly<{
 export async function updateSavedSecretResource(params: Readonly<{
     scope: ServerAccountScope;
     resourceId: string;
-    expectedRevision: number;
+    /** Absent for an Allow, which goes to the key as it is now. */
+    expectedRevision?: number;
     nextName?: string;
     nextValue?: string;
     nextSource?: SavedSecretExternalSourceV1;
     withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
+    /** The person's own answer that their Home may read this encrypted key for scheduled and Cloud starts. */
+    allowHomeUse?: boolean;
     cloudSessionCredential?: HomeCloudSessionCredentialCopy;
     termsAcceptance?: HostedTermsAcceptance;
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
@@ -1307,6 +1310,8 @@ export async function updateSavedSecretResource(params: Readonly<{
 type SavedSecretResourceUpdateDraft = Readonly<{
     resourceId: string; expectedRevision?: number; nextName?: string; nextValue?: string; nextSource?: SavedSecretExternalSourceV1;
     withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
+    /** The person's own answer that their Home may read this encrypted key for scheduled and Cloud starts. */
+    allowHomeUse?: boolean;
     cloudSessionCredential?: HomeCloudSessionCredentialCopy;
     termsAcceptance?: HostedTermsAcceptance;
     toMode?: 'plain' | 'e2ee';
@@ -1370,11 +1375,11 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
         const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
             resourceMode: resource.encryptionMode, accountMode, storedContent: resource.storedContent,
             resourceDataKey, nextName: params.nextName, nextValue: params.nextValue, nextSource: params.nextSource,
-            withdrawHostedWorkerConsent: params.withdrawHostedWorkerConsent, toMode: params.toMode,
+            withdrawHostedWorkerConsent: params.withdrawHostedWorkerConsent, allowHomeUse: params.allowHomeUse, toMode: params.toMode,
             refuseStorage: params.refuseStorage,
             cloudSessionCredential: params.cloudSessionCredential });
         if (!prepared) return { ok: false, reason: 'unavailable' };
-        const { content, mode: nextMode } = prepared;
+        const { content, mode: nextMode, allowHomeUse } = prepared;
         const encryption = nextMode === 'e2ee' && resource.encryptionMode === 'plain'
             ? (await context.resolveAccountEncryption()).encryption : null;
         context.assertCurrent();
@@ -1393,6 +1398,7 @@ export async function prepareSavedSecretResourceUpdateInContext(context: Profile
                 resourceDataKey: sealingDataKey!,
                 content,
                 randomBytes: getRandomBytes,
+                allowHomeUse,
             });
         const keyEnvelopes = convertedResourceDataKey && encryption
             ? [await sealOwnerSavedSecretResourceEnvelope(

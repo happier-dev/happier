@@ -187,6 +187,8 @@ type SealSavedSecretResourceStoredContentV1Params =
       content: SavedSecretResourceContentV1;
       resourceDataKey: Uint8Array;
       randomBytes: (length: number) => Uint8Array;
+      /** The person allows this one key for scheduled and Cloud starts, so their Home gets a copy it can read. */
+      allowHomeUse?: boolean;
     }>;
 
 export function sealSavedSecretResourceStoredContentV1(
@@ -219,7 +221,10 @@ export function sealSavedSecretResourceStoredContentV1(
   const combined = new Uint8Array(nonce.length + boxed.length);
   combined.set(nonce);
   combined.set(boxed, nonce.length);
-  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content) };
+  if (params.allowHomeUse && content.v !== 1) throw new Error('Only a key that is saved here can be allowed for the Home');
+  return { t: 'encrypted', c: encodeBase64(combined, 'base64'), storage: describeSavedSecretResourceContentV1(content),
+    ...(params.allowHomeUse && content.v === 1 ? { homeCopy: {
+      consent: { service: 'always_on' as const, purpose: 'cloud_session' as const }, value: content.value } } : {}) };
 }
 
 type OpenSavedSecretResourceStoredContentV1Params =
@@ -294,6 +299,12 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   nextSource?: SavedSecretExternalSourceV1;
   cloudSessionCredential?: HomeCloudSessionCredentialCopyV1;
   withdrawHostedWorkerConsent?: HostedWorkerSecretConsentV1;
+  /**
+   * The person allows this encrypted key for scheduled and Cloud starts, in this save. Every save without it ends that
+   * Allow, a rename too. Never set it because the Home says the key was allowed before: a dishonest Home could then get
+   * any key by claiming so. Only the person's own answer sets it.
+   */
+  allowHomeUse?: boolean;
   toMode?: 'plain' | 'e2ee';
   /** The update Action stops here: it neither encrypts a Home-managed value unasked nor hands an encrypted one to the Home. */
   refuseStorage?: (reason: SavedSecretStorageRefusalV1) => never;
@@ -301,6 +312,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   content: SavedSecretResourceContentV1;
   mode: 'plain' | 'e2ee';
   toMode?: 'plain' | 'e2ee';
+  allowHomeUse?: true;
 }> | null {
   const current = params.resourceMode === 'plain'
     ? openSavedSecretResourceStoredContentV1({ resourceId: params.resourceId, mode: 'plain', storedContent: params.storedContent })
@@ -323,7 +335,8 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
             ...(current.createdByPlugin ? { createdByPlugin: current.createdByPlugin } : {}) }
       : current;
   const withdrawal = params.withdrawHostedWorkerConsent;
-  if (withdrawal && updated.v !== 3) return null;
+  // An encrypted key loses its Allow with any save, so withdrawing it changes nothing else.
+  if (withdrawal && updated.v !== 3 && !(updated.v === 1 && params.resourceMode === 'e2ee' && isHomeCloudSessionConsent(withdrawal))) return null;
   if (params.cloudSessionCredential && (updated.v !== 3 || params.accountMode !== 'e2ee' || withdrawal)) return null;
   const next = updated.v === 3 ? { ...updated,
     ...(withdrawal ? { hostedWorkerConsents: updated.hostedWorkerConsents.filter(consent =>
@@ -341,8 +354,10 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
     : params.accountMode === 'e2ee' ? 'e2ee' : params.resourceMode);
   if (params.toMode === undefined && params.nextValue !== undefined && mode !== params.resourceMode) params.refuseStorage?.('saved_secret_storage_choice_required');
   if (params.resourceMode === 'e2ee' && mode === 'plain') params.refuseStorage?.('saved_secret_encrypted');
+  if (params.allowHomeUse && (mode !== 'e2ee' || content.data.v !== 1 || withdrawal)) return null;
   return { content: content.data, mode,
     ...(params.toMode !== undefined || mode !== params.resourceMode || params.cloudSessionCredential
       || (params.accountMode === 'e2ee' && (withdrawal ? isHomeCloudSessionConsent(withdrawal) : renameOnly && mode === 'plain')) ? { toMode: mode } : {}),
+    ...(params.allowHomeUse ? { allowHomeUse: true as const } : {}),
   };
 }

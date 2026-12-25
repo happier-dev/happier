@@ -22,6 +22,7 @@ import type { createWorkflowRunAccountStorage } from '@/sync/api/automations/api
 import { isWorkflowOperationErrorCode } from '@/sync/domains/workflows/workflowActionError';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
+import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { prepareHostedWorkflowAutomationArmV1 } from '@/sync/ops/machines/managedMachinePresetCustody';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
@@ -182,8 +183,10 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         if (input.armingCustody === 'device') {
             const { controller } = found.preset;
             if (!controller) return null;
-            const { readArmedWorkflowSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-            const steps = await readArmedWorkflowSignInChoicesInContext(account, { definition: input.context, workflowCopy: input.workflowCopy }, signal);
+            const { readSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+            // The computer that starts it reads the Provider connections itself when the start is due, so the arm names none.
+            const steps = await readSignInChoicesInContext(account,
+                readArmedWorkflowSignInNeedsV1({ definition: input.context, workflowCopy: input.workflowCopy }), '', signal);
             const projected = projectArmedWorkflowRunMaterialV1({ ...material, preset: found.preset, signIns: steps?.signIns });
             if (!projected) return null;
             const prepared = await account.prepareAutomationArmingGrant({
@@ -195,6 +198,7 @@ export function createUiWorkflowTriggerPrepareArm(params: Readonly<{
         if (recipientProjection === MACHINE_PRESET_TEAM_KEY_PENDING) return null;
         return await prepareHostedWorkflowAutomationArmV1({
             account,
+            renewal,
             preset: { ...found.preset, recipientProjection },
             material,
             authoring: { resources: input.resources },

@@ -17,7 +17,14 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-de
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceRecipientEnvelopesV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { AccountPqCurrentBindingProofSchema } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -39,6 +46,7 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import axios from '@/api/client/credentialAxios';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { registerAndPersistRestrictedBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
@@ -116,7 +124,7 @@ import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTe
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
-import { createSavedSecretResourceInTx } from '../../../../server/sources/app/account/savedSecrets/savedSecretResourceService';
+import { createSavedSecretResourceInTx, readOwnedHostedCredentialPinInTx } from '../../../../server/sources/app/account/savedSecrets/savedSecretResourceService';
 import { mutateQualifiedConnectedServiceCredential } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { recordMachineAlive } from '../../../../server/sources/app/presence/presenceRecorder';
 import { stopLocalMachinePresenceTimeout } from '../../../../server/sources/app/presence/timeout';
@@ -199,12 +207,20 @@ it('runs the steps for the end when the person stops a Run that is paused', () =
 
 it.each(['paused while queued', 'paused while made', 'paused while installing'] as const)('starts no step of a Run that is %s, and starts it once on the same computer after Continue', course => runOnBrokerComputer('status first', course), 300_000);
 
+it('gives a step the model and key of the person\'s own Provider', () => runOnBrokerComputer('status first', 'own Provider'), 300_000);
+
+it('gives a step the key that the person\'s Home keeps already, without an Allow and without changing how it is saved', () => runOnBrokerComputer('status first', 'own Provider with a Home key'), 300_000);
+
+it('stops the step and names the key when the person doesn\'t allow it any more', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
+
 async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'from the library' | 'from a shared library' | 'shared after saving' | 'for a chosen Team' | 'Team without the share' | 'connection lost' | 'no Agent' | 'filtered' | 'stopped' | 'stopped while off' | 'usage limit' | 'usage limit with cleanup'
-  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'): Promise<void> {
+  | 'dies in cleanup' | 'restarted' | 'accepted' | 'restarted, then accepted' | 'paused' | 'stopped while paused' | 'paused while queued' | 'paused while made' | 'paused while installing'
+  | 'own Provider' | 'own Provider without Allow' | 'own Provider with a Home key'): Promise<void> {
   /** The Teams that share the Workflow. The App saves with the trigger which of them sees the Run. */
   const sharingTeams = course === 'from a shared library' || course === 'shared after saving' ? ['my-team'] : course === 'for a chosen Team' ? ['other-team', 'my-team']
     : course === 'Team without the share' ? ['other-team', 'third-team'] : [];
   const libraryId = course === 'from the library' || sharingTeams.length ? randomUUID() : null;
+  const ownProvider = course === 'own Provider' || course === 'own Provider without Allow' || course === 'own Provider with a Home key';
   const pauses = course === 'paused' || course === 'stopped while paused';
   const waitsForPerson = course === 'accepted' || course === 'restarted, then accepted';
   const agentInstalls = course !== 'no Agent';
@@ -382,6 +398,35 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION }, storedContent: { t: 'plain', v: { v: 3, name: 'My key',
       kind: 'token', source: { kind: 'qualified-connected-account', ref: account }, hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_session' }],
       cloudSessionCredential: { credentialRevision, values: { token: accountKey } } } } }))).toMatchObject({ ok: true });
+  // A person who has no AI account for this Agent: the step names a model of their own Provider.
+  const providerKey = 'made-up-provider-key', providerKeyId = randomUUID();
+  let savedProviderKey: string | undefined;
+  let connections: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+  const definitions = [...readCurrentContributionRegistry().providersByContributionKey]
+    .map(([contributionKey, { definition, provenance }]) => ({ contributionKey, definition, provenance }));
+  if (ownProvider) {
+    const change = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: Date.now, readDefinitions: async () => definitions,
+      readCatalog: async () => ({ status: 'ready', revision: 1, catalog: connections }), writeCatalog: async input => { connections = input.catalog; return { status: 'updated' }; } });
+    expect(await change(parseProviderActionRequestV1('providers.connections.create_contribution', { action: 'createContribution', connectionId: 'my-provider',
+      contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'My provider', savedSecretId: formatSharedSavedSecretRefV1(providerKeyId), enable: true }), {})).toMatchObject({ ok: true });
+    // Their device encrypts the key. With the Allow it puts a copy for the Home into the same record.
+    const resourceDataKey = random(32);
+    const envelopes = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: audience.recipients, resourceDataKey, randomBytes: random, purpose: 'saved-secret',
+      homeId, freshKey: true, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey }, admits: () => false });
+    const content = { v: 1 as const, kind: 'apiKey' as const, name: 'Provider key', value: providerKey };
+    expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId: providerKeyId, displayName: 'Provider key', kind: 'apiKey',
+      homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+      // The other key is one the Home keeps already, for this person's deployments.
+      ...(course === 'own Provider with a Home key' ? { encryptionMode: 'plain', storedContent: { t: 'plain', v: { ...content, hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } } }
+        : { encryptionMode: 'e2ee', keyEnvelopes: envelopes.map(envelope => ({ ...envelope, encryptedDataKey: decodeBase64(envelope.encryptedDataKey) })),
+          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: providerKeyId, mode: 'e2ee', resourceDataKey, randomBytes: random, content,
+            ...(course === 'own Provider' ? { allowHomeUse: true } : {}) }) }) }))).toMatchObject({ ok: true });
+    const { storedContent } = await db.savedSecretResource.findUniqueOrThrow({ where: { id: providerKeyId } });
+    savedProviderKey = storedContent;
+    // The Home keeps that copy sealed too: its column shows neither the key nor that there is a copy.
+    for (const word of [providerKey, Buffer.from(providerKey).toString('base64').slice(0, 20), 'homeCopy']) expect(storedContent).not.toContain(word);
+  }
+  const providers = ownProvider ? readRunProvidersV1(['my-provider'], { snapshot: { status: 'ready', revision: 1, catalog: connections }, definitions, computer: { kind: 'new-own' } }) : undefined;
   const census = await personStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null });
   const task = 'Water the balcony plants', answerText = 'The plants have water';
   const storeWorkflow = async (id = randomUUID()) => (await db.artifact.create({ data: { id, accountId, kind: 'workflow-definition.v1', header: random(48), body: random(48), dataEncryptionKey: random(80) } })).id;
@@ -394,13 +439,15 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     for (const teamId of sharingTeams) await db.artifactGrant.create({ data: { artifactId: libraryId!, principalKind: 'team', teamId, accessLevel: 'view' } });
   }
   const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent', identity: agent } }, blocks: [{ kind: 'step', id: 'only',
-    document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
+    document: { text: task, references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' }, ...(ownProvider ? { modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
+      ref: { source: 'account_provider_connection', agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent }), providerConnectionId: 'my-provider', modelId: 'deepseek-chat' } }) } : {}) },
+    result: { kind: 'text' }, ...(waitsForPerson ? { pauseForReview: true } : {}) },
     ...(pauses ? [{ kind: 'step', id: 'next', document: { text: 'And then', references: [], attachments: [] }, input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] : [])],
     ...(course === 'usage limit with cleanup' || course === 'dies in cleanup' || course === 'stopped while paused' ? { alwaysAtEnd: [{ kind: 'step', id: 'tidy', document: { text: 'Tidy up', references: [], attachments: [] }, input: [],
       execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }] } : {}) });
   const material = projectArmedWorkflowRunMaterialV1({ accountId, armingGrantId, preset: { id: presetId, homeId, revision, setupRevision },
     settings: AccountSettingsSchema.parse({}), runKeyCensus: census,
-    signIns: { defaultsByAgentTargetKey: { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
+    signIns: { ...(providers ? { providers } : {}), defaultsByAgentTargetKey: ownProvider ? {} : { [buildBackendTargetKeyV2({ kind: 'agent', identity: agent })]: { v: 2, bindingsByServiceId: {
       'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: account.accountId } } } } },
     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(random(32)) },
     definition: { automationId, templateVersion, presetTarget: { homeId, presetId }, content: { workspace: { directory }, executionTarget: { kind: 'session' }, ...(sharingTeams.length && course !== 'shared after saving' ? { visibleTeamId: 'my-team' } : {}),
@@ -413,7 +460,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // When the start will fail, the preset has one place only and the Workflow is due twice.
   const scheduledFor = agentInstalls ? Date.now() - 1_000 : Math.floor(Date.now() / 60_000) * 60_000 - 60_000;
   const signedAt = scheduledFor - 60_000;
-  const grant = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [{ kind: 'connectedService', ownerAccountId: accountId, ref: account }], requesterBinding,
+  const grant = await prepareAutomationArmingGrantV1({ kind: 'hosted-workflow', material, resources: [ownProvider ? { kind: 'savedSecret', ownerAccountId: accountId, resourceId: providerKeyId }
+    : { kind: 'connectedService', ownerAccountId: accountId, ref: account }], requesterBinding,
     requesterXWingPublicKey: currentRecipient.publicKey, randomBytes: random, now: () => signedAt,
     signDelegation: scope => signRestrictedArmingDelegationV1({ scope, accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk, recoverySecret, randomBytes: random }),
     signBrokerArm: async message => encodeBase64(await signInitialAccountMlDsa65Proof(message, recoverySecret, random), 'base64url'),
@@ -514,11 +562,15 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       cancelOperation: async operation => await machineActionDirectTargetTransport.invoke(ACTION_OPERATION_RPC_METHODS_V1.cancel, { operationId: operation.operationId }),
       cleanupOnFailure: async () => {} });
   };
+  let startedWith: ReturnType<typeof readScopedSessionRequester>;
+  let startEnvironment: Readonly<Record<string, string>> | undefined;
   // Stand-in for the Agent's process: the Session and what the daemon keeps of it are real.
   const launchAgent = async (options: SpawnSessionOptions): Promise<SpawnSessionResult> => {
+    startedWith = readScopedSessionRequester({ token, options });
     const launched = await commitDaemonLaunchSession({ api: { getOrCreateSession: async () => { throw new Error('Only the signed start creates this Session'); } },
       credentials: { token, encryption: null }, directory, options });
     if (!launched.ok) return launched.result;
+    startEnvironment = launched.session.restrictedEnvironment;
     const { sessionId, sessionCreationOutcome } = launched.session;
     await persistAcceptedSpawnMarker({ deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device-local-secret.json') }),
       trackedSession: { trackingKey: mintSessionTrackingKey(), pid: process.pid, startedBy: 'daemon', happySessionId: sessionId,
@@ -639,6 +691,24 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     return;
   }
 
+  const person = { encryption: { type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: random(32) } };
+  const personActions = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
+    resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
+      credentials: { token: personToken, encryption: person.encryption }, signal }) });
+  const asPerson = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
+  const openSteps = async () => WorkflowInvocationListResultV1Schema.parse(
+    await personActions.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: asPerson }));
+  if (course === 'own Provider without Allow') {
+    // The step doesn't start on anything else, and the person reads which key it needs.
+    expect(await working).toMatchObject({ state: 'failed' });
+    const opened = JSON.stringify(await openSteps());
+    for (const text of ['"code":"hosted_worker_use_not_allowed"', 'Provider connection: Provider key']) expect(opened).toContain(text);
+    expect(await readRun()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
+    expect(await db.session.count({ where: { accountId } })).toBe(0);
+    await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
+    return;
+  }
+
   if (course === 'paused while installing') {
     await continueLater();
     expectResult();
@@ -672,6 +742,12 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // The Sessions of its steps stay the person's alone: the computer's signed start shares them with nobody.
   expect(await db.session.findMany({ where: { accountId }, select: { primaryTeamId: true, grants: true } })).toEqual([{ primaryTeamId: null, grants: [] }]);
   if (sharingTeams.includes('other-team')) await expect(openAsMember('other-team')).rejects.toMatchObject({ response: { status: 404 } });
+  // The step's computer can't read the person's Providers, so the one it names comes with the start, and its key apart from it.
+  if (ownProvider) {
+    expect(startedWith?.startValues?.provider).toMatchObject({ machineId, catalog: { connections: [{ id: 'my-provider' }], accountGrants: [{ connectionId: 'my-provider' }], machineGrants: [] } });
+    expect(JSON.stringify(startedWith)).not.toContain(providerKey);
+    expect(startEnvironment).toEqual({ HAPPIER_SESSION_PROVIDER_KEY_1: providerKey });
+  }
   // The Run has begun, so a refused start can't end it any more.
   for (const errorCode of ['target_unavailable', 'waiting_for_keys', 'automation_rearm_required'])
     await expect(reportRefusal!({ errorCode })).rejects.toMatchObject({ response: { status: 404 } });
@@ -680,7 +756,6 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
   await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil), { timeout: 15_000, interval: 200 });
   const authentication = createPresentUserSessionAccessAuthentication();
-  const person = { encryption: { type: 'rotatedContent' as const, contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: random(32) } };
   // The Agent's process takes one waiting task and begins its turn.
   const beginTurn = async (waiting: Awaited<ReturnType<typeof db.sessionPendingMessage.findFirstOrThrow>>) => {
     const { sessionId, localId } = waiting;
@@ -740,12 +815,6 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     await personStorage.execute({ operation: 'cancel', runId, expectedRevision: (await readRun()).revision });
     await expectDeletionAfterStop();
   };
-  const personActions = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: personStorage, definitions: { get: async () => null },
-    resolveEncryption: async signal => await resolveAutomationWorkerAccountEncryption({ token: personToken,
-      credentials: { token: personToken, encryption: person.encryption }, signal }) });
-  const asPerson = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } as const;
-  const openSteps = async () => WorkflowInvocationListResultV1Schema.parse(
-    await personActions.execute({ actionId: 'workflow.run.invocations.list', input: { runId, includeContent: true }, context: asPerson }));
   if (course === 'stopped' || course === 'stopped while off') {
     // Nobody reports the end of this turn: the Agent goes on, or its computer is gone.
     computerAnswers = course === 'stopped';
@@ -830,13 +899,20 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   expect(heartbeatRun).toHaveBeenCalled();
   expect(await readRun()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled', errorCode: null });
   expect(await db.session.count({ where: { accountId } })).toBe(1);
-  // The step's Agent has the person's account, for this one Session and readable on this computer only.
-  const [lent] = await db.machineSecretGrant.findMany({ where: { sessionId } });
-  const recipient = { machineId, installationId: scope.installationId, sessionId };
-  expect(await openMachineSessionSecretGrantV1({ ...recipient, issuer: { homeId, accountId }, sessionCipher: cipher,
-    installationXWingSeed: await readOrCreateInstallationXWingSeed(guestIdentity), grant: { v: 1, kind: 'session', ...recipient,
-      credential: { kind: 'connectedService', ...account }, sealedContent: lent!.contentEnvelope } }))
-    .toEqual({ kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision, payload: { v: 1, values: { token: accountKey } } });
+  if (ownProvider) {
+    // Only the Run read the key: how it is saved and what else the Home may do with it stay as they were.
+    expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: providerKeyId } })).storedContent).toBe(savedProviderKey);
+    expect(await inTx(tx => readOwnedHostedCredentialPinInTx(tx, { requesterAccountId: accountId, resourceId: providerKeyId, purpose: 'api_deploy' })))
+      .toMatchObject({ ok: course === 'own Provider with a Home key' });
+  } else {
+    // The step's Agent has the person's account, for this one Session and readable on this computer only.
+    const [lent] = await db.machineSecretGrant.findMany({ where: { sessionId } });
+    const recipient = { machineId, installationId: scope.installationId, sessionId };
+    expect(await openMachineSessionSecretGrantV1({ ...recipient, issuer: { homeId, accountId }, sessionCipher: cipher,
+      installationXWingSeed: await readOrCreateInstallationXWingSeed(guestIdentity), grant: { v: 1, kind: 'session', ...recipient,
+        credential: { kind: 'connectedService', ...account }, sealedContent: lent!.contentEnvelope } }))
+      .toEqual({ kind: 'connectedService', authenticationModeId: 'api-key', credentialRevision, payload: { v: 1, values: { token: accountKey } } });
+  }
   // The step's start asked the Home for its defaults, as on every other computer.
   expect(homeDefaultsAnswers).toEqual([200]);
   // The task reached the Agent, and the person opens the task and the result with their own key only.
@@ -844,6 +920,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   expect(JSON.stringify(await cipher.open(stored.t === 'encrypted' ? stored.c : ''))).toContain(task);
   const opened = await openSteps();
   expect(JSON.stringify(opened)).toContain(answerText);
+  expect(JSON.stringify(opened)).not.toContain(providerKey);
+  // Nor is the key in anything the computer wrote: its logs, its notes about the Session and its folder.
+  for (const folder of [configuration.happyHomeDir, directory]) for (const file of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (file.isFile()) expect(readFileSync(join(file.parentPath, file.name)).includes(providerKey), file.name).toBe(false);
+  }
   // Neither database holds a readable word of it. The preset's id is in both, so the search does read them.
   const homeRows = readdirSync(home.baseDir).filter(name => name.startsWith(basename(home.dbPath)))
     .map(name => readFileSync(join(home.baseDir, name), 'latin1')).join('');
@@ -852,7 +933,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   const brokerRows = JSON.stringify(await Promise.all(brokerTables.map(async ({ name }) => (await storage.database.query(`SELECT t::text FROM ${name} t`)).rows)));
   for (const stored of [homeRows, brokerRows]) {
     expect(stored.includes(presetId)).toBe(true);
-    for (const word of [task, answerText, accountKey]) expect([word, Buffer.from(word).toString('hex'), Buffer.from(word).toString('base64').slice(0, 20)]
+    for (const word of [task, answerText, accountKey, providerKey]) expect([word, Buffer.from(word).toString('hex'), Buffer.from(word).toString('base64').slice(0, 20)]
       .filter(form => stored.includes(form))).toEqual([]);
   }
 

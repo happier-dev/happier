@@ -223,7 +223,8 @@ export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discrimina
         kind: z.literal('savedSecret'),
         ownerAccountId: armingResourceId(),
         resourceId: armingResourceId(),
-        resourceRevision: AutomationEventPositiveSafeIntegerV1Schema,
+        /** Absent for a key of a Provider connection a step names: like an account, it is read as it is when the Run is due. */
+        resourceRevision: z.optional(AutomationEventPositiveSafeIntegerV1Schema),
     }),
     z.strictObject({
         kind: z.literal('connectedService'),

@@ -438,11 +438,12 @@ export function useSavedSecretCatalog(
           (change.nextValue !== undefined && !entry.capabilities.rotate)
         )
           return false;
+        const askAgain = await prepareHomeUseQuestion(scope, entry, change);
         const result = await updatePrivateResource(scope, {
           resourceId: reference.resourceId,
           expectedRevision: entry.revision,
           ...change,
-        });
+        }, askAgain);
         if (
           result.kind === 'failed' &&
           result.failure.kind === 'outcome_unknown'
@@ -686,21 +687,27 @@ export function useSavedSecretCatalog(
     async (
       input: Omit<Parameters<typeof updateSavedSecretResource>[0], 'scope'>,
     ) => {
-      if (!scope || !scopeIsActive)
+      const { expectedRevision } = input;
+      if (!scope || !scopeIsActive || expectedRevision === undefined)
         return { ok: false as const, reason: 'unavailable' as const };
       const resolution = resolveSavedSecretReference(scope, EMPTY_MATERIALIZED_SECRETS,
         formatSharedSavedSecretRefV1(input.resourceId), { includeMaterial: false });
+      const askAgain = resolution.status === 'ready' ? await prepareHomeUseQuestion(scope, resolution.entry, input) : null;
       // Storage conversion retains the resource Action and its disclosure review.
       if (resolution.status !== 'ready' || !resolution.entry || !isPrivateSavedSecretEntry(resolution.entry)
         || input.toMode !== undefined) {
         const result = await updateSavedSecretResource({ ...input, scope, onApprovalSucceeded: async value => {
           await input.onApprovalSucceeded?.(value);
           void renewTriggersHoldingSecret(scope, input.resourceId);
+          void askAgain?.();
         } });
-        if (result.ok) void renewTriggersHoldingSecret(scope, input.resourceId);
+        if (result.ok) {
+          void renewTriggersHoldingSecret(scope, input.resourceId);
+          void askAgain?.();
+        }
         return result;
       }
-      const result = await updatePrivateResource(scope, input);
+      const result = await updatePrivateResource(scope, { ...input, expectedRevision }, askAgain);
       return result.kind === 'succeeded'
         ? { ok: true as const }
         : projectSavedSecretResourceUpdateFailure(result.failure);
@@ -764,12 +771,21 @@ async function renewTriggersHoldingSecret(scope: AccountSettingsScope, savedSecr
   await renewTriggersAfterKeyChange(scope, { savedSecretId });
 }
 
+/** A save ends what the person allowed their Home for this key, so they hear it here, where they changed it. */
+async function prepareHomeUseQuestion(scope: AccountSettingsScope, entry: SavedSecretCatalogEntryV1 | null,
+  change: Readonly<{ nextName?: string; nextSource?: unknown; toMode?: 'plain' | 'e2ee' }>) {
+  if (!entry || change.nextSource !== undefined || change.toMode === 'plain') return null;
+  const { prepareHomeKeyUseQuestion } = await import('@/components/secrets/homeKeyUse');
+  return await prepareHomeKeyUseQuestion(scope, entry, change.nextName);
+}
+
 async function updatePrivateResource(
   scope: AccountSettingsScope,
   input: Pick<
     Parameters<typeof updateSavedSecretResource>[0],
-    'resourceId' | 'expectedRevision' | 'nextName' | 'nextValue' | 'nextSource'
-  > & Partial<Pick<Parameters<typeof updateSavedSecretResource>[0], 'onApprovalSucceeded' | 'onApprovalFailed'>>,
+    'resourceId' | 'nextName' | 'nextValue' | 'nextSource'
+  > & Readonly<{ expectedRevision: number }> & Partial<Pick<Parameters<typeof updateSavedSecretResource>[0], 'onApprovalSucceeded' | 'onApprovalFailed'>>,
+  askAgain: (() => Promise<void>) | null,
 ) {
   const result = await runTeamAction<ReturnType<(typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1)['secrets.update']['parse']>>({
     scope,
@@ -788,12 +804,16 @@ async function updatePrivateResource(
     onApprovalSucceeded: async value => {
       await input.onApprovalSucceeded?.({ resourceId: input.resourceId, revision: value.updatedAt });
       void renewTriggersHoldingSecret(scope, input.resourceId);
+      void askAgain?.();
     },
     ...(input.onApprovalFailed ? { onApprovalFailed: (code, failure) => {
       input.onApprovalFailed?.(code, projectSavedSecretResourceUpdateFailure(
         homeDomainFailureFromActionFailure(failure ?? { errorCode: code })));
     } } : {}),
   });
-  if (result.kind === 'succeeded') void renewTriggersHoldingSecret(scope, input.resourceId);
+  if (result.kind === 'succeeded') {
+    void renewTriggersHoldingSecret(scope, input.resourceId);
+    void askAgain?.();
+  }
   return result;
 }

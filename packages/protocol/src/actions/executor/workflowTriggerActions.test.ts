@@ -71,6 +71,11 @@ import type { ManagedMachinePresetV1 } from '../../machines/managed/managedMachi
 import { prepareActionCompletionV1 } from '../actionCompletion.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { normalizePluginJsonSchema } from '../../plugins/actions/protocolComposableSchema.js';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, type ProviderConnectionsCatalogV1 } from '../../providers/connections/connectionRowsV1.js';
+import { ProviderConnectionV1Schema } from '../../providers/connections/v1.js';
+import { ProviderMachineGrantV1Schema } from '../../providers/grants/v1.js';
+import { readRunProvidersV1 } from '../../workflows/workflowRunProvidersV1.js';
+import { readArmedWorkflowSignInNeedsV1 } from '../../workflows/workflowRunSignInsV1.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
 import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 
@@ -1253,6 +1258,68 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
   await host.add({ target: { kind: 'inline', definition }, project, trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'notify',
     actionIds: ['scm.commit.create'], subject: { kind: 'machine', serverId: 'home-one', machineId: project.machineId } } }, caller);
   expect(offered).toEqual([false]);
+});
+
+it('gives another person’s computer only a Provider connection that is on there, and saves again when the person’s own changes', async () => {
+  const f = fixture();
+  const connection = (id: string) => ProviderConnectionV1Schema.parse({ v: 1, id, role: 'named', displayName: `My ${id}`, displayNameMode: 'custom',
+    revision: 0, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: { v: 1, name: id, catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+      endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'https://models.example.com/v1',
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }] } } });
+  const granted = ProviderMachineGrantV1Schema.parse({ v: 1, connectionId: 'mine', machineId: project.machineId, endpointSetFingerprint: 'address',
+    connectionSecurityFingerprint: 'security', confirmedAt: 1 });
+  let catalog: ProviderConnectionsCatalogV1 = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [connection('mine'), connection('other')] };
+  let revision = 1;
+  const change = (next: Partial<ProviderConnectionsCatalogV1>) => { catalog = { ...catalog, ...next }; revision += 1; };
+  const readConnections = async () => ({ status: 'ready' as const, revision, catalog });
+  const kept: KeptWorkflowStartV1[] = [];
+  const createHost = (automaticRenewal?: { accountId: string }) => createAccountWorkflowTriggerActions({
+    ...(automaticRenewal ? { automaticRenewal } : {}), readProviderConnections: readConnections,
+    automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+    // Stands for the App, which reads the person's connections for that computer, and for the computer that keeps them.
+    workflowRequesterCustody: { retire: async () => {}, retain: async (_scope, options) => {
+      if (options?.readKeptWorkflow) kept.push(await options.readKeptWorkflow({ accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' },
+        async start => ({ accounts: [], signIns: { defaultsByAgentTargetKey: {}, accounts: [], providers: readRunProvidersV1(
+          readArmedWorkflowSignInNeedsV1(start).providerConnectionIds,
+          { snapshot: await readConnections(), definitions: [], computer: { kind: 'machine', machineId: project.machineId } }) } })));
+    } },
+  });
+  const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+  const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: definition.defaults, blocks: [
+    { kind: 'step', id: 'review', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' },
+      execution: { executionTarget: { kind: 'session' }, modelSelection: { v: 1, updatedAt: 1,
+        ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'mine', modelId: 'model' } } } }] }) };
+
+  // Not on for that computer: the person hears it at the save, with the step.
+  await expect(createHost().add({ target, project, trigger }, caller).catch(error => normalizeWorkflowActionThrownError(error, undefined, true, 'workflow.trigger.add')))
+    .resolves.toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider', details: { blockId: 'review' } });
+  expect(f.rows.size).toBe(0);
+
+  change({ machineGrants: [granted] });
+  const { set } = await createHost().add({ target, project, trigger }, caller);
+  expect(kept.at(-1)?.signIns?.providers).toMatchObject([{ connectionId: 'mine', content: { catalog: { connections: [{ id: 'mine' }] } } }]);
+  expect(JSON.stringify(kept.at(-1))).not.toContain('My other');
+  const read = async () => (await createHost().list({ automationId: set.automationId })).sets[0]!;
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+  change({ connections: catalog.connections.filter(({ id }) => id !== 'other') });
+  expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+
+  // Turned off there, and then deleted: the saved start is old each time, and the renewal stores what is true now.
+  for (const [next, refusal] of [[{ machineGrants: [] }, { refusal: 'provider_not_enabled_on_machine', label: 'My mine' }],
+    [{ connections: [] }, { refusal: 'provider_connection_not_found' }]] as const) {
+    change(next);
+    const outdated = await read();
+    expect(outdated).toMatchObject({ armedWorkflowOutdated: true });
+    await createHost({ accountId: 'owner' }).update({ automationId: set.automationId, expectedRevision: outdated.revision, patch: { enabled: true } }, caller);
+    expect(kept.at(-1)?.signIns?.providers).toEqual([{ connectionId: 'mine', content: refusal }]);
+    expect(await read()).not.toHaveProperty('armedWorkflowOutdated');
+  }
 });
 
 it.each([

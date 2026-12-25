@@ -1,6 +1,8 @@
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import type { SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 
+import { withSelectedProvider } from '@/daemon/providers/lentProvider';
 import { traceRunPreparationPhase } from '@/providers/diagnostics';
 import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -41,6 +43,8 @@ type RuntimeProviderPreparation = Omit<Parameters<typeof prepareExecutionRunProv
     providerLaunch?: ExecutionRunProviderLaunchServices;
     resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
     resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
+    /** The connection a Workflow's Run brought for this step, with its key. */
+    broughtProvider?: SelectedProviderConnectionV1;
 }>;
 
 export async function prepareExecutionRunRuntimeProviderLaunch(
@@ -48,7 +52,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
 ): Promise<PreparedExecutionRunProviderLaunch> {
     assertExecutionRunProviderLaunchPlacement(input);
     const { scope: _scope, controllerOccurrenceId, backgroundTaskDirect, providerLaunch, resolveProvidersFeatureEnabled,
-        resolveAccountSettingsSnapshot, ...preparation } = input;
+        resolveAccountSettingsSnapshot, broughtProvider, ...preparation } = input;
     const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
         traceRunPreparationPhase(input.runId, phase, input.signal, work);
     const accountSettingsSnapshot = await trace('account_snapshot', () => resolveAccountSettingsSnapshot?.({ signal: input.signal })) ?? null;
@@ -85,9 +89,12 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         return { ...prepared, explainFailure: cause => explainRejectedProviderModel(cause,
             { happyHomeDir: input.happyHomeDir, machineId: input.machineId, binding }) };
     }
+    const operation = resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined;
+    const brought = operation && broughtProvider && withSelectedProvider(operation, broughtProvider);
     return await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
-        ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true, accountSettingsSnapshot,
+        ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true,
+        accountSettingsSnapshot: brought ? brought.readSnapshot() : accountSettingsSnapshot,
         ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
-        savedSecretOperationContext: resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined,
+        savedSecretOperationContext: brought ?? operation,
     }));
 }

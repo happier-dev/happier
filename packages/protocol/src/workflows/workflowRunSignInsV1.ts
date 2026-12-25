@@ -14,6 +14,11 @@ import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/re
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
+import { addressRunProviderConnectionV1, listSelectedProviderSessionGrantsV1, RunProviderConnectionV1Schema, type SelectedProviderConnectionV1 } from '../providers/connections/selectedConnectionV1.js';
+import { ProviderErrorCodeV1Schema } from '../providers/errors.js';
+import { ProviderConnectionIdSchema, type ProviderConnectionId } from '../providers/ids.js';
+import type { SessionModelSelection } from '../providers/selection/v2.js';
+import { readSessionModelSelectionProviderConnectionId } from '../providers/selection/projection.js';
 import type { RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
@@ -21,6 +26,14 @@ import type { WorkflowDefinitionV1 } from './workflowV1.js';
 /** Why a connected account could not be lent, as its export owner says it. */
 const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
   'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed']));
+
+/** One key of a named Provider connection, or why the Run goes without it. `label` is the key's own name. */
+export const RunProviderKeyV1Schema = lazyZodSchema(() => z.strictObject({
+  ref: z.string().check(z.minLength(1)),
+  content: z.union([z.strictObject({ value: z.string().check(z.minLength(1)) }),
+    z.strictObject({ refusal: z.enum(['hosted_worker_use_not_allowed', 'provider_secret_unavailable']), label: z.optional(z.string()) })]),
+}));
+export type RunProviderKeyV1 = z.infer<typeof RunProviderKeyV1Schema>;
 
 /**
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for
@@ -40,19 +53,27 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
   ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
+  /** The Provider connections the steps' models name, and no other. Each names its keys by reference only. */
+  providers: z.optional(z.array(z.strictObject({
+    connectionId: ProviderConnectionIdSchema,
+    content: z.union([RunProviderConnectionV1Schema, z.strictObject({ refusal: z.union([ProviderErrorCodeV1Schema, z.literal('placement_cannot_use_provider')]), label: z.optional(z.string()) })]),
+  }))),
+  /** Their keys, lent like the accounts. */
+  providerKeys: z.optional(z.array(RunProviderKeyV1Schema)),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
 
-/** Every Agent, account and Role choice authored in the Workflows this start uses and in its input values. */
+/** Every Agent, account, Provider connection and Role choice authored in the Workflows this start uses and in its input values. */
 export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   request: Readonly<{ source: unknown; inputs?: unknown }>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
   /** The Roles that go along; each may name its own Agent. */
   roles?: RequesterRolesV1;
 }>): Readonly<{ agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>; connectedServices: readonly ConnectedServiceBindingsV2[];
-  roleIds: ReadonlySet<string> }> {
+  providerConnectionIds: ReadonlySet<ProviderConnectionId>; roleIds: ReadonlySet<string> }> {
   const agentTargets = new Map<string, AgentExecutionTargetV1>();
   const connectedServices: ConnectedServiceBindingsV2[] = [];
+  const providerConnectionIds = new Set<ProviderConnectionId>();
   const roleIds = new Set<string>();
   const addAgent = (value: unknown) => {
     const target = AgentExecutionTargetV1Schema.safeParse(value);
@@ -64,10 +85,16 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
     for (const [key, child] of Object.entries(value)) {
       if (key === 'agentTarget') addAgent(child);
       else if (key === 'agentTargetKey' && typeof child === 'string') {
+        // A model of an own Provider names the Agent it is for. It is that Agent's sign-in, so it asks for no other.
+        if ('providerConnectionId' in value) continue;
         // A Role names its Agent by either of these keys.
         const targetKey = readBackendTargetKeyV2(child);
         addAgent(targetKey ? parseBackendTargetKeyV2(targetKey) : { kind: 'agent', identity: parseQualifiedPluginContributionKey(child) });
-      } else if ((key === 'roleId' || key === 'role') && typeof child === 'string') roleIds.add(child);
+      } else if (key === 'providerConnectionId') {
+        const connectionId = ProviderConnectionIdSchema.safeParse(child);
+        if (connectionId.success) providerConnectionIds.add(connectionId.data);
+      }
+      else if ((key === 'roleId' || key === 'role') && typeof child === 'string') roleIds.add(child);
       else if (key === 'connectedServices') {
         const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(child);
         if (bindings.success) connectedServices.push(bindings.data);
@@ -80,18 +107,19 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   for (const { body } of input.savedSources) {
     try { visit(JSON.parse(body)); } catch { /* The materializer refuses a saved Workflow it cannot read. */ }
   }
-  return { agentTargets, connectedServices, roleIds };
+  return { agentTargets, connectedServices, providerConnectionIds, roleIds };
 }
 
 /** The same for a saved start: read from the Workflow and the Workflows inside it, exactly as the start holds them. */
 export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy }: Readonly<{
   definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown }>;
   workflowCopy?: ArmedWorkflowCopyV1;
-}>): Pick<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'agentTargets' | 'connectedServices'> {
+}>): Omit<ReturnType<typeof readWorkflowRunSignInNeedsV1>, 'roleIds'> {
   const own = workflowCopy?.target?.definition ?? definition.inlineDefinition;
   const needs = [...(own ? [own] : []), ...Object.values(workflowCopy?.children ?? {}).map(child => child.definition)].map(inner =>
     readWorkflowRunSignInNeedsV1({ request: { source: inner, inputs: definition.inputs }, savedSources: [] }));
-  return { agentTargets: new Map(needs.flatMap(need => [...need.agentTargets])), connectedServices: needs.flatMap(need => need.connectedServices) };
+  return { agentTargets: new Map(needs.flatMap(need => [...need.agentTargets])), connectedServices: needs.flatMap(need => need.connectedServices),
+    providerConnectionIds: new Set(needs.flatMap(need => [...need.providerConnectionIds])) };
 }
 
 /** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. In a Session the default only when it asks for it. */
@@ -99,10 +127,10 @@ export function readBackgroundRunSignInNeedsV1(input: unknown): ReturnType<typeo
   const { connectedServices, sessionId } = readRecord(input);
   if (connectedServices !== undefined) {
     const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
-    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], roleIds: new Set() };
+    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], providerConnectionIds: new Set(), roleIds: new Set() };
   }
   const agent = sessionId && !startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input) ? null : readBackgroundRunAgentTargetV1(input);
-  return { connectedServices: [], roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
+  return { connectedServices: [], providerConnectionIds: new Set(), roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
 }
 
 /** The own Agent to send along with this background Run. */
@@ -141,6 +169,16 @@ export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ 
   return label ? `Connected account: ${label}` : code;
 }
 
+/** Which Provider connection or key a step was stopped for, by its own name. */
+export function describeWorkflowStepProviderRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
+  return label ? `Provider connection: ${label}` : code;
+}
+
+/** The name either sentence above gives, for the App to say what to do about it. */
+export function readWorkflowStepRefusedNameV1(recordedMessage: string | undefined): string | null {
+  return /^(?:Connected account|Provider connection): (.+)$/su.exec(recordedMessage ?? '')?.[1] ?? null;
+}
+
 type WorkflowRunPoolAccounts = NonNullable<WorkflowRunSignInsV1['pools']>;
 
 /** The account each Pool in these choices uses now, read once. A Pool without one isn't listed; the step that picks it stops. */
@@ -168,10 +206,15 @@ export function replaceWorkflowRunPoolsV1(connectedServices: ConnectedServiceBin
   })) };
 }
 
-/** The accounts a step's Agent starts with: those the step names or, where it names none, the person's default for its Agent. */
-export function readWorkflowStepAccountsV1(selection: Readonly<{ agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: ConnectedServiceBindingsV2 | null }>,
+/**
+ * The accounts a step's Agent starts with: those the step names or, where it names none, the person's default for its Agent.
+ * A model of the person's own Provider is that Agent's sign-in.
+ */
+export function readWorkflowStepAccountsV1(selection: Readonly<{ agentTarget?: AgentExecutionTargetV1 | null; connectedServices?: ConnectedServiceBindingsV2 | null;
+  modelSelection?: SessionModelSelection | null | undefined }>,
   signIns: Pick<WorkflowRunSignInsV1, 'defaultsByAgentTargetKey'> | undefined): ConnectedServiceBindingsV2 | null | undefined {
-  return selection.connectedServices !== undefined || !selection.agentTarget ? selection.connectedServices
+  return selection.connectedServices !== undefined || !selection.agentTarget
+    || selection.modelSelection && readSessionModelSelectionProviderConnectionId(selection.modelSelection) ? selection.connectedServices
     : signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(selection.agentTarget)];
 }
 
@@ -206,4 +249,31 @@ export function selectWorkflowStepSignInGrantsV1(signIns: WorkflowRunSignInsV1 |
     selected.push({ credential, open: async () => content });
   }
   return { ok: true, selected };
+}
+
+/**
+ * The Provider connection of one step on the computer that starts it, with its keys under the names a Session is granted
+ * them. A connection or key that didn't come along stops the step with that reason; null when the step names none.
+ */
+export function selectWorkflowStepProviderV1(signIns: Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'> | undefined,
+  modelSelection: SessionModelSelection | null | undefined, computer: Parameters<typeof addressRunProviderConnectionV1>[1]):
+  Readonly<{ ok: true; provider: SelectedProviderConnectionV1; keys: Readonly<Record<string, string>> }> | Readonly<{ ok: false; code: string; label?: string }> | null {
+  const connectionId = modelSelection && readSessionModelSelectionProviderConnectionId(modelSelection);
+  if (!connectionId) return null;
+  const connection = signIns?.providers?.find(named => named.connectionId === connectionId)?.content;
+  if (!connection) return { ok: false, code: 'placement_cannot_use_provider' };
+  if ('refusal' in connection) return { ok: false, code: connection.refusal, ...(connection.label ? { label: connection.label } : {}) };
+  const label = connection.catalog.connections[0]!.displayName;
+  // The computer can't ask this person's Account which models it offered, so the picked one travels with it.
+  const saved = connection.catalog.manualModelsByConnectionId[connectionId] ?? [];
+  const provider = addressRunProviderConnectionV1({ ...connection, catalog: { ...connection.catalog, manualModelsByConnectionId: {
+    [connectionId]: saved.some(({ id }) => id === modelSelection.ref.modelId) ? saved : [...saved, { id: modelSelection.ref.modelId, addedAt: 0 }] } } }, computer);
+  if (!provider || provider.catalog.accountGrants.length + provider.catalog.machineGrants.length === 0) return { ok: false, code: 'provider_not_enabled_on_machine', label };
+  const keys: Record<string, string> = {};
+  for (const { name, ref } of listSelectedProviderSessionGrantsV1(provider)) {
+    const key = signIns?.providerKeys?.find(held => held.ref === ref)?.content;
+    if (!key || 'refusal' in key) return { ok: false, code: key?.refusal ?? 'provider_secret_unavailable', label: key?.label ?? label };
+    keys[name] = key.value;
+  }
+  return { ok: true, provider, keys };
 }

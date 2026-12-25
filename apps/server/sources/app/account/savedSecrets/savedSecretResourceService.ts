@@ -817,7 +817,24 @@ export class SavedSecretResourceTransactionAbort extends Error {
     }
 }
 
+/**
+ * What the record holds, without the readable copy an encrypted key may have for this Home. Everything that goes to a
+ * device reads this. Only `readHomeCopy` gives the copy to a start.
+ */
 function readStoredContent(resourceId: string, value: string): SavedSecretResourceStoredContentV1 | null {
+    const content = readStoredContentWithHomeCopy(resourceId, value);
+    if (content?.t !== 'encrypted' || !content.homeCopy) return content;
+    const { homeCopy, ...encrypted } = content;
+    return encrypted;
+}
+
+/** The key as its owner allowed this Home to read it. For a scheduled or Cloud start of that owner, and nothing else. */
+function readHomeCopy(row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>) {
+    const content = row.encryptionMode === 'e2ee' ? readStoredContentWithHomeCopy(row.id, row.storedContent) : null;
+    return content?.t === 'encrypted' ? content.homeCopy : undefined;
+}
+
+function readStoredContentWithHomeCopy(resourceId: string, value: string): SavedSecretResourceStoredContentV1 | null {
     try {
         return decodeSensitiveContentFromAtRestStorage({
             keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
@@ -831,7 +848,8 @@ function readStoredContent(resourceId: string, value: string): SavedSecretResour
 
 function storeContent(resourceId: string, content: SavedSecretResourceStoredContentV1): string {
     return encodeSensitiveContentForAtRestStorage({
-        contentMode: content.t === "plain" ? "plain" : "e2ee",
+        // A copy this Home can read is sealed at rest like a plain secret.
+        contentMode: content.t === "plain" || content.homeCopy ? "plain" : "e2ee",
         keyPath: ["storage", "saved_secret_resource", resourceId, "v1"],
         content,
         contentSchema: SavedSecretResourceStoredContentV1Schema,
@@ -1816,7 +1834,8 @@ export async function areArmedSavedSecretsCurrentInTx(
     tx: Tx, resources: Readonly<AutomationArmingGrantV1['resources']>,
 ): Promise<boolean> {
     const rowsById = await readArmedSavedSecretRowsInTx(tx, resources);
-    return resources.every(resource => resource.kind !== 'savedSecret'
+    // A key without a revision is read as it is when the Run is due, which then says by name what is missing.
+    return resources.every(resource => resource.kind !== 'savedSecret' || resource.resourceRevision === undefined
         || isArmedSavedSecretCurrent(rowsById.get(resource.resourceId), resource, resources));
 }
 
@@ -1826,7 +1845,7 @@ export async function allowHostedArmedWorkflowResourcesInTx(
     resources: Readonly<AutomationArmingGrantV1['resources']>,
     uses: readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[] = hostedArmedWorkflowSecretUses,
 ): Promise<boolean> {
-    const saved = resources.filter(resource => resource.kind === 'savedSecret');
+    const saved = resources.filter(resource => resource.kind === 'savedSecret').filter(resource => resource.resourceRevision !== undefined);
     const connected = resources.filter(resource => resource.kind === 'connectedService')
         .filter(resource => resource.credentialRevision !== undefined);
     const rowsById = await readArmedSavedSecretRowsInTx(tx, resources);
@@ -1856,11 +1875,20 @@ function readHostedWorkerConsentedContent(
     row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>,
     uses: readonly Pick<AdmittedSecretUse, 'service' | 'purpose'>[],
 ) {
+    const [use, otherUse] = uses;
+    const isOwnStart = use !== undefined && !otherUse && isHomeCloudSessionConsent(use);
+    if (isOwnStart && row.encryptionMode === 'e2ee') {
+        const copy = readHomeCopy(row);
+        return copy ? { ok: true as const, value: { v: 1 as const, value: copy.value } }
+            : { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
+    }
     const stored = row.encryptionMode === 'plain' ? readStoredContent(row.id, row.storedContent) : null;
     if (!stored || stored.t !== 'plain') {
         return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
     }
     if (stored.v.v !== 1 && stored.v.v !== 3) return { ok: false as const, error: 'external_secret_unsupported' as const };
+    // The Home keeps this key itself already, so its owner's own start uses it as it is.
+    if (isOwnStart && stored.v.v === 1) return { ok: true as const, value: stored.v };
     const allowedUses = stored.v.v === 1 ? uses : uses.filter(use => use.purpose !== 'data_view_query');
     if (allowedUses.length === 0) {
         return { ok: false as const, error: 'external_secret_unsupported' as const };
@@ -1970,7 +1998,9 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
         return admitted;
     }
-    if (home && (!home.ref || admitted.value.v !== 3 || !sameQualifiedConnectedAccountRef(admitted.value.source.ref, home.ref))) {
+    // Without a named account the start uses a Provider key: the owner's own, and never one linked to an account.
+    if (home && (home.ref ? admitted.value.v !== 3 || !sameQualifiedConnectedAccountRef(admitted.value.source.ref, home.ref)
+        : admitted.value.v !== 1 || home.requesterAccountId !== row.ownerAccountId)) {
         emitHostedWorkerSecretAudit(use, { outcome: 'cloud_credential_missing', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'cloud_credential_missing' };
     }
@@ -2135,6 +2165,7 @@ export type CreateSavedSecretResourceInput = Readonly<{
 }>;
 
 function hostedWorkerConsents(content: SavedSecretResourceStoredContentV1) {
+    if (content.t === 'encrypted') return content.homeCopy ? [content.homeCopy.consent] : [];
     return content.t === 'plain' && (content.v.v === 1 || content.v.v === 3)
         ? content.v.hostedWorkerConsents ?? [] : [];
 }
@@ -2154,6 +2185,11 @@ async function admitHostedWorkerConsentWriteInTx(tx: Tx, input: Readonly<{
     const copy = readHomeCloudCredentialCopy(input.storedContent);
     const previousCopy = readHomeCloudCredentialCopy(previous);
     const newCopy = copy && !sameStrictJsonValue(copy, previousCopy);
+    if (input.storedContent.t === 'encrypted' && input.storedContent.homeCopy) {
+        if (input.ownerMode !== 'e2ee') return 'account_mode_mismatch';
+        // Only the person themselves hands this Home a key. As with an account's Allow, the storage policy doesn't decide it.
+        if (input.homeCloudCredentialConsentByOwner !== true) return 'forbidden';
+    }
     if (copy && (input.ownerMode !== 'e2ee' || input.hasOtherAudience)) return 'account_mode_mismatch';
     if (ref && input.ownerMode === 'e2ee' && !copy) return 'account_mode_mismatch';
     if (newCopy) {
@@ -2245,7 +2281,7 @@ function matchesSavedSecretCreateReceipt(input: CreateSavedSecretResourceInput, 
         && existing.displayName === input.displayName.trim()
         && existing.kind === input.kind
         && existing.encryptionMode === input.encryptionMode
-        && isDeepStrictEqual(readStoredContent(input.resourceId, existing.storedContent), input.storedContent)
+        && isDeepStrictEqual(readStoredContentWithHomeCopy(input.resourceId, existing.storedContent), input.storedContent)
         && hasSameStringSet(existing.accountGrants.map((grant) => grant.accountId), recipients)
         && hasSameStringSet(existing.teamGrants.map((grant) => grant.teamId), teams)
         && hasSameStringSet(existing.groupGrants.map((grant) => grant.teamGroupId), groups)
@@ -2744,6 +2780,8 @@ export async function updateSavedSecretResourceInTx(
     }
     const converting = input.toMode !== undefined && input.toMode !== resource.encryptionMode;
     const transition = input.accountModeTransition;
+    // The person allows a key by itself, never along with an Account's change of mode.
+    if (transition && input.storedContent.t === 'encrypted' && input.storedContent.homeCopy) return { ok: false, error: "invalid_resource" };
     const owner = await tx.account.findUnique({
         where: { id: input.accountId },
         select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
@@ -2754,6 +2792,8 @@ export async function updateSavedSecretResourceInTx(
     const previousCopy = readHomeCloudCredentialCopy(previousContent);
     const previousRef = readHomeCloudConsentRef(previousContent);
     const nextRef = readHomeCloudConsentRef(input.storedContent);
+    // An encrypted key keeps no copy from before: a save without one ends the Allow, for a new key, a new name and a
+    // withdrawal alike. This Home must not carry it over either, as it can't tell whether the key is still the same.
     // The client reads a redacted record. A metadata edit keeps the previously
     // admitted copy, and removing the grant removes it in the same write.
     const nextContent = keepCloudSessionEntryMark(input.storedContent, previousContent);

@@ -8,7 +8,10 @@ import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets
 import type { StoredCredentials } from '@/persistence';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readWorkflowStepAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listSelectedProviderSessionGrantsV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { createPersonalSessionModelSelection, type PersonalSessionModelRef, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { readWorkflowStepAccountsV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 
 /** The one Session a step of an encrypted guest's Run can have. Its id comes from the Run key, so the Home can't name another. */
@@ -50,6 +53,20 @@ export function isHeldWorkflowStepSession(heldRun: NonNullable<StoredCredentials
 export function readHeldWorkflowStepAccounts(credentials: StoredCredentials | undefined,
   selection: Parameters<typeof readWorkflowStepAccountsV1>[0]): ReturnType<typeof readWorkflowStepAccountsV1> {
   return readWorkflowStepAccountsV1(selection, credentials?.heldWorkflowRun?.birth.signIns);
+}
+
+/** The Provider connection a step's model names, as the Run brought it. Only a computer made for the Run is the person's own. */
+export function selectHeldWorkflowStepProvider(credentials: StoredCredentials, modelSelection: SessionModelSelection | null | undefined,
+  machineId: string): ReturnType<typeof selectWorkflowStepProviderV1> {
+  return selectWorkflowStepProviderV1(credentials.heldWorkflowRun?.birth.signIns, modelSelection,
+    { machineId, own: readRestrictedMachineCredentialScope(credentials.token) !== undefined });
+}
+
+/** The same for a background Run, with its key. The step before it already stopped for a connection that didn't come along. */
+export function readHeldRunProvider(credentials: StoredCredentials, modelRef: PersonalSessionModelRef, machineId: string): SelectedProviderConnectionV1 | undefined {
+  const named = selectHeldWorkflowStepProvider(credentials, createPersonalSessionModelSelection(modelRef, 0), machineId);
+  return named?.ok ? { ...named.provider, credentials: listSelectedProviderSessionGrantsV1(named.provider)
+    .map(({ name, ref }) => ({ ref, value: named.keys[name]! })) } : undefined;
 }
 
 /** Whether this Run's start named the Session itself. No step started it. */

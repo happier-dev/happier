@@ -11,6 +11,11 @@ import { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/accou
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
 import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -37,7 +42,7 @@ import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -77,7 +82,8 @@ const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/s
 const { useSavedSecretCatalog } = await import('@/components/secrets/useSavedSecretCatalog');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
-const { renewTriggersAfterKeyChange } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+const { readAccountProviderDeclarations } = await import('@/providers/catalog/accountProviderDeclarations');
+const { renewTriggersAfterKeyChange, renewTriggersAfterWorkflowSave } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
 const { TriggerPresetCustodyRow } = await import('@/components/workflows/triggers/TriggerArmCustodyRow');
 const { HostedWorkflowCustodySection } = await import('@/components/automations/settings/HostedWorkflowCustodySection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -1227,6 +1233,157 @@ describe('saving an unattended trigger held by Happier', () => {
             expect(alert).toHaveBeenCalledOnce();
         } finally {
             account.dispose();
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it('asks for the key of an own Provider once, names it in the start without holding it, and saves again when the connection changes', async () => {
+        const home = await createArmingHome();
+        storeHostedEscrow(home.serverId, true);
+        const scope = { serverId: home.serverId, accountId };
+        const project = { machineId: 'm1', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+        const claude = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        // Two connections; the step names the first.
+        const rows = { revision: 1, catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 as ProviderConnectionsCatalogV1 };
+        const change = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            readCatalog: async () => ({ status: 'ready', revision: rows.revision, catalog: rows.catalog }),
+            writeCatalog: async input => { rows.catalog = input.catalog; rows.revision += 1; return { status: 'updated' }; } });
+        const create = async (connectionId: string, displayName: string, keyId: string) => expect(await change(parseProviderActionRequestV1('providers.connections.create_contribution', {
+            action: 'createContribution', connectionId, contributionKey: 'happier.provider.deepseek/deepseek', displayName,
+            savedSecretId: formatSharedSavedSecretRefV1(keyId), enable: true }), {})).toMatchObject({ ok: true });
+        const [keyId, otherKeyId] = ['cabcdefghijklmn123456789', 'cabcdefghijklmn987654321'];
+        await create('mine', 'My Provider', keyId);
+        await create('other', 'Other Provider', otherKeyId);
+        const material = { type: 'legacy' as const, secret: home.recoverySecret };
+        harness.answer(home.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { select: () => ({ body: { status: 'present', revision: rows.revision,
+            content: sealProviderConnectionsContentV1({ mode: 'e2ee', material, catalog: rows.catalog,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) } }) });
+
+        const dataKey = getRandomBytes(32);
+        const recipientEnvelope = { encryptedDataKey: await encryptDataKeyForRecipientV0(dataKey, encodeBase64(home.encryption.contentDataKey, 'base64')),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(home.encryption.contentDataKey) };
+        const seal = (resourceId: string) => sealSavedSecretResourceStoredContentV1({ mode: 'e2ee', resourceId, resourceDataKey: dataKey,
+            randomBytes: getRandomBytes, content: { v: 1, name: resourceId === keyId ? 'My key' : 'Other key', kind: 'apiKey', value: `value-of-${resourceId}` } });
+        const keys = new Map([keyId, otherKeyId].map(resourceId => [resourceId, { revision: 6, storedContent: seal(resourceId) }]));
+        const resources = () => [...keys].map(([resourceId, { revision, storedContent }]) => ({ resourceId, storedContent,
+            encryptionMode: storedContent.t === 'plain' ? 'plain' : 'e2ee', recipientEnvelope: storedContent.t === 'plain' ? null : recipientEnvelope,
+            entry: { source: 'shared_resource', ref: formatSharedSavedSecretRefV1(resourceId), relationship: 'owner', ownerAccountId: accountId,
+                name: resourceId === keyId ? 'My key' : 'Other key', kind: 'apiKey', encryptionMode: storedContent.t === 'plain' ? 'plain' : 'e2ee', revision, materialStatus: 'ready',
+                audience: { accounts: [], teams: [], groups: [] },
+                capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } } }));
+        harness.answer(home.serverId, '/v1/account/saved-secrets/resources/materials', { select: () => ({ body: { resources: resources() } }) });
+        harness.answer(home.serverId, 'GET /v1/account/saved-secrets/resources', { select: () => ({ body: { resources: resources().map(row => row.entry) } }) });
+        const saved: string[] = [], asked: string[] = [];
+        harness.answer(home.serverId, `POST ${SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update']}`, { select: raw => {
+            const { resourceId, storedContent } = raw as { resourceId: string; storedContent: ReturnType<typeof seal> };
+            const revision = keys.get(resourceId)!.revision + 1;
+            keys.set(resourceId, { revision, storedContent });
+            saved.push(resourceId);
+            return { body: { resourceId, revision } };
+        } });
+        const readCopy = (resourceId: string) => {
+            const { storedContent } = keys.get(resourceId)!;
+            return storedContent.t === 'encrypted' ? storedContent.homeCopy?.value : undefined;
+        };
+        harness.answer(home.serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.hostedCredentials.list'], { select: raw => {
+            const { resourceId } = raw as { resourceId: string };
+            asked.push(resourceId);
+            // A key the Home keeps itself needs no Allow.
+            return readCopy(resourceId) || keys.get(resourceId)!.storedContent.t === 'plain' ? { body: { resources: [{ resourceId, revision: 1, displayName: 'My key', source: 'standalone' }] } }
+                : { status: 403, body: { error: 'hosted_worker_use_not_allowed' } };
+        } });
+        // The Home reads each saved trigger back with who holds its arm.
+        harness.answer(home.serverId, 'POST /v3/automations/query', { select: async (raw, request) => {
+            const answer = await home.automations.handle(new URL(request.url), { method: 'POST', body: JSON.stringify(raw) });
+            return { status: answer!.status, body: await answer!.json() };
+        } });
+
+        const enabled = rows.catalog;
+        const stepWith = (providerConnectionId: string) => createWorkflowDefinitionFixture({ defaults: { agentTarget: { kind: 'agent', identity: claude },
+            modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', providerConnectionId, modelId: 'deepseek-chat',
+                agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: claude }) } }) },
+        blocks: [{ kind: 'step', id: 'ask', name: 'Write the report', input: [], document: { text: 'Write', references: [], attachments: [] }, result: { kind: 'text' } }] as never });
+        const definition = stepWith('mine');
+        type Section = React.ComponentProps<typeof WorkflowTriggerSection>;
+        const open = (steps = definition, whereTarget: Section['whereTarget'] = project) => renderScreen(<WorkflowTriggerSection testIDPrefix="editor" set={null} status="ready"
+            draft={{ adds: [{ clientId: 'daily', trigger: schedule }], updates: {}, removes: [] } satisfies Section['draft']}
+            onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={whereTarget} whereSummary={null} inputs={[]} definition={steps} />);
+        const save = (steps = definition, where: Parameters<typeof addWorkflowTrigger>[0]['project'] = project) => addWorkflowTrigger({
+            target: { kind: 'inline', definition: steps }, display: { name: 'Nightly check', description: null }, project: where, trigger: schedule });
+        const allow = 'editor-trigger-custody-allow';
+        try {
+            // It names the one key the step uses, and the Home can read that one from then on.
+            const asking = await open();
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).not.toBeNull());
+            expect(asking.getTextContent()).toContain(t('workflows.triggers.custody.providerKeyAsk', { home: 'Hosted trigger Home', key: 'My key' }));
+            await asking.pressByTestIdAsync(allow);
+            await vi.waitFor(() => expect(asking.findByTestId(allow)).toBeNull());
+            expect(saved).toEqual([keyId]);
+            expect([readCopy(keyId), readCopy(otherKeyId)]).toEqual([`value-of-${keyId}`, undefined]);
+
+            const { set: { automationId } } = await save();
+            home.rows.set(automationId, { ...home.rows.get(automationId)!, arming: { kind: 'hosted', scope: 'own' } });
+            const first = readHostedArm(home.writes[0]!.input);
+            // No revision: the Home reads the key as it is when the Run is due.
+            expect(first.grant).toMatchObject({ resources: [{ kind: 'savedSecret', ownerAccountId: accountId, resourceId: keyId }] });
+            expect(JSON.stringify(first.grant)).not.toContain('resourceRevision');
+            expect(first.material.signIns?.providers).toMatchObject([{ connectionId: 'mine', content: { catalog: { connections: [{ id: 'mine' }] } } }]);
+            expect(JSON.stringify(home.writes)).not.toMatch(/value-of-|Other Provider/u);
+
+            // Another connection is none of its business. Turned off, this one isn't used as it was saved any more.
+            rows.catalog = { ...rows.catalog, accountGrants: rows.catalog.accountGrants.filter(({ connectionId }) => connectionId !== 'other') };
+            rows.revision += 1;
+            await renewTriggersAfterWorkflowSave(scope);
+            expect(home.writes).toHaveLength(1);
+            rows.catalog = { ...rows.catalog, accountGrants: [] };
+            rows.revision += 1;
+            await renewTriggersAfterWorkflowSave(scope);
+            expect(home.writes.slice(1).map(({ method }) => method)).toEqual(['PUT']);
+            expect(readHostedArm(home.writes[1]!.input).material.signIns?.providers)
+                .toEqual([{ connectionId: 'mine', content: { refusal: 'placement_cannot_use_provider', label: 'My Provider' } }]);
+
+            // The person's own save is refused instead, and the editor says so before.
+            const refused = await open();
+            await vi.waitFor(() => expect(refused.getTextContent()).toContain(t('workflows.triggers.custody.stepCannotRun', { step: 'Write the report' })));
+            expect(refused.getTextContent()).toContain(t('workflows.problem.placementCannotUseProvider'));
+            expect(refused.findByTestId(allow)).toBeNull();
+            await expect(save()).rejects.toMatchObject({ rawCode: 'placement_cannot_use_provider' });
+            expect(home.writes).toHaveLength(2);
+
+            // A gateway is on for every computer, but its accounts don't go along to one that is made for the Run. The person reads that reason.
+            await expect(change(parseProviderActionRequestV1('providers.connections.create_contribution', { action: 'createContribution', connectionId: 'gateway',
+                contributionKey: 'happier.provider.cliproxyapi/cliproxyapi', displayName: 'My gateway', savedSecretId: null, enable: true,
+                deployment: { kind: 'managedLocal', purposeBindingDefaults: { 'openai-upstream': { kind: 'group',
+                    service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'pool' } } } }), {})).resolves.toMatchObject({ ok: true });
+            const throughGateway = stepWith('gateway');
+            const gateway = await open(throughGateway);
+            await vi.waitFor(() => expect(gateway.getTextContent()).toContain(t('workflows.triggers.custody.stepCannotRun', { step: 'Write the report' })));
+            expect(gateway.getTextContent()).toContain(t('workflows.problem.placementCannotUseProvider'));
+            await expect(save(throughGateway)).rejects.toMatchObject({ rawCode: 'placement_cannot_use_provider' });
+            expect(home.writes).toHaveLength(2);
+            // On the person's own computer the same step is saved.
+            const ownComputer = { machineId: 'm1', directory: '/repo' };
+            const onOwn = await open(throughGateway, ownComputer);
+            expect(onOwn.getTextContent()).not.toContain(t('workflows.problem.placementCannotUseProvider'));
+            await save(throughGateway, ownComputer);
+            expect(home.writes.slice(2).map(({ method }) => method)).toEqual(['POST']);
+
+            // The Home keeps the other key itself, for this person's deployments too: no question, and the key isn't saved again.
+            const kept = { t: 'plain' as const, v: { v: 1 as const, name: 'Other key', kind: 'apiKey' as const, value: `value-of-${otherKeyId}`,
+                hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'api_deploy' as const }] } };
+            keys.set(otherKeyId, { revision: 7, storedContent: kept });
+            rows.catalog = enabled;
+            rows.revision += 1;
+            const unasked = await open(stepWith('other'));
+            await vi.waitFor(() => expect(asked).toContain(otherKeyId));
+            await flushHookEffects();
+            expect(unasked.findByTestId(allow)).toBeNull();
+            expect(unasked.getTextContent()).not.toContain(t('workflows.triggers.custody.stepCannotRun', { step: 'Write the report' }));
+            await save(stepWith('other'));
+            expect(readHostedArm(home.writes[3]!.input).grant).toMatchObject({ resources: [{ kind: 'savedSecret', ownerAccountId: accountId, resourceId: otherKeyId }] });
+            expect([saved, keys.get(otherKeyId)]).toEqual([[keyId], { revision: 7, storedContent: kept }]);
+        } finally {
             home.encryption.retireAccountMaterial();
         }
     });

@@ -7,6 +7,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1,
   readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -14,6 +15,7 @@ import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
 import { ConnectedServicesDefaultUnavailableError, createCredentialsSpawnConnectedServicesTeamResourceCatalogResolver,
@@ -72,12 +74,37 @@ export async function readAgentSignInDefault({ credentials, serverHttpBaseUrl, s
 type RunLender = Lender & Readonly<{ isCurrent(): Promise<boolean>;
   /** Whose computer it is. Without it only the person's own saved secrets go along. */
   custodianAccountId?: string }>;
+/** What the Run starts on: somebody else's computer, which the lender names the owner of, or one of this person's own that is only made for it. */
+type RunComputer = Readonly<{ kind: 'new-own' }> | Readonly<{ kind: 'machine'; machineId: string }>;
 
-/** The accounts named and this person's default for each Agent, as they are now. One that can't be lent keeps its reason. */
+/** The Provider connections the steps name, with their keys as this computer reads them for the one that runs them. */
+async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<string>, computer: RunComputer): Promise<Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'>> {
+  if (connectionIds.size === 0) return {};
+  const { credentials, serverHttpBaseUrl, signal } = lender;
+  const accountId = readAccountIdFromToken(credentials.token) ?? undefined;
+  const reads = createRequesterAgentReads({ ...lender, custodianAccountId: computer.kind === 'machine' ? lender.custodianAccountId : accountId });
+  const operationContext = await reads.readOperation();
+  const [{ prepareProviderConnectionsCatalogForCli }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+    import('@/providers/settings/hydrate'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+  const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareProviderConnectionsCatalogForCli({
+    expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal }));
+  const providers = readRunProvidersV1(connectionIds, { snapshot, computer,
+    definitions: [...readCurrentContributionRegistry().providersByContributionKey]
+      .map(([contributionKey, { definition, provenance }]) => ({ contributionKey, definition, provenance })) });
+  const refs = listRunProviderKeyRefsV1(providers, computer.kind === 'machine' ? { machineId: computer.machineId, own: false } : { machineId: 'new', own: true });
+  return { providers, providerKeys: await lendRunProviderKeysV1(refs, reads.readSavedSecretValues) };
+}
+
+/**
+ * The accounts named, this person's default for each Agent and the Provider connections named, as they are now. One that
+ * can't be lent keeps its reason.
+ */
 async function readSignIns(lender: RunLender,
-  { agentTargets, connectedServices }: ReturnType<typeof readArmedWorkflowSignInNeedsV1>): ReturnType<ReadKeptWorkflowSignInsV1> {
+  { agentTargets, connectedServices, providerConnectionIds }: ReturnType<typeof readArmedWorkflowSignInNeedsV1>, computer?: RunComputer): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
-  if (agentTargets.size === 0 && connectedServices.length === 0) return { accounts: versions };
+  const lentProviders = computer ? await lendProviders(lender, providerConnectionIds, computer) : {};
+  if (agentTargets.size === 0 && connectedServices.length === 0) return { accounts: versions,
+    ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
   const defaultsByAgentTargetKey: Record<string, ConnectedServiceBindingsV2> = {};
   for (const [key, target] of agentTargets) {
     const defaults = await readAgentSignInDefault(lender, target);
@@ -93,7 +120,7 @@ async function readSignIns(lender: RunLender,
     accounts.push({ account, content: lent.ok ? lent.content
       : { refusal: lent.code, ...(lent.label ? { label: lent.label } : {}) } });
   }
-  return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts } };
+  return { accounts: versions, signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}), accounts, ...lentProviders } };
 }
 
 /** What one background Run on another person's Machine needs: the account it names or this person's default for its Agent, and that Agent when it is their own. */
@@ -107,20 +134,20 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
 }
 
 /**
- * The accounts and own Agents of a Workflow that is due, read by this person's own computer for the one it makes for the Run. The saved
+ * The accounts, own Agents and Provider connections of a Workflow that is due, read by this person's own computer for the one it makes for the Run. The saved
  * start holds none: its steps say which they use, and this reads them as they are now. A step whose account
  * can't be lent stops with that reason.
  */
 export async function readDueStartSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0]): Promise<WorkflowRunSignInsV1 | undefined> {
-  return (await readKeptWorkflowSignIns(lender, start)).signIns;
+  return (await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start), { kind: 'new-own' })).signIns;
 }
 
 /** The same for a start another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignIns(lender: RunLender,
-  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0]): ReturnType<ReadKeptWorkflowSignInsV1> {
+  start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId: string): ReturnType<ReadKeptWorkflowSignInsV1> {
   const needs = readArmedWorkflowSignInNeedsV1(start);
-  const { signIns, accounts } = await readSignIns(lender, needs);
+  const { signIns, accounts } = await readSignIns(lender, needs, { kind: 'machine', machineId });
   const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), createRequesterAgentReads(lender));
   if (!own.ok) throw createActionExecuteFailureError(own);
   return { signIns: withRunOwnAgentsV1(signIns, own.ownAgents), accounts, ownAgents: own.versions };

@@ -1546,6 +1546,9 @@ describe('workflow detached Execution Run step executor', () => {
     // An account that may no longer be used is named.
     expect(await start({ connectedServices: pick('renewed') })).toMatchObject({ kind: 'failed', code: 'hosted_worker_use_not_allowed',
       message: 'Connected account: My key' });
+    // Nor does it start on a Provider the guest's device didn't lend.
+    expect(await start({ modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: buildBackendTargetKeyV2(CLAUDE_TARGET), providerConnectionId: 'mine', modelId: 'model-a' } } }))
+      .toMatchObject({ kind: 'failed', code: 'placement_cannot_use_provider' });
     expect(starts).toHaveLength(3);
   });
 

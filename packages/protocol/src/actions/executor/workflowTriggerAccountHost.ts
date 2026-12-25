@@ -110,6 +110,7 @@ import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { listStepsFailingWithoutAccountKeysV1, readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
+import { readRunProviderRefusalV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { mayRenewArmedWorkflowV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import type { KeptWorkflowSessionV1, KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
@@ -180,7 +181,7 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
-}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
+}> & Pick<WorkflowTriggerActionsDependencies, 'prepareArm' | 'registerPrivateProvisionArm' | 'withdrawPrivateProvisionArm' | 'automaticRenewal' | 'readActionsSettings' | 'readProviderConnections' | 'preparePrivateGscSchedule' | 'withdrawPrivateGscSchedule' | 'withdrawPrivateGscAccess' | 'nativeAccount' | 'sessionList' | 'sessionRead' | 'resolveAgentStartContext' | 'resolveWorkflow' | 'resolveWorkflows' | 'readWorkflowChildBodyVersions' | 'resolveWorkflowContent' | 'resolveWorkflowTeamIds' | 'resolveSession' | 'resolveRunTrigger' | 'resolveRunSource' | 'resolveManagedMachine' | 'readPresetOwner' | 'resolveMaterializer' | 'pullRequests' | 'listContributedActionDefinitions'>;
 
 type RequesterScopeTrigger = Readonly<{
   id: string;
@@ -1145,7 +1146,8 @@ if (trigger.kind === 'sessionLifecycle') {
       const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
-      const { workflowCopy, versions: saved } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow, readActionsSettings: params.readActionsSettings });
+      const { workflowCopy, versions: saved } = await readTriggerWorkflowCopy({ ...read, inputs: content.inputs, resolveWorkflow,
+        readActionsSettings: params.readActionsSettings, readProviderConnections: params.readProviderConnections });
       const definitions = [read.source.definition, ...Object.values(workflowCopy.children).map(child => child.definition)];
       // That computer starts it without the Account's keys, so its start would refuse the same step every time.
       const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
@@ -1165,6 +1167,9 @@ if (trigger.kind === 'sessionLifecycle') {
       const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, sessionsElsewhere);
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
       const { signIns, accounts, ownAgents = [] } = await readSignIns({ definition: content, workflowCopy });
+      // A renewal saves it anyway, so the step stops and names a connection that is gone instead of using what was saved.
+      const refusedProvider = params.automaticRenewal ? undefined : readRunProviderRefusalV1(signIns?.providers, definitions);
+      if (refusedProvider) unavailable(refusedProvider.code, refusedProvider.blockId ? refusedProvider : undefined);
       left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
         ...(signIns ? { signIns } : {}), ...(session ? { session } : {}), ...(namedSessions.length > 0 ? { namedSessions } : {}) };
@@ -1455,6 +1460,7 @@ if (trigger.kind === 'sessionLifecycle') {
     ...(params.withdrawPrivateProvisionArm ? { withdrawPrivateProvisionArm: params.withdrawPrivateProvisionArm } : {}),
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
     ...(params.readActionsSettings ? { readActionsSettings: params.readActionsSettings } : {}),
+    ...(params.readProviderConnections ? { readProviderConnections: params.readProviderConnections } : {}),
     ...(params.withdrawPrivateGscSchedule ? { withdrawPrivateGscSchedule: params.withdrawPrivateGscSchedule } : {}),
     ...(params.withdrawPrivateGscAccess ? { withdrawPrivateGscAccess: params.withdrawPrivateGscAccess } : {}),
     ...(params.nativeAccount ? { nativeAccount: params.nativeAccount } : {}),

@@ -1,7 +1,7 @@
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
-import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection, readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import type { ManagedAgentSandboxContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { readBackgroundRunAccountsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -119,7 +119,8 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
       const refusal = await resolveScopedSessionCredentialRefusal({ agentId: declaredAgentId, registry: lease.registry,
         connectedServices: undefined, teamCredentialBindings: undefined, environmentVariables: {},
-        suppliedProvider: model?.teamCredentialModel !== undefined, grantedSecrets: params.secretReferenceOverlay, startsSession: true })
+        suppliedProvider: model?.teamCredentialModel !== undefined
+          || Boolean(model?.modelSelection && readSessionModelRefProviderConnectionId(model.modelSelection)), grantedSecrets: params.secretReferenceOverlay, startsSession: true })
         .finally(() => lease.release());
       if (refusal) throw createExecutionRunCodedError(refusal.errorCode, refusal.errorMessage);
     }

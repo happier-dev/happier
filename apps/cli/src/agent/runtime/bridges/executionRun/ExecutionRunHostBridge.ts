@@ -224,6 +224,7 @@ import {
 } from '@/settings/secrets/secretReferenceOverlay';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
+import { readHeldRunProvider } from '@/daemon/workflows/heldWorkflowStepSession';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -2109,6 +2110,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtAgents = workflow?.credentials.heldWorkflowRun
       ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
       : starter && { accountId: starter.authorization.binding.accountId, agents: starter.runSignIns?.ownAgents };
+    const broughtProvider = workflow && opts.modelSelection && this.machineId
+      ? readHeldRunProvider(workflow.credentials, opts.modelSelection, this.machineId) : undefined;
     const accountSnapshotResolver = usesSessionAccount
       ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
       : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {
@@ -2259,6 +2262,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? { secretReferenceEnvironment: opts.secretReferenceEnvironment }
         : {}),
       ...(broughtAgents ? { broughtAgents } : {}),
+      ...(broughtProvider ? { broughtProvider } : {}),
       ...(run?.launchProfileId ? { presetId: run.launchProfileId,
         presetInherited: run.launchProfileId === (this.sessionInteractionHost?.session.getMetadataSnapshot()?.profileId
           ?? requesterIngress?.localActionContext?.agentStartContext?.baseline.configuration?.profileId) } : {}),

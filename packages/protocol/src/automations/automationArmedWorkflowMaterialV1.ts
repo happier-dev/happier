@@ -41,6 +41,7 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ArmedWorkflowCopyV1Schema, listWorkflowActionIdsV1, type ArmedWorkflowVersionsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
+import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
 import { WorkflowRunSignInsV1Schema, type WorkflowRunSignInsV1 } from '../workflows/workflowRunSignInsV1.js';
 import { commitArmedActionsV1 } from './armedActionCommitmentV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
@@ -129,8 +130,11 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
     copyDataKey: z.optional(dataKeySchema),
   })),
   hostedWakeCredential: z.optional(HostedWakeCredentialV1Schema),
-  /** Which account a step signs in with when it names none, and the account of each Pool. Names only: the accounts are read when the Run is due. */
-  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true })),
+  /**
+   * Which account a step signs in with when it names none, the account of each Pool and the Provider connections the
+   * steps name. Accounts and keys by name only: they are read when the Run is due.
+   */
+  signIns: z.optional(z.omit(WorkflowRunSignInsV1Schema, { accounts: true, providerKeys: true })),
 }).check(z.refine(({ scope, runKeyCensus, scopedPreset, hostedWakeCredential }) => {
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = runKeyCensus;
   return ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee'
@@ -624,8 +628,8 @@ export type RestrictedWorkflowFirstStart = Readonly<
 export function readRestrictedWorkflowRunClaimPlaintext(
   plaintext: Uint8Array,
   scope: Omit<MachineAutomationRunSecretGrantV1, 'sealedContent' | 'v'>,
-  /** The accounts the Home gave this computer for the Run, as they are now. The saved start itself holds none. */
-  accounts: WorkflowRunSignInsV1['accounts'] = [],
+  /** The accounts and Provider keys the Home gave this computer for the Run, as they are now. The saved start itself holds none. */
+  handedOver: HandedOverRunSignInsV1 = { accounts: [] },
 ): RestrictedWorkflowFirstStart | null {
   const parsed = scopedClaimPlaintextSchema.safeParse(readJsonPlaintext(plaintext));
   if (!parsed.success) return null;
@@ -636,7 +640,8 @@ export function readRestrictedWorkflowRunClaimPlaintext(
     || claim.accountCurrentness.mode !== 'e2ee' || claim.recipientKeyEnvelopes.length !== 1
     || claim.recipientKeyEnvelopes[0]?.recipientAccountId !== scope.accountId) return null;
   return { ...claim, runDataKey: decodeBase64(runDataKey),
-    ...(accounts.length > 0 ? { signIns: { defaultsByAgentTargetKey: {}, ...claim.signIns, accounts } } : {}) };
+    ...(handedOver.accounts.length > 0 || handedOver.providerKeys?.length
+      ? { signIns: { defaultsByAgentTargetKey: {}, ...claim.signIns, ...handedOver } } : {}) };
 }
 
 type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;

@@ -397,6 +397,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             return Response.json({ resourceId: body.resourceId });
         }
         if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+        // Replacing a key looks for schedules that hold it. This Account has none.
+        if (path === '/v3/automations/query' && init?.method === 'POST') return Response.json({ automations: [], nextCursor: null });
         if (path === '/v1/machines') return createEmptyAccountBootstrapHttpResponse(path, init) ?? new Response('{}', { status: 404 });
         return new Response('{}', { status: 404 });
     };

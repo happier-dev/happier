@@ -369,6 +369,31 @@ describe('savedSecretResourceContentV1', () => {
     })).toBeNull();
   });
 
+  it('gives the Home its own copy of an allowed key, which no device reads, and drops it with every save that does not ask again', () => {
+    const resourceDataKey = new Uint8Array(32).fill(7);
+    const seal = (allowHomeUse?: boolean) => sealSavedSecretResourceStoredContentV1({ resourceId: 'resource-1', mode: 'e2ee', content, resourceDataKey,
+      randomBytes: deterministicRandomBytes, ...(allowHomeUse ? { allowHomeUse } : {}) });
+    const open = (storedContent: ReturnType<typeof seal>) => openSavedSecretResourceStoredContentV1({ resourceId: 'resource-1', mode: 'e2ee', storedContent, resourceDataKey });
+    const allowed = seal(true);
+    if (allowed.t !== 'encrypted') throw new Error('Expected encrypted content');
+    expect(SavedSecretResourceStoredContentV1Schema.parse(allowed)).toMatchObject({ homeCopy: { value: content.value, consent: { service: 'always_on', purpose: 'cloud_session' } } });
+    expect(seal()).not.toHaveProperty('homeCopy');
+    // A Home that adds or changes the copy changes nothing the person's devices use, and it can't stand in for a value they can't open.
+    const homeCopy = { consent: { service: 'always_on' as const, purpose: 'cloud_session' as const }, value: 'key-of-the-home' };
+    expect(open({ ...allowed, homeCopy })).toEqual(content);
+    expect(open({ ...allowed, c: encodeBase64(new Uint8Array(64), 'base64'), homeCopy })).toBeNull();
+
+    const update = { resourceId: 'resource-1', resourceMode: 'e2ee' as const, accountMode: 'e2ee' as const, storedContent: allowed, resourceDataKey };
+    const next = (change: Partial<Parameters<typeof prepareSavedSecretResourceUpdateContentV1>[0]>) => prepareSavedSecretResourceUpdateContentV1({ ...update, ...change });
+    for (const change of [{ nextValue: 'replaced-key' }, { nextName: 'New name' }, { withdrawHostedWorkerConsent: homeCopy.consent }]) {
+      const saved = next(change);
+      expect(saved).toMatchObject({ mode: 'e2ee' });
+      expect(saved).not.toHaveProperty('allowHomeUse');
+    }
+    expect(next({ nextValue: 'replaced-key', allowHomeUse: true })).toMatchObject({ content: { value: 'replaced-key' }, mode: 'e2ee', allowHomeUse: true });
+    expect(prepareSavedSecretResourceUpdateContentV1({ ...update, resourceMode: 'plain', storedContent: { t: 'plain', v: content }, accountMode: 'plain', allowHomeUse: true })).toBeNull();
+  });
+
   it.each([
     ['wrong codec version', { v: 2, resourceId: 'resource-1', mode: 'e2ee', content }],
     ['wrong bound mode', { v: 1, resourceId: 'resource-1', mode: 'plain', content }],

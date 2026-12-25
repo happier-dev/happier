@@ -143,7 +143,7 @@ describe('Hosted Workflow arming through managed preset custody', () => {
                 return { status: response?.status ?? 404, body: await response?.json() };
             } });
             const input = {
-                account,
+                account, renewal: false,
                 preset: {
                     homeId, id: presetId, revision: 4, setupRevision: 2,
                     owner: { kind: 'account' as const, accountId }, contentEncryptionMode: 'e2ee' as const,

@@ -17,6 +17,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createAccountProviderActionExecuteV1 } from '@happier-dev/protocol/providers/connections/accountProviderActionV1';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, sealProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
+import { SessionModelSelectionV2Schema } from '@happier-dev/protocol/providers/selection/v2';
+import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
@@ -3398,6 +3404,55 @@ describe('UI Workflow Action front door', () => {
             await vi.waitFor(async () => expect(await kept()).toEqual([]));
             expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
         } finally { stop(); h.account.dispose(); }
+    });
+
+    it('gives another person’s computer the key of a Provider a step names only when its owner may have it', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
+        const agent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const ref = formatSharedSavedSecretRefV1('provider-key');
+        let keyOwner = 'account-lender';
+        const entry = () => SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'recipient', ownerAccountId: keyOwner,
+            name: 'Lent', kind: 'apiKey', revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } });
+        // The person's own Action makes the connection; it is on for this one computer.
+        let catalog: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
+        const change = createAccountProviderActionExecuteV1({ assertCurrent() {}, now: () => 10,
+            readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account' }),
+            readCatalog: async () => ({ status: 'ready', revision: 1, catalog }),
+            writeCatalog: async input => { catalog = input.catalog; return { status: 'updated' }; } });
+        expect(await change(parseProviderActionRequestV1('providers.connections.create_contribution', { action: 'createContribution', connectionId: 'mine',
+            contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Mine', savedSecretId: ref, enable: true }), {})).toMatchObject({ ok: true });
+        catalog = { ...catalog, machineGrants: [{ ...catalog.accountGrants[0]!, machineId: 'machine-a', endpointSetFingerprint: 'address' }] };
+        const secret = new Uint8Array(32).fill(24);
+        const home = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1) return json({ status: 'present', revision: 1, content: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog,
+                material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) });
+            if (pathname === '/v1/account/saved-secrets/resources') return json({ resources: [entry()] });
+            if (pathname === '/v1/account/saved-secrets/resources/materials') return json({ resources: [{ resourceId: 'provider-key', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Lent', kind: 'apiKey', value: 'lent-key' } }, entry: entry() }] });
+            return home(url, init);
+        });
+        machineRpc.mockResolvedValue({ ok: true });
+        const save = async () => {
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition: { ...definition, defaults: { agentTarget: agent,
+                modelSelection: SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: { source: 'account_provider_connection', providerConnectionId: 'mine',
+                    modelId: 'deepseek-chat', agentTargetKey: buildBackendTargetKeyV2(agent) } }) } } },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const opened = openSessionRequesterBootstrapRpcRequestV1({ request: machineRpc.mock.calls.at(-1)![0].payload, machineId: 'machine-a',
+                installationId: 'test-installation', installationPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey });
+            if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
+            return (await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } }))?.signIns;
+        };
+        try {
+            // Somebody else shared the key with this person, not with the owner of that computer: the step says it is missing.
+            expect((await save())?.providerKeys).toEqual([{ ref, content: { refusal: 'provider_secret_unavailable' } }]);
+            keyOwner = 'custodian';
+            expect((await save())?.providerKeys).toEqual([{ ref, content: { value: 'lent-key' } }]);
+        } finally { h.account.dispose(); }
     });
 
     it('saves a schedule again once the person changed which of its Actions run or ask', async () => {

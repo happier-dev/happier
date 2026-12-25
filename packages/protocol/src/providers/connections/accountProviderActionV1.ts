@@ -207,6 +207,23 @@ function accountConsentCoversMachine(connection: ProviderConnectionV1, source: R
       || classifyProviderEndpointSyntaxScope(endpoint.baseUrl) === 'account');
 }
 
+/** The key slots that only read what this connection costs. A Run needs none of them. */
+export function listProviderBillingSlotsV1(connection: ProviderConnectionV1, definitions: readonly AccountProviderDeclarationV1[]): string[] {
+  const definition = sourceFor(connection, definitions)?.definition;
+  return definition && 'usageSources' in definition
+    ? (definition.usageSources ?? []).flatMap(({ billingCredential }) => billingCredential ? [billingCredential.slotId] : []) : [];
+}
+
+/** Whether a computer of the person's own that is only made for a Run may use this connection: "All machines" covers it, and that computer knows its Provider. */
+export function mayNewOwnMachineUseProviderConnectionV1(catalog: Pick<ProviderConnectionsCatalogV1, 'connections' | 'accountGrants'>,
+  connectionId: string, definitions: readonly AccountProviderDeclarationV1[]): boolean {
+  const connection = catalog.connections.find(row => row.id === connectionId);
+  const source = connection ? sourceFor(connection, definitions) : null;
+  // An installed plugin's Provider isn't on a computer that doesn't exist yet, nor are the accounts a gateway signs in with.
+  return connection?.deployment.kind === 'external' && source !== null && source.provenance !== 'external'
+    && accountConsentCoversMachine(connection, source, catalog.accountGrants.find(grant => grant.connectionId === connectionId), '');
+}
+
 /** The connection's own ready addresses as the compatibility owner reads them. */
 function compatibilityEndpoints(connection: ProviderConnectionV1, definition: NonNullable<ReturnType<typeof sourceFor>>['definition'], machineId?: string) {
   return definition.endpointTemplates.flatMap(template => {

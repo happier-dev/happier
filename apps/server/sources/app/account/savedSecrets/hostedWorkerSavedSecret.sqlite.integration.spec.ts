@@ -28,6 +28,7 @@ import {
     mintManagedMachineSecretUseInTx,
     mintPluginWebhookSecretUseInTx,
     mintGrowthWorkerSecretUseInTx,
+    mintHeldRunSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
 import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, migrateSavedSecretResourcesForAccountModeInTx, readOwnedHomeCloudCredentialSelectionInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
@@ -240,6 +241,54 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         } finally {
             await app.close();
         }
+    });
+
+    it('uses a key this Home keeps already as it is for the owner\'s own due Run only', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' } });
+        const colleague = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' } });
+        const [keyId, vaultId, linkedId] = [randomUUID(), randomUUID(), randomUUID()];
+        const value = 'fixture-provider-key', displayName = 'Provider key';
+        await db.savedSecretResource.createMany({ data: [
+            { id: keyId, storedContent: encodePlainV1(keyId, displayName, value, { hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] }) },
+            { id: vaultId, storedContent: encodePlainV2External(vaultId, displayName) },
+            { id: linkedId, storedContent: encodeSensitiveContentForAtRestStorage({ contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', linkedId, 'v1'],
+                content: { t: 'plain', v: { v: 3, name: displayName, kind: 'token', hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+                    source: { kind: 'qualified-connected-account', ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'work' } } } },
+                contentSchema: SavedSecretResourceStoredContentV1Schema }) },
+        ].map(row => ({ ...row, revision: 1, ownerAccountId: owner.id, displayName, kind: 'token', encryptionMode: 'plain' })) });
+        await db.savedSecretAccountGrant.create({ data: { resourceId: keyId, accountId: colleague.id, createdByAccountId: owner.id } });
+        const readColumn = async () => (await db.savedSecretResource.findUniqueOrThrow({ where: { id: keyId } })).storedContent;
+        const before = await readColumn();
+        const pin = (resourceId: string, accountId: string, purpose: 'cloud_session' | 'api_deploy' | 'telegram_automation_result' = 'cloud_session') =>
+            inTx(tx => readOwnedHostedCredentialPinInTx(tx, { requesterAccountId: accountId, resourceId, purpose }));
+        const readForRun = (resourceId: string, accountId: string) => inTx(tx => readHostedWorkerMaterialInTx(tx, mintHeldRunSecretUseInTx(tx, {
+            grant: { accountId, runId: randomUUID(), managedId: randomUUID() }, selection: { resourceId, revision: 1 } })));
+
+        // The App asks this before it saves a trigger, so it has no question for such a key.
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerSavedSecretResourceRoutes(app);
+        try {
+            const asked = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+                headers: { authorization: `Bearer ${await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' })}` },
+                payload: { purpose: 'cloud_session', resourceId: keyId } });
+            expect([asked.statusCode, asked.json()]).toEqual([200, { resources: [{ resourceId: keyId, revision: 1, displayName, source: 'standalone' }] }]);
+        } finally {
+            await app.close();
+        }
+        expect(await readForRun(keyId, owner.id)).toMatchObject({ ok: true, value: { resourceId: keyId, secretValue: value } });
+
+        // Somebody it is shared with may use it, but their Run doesn't take it from here.
+        expect(await pin(keyId, colleague.id)).toEqual({ ok: false, error: 'resource_not_found' });
+        expect(await readForRun(keyId, colleague.id)).toEqual({ ok: false, error: 'resource_not_found' });
+        // A key kept in a vault or linked to a sign-in isn't one of these.
+        for (const resourceId of [vaultId, linkedId]) {
+            expect(await pin(resourceId, owner.id)).toMatchObject({ ok: false });
+            expect(await readForRun(resourceId, owner.id)).toMatchObject({ ok: false });
+        }
+        // Nothing else of the Home gets more or less than before.
+        expect(await pin(keyId, owner.id, 'telegram_automation_result')).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
+        expect(await pin(keyId, owner.id, 'api_deploy')).toMatchObject({ ok: true });
+        expect(await readColumn()).toBe(before);
     });
 
     it('records a specific Cloud assent before a hosted worker can receive a new secret', async () => {

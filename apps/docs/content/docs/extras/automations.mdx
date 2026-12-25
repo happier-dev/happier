@@ -283,6 +283,28 @@ A step with a subscription you signed in to, or an account a Team or somebody
 else shared with you, can't run held by Happier, and the trigger names it.
 Your default account is the one you had when you saved the trigger.
 
+A step can also use a model from one of your own Provider connections, such as
+OpenRouter. Only the connections the steps name go along, with the keys those
+connections use for models; a key for billing never does. On your own computers
+the connection has to be turned on for all your machines, because the computer
+for the Run doesn't exist yet. On another person's computer it has to be turned
+on for that computer by itself. The App updates the trigger when you change,
+turn off or delete the connection. If the connection or its key is missing when
+the step starts, the Run stops and names it.
+
+Held by Happier, each such key asks for its own **Allow**. Your computers keep
+using the encrypted key; the Home only gets a second, readable copy for these
+starts. A key your Home already manages needs no **Allow** and stays as it is.
+The key's page in **Settings → Secrets** shows an **Allow**, and you withdraw it there.
+Replacing or renaming that key ends it too, and the App asks again right there.
+This Home could read the key until then, so replace it at the provider if you
+no longer trust the Home.
+
+These can't go along, and the trigger names the step: a Provider that runs on
+your computer or at a local address, one that signs in with a connected
+account, one you turned on only for named machines, and a key somebody else
+shared with you or that is linked to a vault.
+
 Such a Workflow can't use a private Session preset yet. The trigger
 names the step that can't run and stays off there. Choose another computer to
 turn it on. The same holds for a preset whose setup uses saved secrets, also as

@@ -376,6 +376,9 @@ export async function writeProviderCatalogAndPublishInContext(context: LazyActio
             if (context.accountLifetime.isCurrent()) retainAcknowledgedProviderCatalog(context.accountLifetime.scope);
         }
         catch { /* A projection failure cannot erase the durable row receipt. */ }
+        // A schedule that holds one of these connections must not go on with it as it was.
+        void import('@/sync/domains/workflows/renewTriggersAfterKeyChange')
+            .then(({ renewTriggersAfterWorkflowSave }) => renewTriggersAfterWorkflowSave(context.accountLifetime.scope)).catch(() => undefined);
     }
     return result;
 }

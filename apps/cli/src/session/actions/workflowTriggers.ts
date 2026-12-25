@@ -111,7 +111,7 @@ function createCliTriggerRequesterCustody(params: Readonly<{
         };
         const [start, census, { settings }, encryption] = await Promise.all([
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
-            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start), readSessionKey),
+            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId), readSessionKey),
           options.readRunKeyCensus?.(signal),
           readAccountSettings(credentials, signal),
           createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })(),
@@ -237,6 +237,11 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
     ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
     ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
     readActionsSettings: () => onServer(async () => (await readAccountSettings(params.credentials)).settings.actionsSettingsV1),
+    readProviderConnections: () => onServer(async () => {
+      const [{ prepareProviderConnectionsCatalogForCli }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+        import('@/providers/settings/hydrate'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+      return await prepareProviderConnectionsCatalogForCli({ expectedScopeKey: resolveAccountSettingsScopeKey(params.credentials) });
+    }),
     automations: {
       list: (input) => onServer(() => listAutomationDefinitions({ token, ...input })),
       listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input, hostedWorkflowSite: true })),

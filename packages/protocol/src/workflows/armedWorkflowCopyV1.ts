@@ -7,6 +7,7 @@ import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, t
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { ProviderConnectionIdSchema } from '../providers/ids.js';
 import { listValueRefSecretIdsV1 } from '../valueRefs/valueRefV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowDefinitionMetadataV1Schema, WorkflowDefinitionSavedByV1Schema } from './workflowDefinitionV1.js';
@@ -81,6 +82,11 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   ownAgents: z.optional(z.array(KeptOwnAgentVersionV1Schema)),
   /** Steps that will fail on that computer, as the person's device saw it at the save. A step without a name shows its kind or Action. */
   failingSteps: z.optional(z.array(ArmedWorkflowFailingStepV1Schema)),
+  /**
+   * Which version of each Provider connection its steps name the start holds, as `readRunProviderVersionsV1` says. A
+   * device of the person's renews it when that connection was changed, turned off or deleted since.
+   */
+  providerConnections: z.optional(z.array(z.strictObject({ connectionId: ProviderConnectionIdSchema, version: z.nullable(z.string()) }))),
   /** The person's Off and Ask choices for what this Workflow does. A device of theirs renews the start when they chose differently since. */
   actionChoices: z.optional(ActionsSettingsV1Schema),
 }));

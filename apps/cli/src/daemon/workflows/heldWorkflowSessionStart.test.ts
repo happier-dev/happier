@@ -58,6 +58,11 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { SessionModelSelectionV2Schema, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
@@ -211,11 +216,11 @@ async function createFixture(homeNames: keyof typeof secrets,
   }) });
   const prepare = async (credentials: StoredCredentials = held, creationKey = `workflow:${runId}:step`,
     connectedServices?: ConnectedServiceBindingsV2, isAcceptedStep: (name: string) => boolean = () => true, agentTarget?: AgentExecutionTargetV1,
-    botStart?: { memoryEnabled?: boolean }) => {
+    botStart?: { memoryEnabled?: boolean }, modelSelection?: SessionModelSelection) => {
     const input = projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey,
       executionTarget: { serverId: configuration.activeServerId, machineId }, directory: { kind: 'path', path: process.cwd() },
       agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, ...(connectedServices ? { connectedServices } : {}),
-      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}) }));
+      ...(botStart ? { identity: { bot: { kind: 'bot' } }, ...botStart } : {}), ...(modelSelection ? { modelSelection } : {}) }));
     return prepareHeldWorkflowSessionStart({ credentials, runId, creationKey, workDepth: 1, admission: { input, context: await resolveContext() },
       serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
       installation, isCurrent: async () => true, isAcceptedStep });
@@ -1025,6 +1030,68 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const { restrictedEnvironment, ...rest } = started.session;
       expect(restrictedEnvironment).toEqual({ MINE_KEY: 'fixture-mine-key' });
       expect(JSON.stringify([f.home.grants, f.births, rest])).not.toMatch(/fixture-|guest\/other/u);
+    });
+  });
+
+  /** The guest's own Providers as their Run brings them: one they may use here, one without its key, one that isn't on for this computer. */
+  const ids = ['work', 'other', 'elsewhere'];
+  const grant = { v: 1 as const, connectionSecurityFingerprint: 'connection', confirmedAt: 1 };
+  const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+    connections: ids.map(id => ({ v: 1, id, source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' }, role: 'named',
+      displayName: `My ${id}`, displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 })),
+    // "All machines" means the guest's own, so it doesn't count on this computer.
+    accountGrants: [{ ...grant, connectionId: 'elsewhere' }],
+    machineGrants: ['work', 'other'].map(connectionId => ({ ...grant, connectionId, machineId, endpointSetFingerprint: 'endpoints' })),
+    secretBindingsByConnectionId: Object.fromEntries(ids.map(id => [id, { account: { apiKey: formatSharedSavedSecretRefV1(`${id}-key`) } }])) });
+  const providers = readRunProvidersV1(ids, { snapshot: { status: 'ready', revision: 1, catalog }, definitions: [], computer: { kind: 'machine', machineId } });
+  const providerKeys = [{ ref: formatSharedSavedSecretRefV1('work-key'), content: { value: 'fixture-work-key' } },
+    { ref: formatSharedSavedSecretRefV1('other-key'), content: { refusal: 'hosted_worker_use_not_allowed' as const, label: 'Other key' } }];
+  const model = (providerConnectionId: string, target: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }) => SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
+    agentTargetKey: buildBackendTargetKeyV2(target), providerConnectionId, modelId: 'model-a' } });
+
+  it('starts a step on the guest\'s own Provider with that one key only, and stops by name at one it can\'t use here', async () => {
+    await withGuestRun('guest', async f => {
+      const lending = (signIns: RunSignIns) => bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
+      const lent = lending({ defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys });
+      const prepare = (credentials: StoredCredentials, id: string) => f.prepare(credentials, `workflow:${runId}:${id}`, undefined, undefined, undefined, undefined, model(id));
+
+      const prepared = await prepare(lent, 'work');
+      expect(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues).toMatchObject({ provider: { machineId, catalog: { connections: [{ id: 'work' }] } } });
+      expect(JSON.stringify(readRestrictedSessionBirthCarrier(prepared.authorization)?.startValues)).not.toMatch(/fixture-|other|elsewhere/u);
+      const started = await f.launch(prepared);
+      if (!started.ok) throw new Error(JSON.stringify(started.result));
+      const [granted] = f.home.grants;
+      const sealed = granted?.operation === 'set' ? granted.grants[0] : undefined;
+      const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: String(f.births[0]?.dataEncryptionKey), purpose: 'session' });
+      if (!sealed || !sessionKey) throw new Error('The Home got no grant the guest can open');
+      expect(await openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant: sealed, sessionId: started.session.sessionId, machineId,
+        installationId: f.installation.installationId, installationXWingSeed: await readOrCreateInstallationXWingSeed(f.installation),
+        sessionCipher: createSessionDataKeyCipher(sessionKey) })).toEqual({ kind: 'startEnvironment', values: { HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' } });
+      // Only the Session's own process gets the key.
+      const { restrictedEnvironment, ...rest } = started.session;
+      expect(restrictedEnvironment).toEqual({ HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' });
+      expect(JSON.stringify([f.home.grants, f.births, rest])).not.toContain('fixture-work-key');
+
+      const posts = f.post.mock.calls.length;
+      await expect(prepare(lent, 'other')).rejects.toMatchObject({ code: 'hosted_worker_use_not_allowed', message: 'Provider connection: Other key' });
+      await expect(prepare(lent, 'elsewhere')).rejects.toMatchObject({ code: 'provider_not_enabled_on_machine', message: 'Provider connection: My elsewhere' });
+      // An App that doesn't send connections yet: never the sign-in of the computer's owner in its place.
+      await expect(prepare(lending({ defaultsByAgentTargetKey: {}, accounts: [] }), 'work')).rejects.toMatchObject({ code: 'placement_cannot_use_provider' });
+      expect(f.post.mock.calls).toHaveLength(posts);
+    });
+  });
+
+  it('gives the Session of a step with an own Agent and an own Provider the keys of both', async () => {
+    await withGuestRun('guest', async f => {
+      const agentTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'mine' };
+      const definition = AcpCatalogDefinitionV1Schema.parse({ id: 'mine', name: 'mine', title: 'mine', launch: { kind: 'command', command: '/guest/mine', args: [] },
+        capabilities: { supportsLoadSession: false }, env: {}, createdAt: 1, updatedAt: 1 });
+      const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, accounts: [], providers, providerKeys, ownAgents: [{ definition, secretEnvironment: { MINE_KEY: 'fixture-mine-key' } }] };
+      const lending = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
+      const started = await f.launch(await f.prepare(lending, undefined, undefined, undefined, agentTarget, undefined, model('work', agentTarget)));
+      if (!started.ok) throw new Error(JSON.stringify(started.result));
+      expect(started.session.restrictedEnvironment).toEqual({ MINE_KEY: 'fixture-mine-key', HAPPIER_SESSION_PROVIDER_KEY_1: 'fixture-work-key' });
     });
   });
 

@@ -305,7 +305,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         };
         const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
-                start => readKeptWorkflowSignInsInContext(account, start, machineId, access.custodian.accountId, account.invocationSignal), readSessionKey), account.readSettings(),
+                start => readKeptWorkflowSignInsInContext(account, start,
+                    { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal), readSessionKey), account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }),
             resolveEncryption(account.invocationSignal),
@@ -634,6 +635,8 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
         ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
         readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,
+        readProviderConnections: async () => (await import('@/sync/api/account/apiProviderCatalog'))
+            .readProviderCatalogInContext(account, account.invocationSignal),
         listContributedActionDefinitions: async (selection, caller, placement) => {
             const machineId = placement?.machineId
                 ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
@@ -688,7 +691,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 account.readSettings(),
             ]);
             if (!isAvailableE2eeAutomationAccountEncryptionV1(current)) return null;
-            return await prepareHostedWorkflowAutomationArmV1({ account, preset: { ...preset, recipientProjection }, signal,
+            return await prepareHostedWorkflowAutomationArmV1({ account, renewal: renewsTrigger, preset: { ...preset, recipientProjection }, signal,
                 material: { accountId: account.accountId, armingGrantId: randomUUID(),
                     definition: { automationId: input.automationId, templateVersion: input.templateVersion,
                         presetTarget: input.presetTarget, content: input.context },

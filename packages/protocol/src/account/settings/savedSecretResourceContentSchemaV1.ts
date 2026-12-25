@@ -228,6 +228,16 @@ const CanonicalPaddedBase64Schema = lazyZodSchema(() => z.string().check(z.minLe
   }
 }, 'Expected canonical padded base64')));
 
+/**
+ * The key of an encrypted Account as its Home may read it: written by the person's own device when they allow scheduled
+ * and Cloud starts, in the same save as the encrypted value. Only such a start in the Home reads it. No device and no
+ * computer does, not even when the encrypted value can't be opened: else a Home could put its own key in its place.
+ */
+const SavedSecretHomeCopyV1Schema = lazyZodSchema(() => z.strictObject({
+  consent: z.strictObject({ service: z.literal('always_on'), purpose: z.literal('cloud_session') }),
+  value: SecretStringV1Schema.shape.value._zod.def.innerType,
+}));
+
 export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
     t: z.literal('plain'),
@@ -238,6 +248,7 @@ export const SavedSecretResourceStoredContentV1Schema = lazyZodSchema(() => z.di
     t: z.literal('encrypted'),
     c: CanonicalPaddedBase64Schema,
     storage: z.optional(SavedSecretStorageDescriptorV1Schema),
+    homeCopy: z.optional(SavedSecretHomeCopyV1Schema),
   }),
 ]));
 

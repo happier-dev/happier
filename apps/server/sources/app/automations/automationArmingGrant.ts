@@ -180,7 +180,7 @@ async function readCurrentHostedDeliveryBindingInTx(tx: Tx, input: Readonly<{
     if (!binding || binding.connectionId !== pin.connectionId || binding.connectionRevision !== pin.connectionRevision
         || binding.destinationDigest !== pin.destinationDigest) return null;
     const [credential] = resources;
-    if (resources.length !== 1 || credential?.kind !== 'savedSecret'
+    if (resources.length !== 1 || credential?.kind !== 'savedSecret' || credential.resourceRevision === undefined
         || credential.ownerAccountId !== accountId || credential.resourceId !== binding.credentialResourceId) return null;
     return await readCurrentHostedChannelsConnectionPinInTx(tx, accountId, binding) ? binding : null;
 }

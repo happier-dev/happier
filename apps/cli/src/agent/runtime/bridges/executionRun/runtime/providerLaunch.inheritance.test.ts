@@ -10,14 +10,22 @@ import { getResolvedContributionRegistry } from '@/plugins/projection/registry/b
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { resolveProviderConnectionForMachine } from '@/providers/registry/resolve';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { addressRunProviderConnectionV1, selectProviderConnectionForOwnRunV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import type { StoredCredentials } from '@/persistence';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { prepareExecutionRunProviderLaunch } from './providerLaunch';
+import { prepareExecutionRunRuntimeProviderLaunch } from './providerPreparation';
 
-function fixture(agentId: 'codex' | 'claude', modelId = 'model-a') {
+function fixture(agentId: 'codex' | 'claude', modelId = 'model-a', keyRef?: string) {
     const contributionKey = 'acme.inheritance/models';
     const definition = ProviderContributionV1Schema.parse({
         v: 1, id: 'models', name: 'Inheritance models', kind: 'cloud',
         endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: 'https://1.1.1.1/v1',
             capabilities: { streaming: 'supported', toolRoundTrips: 'supported', reasoningControls: 'supported', statefulResponses: 'supported' } }],
+        ...(keyRef ? { credential: { kind: 'apiKey', slotId: 'apiKey', required: true, transports: [{ id: 'bearer', protocols: ['openai-responses'],
+            uses: ['runtime'], destination: { kind: 'httpHeader', name: 'Authorization', format: 'bearer' } }] } } : {}),
         catalog: { source: 'static', manualModelPolicy: 'catalog-only', staticModels: [{ id: 'model-a', name: 'Model A',
             capabilities: { toolRoundTrips: 'supported' } }] },
         compatibilityOverrides: [{ agentTargetKey: 'agent:happier.agent.codex/codex', protocol: 'openai-responses',
@@ -35,6 +43,7 @@ function fixture(agentId: 'codex' | 'claude', modelId = 'model-a') {
         ...DEFAULT_PROVIDER_SETTINGS_V1,
         connections: [{ v: 1, id: 'pc_inherited', source: { kind: 'contribution', contributionKey },
             role: 'default', displayName: 'Inherited', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1 }],
+        ...(keyRef ? { secretBindingsByConnectionId: { pc_inherited: { account: { apiKey: keyRef } } } } : {}),
     });
     const resolved = resolveProviderConnectionForMachine({
         connectionId: 'pc_inherited', machineId: 'machine-child', providerSettings: initialSettings, registry: contributes,
@@ -100,5 +109,40 @@ describe('inherited child Provider admission', () => {
         // A person reading the failed Run learns which model is missing on which Provider.
         if (modelId === 'missing-model') expect(message).toMatch(/Inherited.*missing-model.*pc_inherited/u);
         else expect(message).toBe(providerErrorCode);
+    });
+
+    it('starts a background step with the connection its Run brought, not with one of the computer\'s own Account or an account the step names too', async () => {
+        const [guestRef, ownRef] = ['guest-key', 'own-key'].map(formatSharedSavedSecretRefV1);
+        // Both people have a connection under the same id. The computer's Account could open its own.
+        const { input, materialize } = fixture('codex', 'model-a', ownRef);
+        const guest = fixture('codex', 'model-a', guestRef).input.accountSettingsSnapshot.providerConnectionsCatalog!;
+        const credentials: StoredCredentials = { token: 'computer-account', encryption: null };
+        const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+        if (!scopeKey) throw new Error('Expected the Account scope');
+        const snapshot: ActiveAccountSettingsSnapshot = { ...input.accountSettingsSnapshot, scopeKey, savedSecretCatalogState: 'ready',
+            savedSecretResources: [{ resourceId: 'own-key', ownerAccountId: 'computer-account', displayName: 'Own key', kind: 'apiKey', encryptionMode: 'plain',
+                revision: 1, materialStatus: 'ready', storedContent: { t: 'plain', v: { v: 1, name: 'Own key', kind: 'apiKey', value: 'fixture-own-key' } } }] };
+        const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: 'https://home.test', isCurrent: async () => true });
+        const selected = selectProviderConnectionForOwnRunV1({ snapshot: guest, connectionId: 'pc_inherited' });
+        const addressed = selected.ok && addressRunProviderConnectionV1(selected.connection, { machineId: 'machine-child', own: true });
+        if (!addressed) throw new Error('Expected the brought connection');
+        const { accountSettingsSnapshot: _own, featureEnabled: _enabled, ...launch } = input;
+        const prepared = await prepareExecutionRunRuntimeProviderLaunch({ ...launch, scope: 'detached', resolveProvidersFeatureEnabled: () => true,
+            resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }),
+            // The step may name an account as well. The model it chose decides.
+            connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } },
+            broughtProvider: { ...addressed, credentials: [{ ref: guestRef!, value: 'fixture-guest-key' }] } });
+        try {
+            expect(prepared.providerBinding).toMatchObject({ connectionId: 'pc_inherited', model: { id: 'model-a' } });
+            // Explicitly none: the account isn't used beside the Provider.
+            expect(prepared.connectedServices).toBeNull();
+            expect(materialize).toHaveBeenCalledOnce();
+            expect(prepared.additionalRedactionValues).toContain('fixture-guest-key');
+            expect(Object.values(prepared.environment)).toContain('fixture-guest-key');
+            expect(JSON.stringify([prepared.environment, prepared.additionalRedactionValues])).not.toContain('fixture-own-key');
+            expect(JSON.stringify(prepared.providerBinding)).not.toMatch(/fixture-/u);
+        } finally {
+            await prepared.cleanupOnExit?.();
+        }
     });
 });

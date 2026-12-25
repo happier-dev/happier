@@ -133,7 +133,7 @@ import * as installationXWing from '@/daemon/identity/readInstallationXWingPubli
 import { vi } from 'vitest';
 import { sealManagedEnrollmentRestrictedGrant } from './enrollmentRestrictedGrant';
 import { readMachineIdsMadeForOneRunInTx } from '../../../../server/sources/app/machines/machineAccess';
-import { issueRestrictedControllerEnrollmentInTx } from '../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
+import { issueRestrictedControllerEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from '../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
 import { readCurrentArmedWorkflowGrantForRunInTx, verifyRestrictedWorkflowClaimGrantInTx } from '../../../../server/sources/app/automations/automationArmingGrant';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -475,6 +475,16 @@ describe('own-controller cold Restricted enrollment', () => {
         },
       },
     });
+
+    // Only a computer with Restricted access gets this sealed start. One with Full access is paired with the person's own
+    // keys and reads their Providers itself, so saving such a Workflow must not refuse an own Provider for it.
+    const readStart = async (cloudMachineDefaultAccess: 'full' | 'restricted') => {
+      await db.account.update({ where: { id: account.id }, data: { cloudMachineDefaultAccess } });
+      return await inTx(async tx => await readRestrictedControllerEnrollmentInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: placement.managedId } }),
+        placement.runId, { machineId: installation.machineId, installationId: installation.installationId }));
+    };
+    expect(await readStart('restricted')).toMatchObject({ kind: 'restricted', grant: { armingGrantId: scope.armingGrantId } });
+    expect(await readStart('full')).toEqual({ kind: 'full' });
 
     const delegate = delivery.installationBinding.delegation.delegate;
     if (delegate.kind !== 'teamController') throw new Error('Expected controller delegate');

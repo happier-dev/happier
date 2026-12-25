@@ -1343,7 +1343,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }
                     // The other computer opens none of this person's accounts, so the one this Run uses goes with the start.
                     const { readBackgroundRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-                    runSignIns = await readBackgroundRunSignInsInContext(account, params.input, root.machineId, params.signal, root.custodianAccountId);
+                    runSignIns = await readBackgroundRunSignInsInContext(account, params.input,
+                        { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                     account.assertCurrent();
                     // The copy that goes along must be made for Reviews.
                     if (reviewRunKey?.dataEncryptionKey && !await (await account.resolveAccountEncryption(params.signal)).encryption?.decryptEncryptionKey(
@@ -1388,7 +1389,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const choices = { request: confirmedRun.data, savedSources: workflowRunSources };
                     const roles = await readUiRequesterRoles(account, params.signal, readWorkflowRunSignInNeedsV1(choices).roleIds);
                     const signIns = await readWorkflowRunSignInsInContext(account, { ...choices, roles },
-                        root.machineId, params.signal, root.custodianAccountId);
+                        { machineId: root.machineId, custodianAccountId: root.custodianAccountId }, params.signal);
                     // Their conditions are sealed for this person's devices, and the rules run before every step's Session.
                     const { readOwnSessionStartRulesInContext } = await import('@/sync/ops/actions/actionAutomations');
                     const sessionStartRules = await readOwnSessionStartRulesInContext(account, params.signal);

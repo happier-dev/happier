@@ -32,6 +32,7 @@ import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/ext
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
@@ -165,6 +166,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     storage_unavailable: { titleKey: 'workflows.readState.storageTitle', repair: 'retry', accessibilitySemantics: 'alert' },
     placement_requires_session_machine: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_read_private_session_preset: { repair: 'none', accessibilitySemantics: 'alert' },
+    placement_cannot_use_provider: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_open_setup_secrets: { repair: 'none', accessibilitySemantics: 'alert' },
     placement_cannot_install_setup_apps: { repair: 'none', accessibilitySemantics: 'alert' },
     source_unavailable: { repair: 'none', accessibilitySemantics: 'alert' },
@@ -578,10 +580,21 @@ export function resolveWorkflowRunProblemPresentation(
     return describeKnownWorkflowRunFailure(code) ?? present(null, GENERIC_RUN_FAILURE);
 }
 
+/** Why the account, Provider connection or key a step uses stopped it, by its name; for a missing Allow, also where the person gives it. */
+export function describeWorkflowStepSignInRefusal(code: string, recordedMessage: string | undefined): string | null {
+    const name = readWorkflowStepRefusedNameV1(recordedMessage);
+    if (name === null) return null;
+    if (code === 'hosted_worker_use_not_allowed') return t('workflows.problem.scheduledSignInNotAllowed', { name });
+    const cause = code === 'placement_cannot_use_provider' ? describeWorkflowOperationProblem(code).message : presentSessionStartupFailureCause(code);
+    return cause ? `${name}: ${cause}` : null;
+}
+
 /** Worker replies can carry either a known Run cause or ordinary result text. */
 export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: string): WorkflowProblemPresentation | null {
     const otherPersonRefusal = readOtherPersonRefusalForViewV1(recordedMessage);
     if (otherPersonRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: otherPersonRefusal };
+    const signInRefusal = describeWorkflowStepSignInRefusal(code, recordedMessage);
+    if (signInRefusal) return { ...present(null, GENERIC_RUN_FAILURE), message: signInRefusal };
     const workspaceProblem = describeWorkflowWorkspaceProblem(code);
     if (workspaceProblem) return workspaceProblem;
     if (code === 'plugin_action_execution_placement_unavailable') {

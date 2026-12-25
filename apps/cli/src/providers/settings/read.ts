@@ -38,7 +38,8 @@ export function projectSelectedProviderSnapshot(selected: SelectedProviderConnec
     loadedAtMs: 0,
     settingsSecretsReadKeys: [],
     providerConnectionsCatalog: readSelectedProviderConnectionCatalogV1(selected),
-    requiresMachineGrant: withoutAccountSignIn ? 'without_account_sign_in' : true,
+    // A connection comes with the consent for all Machines only on its person's own one.
+    ...(selected.catalog.accountGrants.length > 0 ? {} : { requiresMachineGrant: withoutAccountSignIn ? 'without_account_sign_in' as const : true as const }),
     ...(selected.credentials ? {
       savedSecretCatalogState: 'ready' as const,
       savedSecretResources: selected.credentials.flatMap(({ ref, value }) => {

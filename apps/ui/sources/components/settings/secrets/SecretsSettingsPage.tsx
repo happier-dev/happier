@@ -41,6 +41,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
+import { HomeKeyUseSection } from '@/components/secrets/HomeKeyUseSection';
 import { SharedSavedSecretHistory } from '@/components/secrets/SharedSavedSecretHistory';
 import { SharedSavedSecretValueItem } from '@/components/secrets/SharedSavedSecretValueItem';
 import { isSavedSecretVaultExportCandidate } from '@/components/secrets/vault/SavedSecretVaultExportSheet';
@@ -905,6 +906,8 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
                     />
                 ) : null}
             </ItemGroup>
+
+            {props.scope ? <HomeKeyUseSection testID={`${testID}:home-use`} scope={props.scope} entry={entry} disabled={props.disabled} /> : null}
 
             <SecretUsedBySection testID={`${testID}:used-by`} usedBy={usedBy} serverId={props.scope?.serverId} deletable={canDelete} onOpen={props.onOpenUsedBy} />
 

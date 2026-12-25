@@ -4,9 +4,11 @@ import {
     projectArmedWorkflowRunMaterialV1,
     type ProjectArmedWorkflowRunMaterialV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { readRunProviderRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import { readArmedWorkflowSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import {
@@ -238,6 +240,8 @@ export type PrepareHostedWorkflowAutomationArmV1Input = Readonly<{
     material: Omit<ProjectArmedWorkflowRunMaterialV1Input, 'preset' | 'scopedPreset' | 'hostedWakeCredential'>;
     authoring: Omit<Extract<Parameters<LazyActionAccountContext['prepareAutomationArmingGrant']>[0],
         { kind: 'hosted-workflow' }>, 'kind' | 'material'>;
+    /** Nobody pressed Save. A connection that is gone is stored as such, so the step stops and names it. */
+    renewal: boolean;
     signal?: AbortSignal;
 }>;
 
@@ -291,7 +295,8 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
     const armed = { ...content, hostedProviderSecretRef: pin };
 
     const ownerAccountId = account.accountId;
-    const savedPin = input.resources.find(resource => resource.kind === 'savedSecret' && resource.resourceId === pin.resourceId);
+    const savedPin = input.resources.find(resource => resource.kind === 'savedSecret' && resource.resourceId === pin.resourceId
+        && resource.resourceRevision !== undefined);
     if (savedPin?.kind === 'savedSecret' && (savedPin.ownerAccountId !== ownerAccountId || savedPin.resourceRevision !== pin.resourceRevision)) {
         return null;
     }
@@ -353,7 +358,7 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
 export async function prepareHostedWorkflowAutomationArmV1(
     input: PrepareHostedWorkflowAutomationArmV1Input,
 ): Promise<AutomationArmingGrantV1 | null> {
-    const { account, preset, material, authoring, signal } = input;
+    const { account, preset, material, authoring, renewal, signal } = input;
     const assertCurrent = () => {
         signal?.throwIfAborted();
         account.assertCurrent();
@@ -392,9 +397,16 @@ export async function prepareHostedWorkflowAutomationArmV1(
     });
     assertCurrent();
     if (!wake) return null;
-    const { readArmedWorkflowSignInChoicesInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
-    const steps = await readArmedWorkflowSignInChoicesInContext(account,
-        { definition: material.definition.content, workflowCopy: material.workflowCopy }, signal);
+    const { readHeldSignInChoicesInContext, readKeysHomeCannotHoldInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+    const steps = await readHeldSignInChoicesInContext(account,
+        readArmedWorkflowSignInNeedsV1({ definition: material.definition.content, workflowCopy: material.workflowCopy }), signal);
+    if (!renewal && steps?.signIns.providers) {
+        const workflow = material.workflowCopy?.target?.definition ?? material.definition.content.inlineDefinition;
+        const refused = readRunProviderRefusalV1(steps.signIns.providers, [...(workflow ? [workflow] : []),
+            ...Object.values(material.workflowCopy?.children ?? {}).map(child => child.definition)],
+        await readKeysHomeCannotHoldInContext(account, steps.providerKeyRefs, signal));
+        if (refused) throw Object.assign(new Error(refused.code), { code: refused.code, ...(refused.blockId ? { details: refused } : {}) });
+    }
     assertCurrent();
 
     const copyDataKey = getRandomBytes(32);
@@ -409,7 +421,12 @@ export async function prepareHostedWorkflowAutomationArmV1(
         const prepared = await account.prepareAutomationArmingGrant({
             ...authoring, kind: 'hosted-workflow', material: projected,
             // Named without a revision: each account is read as it is when the Run is due, if its owner still allows it then.
-            resources: [...wake.resources, ...(steps?.accounts ?? []).map(ref => ({ kind: 'connectedService' as const, ownerAccountId: account.accountId, ref }))],
+            // So is each key of their Provider connections.
+            resources: [...wake.resources, ...(steps?.accounts ?? []).map(ref => ({ kind: 'connectedService' as const, ownerAccountId: account.accountId, ref })),
+                ...(steps?.providerKeyRefs ?? []).flatMap(ref => {
+                    const key = parseSavedSecretRefV1(ref);
+                    return key.kind === 'shared_resource' ? [{ kind: 'savedSecret' as const, ownerAccountId: account.accountId, resourceId: key.resourceId }] : [];
+                })],
         }, signal);
         assertCurrent();
         return prepared?.grant ?? null;

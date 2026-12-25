@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type { HostedRestrictedRunDeliveryV2 } from '@happier-dev/protocol/automations/automationApiV3';
-import { listArmedRunSignInAccountsV1, sealAutomationRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
+import { listArmedRunProviderKeysV1, listArmedRunSignInAccountsV1, sealAutomationRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import type { RunProviderKeyV1, WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { acquireHostedQualifiedCredential } from '@/app/account/connectedAccounts/hostedQualifiedConnectedAccount';
 import { mintHeldRunSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
-import { readHostedWorkerMaterialInTx, readOwnedHomeCloudCredentialSelectionInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import { readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx, readOwnedHomeCloudCredentialSelectionInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { deriveConnectedServiceCredentialStatus } from '@/app/api/routes/connect/credentialHealthMetadata';
 import { readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -38,10 +38,22 @@ async function readHeldAccountInTx(tx: Tx, grant: HostedRestrictedRunDeliveryV2,
     return { refusal: 'hosted_worker_use_not_allowed', ...label };
 }
 
-/** The accounts the Run's signed start names, sealed to the computer that holds this Run now. */
+/** One Provider key the person allowed this Home to read, as it is now, or why there is none. */
+async function readHeldProviderKeyInTx(tx: Tx, grant: HostedRestrictedRunDeliveryV2, resourceId: string): Promise<RunProviderKeyV1['content']> {
+    const { accountId } = grant;
+    const saved = await tx.savedSecretResource.findUnique({ where: { id: resourceId, ownerAccountId: accountId }, select: { displayName: true } });
+    if (!saved) return { refusal: 'provider_secret_unavailable' };
+    const pin = await readOwnedHostedCredentialPinInTx(tx, { requesterAccountId: accountId, resourceId, purpose: 'cloud_session' });
+    const material = pin.ok ? await readHostedWorkerMaterialInTx(tx, mintHeldRunSecretUseInTx(tx, { grant, selection: pin.value })) : null;
+    return material?.ok && 'secretValue' in material.value ? { value: material.value.secretValue }
+        : { refusal: 'hosted_worker_use_not_allowed', label: saved.displayName };
+}
+
+/** The accounts and Provider keys the Run's signed start names, sealed to the computer that holds this Run now. */
 export async function sealHeldRunSignIns(grant: HostedRestrictedRunDeliveryV2): Promise<string | undefined> {
     const refs = listArmedRunSignInAccountsV1(grant.originProof.delegation);
-    if (refs.length === 0) return undefined;
+    const keys = listArmedRunProviderKeysV1(grant.originProof.delegation);
+    if (refs.length === 0 && keys.length === 0) return undefined;
     const held = await inTx(async tx => {
         const run = await tx.automationRun.findFirst({
             where: { id: grant.runId, accountId: grant.accountId, claimedByMachineId: grant.machineId, leaseExpiresAt: { gt: new Date() } },
@@ -52,7 +64,9 @@ export async function sealHeldRunSignIns(grant: HostedRestrictedRunDeliveryV2): 
         if (!recipientXWingPublicKey) return null;
         const accounts: HeldAccount[] = [];
         for (const account of refs) accounts.push({ account, content: await readHeldAccountInTx(tx, grant, account) });
-        return { accounts, recipientXWingPublicKey };
+        const providerKeys: RunProviderKeyV1[] = [];
+        for (const { resourceId, ref } of keys) providerKeys.push({ ref, content: await readHeldProviderKeyInTx(tx, grant, resourceId) });
+        return { signIns: { accounts, providerKeys }, recipientXWingPublicKey };
     });
     return held ? await sealAutomationRunSignInsV1({ ...held, grant, randomBytes }) : undefined;
 }
