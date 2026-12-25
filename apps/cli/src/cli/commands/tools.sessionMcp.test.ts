@@ -29,6 +29,7 @@ import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/c
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { handleActionsCommand } from './actions';
+import { cmdSessionActionsExecute } from './session/actions/execute';
 import { executeSessionMcpAction } from './toolsSessionMcp';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -361,6 +362,30 @@ describe('Agent tools Session MCP authority', () => {
           actionId: 'deployments.deploy', input: deploymentInput,
         } }]);
       } finally { output.restore(); process.exitCode = previousExitCode; await boundary.close(); await fixture.close(); }
+    });
+
+  it.runIf(process.platform === 'linux').each([{ allowed: false }, { allowed: true }])(
+    "takes `session actions execute` in an Agent's shell as the Agent's request (allowed for Agents: $allowed)", async ({ allowed }) => {
+      const asked: ApprovalRequest[] = [];
+      const sessionRollback = vi.fn(async () => ({ ok: true, target: { type: 'latest_turn' } }));
+      const executor = createActionExecutor({ sessionRollback,
+        approvalsCreate: async ({ request }) => { asked.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'approval-1' }; } });
+      const actionsSettings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: allowed ? { 'session.rollback': ['agent'] } : {} });
+      const boundary = await openSessionMcpBoundary(false, {
+        execute: (actionId, input, context) => executor.execute(actionId, input, { ...context, actionsSettings }) });
+      const readCredentialsFn = vi.fn(async (): Promise<never> => { throw new Error('Person credentials must not be read'); });
+      const output = captureStdoutJsonOutput();
+      try {
+        await cmdSessionActionsExecute(['actions', 'execute', 'other-session', 'session.rollback', '--json'], { readCredentialsFn });
+        expect(output.json(), output.chunks.join('')).toMatchObject({ ok: true, kind: 'session_actions_execute',
+          data: { sessionId: 'other-session', actionId: 'session.rollback',
+            result: allowed ? { ok: true } : { kind: 'approval_request_created', artifactId: 'approval-1' } } });
+        expect(asked).toHaveLength(allowed ? 0 : 1);
+        expect(sessionRollback).toHaveBeenCalledTimes(allowed ? 1 : 0);
+        if (allowed) expect(sessionRollback).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'other-session' }), expect.anything());
+        else expect(asked[0]).toMatchObject({ actionId: 'session.rollback', actionArgs: { sessionId: 'other-session' } });
+        expect(readCredentialsFn).not.toHaveBeenCalled();
+      } finally { output.restore(); await boundary.close(); }
     });
 
   it('keeps a person invocation on its CLI admission path when Session context is absent', async () => {

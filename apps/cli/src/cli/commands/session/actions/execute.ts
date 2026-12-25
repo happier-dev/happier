@@ -16,6 +16,7 @@ import {
   runWithServerHttpBaseUrl,
 } from '@/api/client/serverHttpBaseUrl';
 import { cmd, fail } from '@happier-dev/cli-common/output';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 
 type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
@@ -92,8 +93,13 @@ export async function cmdSessionActionsExecute(
     throw invalidCommandArguments(`Usage: ${SESSION_HELP_LINES.actionsExecute}`);
   }
 
-  const credentials = await deps.readCredentialsFn();
-  if (!credentials) {
+  // In an Agent's shell the Agent asks, not the person: its own Session carries the request, as for every other command.
+  const sessionMcp = hasSessionMcpContext();
+  if (sessionMcp && resumeActionRequest) {
+    throw invalidCommandArguments("--resume-action-request isn't available from an Agent's shell.");
+  }
+  const credentials = sessionMcp ? null : await deps.readCredentialsFn();
+  if (!credentials && !sessionMcp) {
     if (json) {
       await printJsonEnvelope({ ok: false, kind: 'session_actions_execute', error: { code: 'not_authenticated' } });
       return;
@@ -107,11 +113,14 @@ export async function cmdSessionActionsExecute(
   // subsequently selected ambient Home while this invocation is in flight.
   const serverId = configuration.activeServerId;
   const serverHttpBaseUrl = resolveServerHttpBaseUrl();
-  const usesApiToken = credentials.credentialProvenance === 'api_token';
   let sessionId: string;
   let executor: CliActionExecutorLike;
   let approvalContext: ActionExecutorContext = { serverId };
-  if (usesApiToken) {
+  if (!credentials) {
+    const { executeSessionMcpAction } = await import('@/cli/commands/toolsSessionMcp');
+    sessionId = idOrPrefix;
+    executor = { execute: executeSessionMcpAction };
+  } else if (credentials.credentialProvenance === 'api_token') {
     const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
     // A PAT intentionally carries no Account E2EE material. Resolve only the
     // selector through the public Action transport, then let the daemon that
@@ -244,7 +253,7 @@ export async function cmdSessionActionsExecute(
       });
       return;
     }
-    const retryHint = isAmbiguousSpawn && effectiveActionRequestId
+    const retryHint = isAmbiguousSpawn && effectiveActionRequestId && !sessionMcp
       ? `Retry with --action-request-id ${effectiveActionRequestId} --resume-action-request.`
       : '';
     const { message, ...failureFields } = projected;

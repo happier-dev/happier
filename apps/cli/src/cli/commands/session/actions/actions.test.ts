@@ -599,10 +599,10 @@ describe('happier session actions (unit)', () => {
     }
   });
 
-  it('returns a JSON error envelope when actions describe targets a fail-closed runtime action', async () => {
+  it('returns a JSON error envelope when actions describe targets an Action the CLI does not offer', async () => {
     const output = captureConsoleJsonOutput();
     try {
-      await handleSessionCommand(['actions', 'describe', 'browser.navigate', '--json'], {
+      await handleSessionCommand(['actions', 'describe', 'screenCapture.start', '--json'], {
         readCredentialsFn: async () => null,
       });
       const parsed = output.json();

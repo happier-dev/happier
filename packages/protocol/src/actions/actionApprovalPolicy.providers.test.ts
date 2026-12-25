@@ -68,7 +68,7 @@ describe('Provider Settings present-user approval policy', () => {
       }
     }, 60_000,
   );
-  it.each(['providers.connections.enabled.set', 'providers.connections.create_contribution', 'connectedServices.pools.patch', 'machines.processes.stop'] as const)(
+  it.each(['providers.connections.enabled.set', 'providers.connections.create_contribution', 'connectedServices.pools.patch', 'machines.processes.stop', 'session.rollback'] as const)(
     'takes %s typed at the person’s own command line as their yes, unless their settings ask', async actionId => {
       const { getActionSpec } = await import('./actionSpecs.js');
       const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');

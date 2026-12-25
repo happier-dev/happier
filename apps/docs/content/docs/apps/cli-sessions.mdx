@@ -705,6 +705,9 @@ Execute an action:
 happier session actions execute <session-id-or-prefix-or-tag> <action-id> --input-json '<json>' --json
 ```
 
+In 0.3 development builds, this command counts as the Agent's request when an Agent runs it in its shell:
+your Action settings for Agents decide whether it asks you first.
+
 Current JSON envelopes:
 
 - `session actions list --json` returns `data.actionSpecs`
