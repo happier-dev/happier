@@ -1436,11 +1436,13 @@ export async function handlePluginsManagementCommand(
       import('@/cli/actions/executeCommand'),
     ]);
     const command = await resolveAdmittedActionCliCommand(argv);
-    if (!command) throw new Error('Plugin mutation Action command is unavailable.');
-    await runCompiledActionCliCommand({ command, argv,
-      ...(deps.actionExecutionDeps ? { deps: deps.actionExecutionDeps } : {}),
-      ...(runtime.signal ? { signal: runtime.signal } : {}) });
-    return;
+    // `plugins trust` and `plugins update-policy` are commands only with their operation.
+    if (command) {
+      await runCompiledActionCliCommand({ command, argv,
+        ...(deps.actionExecutionDeps ? { deps: deps.actionExecutionDeps } : {}),
+        ...(runtime.signal ? { signal: runtime.signal } : {}) });
+      return;
+    }
   }
   if (subcommand === 'actions') {
     await runPluginsActionsCommand(args);
