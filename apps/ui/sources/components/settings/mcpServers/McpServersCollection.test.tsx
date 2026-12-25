@@ -18,6 +18,7 @@ import { SESSION_ORGANIZATION_SNAPSHOT_VERSION } from '@happier-dev/protocol/ses
 import { PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
+import { WorkspaceRefV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, MarketplaceIndexSourceSnapshotV1Schema } from '@happier-dev/protocol/marketplace';
 import type { CapabilityAddModalConfig } from '@/components/capabilities/add/CapabilityAddModal';
@@ -29,6 +30,7 @@ import type {
     McpServersSettingsV1,
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -1008,6 +1010,30 @@ describe('MCP servers collection and tools', () => {
         expect(rpcRequests.filter(request => request.method.includes(RPC_METHODS.DAEMON_MCP_SERVERS_TEST))).toHaveLength(2);
         expect(rpcRequests.filter(request => /detect|mcp\.found\.list/.test(request.method))).toHaveLength(0);
         expect(registryDetailReads).toBe(0);
+    });
+
+    it('counts a failed Test of a server that is on only in a Project under Needs you', async () => {
+        const scope = storage.getState().settingsScope!;
+        const project = WorkspaceRefV1Schema.parse({ id: 'workspace-1', serverId: scope.serverId, machineId: machine.id,
+            rootPath: '/work/repo', projectKey: 'project-key', createdAtMs: 1 });
+        const primary = { ...machine, metadata: { ...machine.metadata!,
+            agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } } };
+        const rows = storage.getState().projectAccountRows;
+        onTestFinished(() => { storage.setState({ projectAccountRows: rows }); });
+        await act(async () => {
+            storage.getState().applyMachines([primary], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+            storage.setState({ projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [project] }) });
+        });
+        settingsState.value = { ...settingsState.value, bindings: [{ ...settingsState.value.bindings[0]!,
+            target: { t: 'project', projectKey: 'project-key' } }] };
+        await refreshCatalogFixture();
+        const home = await renderHook(() => useMcpHome());
+        await vi.waitFor(() => expect(home.getCurrent().loading).toBe(false));
+        const tests = await renderHook(() => useMcpServerMachineTests('server-1'));
+        runtimeMissing = true;
+        await act(async () => { tests.getCurrent().run([primary.id]); });
+        await vi.waitFor(() => expect(tests.getCurrent().results[primary.id]).toMatchObject({ ok: false }));
+        expect(home.getCurrent().model.attention.map(server => server.id)).toEqual(['server-1']);
     });
 
     it('retires held Test facts on configuration and Account changes, including when reopened', async () => {
