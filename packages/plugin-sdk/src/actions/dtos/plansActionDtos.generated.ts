@@ -272,7 +272,6 @@ export type PlansActionResultById = {
             }[];
         };
         nextSupporterNumber?: number | undefined;
-        supporterKind?: 'github_sponsor' | 'plan' | 'supporter_monthly' | 'supporter_once' | null | undefined;
         contributor?: null | undefined | {
             number: number;
             since: string;

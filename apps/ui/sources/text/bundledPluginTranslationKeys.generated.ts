@@ -10280,6 +10280,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.preview.badge.removed'
     | 'plugins.triage.preview.badge.removing'
     | 'plugins.triage.preview.badge.unavailable'
+    | 'plugins.triage.publication.answers'
     | 'plugins.triage.publication.canceled'
     | 'plugins.triage.publication.canceled.description'
     | 'plugins.triage.publication.clearSummary'
@@ -21982,6 +21983,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.preview.badge.removed",
   "plugins.triage.preview.badge.removing",
   "plugins.triage.preview.badge.unavailable",
+  "plugins.triage.publication.answers",
   "plugins.triage.publication.canceled",
   "plugins.triage.publication.canceled.description",
   "plugins.triage.publication.clearSummary",
