@@ -36,6 +36,7 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1 } from '@happier-dev/protocol/ephemeralRunner/routes';
 import { createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachinePoolPrivateViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -54,6 +55,7 @@ const { NewSessionMachineSelectionContent } = await import('@/components/session
 const Screen = (await import('@/app/(app)/new/pick/machine')).default;
 const { SelectionList } = await import('@/components/ui/selectionList');
 const { sync } = await import('@/sync/sync');
+const { storage } = await import('@/sync/domains/state/storage');
 const { resetMachinePoolSyncRuntimeForTests } = await import('@/sync/engine/machines/machinePoolSyncRuntime');
 type ContentProps = React.ComponentProps<typeof NewSessionMachineSelectionContent>;
 
@@ -93,9 +95,7 @@ function features(serverId: string, temporary = false) {
 }
 
 function answerPools(serverId: string, rows = [] as Array<typeof pool>) {
-    account.home.answer(serverId, poolListPath, { body: MachinePoolListOutputV1Schema.parse({ pools: rows.map(row => ({
-        ...row, pool: { ...row.pool, name: { content: { t: 'plain', v: row.pool.name }, recipientEnvelope: null } },
-    })) }) });
+    account.home.answer(serverId, poolListPath, { body: MachinePoolListOutputV1Schema.parse({ pools: rows.map(createMachinePoolPrivateViewFixture) }) });
 }
 
 async function view(target: string | null, group?: Readonly<{ id: string; serverIds: string[] }>) {
@@ -159,6 +159,7 @@ afterEach(async () => {
     standardCleanup();
     sync.disconnectServer();
     resetMachinePoolSyncRuntimeForTests();
+    storage.setState({ machinePoolListByServerId: {}, machinePoolListStatusByServerId: {}, machinePoolAccountIdByServerId: {} });
     await account.reset();
     browser?.restore();
     browser = undefined;
@@ -309,17 +310,21 @@ describe('machine picker server scope', () => {
         expect(navigation.back).not.toHaveBeenCalled();
     });
 
-    it('refreshes machines on mount so newly registered daemons appear in the fallback picker route', async () => {
+    it('opens on the live machine list and finds a newly registered machine when the person refreshes', async () => {
         await view(homeA);
         navigation.params = { selectedId: 'machine-new', spawnServerId: homeA };
         // Publish the new registration only at HTTP, leaving the real mounted store's old census empty.
         await account.publishMachines(account.serverId, [machine('machine-new')]);
-        const { storage } = await import('@/sync/domains/state/storage');
         storage.getState().applyMachines([], true, { sourceServerId: homeA });
         account.home.requests.length = 0;
+        const listReads = () => account.home.requests.filter(request => request.serverId === account.serverId
+            && request.path.split('?')[0] === '/v1/machines');
         await renderPicker();
+        // The machine list is kept current by its own owner: opening the picker reads nothing again.
+        expect(listReads()).toHaveLength(0);
+        await act(async () => { content().onRefreshMachines?.(); });
         await vi.waitFor(() => expect(content().groups?.[0].machines.map(row => row.id)).toContain('machine-new'));
-        expect(account.home.requests.some(request => request.serverId === account.serverId && request.path.split('?')[0] === '/v1/machines')).toBe(true);
+        expect(listReads()).toHaveLength(1);
     });
 
     it('normalizes invalid requested serverId to the allowed active target server', async () => {
