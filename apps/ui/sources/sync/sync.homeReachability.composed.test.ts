@@ -83,6 +83,7 @@ describe('Home reachability through public Sync and captured Session HTTP', () =
         socket.connected = false;
         socket.emitReserved('disconnect', 'transport close');
         await invalidateServerReachabilitySupervisor({ serverUrl, token: credentials.token });
+        await vi.advanceTimersByTimeAsync(0);
         expect(storage.getState().socketStatus).toBe('connected');
         expect(storage.getState().endpointStatus).toBe('online');
         await vi.advanceTimersByTimeAsync(300);

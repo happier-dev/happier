@@ -866,6 +866,7 @@ async function retryActiveHomeConnection(failedCertificate?: PreparedHomeCertifi
         // answered must not hold this Retry. Replace them first: carrier
         // preparation below waits on this Home's readiness verdict.
         coldRestore?.discovery.abort();
+        coldRestore?.admission.supersede();
         abortServerFetches();
         if (failedCertificate) {
             const credentials = readHomeCredentialObservation(snapshot.serverId);
