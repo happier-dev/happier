@@ -24,7 +24,7 @@ export type ProfileCatalogUnavailableReasonV1 =
   | 'account-not-found' | 'account-inconsistent' | 'account-mode-mismatch'
   | 'encryption-material-unavailable' | 'invalid-stored-content' | 'invalid-reference'
   | 'reference-conflict' | 'incomplete-pages' | 'unauthorized' | 'forbidden'
-  | 'unsupported' | 'unreachable' | 'scope-retired' | 'cancelled';
+  | 'unsupported' | 'unreachable' | 'failed' | 'scope-retired' | 'cancelled';
 
 type ProfileCatalogInventoryV1 = Readonly<{
       records: readonly ProfileCatalogRecordV1[];

@@ -168,7 +168,7 @@ async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | u
 export function classifyMcpServerCatalogReadFailure(error: unknown, signal?: AbortSignal):
     Extract<McpServerCatalogSnapshotV1, { status: 'unavailable' }> {
     const reason = classifyAccountStorageReadFailure(error, signal);
-    return { status: 'unavailable', reason: reason === 'unreachable' && error instanceof McpServerCatalogOperationError
+    return { status: 'unavailable', reason: reason === 'failed' && error instanceof McpServerCatalogOperationError
         && error.code === 'invalid-reference' ? error.code : reason };
 }
 

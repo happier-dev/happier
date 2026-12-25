@@ -59,7 +59,7 @@ async function withAccount<T>(scope: ServerAccountScope, signal: AbortSignal | u
 }
 function failure(error: unknown, signal?: AbortSignal): AcpCatalogProjection {
     const reason = classifyAccountStorageReadFailure(error, signal);
-    return { catalog: { status: 'unavailable', reason: reason === 'unreachable' && error instanceof AcpCatalogOperationError
+    return { catalog: { status: 'unavailable', reason: reason === 'failed' && error instanceof AcpCatalogOperationError
         ? error.code : reason } };
 }
 const ACP_CATALOG_CACHE_NAMESPACE = 'acp-catalog-v1';

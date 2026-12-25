@@ -356,7 +356,7 @@ export function writePromptLibraryRecordInContext(context: PromptLibraryAccountC
             const classified = failure(error, signal);
             // No row mutation was issued. Keep known preparation refusals in
             // the same typed boundary used to retain earlier effect receipts.
-            if (classified.status === 'unavailable' && classified.reason !== 'unreachable')
+            if (classified.status === 'unavailable' && classified.reason !== 'unreachable' && classified.reason !== 'failed')
                 throw new PromptLibraryRowOperationError(classified.reason, error);
             throw error;
         }

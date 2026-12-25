@@ -40,7 +40,7 @@ type SessionAuthoringCatalogFacts = SessionAuthoringControlFacts & Readonly<{
     connectedServices: SessionAuthoringConnectedServicesContext;
     agentCatalog: Readonly<{
         phase: DaemonMergedProjectionInputsState['phase'];
-        failureReason?: DaemonMergedProjectionInputsState['failureReason'] | 'unreachable';
+        failureReason?: DaemonMergedProjectionInputsState['failureReason'] | 'unreachable' | 'failed';
     }>;
 }>;
 
@@ -103,7 +103,8 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     });
     const projectionInputs = daemonProjection.phase === 'ready' ? daemonProjection.inputs : null;
     const projectionFailed = daemonProjection.phase === 'error';
-    const acpReadFailed = acpCatalogStatus.status === 'unavailable' && acpCatalogStatus.reason === 'unreachable';
+    const acpReadFailed = acpCatalogStatus.status === 'unavailable'
+        && (acpCatalogStatus.reason === 'unreachable' || acpCatalogStatus.reason === 'failed');
     // Both reads contribute choices. A ready Machine projection cannot establish an empty catalog by itself.
     const catalogPhase = daemonProjection.phase === 'ready' && catalogDemanded
         ? acpReadFailed ? 'error' : acpCatalogStatus.status === 'loading' ? 'loading' : 'ready'

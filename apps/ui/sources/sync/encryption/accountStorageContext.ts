@@ -206,11 +206,11 @@ function requireAccountStorageMaterial(credentials: AuthCredentials, accountCurr
     return snapshot.material;
 }
 
-/** The shared classifier decides; a stored-content reason cannot arise from a currentness read and stays retryable. */
+/** The shared classifier decides; a stored-content or unnamed failure is no currentness refusal and stays retryable. */
 function toAccountStorageCurrentnessError(error: unknown): AccountStorageCurrentnessUnavailableError {
     if (error instanceof AccountStorageCurrentnessUnavailableError) return error;
     const classified = classifyAccountStorageReadFailure(error);
-    const reason = classified === 'cancelled' || classified === 'account-mode-mismatch' || classified === 'invalid-stored-content'
+    const reason = classified === 'cancelled' || classified === 'account-mode-mismatch' || classified === 'invalid-stored-content' || classified === 'failed'
         ? 'unreachable' : classified;
     return new AccountStorageCurrentnessUnavailableError(error, reason);
 }

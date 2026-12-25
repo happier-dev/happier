@@ -157,7 +157,7 @@ export function sealNotificationChannelCatalogContentV1(input: Readonly<{
     payload: record, randomBytes: input.randomBytes ?? tweetnacl.randomBytes }) };
 }
 export type NotificationChannelCatalogUnavailableReasonV1 = 'loading' | 'account-not-found' | 'account-inconsistent' | 'account-mode-mismatch'
-  | 'encryption-material-unavailable' | 'invalid-stored-content' | 'unauthorized' | 'forbidden' | 'unsupported' | 'unreachable'
+  | 'encryption-material-unavailable' | 'invalid-stored-content' | 'unauthorized' | 'forbidden' | 'unsupported' | 'unreachable' | 'failed'
   | 'scope-retired' | 'cancelled' | 'source-version-conflict' | 'authority-not-confirmed' | 'secret-unavailable';
 type NotificationChannelCatalogProjectionV1 = Readonly<{ channels: readonly NotificationChannelRecordV1[];
   diagnostics: readonly NotificationChannelCatalogDiagnosticV1[];

@@ -3,6 +3,7 @@ import { core } from 'zod/mini';
 import { AccountEncryptionCurrentnessReadinessError } from '@/sync/api/account/accountEncryptionCurrentnessReadinessError';
 import { HappyError } from '@/utils/errors/errors';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
+import { isTransientConnectivityError, readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 export type AccountStorageCurrentnessUnavailableReason =
@@ -28,6 +29,8 @@ export class AccountStorageCurrentnessUnavailableError extends Error {
 
 export type AccountStorageReadFailureReason = AccountStorageCurrentnessUnavailableReason
     | 'cancelled'
+    /** The read failed for another reason: the Home may well have answered. Never shown as offline. */
+    | 'failed'
     | 'account-mode-mismatch'
     | 'invalid-stored-content';
 
@@ -73,6 +76,9 @@ export function classifyAccountStorageReadFailure(error: unknown, signal?: Abort
         case 'account_settings_content_invalid': case 'account_settings_content_unreadable':
         case 'content_unavailable': case 'artifact_content_unavailable':
             return 'invalid-stored-content';
-        default: return error instanceof core.$ZodError ? 'invalid-stored-content' : 'unreachable';
+        case 'unreachable': case 'server_unreachable': return 'unreachable';
+        default:
+            if (error instanceof core.$ZodError) return 'invalid-stored-content';
+            return isTransientConnectivityError(error) || readServerUnreachableFetchCode(error) ? 'unreachable' : 'failed';
     }
 }

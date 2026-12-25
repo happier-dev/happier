@@ -162,9 +162,12 @@ const loader = createScopedSnapshotLoader<Target>({
             if (context.isCurrent()) publish(entry, { rows, descriptors, stale: false, unavailable: false });
         } catch (error) {
             if (!context.signal.aborted && context.isCurrent()) {
-                const offline = classifyAccountStorageReadFailure(error, context.signal) === 'unreachable';
-                publish(entry, { ...entry.snapshot, rows: offline ? entry.snapshot.rows : null,
-                    descriptors: offline ? entry.snapshot.descriptors : copyDescriptors(),
+                const reason = classifyAccountStorageReadFailure(error, context.signal);
+                const offline = reason === 'unreachable';
+                // Neither an unreachable Home nor an unnamed failure withdraws what was already read.
+                const retained = offline || reason === 'failed';
+                publish(entry, { ...entry.snapshot, rows: retained ? entry.snapshot.rows : null,
+                    descriptors: retained ? entry.snapshot.descriptors : copyDescriptors(),
                     stale: !offline || (entry.fullDemand && entry.snapshot.rows === null), unavailable: true });
             }
             throw error;

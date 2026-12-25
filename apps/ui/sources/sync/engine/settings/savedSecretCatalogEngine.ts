@@ -52,8 +52,8 @@ function storageFailure(error: unknown): CatalogProjection {
     if (isDemoUnavailable(error)) return { ok: false, error: { kind: 'unsupported', code: DEMO_UNAVAILABLE, retryable: false } };
     const code = classifyAccountStorageReadFailure(error);
     const kind = code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'unreachable'
-        ? code : 'invalid';
-    return { ok: false, error: { kind, code, retryable: kind === 'unreachable' } };
+        ? code : code === 'failed' ? 'unknown' : 'invalid';
+    return { ok: false, error: { kind, code, retryable: kind === 'unreachable' || kind === 'unknown' } };
 }
 
 const loader = createScopedSnapshotLoader<Target>({

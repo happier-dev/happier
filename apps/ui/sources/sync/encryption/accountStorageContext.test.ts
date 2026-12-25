@@ -70,7 +70,23 @@ describe('Account storage currentness failure fidelity', () => {
         if (malformed.success) throw new Error('Expected malformed stored content');
         expect(malformed.error.issues).toMatchObject([{ code: 'invalid_type', path: ['value'] }]);
         expect(classifyAccountStorageReadFailure(malformed.error)).toBe('invalid-stored-content');
-        expect(classifyAccountStorageReadFailure(new Error('ZodError'))).toBe('unreachable');
+        expect(classifyAccountStorageReadFailure(new Error('ZodError'))).toBe('failed');
+    });
+
+    it('calls the Home unreachable only when the connection failed, never when it answered', () => {
+        for (const error of [
+            new TypeError('Network request failed'), new TypeError('Failed to fetch'),
+            new HappyError('offline', true, { kind: 'network', code: 'endpoint_offline' }),
+            Object.assign(new Error('server_unreachable'), { code: 'server_unreachable' }),
+            new Error('unreachable'),
+        ]) expect(classifyAccountStorageReadFailure(error), String(error)).toBe('unreachable');
+        for (const error of [
+            Object.assign(new Error('not_found'), { code: 'not_found' }),
+            new HappyError('refused', false, { status: 422, kind: 'server', code: 'invalid_request' }),
+            new HappyError('Not found', false, { status: 404, kind: 'server', code: 'not_found' }),
+            new HappyError('conflict', false, { status: 409, kind: 'server', code: 'source-version-conflict' }),
+            new TypeError('Cannot read properties of undefined'),
+        ]) expect(classifyAccountStorageReadFailure(error), String(error)).toBe('failed');
     });
 
     it('refuses Artifact content this person cannot read as invalid stored content, never as offline', () => {
