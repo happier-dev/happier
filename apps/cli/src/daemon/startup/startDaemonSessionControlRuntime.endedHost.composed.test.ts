@@ -7,11 +7,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
-import { activatePendingInactiveSession } from '@/daemon/sessions/activatePendingInactiveSession';
-import { createPendingSessionActivationRecovery } from '@/daemon/sessions/pendingSessionActivationRecovery';
+import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '@/daemon/machine/bootstrapMachineSyncRuntime';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { StoredCredentials } from '@/persistence';
+import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
 import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -42,7 +43,7 @@ const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
 /**
  * A person's message waits while the Session's old host finishes its turn, and Resume was answered "already running".
  * The Home's HTTP and the start of an Agent process are replaced; the daemon's exit road, its check for waiting
- * starts and its decision about each of them are real.
+ * starts and its decision about each of them are real, wired as the daemon wires them.
  */
 async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult) {
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
@@ -86,22 +87,39 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const credentials = { token, encryption: null } satisfies StoredCredentials;
     const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: 'home', machineId });
     const starts: SpawnSessionOptions[] = [];
-    const recovery = createPendingSessionActivationRecovery({
-        token, warn: (message, _input, error) => { throw new Error(message, { cause: error }); },
-        activate: async input => {
-            await activatePendingInactiveSession({ credentials, machineId, sessionId: input.sessionId, requestId: input.requestId,
-                pendingVersion: input.pendingVersion, resolveCurrentMachineExecutionOriginContext,
-                spawnSessionForInternalResume: async options => {
-                    // A start is answered "already running" as long as the old host is known here.
-                    expect(tracked.size).toBe(0);
-                    starts.push(options); return start(options, pid => {
-                    const next = host(pid);
-                    tracked.set(next.trackingKey, next);
-                    return next;
-                }); } });
+    // The daemon's machine connection; only its socket to the Home is replaced.
+    const machine = await bootstrapMachineSyncRuntime({
+        cliVersion: 'test', machineId, credentials, preferredHost: 'host', happyHomeDir: home, happyLibDir: home,
+        machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
+        filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
+        createConnectedApiMachine: () => ({ ...createApiMachineTransportFixture(), connect: () => {},
+            setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }), registerLiveStreamRelayRoutes: () => {},
+            listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
+            onPendingSessionActivationHint: () => () => {}, waitForStartupAgentIsolation: async () => true,
+            requestSessionMessageReplyRecoveryForSession: async () => {},
+            emitExternalSessionTranscriptUpdate: () => {}, sendMachineTransferEnvelope: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
+        }) as never,
+        attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
+        startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
+        spawnSession: async () => { throw new Error('A waiting start is an internal resume'); },
+        spawnSessionForInternalResume: async options => {
+            // A start is answered "already running" as long as the old host is known here.
+            expect(tracked.size).toBe(0);
+            starts.push(options);
+            return start(options, pid => {
+                const next = host(pid);
+                tracked.set(next.trackingKey, next);
+                return next;
+            });
         },
+        stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => tracked.size > 0,
+        resolveCurrentMachineExecutionOriginContext,
+        readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: [] }),
+        loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown: () => {},
+        directPeerServerLifecycle: null, directTransferRegistryHost: createCliRegistryHostV1(),
+        connectedServiceRefreshLoopHandle: null, connectedServiceQuotasLoopHandle: null, daemonServerWorkScheduler: {} as never,
     });
-    const checks = vi.fn(() => recovery.recoverAfterConnect());
+    const checks = vi.fn(() => machine.recoverWaitingSessionStarts());
     const custody = createDaemonSessionMutationCustody({ credentials });
     let connected = false;
     const runtime = await startDaemonSessionControlRuntime({
@@ -130,6 +148,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         },
         async close() {
             await runtime.stopControlServer();
+            await retireMachineSyncRuntimeAttempt(machine);
             await custody.close();
             await rm(home, { recursive: true, force: true });
         },

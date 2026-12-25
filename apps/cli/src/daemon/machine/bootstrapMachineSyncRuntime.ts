@@ -1097,6 +1097,7 @@ export async function bootstrapMachineSyncRuntime(
   disposeInactiveSessionUsageLimitRecovery = disposeUsageLimitRecovery;
   inactiveUsageLimitRecoveryScheduler.hydratePassive();
 
+  let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
   if (connectedApiMachine) {
     if (storedCredentials) {
       machineConnectionStateCleanup = await timeWebLatencyPhase('machine.bootstrap.sessionRemoval', () => subscribeManagedSessionDirectoryRemoval({
@@ -1861,7 +1862,6 @@ export async function bootstrapMachineSyncRuntime(
     let recoverManagerNoticesAfterConnect = async (): Promise<void> => {};
     let recoverUsageLimitWaitsAfterConnect = async (): Promise<void> => {};
     let recoverLegacySessionStateAfterStartup = (): void => {};
-    let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
     if (storedCredentials) {
       const credentials = storedCredentials;
       const followMachine = connectedApiMachine;
