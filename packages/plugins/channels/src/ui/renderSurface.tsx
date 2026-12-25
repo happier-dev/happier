@@ -3276,7 +3276,8 @@ function ConversationDetail(props: Readonly<{
           testID={`channels-binding-enable-error-${binding.bindingId}`}
         />
       )}
-      {props.activeDeletedBindingId === binding.bindingId && deleteExecution?.status === 'error' ? (
+      {props.activeDeletedBindingId === binding.bindingId && deleteExecution?.status === 'error'
+        && !isPluginActionConfirmationDeclined(deleteExecution) ? (
         <Banner
           testID={`channels-binding-delete-error-${binding.bindingId}`}
           tone="danger"
@@ -8398,6 +8399,7 @@ function BindingEditJourney(props: Readonly<{
         setOutcomeUnknown(true);
         return;
       }
+      if (isPluginActionConfirmationDeclined(settled)) return;
       if (settled.status !== 'success') {
         setFeedback(settled.status === 'error'
           ? bindingSaveLayoutRefusal(settled.code) ?? 'updateUnavailable' : 'updateUnavailable');
@@ -9784,7 +9786,9 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       setFeedback('updated');
       return;
     }
-    if (settled.status === 'error') setFeedback(bindingSaveLayoutRefusal(settled.code) ?? 'saveUnavailable');
+    if (settled.status === 'error' && !isPluginActionConfirmationDeclined(settled)) {
+      setFeedback(bindingSaveLayoutRefusal(settled.code) ?? 'saveUnavailable');
+    }
   }, [debounceMs, detail, draft, operation, props.bindingId, saveLocked]);
 
   const feedbackContent = (() => {
@@ -11095,7 +11099,7 @@ function ConnectionLifecycleControls(props: Readonly<{
         disabled={busy || outcomeUnknown}
         onPress={() => { void execute(); }}
       />
-      {deleteAction.execution.status === 'error' ? (
+      {deleteAction.execution.status === 'error' && !isPluginActionConfirmationDeclined(deleteAction.execution) ? (
         <Banner
           testID="channels-connection-lifecycle-error"
           tone="danger"

@@ -8091,6 +8091,49 @@ describe('Channels binding deletion presentation', () => {
     }
   });
 
+  it.each(['delete a connection', 'unlink a conversation', 'save a conversation'] as const)('stays quiet when the person answers "Cancel" to the question (%s)', async (step) => {
+    const row = offlineBindingRow();
+    let asked = 0;
+    let before: string | null = null;
+    const executeAction = vi.fn(async ({ action }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingRead) return { kind: 'ready', revision: 1, binding: {
+        ...row.value.payload, v: 1, id: 'binding-1', connectionId: 'connection-1',
+        createdAt: row.value['created-at'], updatedAt: row.value['updated-at'],
+      } };
+      asked += 1;
+      throw new PluginError({ code: 'denied', message: 'denied',
+        diagnostics: [{ code: 'plugin_action_current_intent_rejected', severity: 'warning', message: 'declined' }] });
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: `declined-${step}`, mountNonce: `declined-${step}` },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      ...(step === 'delete a connection' ? { surfaceContext: createChannelsSurfaceContext() }
+        : { surfaceContext: createChannelsPageSurfaceContext(), subPath: step === 'unlink a conversation' ? 'binding-1' : 'binding-1/edit' }),
+      adapter: createChannelsSemanticAdapter(),
+      handlers: { selectActionInput: async () => ({ kind: 'cancelled' as const }), executeAction, readResource: bindingResourceReader() },
+    });
+    try {
+      if (step === 'delete a connection') {
+        await pressButtonWithAccessibleLabelFragment('Example conversation');
+        before = document.body.textContent;
+        await pressByTestId('channels-connection-delete');
+      } else if (step === 'unlink a conversation') {
+        const unlink = await fixture.getByRole('button', { name: 'Unlink…' });
+        before = document.body.textContent;
+        await fixture.press(unlink);
+      } else {
+        await fixture.press(await fixture.findByRole('switch', { name: 'Turn this conversation on' }));
+        await fixture.press(await fixture.findByRole('button', { name: 'Review changes' }));
+        const save = await fixture.findByRole('button', { name: 'Save conversation' });
+        before = document.body.textContent;
+        await fixture.press(save);
+      }
+      await vi.waitFor(() => expect(asked).toBe(1));
+      // The page is as it was, and nothing calls the person's own "Cancel" a failure.
+      await vi.waitFor(() => expect(document.body.textContent).toBe(before));
+    } finally { await fixture.dispose(); }
+  });
+
   it('locks an unknown binding-delete outcome until an authoritative bindings Resource reread completes', async () => {
     let bindingsReadCount = 0;
     let resolveBindingsRefresh: ((value: ResourceContent) => void) | undefined;
