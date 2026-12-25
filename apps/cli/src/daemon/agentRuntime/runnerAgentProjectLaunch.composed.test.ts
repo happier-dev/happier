@@ -46,6 +46,7 @@ import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev
 import type { PluginDaemonModuleNamespace } from '@/plugins/runtime/types';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { MachineAdmissionVerifyResponseV1Schema, SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { matchesTerminalRequesterCustody } from '@/terminal/pty/custody';
 import { performance } from 'node:perf_hooks';
 import { logger } from '@/utils/logger';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
@@ -366,6 +367,11 @@ async function harness(options: Readonly<{ setup?: boolean; autostart?: boolean;
       { agentIsolation: null, nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec) });
   };
   return { launch, launchReopened, launchWithOperation, spawned, autostarts, cwd, admission, scope, invocation,
+    mayReadTerminal: (terminalId: string, accountId: string) => {
+      const custody = terminalSessions.getCustody(terminalId);
+      return custody !== null && matchesTerminalRequesterCustody(custody, { serverId: 'session-home', accountId, machineId: 'machine',
+        installationId: f.installation.installationId });
+    },
     async launchRun(isForAnotherPerson: boolean) {
       const run = createRunnerAgentProjectLaunchInvocation({ cwd, signal, sessionId: 'session', isCurrent: () => true,
         requester: { bootstrap: f.bootstrap, isCurrent: requesterIsCurrent },
@@ -995,6 +1001,20 @@ it('executes trusted cold setup inside the original startup reservation before a
   const launch = await launching;
   try { expect(launch.env.NATIVE).toBe('active'); expect(h.spawned).toHaveLength(1); }
   finally { await launch.release(); }
+});
+
+it("lets the person whose start it is, and nobody else, read the setup's output", async () => {
+  const h = await harness({ setup: true });
+  const launching = h.launchWithOperation();
+  void launching.catch(() => {});
+  await expect.poll(() => h.spawned.length).toBe(1);
+  await expect.poll(() => h.operation()?.domainRef).toMatchObject({ kind: 'projectCommand', terminalId: expect.any(String) });
+  const target = h.operation()!.domainRef;
+  if (target?.kind !== 'projectCommand') throw new Error('Expected the running setup');
+  expect({ requester: h.mayReadTerminal(target.terminalId!, 'requester'), custodian: h.mayReadTerminal(target.terminalId!, 'custodian') })
+    .toEqual({ requester: true, custodian: false });
+  h.spawned[0]!.exit(0);
+  await (await launching).release();
 });
 
 it('autostarts after successful cold setup releases its only worker slot and does not repeat on Agent re-adoption', async () => {

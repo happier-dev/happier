@@ -20,6 +20,8 @@ import { isProjectNativeProcessUncertain } from '@/plugins/runtime/lifecycle/con
 import { ProjectNativeToolchainUncertainError } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import { startProjectSetupAutostartServices, type ProjectSetupAutostartContext } from './projectSetupAutostart';
 import { prepareProjectWorktreeRuntime } from '@/workspaces/execution/projectWorktreeRuntime';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { projectTerminalCustody } from '@/terminal/pty/custody';
 
 
 /** An invocation's existing Project IO custody, activated only by an exact native launch. */
@@ -203,7 +205,11 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                             }
                             pendingPhase = 'setup_execution';
                             const native = await member?.();
+                            // The setup's terminal runs on this installation, for the person whose start this is.
+                            const installationId = readInstallationIdentityIfExistsSync()?.installationId;
                             const execute = () => executeProjectSetup({ preparation: preparation(), requesterAccountId: runtime.accountId,
+                                ...(installationId ? { terminalCustody: projectTerminalCustody(baseline.workspace, { serverId: runtime.serverId,
+                                    requesterAccountId: runtime.accountId, machineId: runtime.machineId, installationId }) } : {}),
                                 operation, terminalSessions: runtime.terminalSessions, environmentIo: runtime.environmentIo,
                                 deferToolchainToLaunch: true, beforeNativeEffect: async () => {
                                     await (() => assertCurrent(signal))();

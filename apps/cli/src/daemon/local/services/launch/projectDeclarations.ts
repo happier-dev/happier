@@ -50,6 +50,7 @@ import { SessionTerminalViewTargetV1Schema } from '@happier-dev/protocol/termina
 import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspaceSyncPreparation';
 import type { ProjectServiceStartChoice } from '@/workspaces/execution/projectServicePlacement';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { projectTerminalCustody } from '@/terminal/pty/custody';
 import { workspaceAddressFromRefV1, projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { classifyMachineWorkspaceCheckout, isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { assertProjectReceivingPlacement } from '@/workspaces/execution/projectReceivingPlacement';
@@ -862,9 +863,9 @@ export function createProjectServiceDeclarationStarter(input: ProjectServiceDecl
                     const operationSignal = AbortSignal.any([current.preparation.signal!, operation.signal]);
                     const buildSetupInput = (): ProjectSetupExecutionInput => ({ preparation: { ...current.preparation, signal: operationSignal }, requesterAccountId: current.runtime.accountId,
                         operation, terminalSessions: current.runtime.terminalSessions, environmentIo: current.runtime.environmentIo,
-                        terminalCustody: { serverId: selected.runtime.serverId, requesterAccountId: current.runtime.accountId,
-                            machineId: current.runtime.machineId, installationId: ingress.machineAdmission!.installationId,
-                            workspaceRefId: current.plan.workspace.id, projectKey: current.plan.workspace.projectKey!, rootPath: current.plan.workspace.rootPath },
+                        terminalCustody: projectTerminalCustody(current.plan.workspace, { serverId: selected.runtime.serverId,
+                            requesterAccountId: current.runtime.accountId, machineId: current.runtime.machineId,
+                            installationId: ingress.machineAdmission!.installationId }),
                         ...(current.runtime.platform ? { platform: current.runtime.platform } : {}),
                         ...(current.runtime.hostEnvironment ? { hostEnvironment: current.runtime.hostEnvironment } : {}),
                     });

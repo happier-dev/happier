@@ -13,6 +13,7 @@ import type { TerminalPtySessionManager } from '@/terminal/pty/sessions';
 import type { WorkspaceSyncPrepareBetweenResultV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { ProjectDefinitionInspectRead, ProjectDefinitionInspectOutput, ProjectManifestInspectionSnapshot } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ProjectSetupReadV1 } from '@happier-dev/protocol/projects/projectSetupV1';
+import { projectTerminalCustody } from '@/terminal/pty/custody';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceSyncWorkerTargetBasis } from '@/workspaces/sync/workspaceSyncPreparation';
 import { FiniteAdmissionV1Schema } from '@happier-dev/protocol/workspaces/projectWorkerExecutionV1';
@@ -1107,12 +1108,11 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
                 requesterIdentity,
                 // PTY custody names the receiver's routing profile, like every other
                 // terminal owner; the portable Home birth is homeServerIdentityId.
-                terminalCustody: {
+                terminalCustody: projectTerminalCustody(association.workspace, {
                     ...(hostHomeServerIdentityId ? { homeServerIdentityId: hostHomeServerIdentityId } : {}),
                     serverId: authorityRuntime.serverId, requesterAccountId: requesterBaseline.accountId, machineId: requesterBaseline.machineId,
-                    installationId: requesterBaseline.installationId, workspaceRefId: association.workspace.id,
-                    projectKey: projectWorkspaceRefV1(association.workspace).projectKey, rootPath: association.workspace.rootPath,
-                },
+                    installationId: requesterBaseline.installationId,
+                }),
                 ...(runtime.platform ? { platform: runtime.platform } : {}), hostEnvironment: originalEnvironment,
                 ...(originRun ? { originRun } : {}),
             });
