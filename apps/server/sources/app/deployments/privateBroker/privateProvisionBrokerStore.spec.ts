@@ -11,6 +11,7 @@ const entry = (provider: string) => ({ provider,
     launch: { provider: { pluginId: 'happier.machine.boat', localId: 'boat' }, schemaVersion: 1, choices: { at: provider } } }) as const;
 const first = entry('first');
 const refusal = { kind: 'rejected', code: 'credential_unavailable' } as const;
+const receipt = { state: 'withdrawn' };
 const homeId = `srv_${'d'.repeat(32)}`;
 
 describe('private provision broker store', () => {
@@ -70,7 +71,7 @@ describe('private provision broker store', () => {
         const waiting = withdrawn.due();
         await waiting.ask(first);
         await store.recordNativeProvisionResult(waiting.operationId, 'first', refusal);
-        await store.withdrawForm(withdrawn.form.brokerId, withdrawn.form.armId);
+        await store.withdrawForm(withdrawn.form.brokerId, withdrawn.form.armId, receipt);
         await expect(waiting.ask(entry('second'))).resolves.toBeNull();
     });
 
@@ -96,20 +97,50 @@ describe('private provision broker store', () => {
     it('never makes the computer of a due time that was closed before', async () => {
         const { due } = await pin('closed');
         const closed = due();
-        await expect(store.closeUnmade(closed)).resolves.toBe(true);
+        await expect(store.closeUnmade({ ...closed, erasure: false })).resolves.toBe(true);
         await expect(closed.ask(first)).resolves.toBeNull();
         await expect(store.readCleaned(closed.operationId)).resolves.toEqual({ state: 'cleaned' });
         const made = due(now + 1);
         await made.ask(first);
-        await expect(store.closeUnmade(made), 'there may be a computer').resolves.toBe(false);
+        await expect(store.closeUnmade({ ...made, erasure: false }), 'there may be a computer').resolves.toBe(false);
     });
 
     it('starts nothing from a form that was turned off, and does not take it back', async () => {
         const { form, due } = await pin('off');
-        await store.withdrawForm(form.brokerId, form.armId);
+        await store.withdrawForm(form.brokerId, form.armId, receipt);
         await expect(due().ask(first)).resolves.toBeNull();
         await expect(store.pinForm(form)).resolves.toBe(false);
-        await expect(store.readForm(form.brokerId, form.armId)).resolves.toMatchObject({ withdrawn: true, form });
+        await expect(store.readForm(form.brokerId, form.armId), 'nothing of the Workflow is left, only that it is off').resolves
+            .toEqual({ withdrawn: true, withdrawalReceipt: receipt, form: { ...form, serializedArm: '' } });
+    });
+
+    it('keeps a form that was turned off only until its last computer is gone', async () => {
+        const { form, due } = await pin('running');
+        const { brokerId, armId } = form;
+        const sealed = async () => (await store.readForm(brokerId, armId))?.form.serializedArm;
+        const [made, refused] = [due(), due(now + 1)];
+        for (const { ask } of [made, refused]) await ask(first);
+        await store.withdrawForm(brokerId, armId, receipt);
+        await expect(sealed()).resolves.toBe('sealed-running');
+        await expect(due(now + 2).ask(first), 'no new due time starts').resolves.toBeNull();
+        await store.settleCleanup({ ...made, outcome: { state: 'cleaned' }, erasure: false });
+        await expect(sealed(), 'the other request is still open').resolves.toBe('sealed-running');
+        // The provider made nothing for it, and the Home closes that due time.
+        await store.recordNativeProvisionResult(refused.operationId, 'first', refusal);
+        await expect(store.closeUnmade({ ...refused, erasure: false })).resolves.toBe(true);
+        await expect(sealed()).resolves.toBe('');
+    });
+
+    it('takes a Broker database from before it kept receipts', async () => {
+        const { form } = await pin('older');
+        await pool.query('ALTER TABLE broker_computer_form DROP COLUMN withdrawal_receipt');
+        await pool.query('UPDATE broker_computer_form SET withdrawn = true');
+        const reopened = await connectPrivateProvisionBrokerStore(pool);
+        await expect(reopened.readForm(form.brokerId, form.armId), 'without a receipt the form stays, to sign one').resolves
+            .toEqual({ withdrawn: true, withdrawalReceipt: null, form });
+        await reopened.withdrawForm(form.brokerId, form.armId, receipt);
+        await expect(reopened.readForm(form.brokerId, form.armId)).resolves
+            .toMatchObject({ withdrawalReceipt: receipt, form: { serializedArm: '' } });
     });
 
     it('empties on Account close every form whose computers are gone or were never made', async () => {

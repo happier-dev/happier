@@ -1207,8 +1207,8 @@ they can't make two computers. An interval stays on its signed times.
 **Turning off.** Each arm has its own withdrawal key. The public half is in the signed
 arm; the secret half is in the encrypted Workflow, never in what an Agent or a plugin
 reads. After a withdrawal signed with that key the Broker never starts the arm again and
-answers with a signed receipt. It keeps the sealed copy until the Account is deleted,
-so that it can give the receipt again. A new recovery key therefore doesn't stop a withdrawal. Until
+answers with a signed receipt. It keeps that receipt, to give it again, and deletes the
+sealed copy: at once, or when the last computer of that arm is gone. A new recovery key therefore doesn't stop a withdrawal. Until
 the receipt is there, the trigger set carries `turnOffPending` and the App shows
 **Not turned off yet** beside it. An edit withdraws the old version first, and so does
 a delete: without a receipt neither is saved while the content opens, and the Workflow stays paused and marked.

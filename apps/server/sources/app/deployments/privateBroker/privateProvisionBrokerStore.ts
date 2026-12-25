@@ -16,6 +16,7 @@ const install = `
         withdrawn boolean NOT NULL DEFAULT false,
         PRIMARY KEY (broker_id, arm_id)
     );
+    ALTER TABLE broker_computer_form ADD COLUMN IF NOT EXISTS withdrawal_receipt jsonb;
     CREATE TABLE IF NOT EXISTS broker_computer_operation (
         operation_id text PRIMARY KEY,
         broker_id text NOT NULL,
@@ -37,7 +38,7 @@ export type PrivateProvisionForm = Readonly<{
     armId: string;
     homeId: string;
     accountId: string;
-    /** Empty once an erased Account's form is no longer needed for a computer. */
+    /** Empty once the form is off, or its Account erased, and no computer needs it any more. */
     serializedArm: string;
 }>;
 /** One due time of a form, with the one computer it may have. */
@@ -59,7 +60,7 @@ export const privateProvisionCleanedSchema = z.strictObject({
 });
 type PrivateProvisionCleaned = z.output<typeof privateProvisionCleanedSchema>;
 
-type FormRow = { broker_id: string; arm_id: string; home_id: string; account_id: string; serialized_arm: string; withdrawn: boolean };
+type FormRow = { broker_id: string; arm_id: string; home_id: string; account_id: string; serialized_arm: string; withdrawn: boolean; withdrawal_receipt: unknown };
 type OperationRow = {
     operation_id: string; broker_id: string; arm_id: string; scheduled_for: string; provider_id: string | null;
     launch: HomeComputerLaunch | null; lease_expires_at: string | null; expires_at: string | null; result: unknown; completion: unknown;
@@ -72,6 +73,8 @@ const operationKeepsForm = `EXISTS (SELECT 1 FROM broker_computer_operation oper
         AND operation.result ->> 'kind' IS DISTINCT FROM 'rejected')`;
 const eraseForm = `UPDATE broker_computer_form form SET withdrawn = true,
     serialized_arm = CASE WHEN ${operationKeepsForm} THEN form.serialized_arm ELSE '' END`;
+/** One due time is closed: unless a computer still needs it, the form goes when its Account is erased, or when it is off and the receipt is signed. */
+const eraseUnneededForm = `${eraseForm} WHERE form.broker_id = $1 AND form.arm_id = $2 AND ($3 OR form.withdrawal_receipt IS NOT NULL)`;
 /** The form that may still start something, locked against a withdrawal in between. */
 const activeForm = `SELECT broker_id, arm_id FROM broker_computer_form
     WHERE broker_id = $1 AND arm_id = $2 AND NOT withdrawn FOR UPDATE`;
@@ -100,14 +103,15 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
     const readForm = async (brokerId: string, armId: string) => {
         const { rows: [row] } = await pool.query<FormRow>(
             'SELECT * FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2', [brokerId, armId]);
-        return row && { form: formFromRow(row), withdrawn: row.withdrawn };
+        return row && { form: formFromRow(row), withdrawn: row.withdrawn, withdrawalReceipt: row.withdrawal_receipt };
     };
-    const inTransaction = async (run: (query: (text: string, values: unknown[]) => Promise<{ rowCount: number | null }>) => Promise<void>) => {
+    const inTransaction = async <T>(run: (query: (text: string, values: unknown[]) => Promise<{ rowCount: number | null }>) => Promise<T>): Promise<T> => {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
-            await run((text, values) => client.query(text, values));
+            const done = await run((text, values) => client.query(text, values));
             await client.query('COMMIT');
+            return done;
         } catch (error) {
             await client.query('ROLLBACK').catch(() => undefined);
             throw error;
@@ -126,9 +130,17 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const current = await readForm(form.brokerId, form.armId);
             return current !== undefined && !current.withdrawn && current.form.serializedArm === form.serializedArm;
         },
-        /** From here on no due time of this form is admitted. */
-        async withdrawForm(brokerId: string, armId: string): Promise<void> {
-            await pool.query('UPDATE broker_computer_form SET withdrawn = true WHERE broker_id = $1 AND arm_id = $2', [brokerId, armId]);
+        /**
+         * From here on no due time of this form is admitted. Its receipt is kept in place of the form, which stays only while
+         * a computer needs it, or while there is no receipt (null) because the Broker no longer has the key to sign one.
+         */
+        async withdrawForm(brokerId: string, armId: string, receipt: unknown): Promise<void> {
+            await inTransaction(async query => {
+                await query('SELECT 1 FROM broker_computer_form WHERE broker_id = $1 AND arm_id = $2 FOR UPDATE', [brokerId, armId]);
+                await query('UPDATE broker_computer_form SET withdrawn = true, withdrawal_receipt = $3::jsonb WHERE broker_id = $1 AND arm_id = $2',
+                    [brokerId, armId, receipt === null ? null : json(receipt)]);
+                await query(eraseUnneededForm, [brokerId, armId, false]);
+            });
         },
         /**
          * Account erasure clears the forms no computer needs. It takes the lock an operation takes before its first
@@ -195,20 +207,24 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
          * Closes a due time nothing was made for, so that no later request can still make it. It meets an admission at the
          * same row: either that one came first and there may be a computer (false), or none can follow.
          */
-        async closeUnmade(input: Readonly<{ brokerId: string; armId: string; operationId: string; scheduledFor: number }>): Promise<boolean> {
-            const closed = await pool.query(`INSERT INTO broker_computer_operation (operation_id, broker_id, arm_id, scheduled_for, result)
-                VALUES ($1, $2, $3, $4, '{"state":"cleaned"}'::jsonb)
-                ON CONFLICT (operation_id) DO UPDATE SET result = excluded.result
-                    WHERE broker_computer_operation.result ->> 'kind' = 'rejected' RETURNING operation_id`,
-            [input.operationId, input.brokerId, input.armId, input.scheduledFor]);
-            return closed.rowCount === 1;
+        async closeUnmade(input: Readonly<{ brokerId: string; armId: string; operationId: string; scheduledFor: number; erasure: boolean }>): Promise<boolean> {
+            return await inTransaction(async query => {
+                const closed = await query(`INSERT INTO broker_computer_operation (operation_id, broker_id, arm_id, scheduled_for, result)
+                    VALUES ($1, $2, $3, $4, '{"state":"cleaned"}'::jsonb)
+                    ON CONFLICT (operation_id) DO UPDATE SET result = excluded.result
+                        WHERE broker_computer_operation.result ->> 'kind' = 'rejected'`,
+                [input.operationId, input.brokerId, input.armId, input.scheduledFor]);
+                if (closed.rowCount !== 1) return false;
+                await query(eraseUnneededForm, [input.brokerId, input.armId, input.erasure]);
+                return true;
+            });
         },
         /** What `closeUnmade` or `settleCleanup` recorded for this due time. */
         async readCleaned(operationId: string): Promise<PrivateProvisionCleaned | undefined> {
             const cleaned = privateProvisionCleanedSchema.safeParse((await readRow(operationId))?.result);
             return cleaned.success ? cleaned.data : undefined;
         },
-        /** Keeps only that the computer is gone. An erased Account's form goes with its last computer. */
+        /** Keeps only that the computer is gone. */
         async settleCleanup(input: Readonly<{
             brokerId: string; armId: string; operationId: string; outcome: PrivateProvisionCleaned; erasure: boolean;
         }>): Promise<void> {
@@ -218,7 +234,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 const recorded = await query('UPDATE broker_computer_operation SET result = $2::jsonb WHERE operation_id = $1',
                     [input.operationId, json(input.erasure ? { state: 'cleaned' } : input.outcome)]);
                 if (recorded.rowCount !== 1) throw new Error('Private provision operation is not recorded');
-                if (input.erasure) await query(`${eraseForm} WHERE form.broker_id = $1 AND form.arm_id = $2`, form);
+                await query(eraseUnneededForm, [...form, input.erasure]);
             });
         },
         async recordNativeProvisionResult(operationId: string, provider: string, result: AcquireResultV1): Promise<void> {

@@ -58,7 +58,7 @@ const operationRequestSchema = z.union([
 type PrivateProvisionBrokerStore = Awaited<ReturnType<typeof connectPrivateProvisionBrokerStore>>;
 export type PrivateProvisionBrokerKey = PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
 
-/** Admission checked and pinned these exact bytes; only an erased Account's form is empty. */
+/** Admission checked and pinned these exact bytes; only a form that is over is empty. */
 function readPinnedArm(serialized: string): PrivateProvisionBrokerArmV1 | null {
     return serialized === '' ? null : PrivateProvisionBrokerArmV1Schema.parse(JSON.parse(serialized));
 }
@@ -165,13 +165,18 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (withdrawal.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
         try {
             const current = await settings.store.readForm(settings.brokerId, withdrawal.armId);
+            // The answer to an earlier request. It says only that this form is off, and only its own Home gets it.
+            if (current?.withdrawalReceipt && current.form.homeId === withdrawal.homeId) {
+                return PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse(current.withdrawalReceipt);
+            }
             const arm = current && readPinnedArm(current.form.serializedArm);
             if (!arm || !await verifyPrivateProvisionBrokerArmWithdrawalV1(withdrawal, arm)) {
                 return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
             }
-            await settings.store.withdrawForm(arm.brokerId, arm.armId);
             const key = keyOf(arm);
-            return (key && await createWithdrawalReceipt(arm, key)) ?? reply.code(503).send(brokerUncertain());
+            const receipt = key ? await createWithdrawalReceipt(arm, key) : null;
+            await settings.store.withdrawForm(arm.brokerId, arm.armId, receipt);
+            return receipt ?? reply.code(503).send(brokerUncertain());
         } catch {
             return reply.code(503).send(brokerUncertain());
         }
@@ -199,7 +204,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             try {
                 if (operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
                     // A due time without a computer is closed for good, so no late request can still make one.
-                    const cleaned = await store.closeUnmade({ brokerId, armId, operationId, scheduledFor })
+                    const cleaned = await store.closeUnmade({ brokerId, armId, operationId, scheduledFor, erasure })
                         ? { state: 'cleaned' } : await store.readCleaned(operationId);
                     if (cleaned) return cleaned;
                 }

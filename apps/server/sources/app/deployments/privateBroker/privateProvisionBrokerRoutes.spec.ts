@@ -159,7 +159,9 @@ describe('private provision broker arm route', () => {
             await expect(store.readForm(brokerId, arm.armId)).resolves.toMatchObject({ withdrawn: false });
             const withdrawn = await post({ withdrawal: await signPrivateProvisionBrokerArmWithdrawalV1(reference, Date.now(), random) });
             expect(await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(withdrawn.json(), reference)).toBe(true);
-            await expect(store.readForm(brokerId, arm.armId)).resolves.toMatchObject({ withdrawn: true });
+            await expect(store.readForm(brokerId, arm.armId)).resolves.toMatchObject({ withdrawn: true, form: { serializedArm: '' } });
+            const again = await signPrivateProvisionBrokerArmWithdrawalV1(reference, Date.now(), random);
+            expect((await post({ withdrawal: again })).json(), 'a lost receipt').toEqual(withdrawn.json());
             expect((await post({ arm })).statusCode, 'what is off stays off').toBe(409);
 
             // The Broker has a new key since. New forms use it; the ones from before still work and can be turned off.
@@ -1073,7 +1075,7 @@ describe('private provision broker arm route', () => {
             const beforeWithdrawal = sql.mock.calls.length;
             const withdrawn = await post({ withdrawal });
             expect(withdrawn.statusCode).toBe(200);
-            expect.soft(sql.mock.calls.length - beforeWithdrawal, 'a withdrawal reads the form and closes it').toBe(2);
+            expect.soft(sql.mock.calls.length - beforeWithdrawal, 'a withdrawal reads the form, then closes it in one transaction').toBe(1);
             expect(await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(withdrawn.json(), reference)).toBe(true);
             expect(await verifyPrivateProvisionBrokerArmWithdrawalReceiptV1((await post({ withdrawal })).json(), reference), 'a lost receipt').toBe(true);
         } finally {
