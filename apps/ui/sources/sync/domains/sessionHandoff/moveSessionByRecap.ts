@@ -3,7 +3,8 @@ import type { HandoffWorkspaceActionV1 } from '@happier-dev/protocol/sessions/co
 import type { SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { readSessionInheritedTranscriptEdge } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
-import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
 import type { Metadata, Session } from '@/sync/domains/state/storageTypes';
@@ -12,10 +13,11 @@ import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind
 import type { Settings } from '@/sync/domains/settings/settings';
 
 type MoveFailure = Readonly<{ ok: false; errorCode: string; errorMessage: string }>;
+type AuthoredStart = ReturnType<typeof import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters').buildSessionSpawnNewInputV2FromAuthoringDraft>;
 type MovableSession = Omit<Session, 'presence'> & { presence?: 'online' | number };
 /** A start as its first one was made, with what limits the Agent wherever it runs. The computer's own sandbox rule applies there. */
 type MovedStart = Readonly<{
-    start: SessionSpawnNewActionAuthoringInputV2;
+    start: AuthoredStart;
     context: Readonly<{ admittedSessionRolesV1?: SessionRolesV1; workspaceWrites?: 'allow' | 'deny' }>;
 }>;
 
@@ -55,8 +57,8 @@ async function projectMovedSessionStart(input: Readonly<{
 }
 
 /**
- * Moves an encrypted Session to or from another person's computer. The Session stops first. What a failed start leaves
- * is a stopped Session whose next message starts it again where it ran before.
+ * Moves an encrypted Session to or from another person's computer. The Session stops once nothing on this device refuses
+ * the start. What a start refused later leaves is a stopped Session whose next message starts it again where it ran before.
  */
 export async function moveSessionByRecap(input: Readonly<{
     targetMachineId: string;
@@ -69,6 +71,8 @@ export async function moveSessionByRecap(input: Readonly<{
     opened: Readonly<{ session: MovableSession; machineId: string | null }>;
     readSession(): Promise<Readonly<{ session: MovableSession }>>;
     readDataKey(): Promise<Uint8Array | null>;
+    /** Whether that computer answers and has the folder. */
+    checkFolder(machineId: string, directory: SessionSpawnNewInputV2['directory']): Promise<MoveFailure | null>;
     stop(): Promise<MoveFailure | null>;
     updateMetadata(update: (metadata: Metadata) => Metadata): Promise<void>;
     /** Starts the Session there, and answers once it runs or was refused. */
@@ -87,33 +91,42 @@ export async function moveSessionByRecap(input: Readonly<{
         return failure('unsupported_action', 'Files are not copied to or from another person\u2019s computer. Choose to move the Session without files.');
     }
 
-    if (session.active !== false) {
+    const stop = async () => {
+        if (session.active === false) return null;
         const refused = await input.stop();
-        if (refused) return refused;
-        ({ session } = await input.readSession());
-    }
+        if (!refused) ({ session } = await input.readSession());
+        return refused;
+    };
     const metadata = readSessionOwnerMetadataView(session);
     if (!metadata) return failure('content_unavailable');
     const withoutFolder = readSessionDirectoryKind(metadata) === 'managed';
     const directory = withoutFolder ? null : input.targetPath ?? metadata.path;
     const place = (current: Metadata): Metadata => ({ ...current, machineId: targetMachineId, ...(directory ? { path: directory } : {}) });
+    const missing = directory ? await input.checkFolder(targetMachineId, { kind: 'path', path: directory }) : null;
+    if (missing) return missing;
 
     if (foreignTarget) {
         const dataKey = await input.readDataKey();
         if (!dataKey) return failure('content_unavailable');
-        // Its own computer still has the Agent's conversation up to here, and goes on from it when the Session comes back.
-        if (!foreignSource) await input.updateMetadata(current => ({ ...current,
-            moveRecapV1: { v: 1, machineId: sourceMachineId, path: current.path, seenSeq: session.seq } }));
         const moved = await projectMovedSessionStart({ session, target: { serverId, machineId: targetMachineId }, directory, requestId });
         const maxSeedChars = input.settings.sessionReplayMaxSeedChars;
         const refused = await input.startThere(moved, { sessionId: session.id, dataKey, recap: {
             ...(maxSeedChars === undefined ? {} : { maxSeedChars }),
             ...(metadata.sessionRollbackRangesV1 ? { sessionRollbackRangesV1: metadata.sessionRollbackRangesV1 } : {}),
             ...(readSessionInheritedTranscriptEdge(metadata.forkV1) ? { beganAsFork: true as const } : {}),
+        }, leave: async () => {
+            const refused = await stop();
+            if (refused) return { ok: false, errorCode: refused.errorCode, error: refused.errorMessage };
+            // Its own computer still has the Agent's conversation up to here, and goes on from it when the Session comes back.
+            if (!foreignSource) await input.updateMetadata(current => ({ ...current,
+                moveRecapV1: { v: 1, machineId: sourceMachineId, path: current.path, seenSeq: session.seq } }));
+            return null;
         } });
         if (refused) return refused;
         await input.updateMetadata(place);
     } else {
+        const refused = await stop();
+        if (refused) return refused;
         await input.updateMetadata(current => {
             const next = place(current);
             const kept = current.moveRecapV1;
@@ -121,8 +134,8 @@ export async function moveSessionByRecap(input: Readonly<{
                 : { v: 1, machineId: targetMachineId, path: next.path } };
         });
         ({ session } = await input.readSession());
-        const refused = await input.resumeHere(session, { machineId: targetMachineId, basePath: readSessionOwnerMetadataView(session)?.path ?? '' });
-        if (refused) return refused;
+        const notStarted = await input.resumeHere(session, { machineId: targetMachineId, basePath: readSessionOwnerMetadataView(session)?.path ?? '' });
+        if (notStarted) return notStarted;
     }
     return { ok: true, result: { handoffId: requestId, workspace: { kind: 'none' },
         status: { handoffId: requestId, status: 'completed', phase: 'finalizing', recoveryActions: [] } } };

@@ -102,7 +102,8 @@ function projectSessionSpawnSetupTransportFailure(error: unknown) {
 /** Explicit launch prepares the requester before reviewing directory creation. */
 export function createUiSessionSpawnNewDirectoryApprovalPreflight(
     account: LazyActionAccountContext | null,
-): NonNullable<ActionExecutorDeps['sessionSpawnNewDirectoryApprovalPreflight']> {
+): (args: Readonly<{ input: Pick<SessionSpawnNewInputV2, 'executionTarget' | 'directory' | 'checkoutCreationDraft'>; signal?: AbortSignal }>) =>
+    ReturnType<NonNullable<ActionExecutorDeps['sessionSpawnNewDirectoryApprovalPreflight']>> {
     return async ({ input, signal }) => {
         if (!needsSessionCreationDirectoryApprovalPreflightV1(input)) return { type: 'not_required' };
         if (!account) return { type: 'error', result: { type: 'error', code: 'permission_denied', retryable: false } };

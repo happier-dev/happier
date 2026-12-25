@@ -592,6 +592,8 @@ export type MovedSessionStart = Readonly<{
     sessionId: string;
     dataKey: Uint8Array;
     recap: NonNullable<RestrictedSessionStartValuesV1['recap']>;
+    /** Stops the Session where it runs now. The Home signs the start against its last message, so this comes just before. */
+    leave(): Promise<ActionExecuteFailure | null>;
 }>;
 
 type OriginalAccountActionTransportParams = DeploymentReviewTransport & Readonly<{
@@ -1117,6 +1119,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             ...(encryptedRestrictedSpawn ? { restrictedSpawnBeforeActionSelection: params.restrictedSpawnBeforeActionSelection } : {}),
             ...(params.movesSession ? { movesSessionId: params.movesSession.sessionId } : {}),
             ...(params.managedContinuation ? { managedContinuation: params.managedContinuation } : {}) });
+        const notLeft = await params.movesSession?.leave();
+        if (notLeft) return notLeft;
         const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),

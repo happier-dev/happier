@@ -157,7 +157,7 @@ import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/data
 import { HostedDataViewRemoveInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
-import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionAuthoringInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { materializeSessionCreationActionInput } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -462,6 +462,7 @@ import { sessionRpcWithServerAccountScope, sessionRpcWithServerScope } from '@/s
 import { createApprovalArtifactAccess } from './approvalReading';
 import { importBrowserProfileLoginsInContext } from './browserProfileLoginsImport';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
+import { projectSessionCreationTargetPreparationFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { createUiSessionSpawnNewDirectoryApprovalPreflight, dispatchSessionSpawnNewWithManagerPreparation } from './sessionSpawnNewAction';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -1780,6 +1781,14 @@ function deferActionPort<T>(create: () => T): () => T {
         const { readSessionDataKeyForMove } = await import('@/sync/api/session/sessionDataKeyEnvelopesApi');
         return await readSessionDataKeyForMove({ scope: accountLifetime.scope, sessionId, isCurrent: accountLifetime.isCurrent, signal });
       },
+      checkFolder: async (machineId, directory) => {
+        const checked = await createUiSessionSpawnNewDirectoryApprovalPreflight(account)({
+          input: { executionTarget: { serverId, machineId }, directory }, ...(signal ? { signal } : {}) });
+        if (checked.type === 'not_required') return null;
+        const { launchError, code } = checked.type === 'error' ? checked.result
+          : projectSessionCreationTargetPreparationFailureV1({ ok: false, code: 'invalid_directory' });
+        return { ok: false, errorCode: launchError?.code ?? code, errorMessage: launchError?.message ?? code };
+      },
       stop: async () => {
         const stopped = await sessionStopWithServerScope(sessionId, { serverId, stopIntent: 'lifecycle_control', signal, actionContext: context,
           scope: accountLifetime.scope, isCurrent: accountLifetime.isCurrent, account });
@@ -1796,7 +1805,7 @@ function deferActionPort<T>(create: () => T): () => T {
           sessionCreationDefaults: { context: buildManagedSessionDefaultsContext({}), authoredChoices: { executionTarget, agentTarget }, multiProviderPool: null } };
         const started = await executeSessionSpawnNewAction(moved.start, startContext, { execute: async (actionId, actionInput, actionContext) => {
           if (actionId !== 'session.spawn_new') return await executor.execute(actionId, actionInput, actionContext);
-          const result = await forwardSessionSpawnNew(moved.start, startContext, undefined, movesSession);
+          const result = await forwardSessionSpawnNew(projectSessionSpawnNewActionAuthoringInputV2(moved.start), startContext, undefined, movesSession);
           return 'ok' in result ? result : { ok: true, result };
         } });
         if (!started.ok) return { ok: false, errorCode: started.errorCode, errorMessage: started.error };

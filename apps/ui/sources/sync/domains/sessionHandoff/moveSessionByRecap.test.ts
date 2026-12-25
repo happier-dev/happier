@@ -31,9 +31,14 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         opened: { session: read(), machineId: stored.machineId ?? null },
         readSession: async () => ({ session: read() }),
         readDataKey: async () => createSessionDataKeyFixture(),
+        checkFolder: async () => null,
         stop: async () => { steps.push('stop'); active = false; return null; },
         updateMetadata: async update => { steps.push('write'); stored = update(stored); },
-        startThere: async (...args) => { steps.push('start'); started.push(args); return null; },
+        startThere: async (...args) => {
+            const refused = await args[1].leave();
+            if (refused) return { ok: false, errorCode: refused.errorCode, errorMessage: refused.error };
+            steps.push('start'); started.push(args); return null;
+        },
         resumeHere: async (...args) => { steps.push('resume'); resumed.push(args); return null; },
         ...overrides,
     });
@@ -49,7 +54,7 @@ describe('moveSessionByRecap', () => {
         const [[moved, session]] = world.started;
         expect(moved).toMatchObject({ context: { workspaceWrites: 'deny' }, start: { executionTarget: { machineId: BENS },
             directory: { kind: 'path', path: '/home/ben/app' }, allowedTools: ['Read'], approvalProfileId: 'careful', permissionMode: 'plan', transcriptStorage: 'persisted' } });
-        expect(session).toEqual({ sessionId: 'session-1', dataKey: createSessionDataKeyFixture(), recap: { maxSeedChars: 9000 } });
+        expect(session).toMatchObject({ sessionId: 'session-1', dataKey: createSessionDataKeyFixture(), recap: { maxSeedChars: 9000 } });
         expect(world.metadata()).toMatchObject({ machineId: BENS, path: '/home/ben/app',
             moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
 
@@ -67,8 +72,18 @@ describe('moveSessionByRecap', () => {
     it('leaves the Session on its own computer when the other one refuses it', async () => {
         const world = sessionWorld();
         const refused = { ok: false as const, errorCode: 'context_unavailable', errorMessage: 'Try again.' };
-        expect(await world.move(BENS, { startThere: async () => refused })).toEqual(refused);
+        expect(await world.move(BENS, { startThere: async (_moved, moves) => { await moves.leave(); return refused; } })).toEqual(refused);
         expect(world.metadata()).toMatchObject({ machineId: OWN, path: '/home/ada/app', moveRecapV1: { machineId: OWN, seenSeq: 7 } });
+    });
+
+    it('keeps running when the start is refused before it would leave, or the folder is missing there', async () => {
+        const world = sessionWorld();
+        const refused = { ok: false as const, errorCode: 'cancelled', errorMessage: 'cancelled' };
+        expect(await world.move(BENS, { startThere: async () => refused })).toEqual(refused);
+        for (const target of [BENS, 'machine-other']) {
+            expect(await world.move(target, { isForeignMachine: () => true, checkFolder: async () => refused })).toEqual(refused);
+        }
+        expect(world.steps).toEqual([]);
     });
 
     it('writes and starts nothing when the Session could not be stopped, or when files should come along', async () => {

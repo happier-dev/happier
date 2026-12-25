@@ -1178,7 +1178,7 @@ describe('captured Account Action response decoding', () => {
         try {
             const result = executeOriginalAccountMachineAction({ account: captured, actionId: root.actionId, requestId: root.requestId,
                 authority: 'present_user', machineId, restrictedSpawnBeforeActionSelection: beforeRules, signal: cancellation.signal,
-                ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 } } } : {}),
+                ...(moves ? { movesSession: { sessionId, dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => null } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
