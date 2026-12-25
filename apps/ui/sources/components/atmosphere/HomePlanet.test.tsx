@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { countStoreNotifications, renderScreen } from '@/dev/testkit';
 import { readReanimatedFrameCallbacks, resetReanimatedFrameCallbacks } from '@/dev/testkit/mocks/reanimated';
@@ -137,6 +138,41 @@ describe('Home glyph subscription locality', () => {
     });
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('does not wake the Home field on touch if the renderer only paints still frames', async () => {
+    storage.setState(state => ({ settings: { ...state.settings, homeBackgroundField: 'animated' } }));
+    const fieldTap = { current: null as ((x: number, y: number) => void) | null };
+    const node = Object.assign(new EventTarget(), { getBoundingClientRect: () => ({ x: 0, y: 0 }) });
+    const fieldHost = { current: node as unknown as View };
+    const drawn = vi.fn();
+    setReducedMotionPreferenceOverride(true);
+    const screen = await renderScreen(<HomePlanet pane={pane} intensity="quiet" digits={false} theme="dark"
+      phone={false} hero={null} hidden={false} leave="fade" reducedMotion={false} focused fieldAllowed
+      fieldHost={fieldHost} fieldTap={fieldTap} onDrawn={drawn} />);
+    try {
+      await vi.waitFor(() => expect(drawn).toHaveBeenCalled());
+      const paintCount = nativePictures.count;
+      expect(screen.findByType(GlyphSurface).props.motion).toBeNull();
+      const touch = () => {
+        if (Platform.OS === 'web') {
+          node.dispatchEvent(Object.assign(new Event('click'), { detail: 1, clientX: 24, clientY: 32 }));
+        } else {
+          expect(fieldTap.current).toBeTypeOf('function');
+          fieldTap.current?.(24, 32);
+        }
+      };
+      await act(touch);
+      expect(screen.findByType(GlyphSurface).props.motion).toBeNull();
+      expect(nativePictures.count).toBe(paintCount);
+      await act(() => setReducedMotionPreferenceOverride(false));
+      await vi.waitFor(() => expect(drawn).toHaveBeenCalledTimes(2));
+      await act(touch);
+      expect(screen.findByType(GlyphSurface).props.motion).not.toBeNull();
+    } finally {
+      await screen.unmount();
+      setReducedMotionPreferenceOverride(null);
+    }
   });
 
   it('FX28 mounts one ripple per canonical completion and none on retained Home return', async () => {

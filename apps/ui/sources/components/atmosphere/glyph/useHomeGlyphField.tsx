@@ -7,6 +7,7 @@ import {
 import { measureInWindow } from '@/components/ui/popover/measure';
 import { useSetting } from '@/sync/store/hooks';
 import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
+import type { GlyphSurfaceReadiness } from './glyphSurfaceTypes';
 
 export const HomeFieldPreference = React.memo(function HomeFieldPreference({ onMode }: {
     onMode: (mode: GlyphFieldMode) => void;
@@ -63,6 +64,7 @@ export function useHomeGlyphField(input: Readonly<{
     const { mode, arriving, arrivalEpoch, quiet, host, nativeTap, scrollY, strength, planet, canStir } = input;
     const [epoch, setEpoch] = React.useState<number | null>(null);
     const run = React.useRef<FieldRun | null>(null);
+    const paintReadiness = React.useRef<GlyphSurfaceReadiness | null>(null);
     const restingPhase = React.useRef(0);
 
     const start = React.useCallback((at = performance.now()) => {
@@ -82,7 +84,8 @@ export function useHomeGlyphField(input: Readonly<{
         run.current = null;
         setEpoch(null);
     }, []);
-    const canWake = React.useCallback(() => readHostActivelyViewed() && (canStir?.() ?? true), [canStir]);
+    const canWake = React.useCallback(() =>
+        paintReadiness.current === 'ready' && readHostActivelyViewed() && (canStir?.() ?? true), [canStir]);
     const stir = React.useCallback(() => {
         if (mode !== 'animated' || !canWake()) return null;
         const now = performance.now();
@@ -145,5 +148,5 @@ export function useHomeGlyphField(input: Readonly<{
             stirs: current.stirs, ripples: current.ripples });
     }, [mode, planet, quiet, strength]);
     const readDurationS = React.useCallback(() => (run.current?.lastStir ?? 0) + glyphFieldDurationS, []);
-    return { epoch, layer, readDurationS, settle, stir };
+    return { epoch, layer, readDurationS, settle, stir, paintReadiness };
 }

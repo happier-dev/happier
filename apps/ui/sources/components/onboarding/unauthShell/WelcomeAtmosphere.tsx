@@ -89,7 +89,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   // A destination under the opening (the hidden native window, or under the in-app scene) keeps a painted Still
   // frame ready for the hand-off.
   const mode = !pane || replicaPaints ? 'off' : reducedMotion || !viewed || arrivalEpoch !== null ? 'still' : 'animated';
-  const { layer: fieldLayer, epoch, readDurationS, settle, stir } = useHomeGlyphField({
+  const { layer: fieldLayer, epoch, readDurationS, settle, stir, paintReadiness } = useHomeGlyphField({
     mode,
     arriving: false,
     host: props.host,
@@ -135,16 +135,19 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   } : null;
   const shiftX = onHomeGrid?.x ?? 0, shiftY = onHomeGrid?.y ?? 0;
   // A surface that only paints Still frames cannot glide; its planet leaves with the page.
-  const paintsStill = React.useRef(false);
   React.useLayoutEffect(() => {
     if (!geometry) return;
     return registerWelcomePlanet(() => {
-      if (paintsStill.current) return null;
+      if (paintReadiness.current === 'still') return null;
       const pose = poseMove.current && epoch !== null
         ? sampleWelcomePose(poseMove.current, geometry, (performance.now() - epoch) / 1000) : geometry;
       return offsetPlanetGeometry(pose, origin.current.x, origin.current.y);
     });
-  }, [epoch, geometry]);
+  }, [epoch, geometry, paintReadiness]);
+  const onReady = React.useCallback((readiness: GlyphSurfaceReadiness) => {
+    paintReadiness.current = readiness;
+    openingPaint?.onPainted?.(readiness);
+  }, [openingPaint, paintReadiness]);
   // In-app, the opening's planet falls here, beneath the Welcome's text, while the scene above draws its digits.
   const openingPlanet = React.useMemo(
     () => (pane && openingPaint?.planet ? openingPaint.planet.create(pane, props.state) : null),
@@ -164,7 +167,6 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
       soft: props.phone,
     });
     return (seconds: number, readiness?: GlyphSurfaceReadiness) => {
-      paintsStill.current = readiness === 'still';
       if (gliding?.planet) {
         const pose = offsetPlanetGeometry(homeArrivalPlanetPose(gliding.planet, gliding.epoch === null ? 0 : seconds), -origin.current.x - shiftX, -origin.current.y - shiftY);
         const dots = fieldLayer(epoch === null || gliding.epoch === null ? 0 : (gliding.epoch - epoch) / 1000 + seconds, pose);
@@ -214,7 +216,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
           theme={theme.dark ? 'dark' : 'light'}
           motion={motion}
           warmWhenHidden={arrivalEpoch !== null}
-          onReady={openingPaint?.onPainted}
+          onReady={onReady}
           style={gliding ? { transform: [{ translateX: shiftX }, { translateY: shiftY }] } : undefined}
           testID="welcome-planet"
         />

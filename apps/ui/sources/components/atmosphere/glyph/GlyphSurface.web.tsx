@@ -406,7 +406,8 @@ export const GlyphSurface = React.memo(function GlyphSurface({
         };
     }, [copyLastWebFrame, dpr, cellH, cellW]);
     const paint = React.useCallback((seconds: number, digitSeconds = 0) => {
-        const state = prepared.current;
+        // Backend loss/restoration changes the paint target even if motion stays reduced.
+        const state = ready ? prepared.current : null;
         const canvas = webgl.current;
         const staticCanvas = still.current;
         if (!canvas || !staticCanvas || pixelWidth <= 0 || pixelHeight <= 0) return;
@@ -492,7 +493,7 @@ export const GlyphSurface = React.memo(function GlyphSurface({
             onReadyRef.current?.(readiness);
         }
         onPaintRef.current?.();
-    }, [cellH, cellW, copyLastWebFrame, dpr, height, motion, pixelHeight, pixelWidth, readiness, sample, scene, theme, width]);
+    }, [cellH, cellW, copyLastWebFrame, dpr, height, motion, pixelHeight, pixelWidth, ready, readiness, sample, scene, theme, width]);
     React.useImperativeHandle(drawAtRef, () => readiness ? paint : (() => {}), [paint, readiness]);
     useGlyphClock(motion, readiness, paint, warmWhenHidden, viewport, digitCadence);
 

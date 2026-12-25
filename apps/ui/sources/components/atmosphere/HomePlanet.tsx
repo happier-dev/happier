@@ -128,7 +128,7 @@ export const HomePlanet = React.memo(function HomePlanet(
   }, [height, planet, planetBottom, props.viewport, showBackdrop]);
   const presentation = useLayoutPresentationSignal();
   const canStir = React.useCallback(() => presentation.get() && viewport?.get() !== 'hidden', [presentation, viewport]);
-  const { epoch: fieldEpoch, layer: fieldLayer, readDurationS, settle: settleField } = useHomeGlyphField({
+  const { epoch: fieldEpoch, layer: fieldLayer, readDurationS, settle: settleField, paintReadiness } = useHomeGlyphField({
     mode, arriving: !hidden && props.arrive === 'instant',
     quiet: props.fieldQuiet, host: props.fieldHost, nativeTap: props.fieldTap, scrollY: props.fieldScrollY,
     strength: homeFieldStrength(intensity, { phone: props.phone }), planet: planet ? geometry ?? undefined : undefined,
@@ -143,10 +143,11 @@ export const HomePlanet = React.memo(function HomePlanet(
   if (props.hidden) heldHidden.current = true;
   const onDrawn = React.useRef(props.onDrawn);
   onDrawn.current = props.onDrawn;
-  const onReady = React.useCallback(() => {
+  const onReady = React.useCallback((readiness: GlyphSurfaceReadiness) => {
+    paintReadiness.current = readiness;
     setDrawn(true);
     onDrawn.current?.();
-  }, []);
+  }, [paintReadiness]);
   const [answerEpoch, setAnswerEpoch] = React.useState<number | null>(null);
   const onAnswer = React.useCallback(() => {
     if (presentation.get() && (!viewport || viewport.get() === 'all')) setAnswerEpoch(performance.now());

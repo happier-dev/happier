@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import type { GlyphFrame, GlyphLayer } from '@happier-dev/brand/glyph-scene';
 
 const spyState = vi.hoisted(() => ({
@@ -54,17 +55,15 @@ vi.mock('./glyphRaster.web', async (importOriginal) => {
     };
 });
 
-function createFakeCanvas(doc: Document): HTMLCanvasElement {
-    const canvas = {
+function createFakeCanvas(doc: Document, gl?: WebGL2RenderingContext): HTMLCanvasElement {
+    const canvas = Object.assign(new EventTarget(), {
         width: 0,
         height: 0,
         dataset: {} as Record<string, string>,
         style: { visibility: 'hidden' },
         ownerDocument: doc,
-        addEventListener() {},
-        removeEventListener() {},
         getContext(kind: string) {
-            if (kind === 'webgl2') return null; // Force still fallback (Headless Chromium J1/J3 path!)
+            if (kind === 'webgl2') return gl ?? null;
             if (kind !== '2d') return null;
             return {
                 canvas,
@@ -87,7 +86,7 @@ function createFakeCanvas(doc: Document): HTMLCanvasElement {
                 fillRect() {},
             };
         },
-    } as unknown as HTMLCanvasElement;
+    }) as unknown as HTMLCanvasElement;
     return canvas;
 }
 
@@ -122,6 +121,47 @@ describe('GlyphSurface.web still-paint & visibility cost contracts (W24-D)', () 
         intensity: 'quiet',
         digits: true,
     } as unknown as GlyphLayer];
+
+    it('paints exactly one visible fallback after WebGL loss with reduced motion enabled', async () => {
+        // The real web painter and clock run against a GPU boundary that accepts WebGL calls.
+        const newResource = () => ({});
+        const draw = vi.fn();
+        const gl = new Proxy({
+            getExtension: () => null, isContextLost: () => false,
+            createProgram: newResource, createShader: newResource, createTexture: newResource,
+            createVertexArray: newResource, createBuffer: newResource,
+            getShaderParameter: () => true, getProgramParameter: () => true, drawArraysInstanced: draw,
+        }, {
+            get: (target, key) => Reflect.get(target, key) ?? (/^[A-Z_0-9]+$/.test(String(key)) ? 0 : () => {}),
+        }) as unknown as WebGL2RenderingContext;
+        const canvas = createFakeCanvas(fakeDoc, gl);
+        const fallback = createFakeCanvas(fakeDoc);
+        const painted = vi.fn();
+        const canvases = [canvas, fallback];
+        setReducedMotionPreferenceOverride(true);
+        const screen = await renderScreen(
+            <PluginSurfaceFocusEligibilityProvider active>
+                <GlyphSurface width={64} height={48} pixelRatio={1} theme="dark" scene={makePlanetLayers(213)} onWebPaint={painted} />
+            </PluginSurfaceFocusEligibilityProvider>,
+            { createNodeMock: (element) => element.type === 'canvas' ? canvases.shift() : null },
+        );
+        try {
+            await vi.waitFor(() => expect(canvas.style.visibility).toBe('visible'));
+            expect(fallback.style.visibility).toBe('hidden');
+            expect(draw).toHaveBeenCalled();
+            painted.mockClear();
+            const loss = new Event('webglcontextlost', { cancelable: true });
+            await act(() => { canvas.dispatchEvent(loss); });
+            expect(loss.defaultPrevented).toBe(true);
+            expect(canvas.style.visibility).toBe('hidden');
+            expect(fallback.style.visibility).toBe('visible');
+            expect(painted.mock.calls).toEqual([[fallback]]);
+            expect(spyState.rasterCalls).toBe(1);
+        } finally {
+            await screen.unmount();
+            setReducedMotionPreferenceOverride(null);
+        }
+    });
 
     it('skips sample() and paintWebStill() when a parent re-render passes a fresh scene closure with identical layers', async () => {
         let readyCount = 0;
