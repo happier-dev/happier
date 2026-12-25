@@ -1,3 +1,4 @@
+import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { carryActionFailureDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema,
@@ -67,7 +68,7 @@ export async function resolveRunnerCredentialSelectionCurrentness(
   if (eligibility.data.status === 'eligible') return { kind: 'available' };
   if (eligibility.data.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
     || eligibility.data.reason === 'share_again_required' || eligibility.data.reason === 'share_record_unavailable'
-    || eligibility.data.reason === 'shared_connection_changed') {
+    || isSharedConnectionRefusalCodeV1(eligibility.data.reason)) {
     return carryActionFailureDiagnostic({ kind: 'source_unavailable' as const, reason: eligibility.data.reason }, rawEligibility);
   }
   if (eligibility.data.reason === 'model_unavailable') {

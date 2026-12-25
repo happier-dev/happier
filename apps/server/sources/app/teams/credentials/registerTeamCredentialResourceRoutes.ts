@@ -13,8 +13,7 @@ import { TeamCredentialDirectMaterialCensusOutputV1Schema } from '@happier-dev/p
 import { PROVIDER_BROKER_READINESS_AUTHORIZE_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveTeamCredentialExternalApiAvailability } from '@happier-dev/protocol/features/payload/capabilities/teamCredentialCapabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { parseProviderContributionIdentityV1 } from "@happier-dev/protocol/providers/contribution-identity";
-import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { z } from "zod/mini";
 import { logger } from "@/utils/logging/log";
 import type { Fastify } from "@/app/api/types";
@@ -65,8 +64,8 @@ import {
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { projectSourceAuthenticationReadiness } from './sourceReadiness';
 import { projectMachinePoolPrivateLabelForRecipient } from '@/app/machines/pools/privateLabels';
-import { projectTeamCredentialBrokerSourceRefusal, projectTeamCredentialShareRefusal,
-    readTeamCredentialBrokerReadiness, readTeamCredentialBrokerSourceEligibility, type TeamCredentialBrokerEligibility } from './brokerReadiness';
+import { decideTeamCredentialBrokerSource, projectTeamCredentialShareRefusal, readTeamCredentialBrokerReadiness,
+    readTeamCredentialBrokerSourceEligibility, readTeamCredentialProviderConnectionPresentation, type TeamCredentialBrokerEligibility } from './brokerReadiness';
 import {
     prepareTeamCredentialRecipientMaterialInTx,
     readTeamCredentialDirectMaterialCensusInTx,
@@ -145,46 +144,6 @@ function projectTeamCredentialBrokerTargets(
 }
 type TeamCredentialResourceTestCandidate = z.infer<typeof DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema>
     | Readonly<{ status: 'unavailable'; reason: 'response_invalid' }>;
-
-async function readTeamCredentialProviderConnectionPresentation(
-    app: Fastify,
-    input: Readonly<{
-        custodianAccountId: string;
-        machineId: string;
-        source: Extract<NonNullable<TeamCredentialResourceSummary['source']>, { kind: 'provider_connection' }>;
-    }>,
-) {
-    const rpc = await app.forwardRpcForUser({
-        userId: input.custodianAccountId,
-        method: `${input.machineId}:${RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE}`,
-        params: { machineId: input.machineId, connectionId: input.source.connectionId },
-    });
-    if (!rpc.ok) return { status: 'unknown' } as const;
-    const parsed = DaemonProviderConnectionsDescribeResponseV1Schema.safeParse(rpc.result);
-    if (!parsed.success || parsed.data.status !== 'success') return { status: 'unknown' } as const;
-    const connection = parsed.data.connections.find(candidate => candidate.connectionId === input.source.connectionId);
-    if (!connection) return { status: 'changed' } as const;
-    const offer = connection.teamCredentialSourceOffer;
-    if (offer === null
-        || offer.connectionId !== input.source.connectionId
-        || offer.connectionSecurityFingerprint !== input.source.connectionSecurityFingerprint
-        || offer.credentialSlotId !== input.source.credentialSlotId) {
-        return { status: 'changed' } as const;
-    }
-    // A provider set up by hand has no plugin declaration. It is as current as a declared one.
-    if (connection.contributionKey === null) {
-        return { status: 'current', sourcePresentation: { kind: 'provider' as const, provider: null } } as const;
-    }
-    const contribution = parseProviderContributionIdentityV1(connection.contributionKey);
-    if (contribution === null) return { status: 'unknown' } as const;
-    return {
-        status: 'current',
-        sourcePresentation: {
-            kind: 'provider' as const,
-            provider: { identity: contribution.identity, definitionRevision: 1 as const },
-        },
-    } as const;
-}
 
 async function readTeamCredentialResourceCandidates(
     app: Fastify,
@@ -709,55 +668,33 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
         const eligibility = resource.brokerPlacement?.kind === 'machine_pool'
             ? eligibilityByPoolId.get(resource.brokerPlacement.poolId) ?? []
             : candidateMachineIds.length === 0 ? [] : await readBrokerEligibility(resource, source, candidateMachineIds);
-        const hasEligibleSource = eligibility.some(candidate => candidate.eligibility?.status === 'eligible');
-        const brokerRefusalReason = readTeamCredentialBrokerRefusalReason(eligibility.map(({ eligibility }) => (
-            eligibility?.status === 'unavailable' ? eligibility.reason : null
-        )));
-        let sourcePresentation = resource.sourcePresentation;
-        let providerSourceState: 'current' | 'changed' | 'unknown' = source.kind === 'provider_connection' ? 'unknown' : 'current';
-        if (source.kind === 'provider_connection') {
-            const presentations = await Promise.all(candidateMachineIds.map(machineId =>
-                readProviderPresentation(resource, source, machineId)));
-            const current = presentations.find(presentation => presentation.status === 'current');
-            if (current) {
-                providerSourceState = 'current';
-                sourcePresentation = current.sourcePresentation;
-            } else if (presentations.some(presentation => presentation.status === 'changed')) {
-                providerSourceState = 'changed';
-            }
-        }
-        // A Provider connection can still match its offer while the broker has no usable model.
-        const sourceRefusal = projectTeamCredentialBrokerSourceRefusal(eligibility);
-        const sourceReadiness = source.kind === 'provider_connection' && providerSourceState === 'changed'
-            ? sourceRefusal ?? { kind: 'source_unavailable' as const }
-            : source.kind === 'provider_connection' && sourceRefusal?.reason === undefined
-                ? null
-                : sourceRefusal;
+        const decided = decideTeamCredentialBrokerSource(source, eligibility, source.kind === 'provider_connection'
+            ? await Promise.all(candidateMachineIds.map(machineId => readProviderPresentation(resource, source, machineId))) : []);
+        const sourcePresentation = decided.sourcePresentation ?? resource.sourcePresentation;
         const nonBrokerAllowed = resource.deliveryPolicy.preferredAllowedModes.some(route => route !== 'brokered');
         const brokerReady = nonBrokerAllowed
-            ? hasEligibleSource
-            : !placementReadiness.has(resource.id) && hasEligibleSource;
+            ? decided.ready
+            : !placementReadiness.has(resource.id) && decided.ready;
         const brokerObservationUnknown = presence.state !== 'known'
-            || eligibility.some(candidate => candidate.eligibility === null)
-            || selectedPool?.availability === 'not_verified'
-            || (hasEligibleSource && source.kind === 'provider_connection' && providerSourceState === 'unknown');
+            || decided.unanswered
+            || selectedPool?.availability === 'not_verified';
         const readiness = !resource.enabled
             || resource.readiness.kind === 'resource_corrupt'
             || resource.readiness.kind === 'source_unavailable'
             ? resource.readiness
             : source.kind !== 'provider_connection' && nonBrokerAllowed
                 ? resource.readiness
-            : sourceReadiness
-            ? sourceReadiness
+            : decided.readiness
+            ? decided.readiness
             : !nonBrokerAllowed && placementReadiness.has(resource.id)
                 ? placementReadiness.get(resource.id)!
-            : brokerReady && (source.kind !== 'provider_connection' || providerSourceState === 'current')
+            : brokerReady
                 ? { kind: 'available' as const }
                 : resource.readiness.kind === 'update_required' && selectedTarget?.availability !== 'offline'
                     ? resource.readiness
                     : {
                         kind: 'broker_unavailable' as const,
-                        ...(brokerRefusalReason !== null ? { reason: brokerRefusalReason }
+                        ...(decided.unavailableReason !== null ? { reason: decided.unavailableReason }
                             : brokerObservationUnknown ? { reason: 'projection_unavailable' as const } : {}),
                     };
         const recoveryAction = !resource.enabled

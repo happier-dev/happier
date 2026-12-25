@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
+import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { Fastify } from '@/app/api/types';
 import { readTeamCredentialBrokerPoolCandidateMachineIds } from './brokerPlacementResolver';
@@ -222,12 +223,13 @@ export async function projectTeamCredentialCatalogModels(
             delete resource.deliveryUnavailableReason;
         } else if (resource.providerModels.length === 0) {
             if (!reasons?.length) continue;
-            if (reasons.includes('shared_connection_changed')) {
-                resource.readiness = { kind: 'source_unavailable', reason: 'shared_connection_changed' };
+            const connectionRefusal = reasons.find(isSharedConnectionRefusalCodeV1);
+            if (connectionRefusal) {
+                resource.readiness = { kind: 'source_unavailable', reason: connectionRefusal };
                 resource.recoveryAction = 'source_owner_action';
                 continue;
             }
-            const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && reason !== 'shared_connection_changed');
+            const brokerReasons = reasons.filter(reason => reason !== 'connected_service_credential_reconnect_required' && !isSharedConnectionRefusalCodeV1(reason));
             const reason = brokerReasons.every(candidate => candidate === brokerReasons[0]) ? brokerReasons[0]! : 'projection_unavailable';
             // The computer answered; what it could not open is the connection's key, and that is the cause to name.
             if (reason === 'provider_secret_unavailable' || reason === 'provider_secret_missing') {

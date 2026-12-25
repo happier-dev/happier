@@ -20862,6 +20862,10 @@ const german: TeamsTranslationRoot = {
                 connectionChanged: "Diese Verbindung wurde geändert.",
                 connectionChooseAgain: "Wähle sie erneut aus, um die neue Version zu teilen.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} hat diese geteilte Verbindung geändert. Bitte die Person, sie erneut zu teilen.`,
+                connectionOff: "Diese geteilte Verbindung ist ausgeschaltet.",
+                connectionTurnOn: "Schalte sie ein, damit dein Team sie nutzen kann.",
+                connectionOffAsk: "Bitte die Person, die dies geteilt hat, sie einzuschalten.",
+                connectionOffNamed: ({ name }: { name: string }) => `Diese geteilte Verbindung ist ausgeschaltet. Bitte ${name}, sie einzuschalten.`,
                 checkFailed: "Es konnte nicht geprüft werden, ob dies erneut geteilt werden muss.",
                 keyTitle: "Teile von einem Gerät mit deinem Verschlüsselungsschlüssel",
                 keyBody: "Auf diesem Gerät fehlt dein Verschlüsselungsschlüssel, daher kannst du von hier aus nicht teilen. Nutze ein Gerät, das ihn hat, oder füge den Schlüssel hier hinzu.",
@@ -20878,6 +20882,7 @@ const german: TeamsTranslationRoot = {
                 sourceUnnamed: "Es konnte nicht gelesen werden, um welches Konto es geht. Daher kann es gerade nicht erneut geteilt werden.",
             },
             unavailableShort: {
+                connectionOff: 'Ausgeschaltet',
                 brokerOffline: 'Rechner offline',
                 sourceRemoved: 'Quelle entfernt',
                 updateNeeded: 'Update nötig',
@@ -20886,6 +20891,7 @@ const german: TeamsTranslationRoot = {
                 askOwner: 'Inhaber fragen',
             },
             recovery: {
+                openConnection: 'Verbindung öffnen',
                 openSettings: 'Zugangsdaten-Einstellungen \u00f6ffnen',
                 selectBroker: 'Rechner auswählen',
                 ownerHandoff: 'Bitte die Person, die diese Zugangsdaten geteilt hat, sie zu reparieren',
@@ -20997,6 +21003,7 @@ const german: TeamsTranslationRoot = {
                 mixed: 'Gemischte Zustellung',
             },
             state: {
+                checking: 'Wird geprüft…',
                 available: 'Verf\u00fcgbar',
                 needsAttention: 'Ben\u00f6tigt Aufmerksamkeit',
                 disabled: 'Deaktiviert',

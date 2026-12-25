@@ -232,7 +232,7 @@ describe('Provider Connection Team broker source', () => {
     });
     if (kind === 'loopback') {
       // Consent for all Machines covers public addresses only; this Machine has none of its own.
-      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'provider_not_enabled_on_machine' } });
+      await expect(opening).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_off' } });
       expect(requests).toEqual([]);
       return;
     }
@@ -741,7 +741,7 @@ describe('Provider Connection Team broker source', () => {
       headers: {},
       body: new TextEncoder().encode('{"model":"gateway-model"}'),
       signal: controller.signal,
-    })).rejects.toMatchObject({ failure: { ok: false, reasonCode: 'provider_connection_disabled' } });
+    })).rejects.toMatchObject({ failure: { ok: false, reasonCode: 'shared_connection_off' } });
     // The next credential acquisition refuses a withdrawn source grant.
     // Home request admission owns resource/member withdrawal and retirement.
     expect(credentialValues).toEqual(['Bearer source-secret', 'Bearer source-secret']);
@@ -1347,7 +1347,7 @@ describe('Provider Connection Team broker source', () => {
       pathAndQuery: '/v1/responses',
       method: 'POST',
       body: new TextEncoder().encode('{}'),
-    })).rejects.toMatchObject({ failure: { reasonCode: 'provider_connection_disabled' } });
+    })).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_off' } });
     expect(upstreamRequests).toHaveLength(2);
     await lifetime.close();
     expect(custody.acquire).not.toHaveBeenCalled();

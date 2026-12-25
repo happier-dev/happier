@@ -1,12 +1,13 @@
 import { z } from '../zodRuntimePolicy.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
 import { ProviderErrorV1Schema, sharedConnectionErrorV1 } from '../providers/errors.js';
+import { isSharedConnectionRefusalCodeV1, SHARED_CONNECTION_REFUSAL_CODES_V1 } from '../providers/sharedConnectionRefusalV1.js';
 import { ProviderBrokerApplicationBindingV1Schema } from '../providers/brokerRouteGrantV1.js';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionGroupV1, type DaemonProviderModelProjectionRowV1 } from './providers.js';
 
 export const TEAM_CREDENTIAL_SOURCE_MODEL_PROJECTION_FAILURE_REASONS_V1 = [
   'response_invalid', 'projection_unavailable', 'not_granted', 'incompatible',
-  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired, 'shared_connection_changed',
+  CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired, ...SHARED_CONNECTION_REFUSAL_CODES_V1,
 ] as const;
 
 export type TeamCredentialSourceModelProjectionFailureV1 = Readonly<{
@@ -30,7 +31,7 @@ export function admitTeamCredentialSourceModelRowsV1(response: unknown):
   if (parsed.data.status === 'error') {
     const error = sharedConnectionErrorV1(parsed.data.error);
     return { status: 'unavailable', reason: error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-      || error.code === 'shared_connection_changed'
+      || isSharedConnectionRefusalCodeV1(error.code)
       ? error.code : error.code === 'provider_incompatible_with_agent'
         ? 'incompatible' : 'projection_unavailable', error };
   }
@@ -38,8 +39,9 @@ export function admitTeamCredentialSourceModelRowsV1(response: unknown):
   let failure: TeamCredentialSourceModelProjectionFailureV1 | undefined;
   const rows = projection.groups.flatMap(group => {
     if (!group.authorization.authorized) {
-      failure ??= { status: 'unavailable', reason: group.authorization.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-        ? group.authorization.error.code : 'not_granted', error: group.authorization.error };
+      const error = sharedConnectionErrorV1(group.authorization.error);
+      failure ??= { status: 'unavailable', reason: error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+        || isSharedConnectionRefusalCodeV1(error.code) ? error.code : 'not_granted', error };
       return [];
     }
     if (!group.sourceRevision) {

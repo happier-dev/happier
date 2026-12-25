@@ -21069,6 +21069,10 @@ const catalan: TeamsTranslationRoot = {
                 connectionChanged: "Aquesta connexió s’ha canviat.",
                 connectionChooseAgain: "Torna-la a triar per compartir la versió nova.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} ha canviat aquesta connexió compartida. Demana-li que la torni a compartir.`,
+                connectionOff: "Aquesta connexió compartida està desactivada.",
+                connectionTurnOn: "Activa-la perquè el teu equip la pugui fer servir.",
+                connectionOffAsk: "Demana a la persona que l’ha compartida que l’activi.",
+                connectionOffNamed: ({ name }: { name: string }) => `Aquesta connexió compartida està desactivada. Demana a ${name} que l’activi.`,
                 checkFailed: "No s’ha pogut comprovar si cal tornar-la a compartir.",
                 keyTitle: "Comparteix des d’un dispositiu amb la teva clau de xifratge",
                 keyBody: "Aquest dispositiu no té la teva clau de xifratge, així que no pots compartir des d’aquí. Fes servir un dispositiu que la tingui o afegeix la clau a aquest.",
@@ -21085,6 +21089,7 @@ const catalan: TeamsTranslationRoot = {
                 sourceUnnamed: "No s’ha pogut llegir quin compte és, així que ara no es pot tornar a compartir.",
             },
             unavailableShort: {
+                connectionOff: 'Desactivada',
                 brokerOffline: 'Màquina fora de línia',
                 sourceRemoved: 'Font eliminada',
                 updateNeeded: 'Cal actualitzar',
@@ -21093,6 +21098,7 @@ const catalan: TeamsTranslationRoot = {
                 askOwner: 'Demana-ho al propietari',
             },
             recovery: {
+                openConnection: 'Obre la connexió',
                 openSettings: 'Obre la configuraci\u00f3 de la credencial',
                 selectBroker: 'Tria una màquina',
                 ownerHandoff: 'Demana a qui ha compartit aquesta credencial que l’arregli',
@@ -21204,6 +21210,7 @@ const catalan: TeamsTranslationRoot = {
                 mixed: 'Lliurament mixt',
             },
             state: {
+                checking: 'S’està comprovant…',
                 available: 'Disponible',
                 needsAttention: 'Necessita atenci\u00f3',
                 disabled: 'Desactivada',

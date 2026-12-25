@@ -1,3 +1,4 @@
+import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { TeamCredentialResourceTestApplicationRequestV1Schema } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import type { TeamCredentialResourceTestApplicationRequestV1, TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams';
@@ -74,7 +75,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   }, caught, 'provider.broker_eligibility'));
   if (source.status === 'unavailable') return source;
   if (source.status === 'error') return withActionFailureCauseDiagnostic({ status: 'unavailable' as const, reason: source.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-    || source.error.code === 'shared_connection_changed'
+    || isSharedConnectionRefusalCodeV1(source.error.code)
     ? source.error.code : 'source_unavailable' as const }, source.error, 'provider.broker_eligibility');
   const sameApplication = source.catalogs.filter(catalog => pluginJsonValuesEqual(catalog.application, input.application));
   if (sameApplication.length === 0) return { status: 'unavailable', reason: 'application_unavailable' };
@@ -108,7 +109,7 @@ async function readTeamCredentialResourceSourceCatalogs(
   const source = await input.readSourceModelCatalogs({ machineId: input.machineId, source: input.source,
     application: input.application, refreshPolicy: input.refreshPolicy }, input.signal);
   if (source.status !== 'success') throw { status: 'unavailable', reason: source.error.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
-    ? source.error.code : 'projection_unavailable', error: source.error };
+    || isSharedConnectionRefusalCodeV1(source.error.code) ? source.error.code : 'projection_unavailable', error: source.error };
   return source.catalogs.flatMap(catalog => {
     if (!SUPPORTED_RESOURCE_TEST_PROTOCOLS.has(catalog.application.protocol)) return [];
     const resolver = createTeamCredentialModelCatalogResolver({ resourceId: input.resourceId,

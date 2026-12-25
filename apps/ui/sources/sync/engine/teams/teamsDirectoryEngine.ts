@@ -11,6 +11,7 @@ import {
     type TeamsListInputV1,
     type TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
+import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { readConnectedServicesAccountChangeV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -46,6 +47,7 @@ import {
     applyTeamCredentialResource,
     applyTeamCredentialResourceFailure,
     applyTeamCredentialResourceCatalogWave,
+    type TeamCredentialResourceCatalogUpdate,
     applyTeamCredentialResourcesFailure,
     applyTeamCredentialResourcesPage,
     beginTeamCredentialResourceLoad,
@@ -984,21 +986,35 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
         if (resourceId !== undefined) {
             // An exact recipient request is admitted by the same Action as discovery.
             // The Home selects a single persisted resource and returns its reader envelope.
-            const outcome = await runTeamAction({
-                scope,
-                actionId: 'teams.credentials.entitled.list',
-                input: { teamId: address.teamId, resourceId },
-                parse: value => TeamCredentialResourceEntitledPageV1Schema.parse(value),
-                executorOptions: { homeDomainReadCurrentness: context.isCurrent },
-                signal,
-            }).catch(() => null);
+            const read = async (observeSource: boolean): Promise<TeamCredentialResourceCatalogUpdate> => {
+                const outcome = await runTeamAction({
+                    scope,
+                    actionId: 'teams.credentials.entitled.list',
+                    input: { teamId: address.teamId, resourceId, ...(observeSource ? { observeSource: true as const } : {}) },
+                    parse: value => TeamCredentialResourceEntitledPageV1Schema.parse(value),
+                    executorOptions: { homeDomainReadCurrentness: context.isCurrent },
+                    signal,
+                }).catch(() => null);
+                return outcome?.kind === 'succeeded'
+                    ? { ...target, kind: 'success', observedAt: Date.now(), resources: outcome.value.resources.filter(
+                        row => row.id === resourceId && row.teamId === address.teamId,
+                    ) }
+                    : { ...target, kind: 'failure', error: outcome ? toSnapshotError(outcome.failure)
+                        : { kind: 'unknown', retryable: true, code: null } };
+            };
+            // A reload keeps what it shows until the sharer's computer has answered again.
+            const known = Boolean(getTeamCredentialResourceCatalogSnapshot(scope, address, undefined, undefined, resourceId)?.data?.length);
+            const first = await read(known);
             if (!context.isCurrent()) return;
-            applyTeamCredentialResourceCatalogWave([outcome?.kind === 'succeeded'
-                ? { ...target, kind: 'success', observedAt: Date.now(), resources: outcome.value.resources.filter(
-                    row => row.id === resourceId && row.teamId === address.teamId,
-                ) }
-                : { ...target, kind: 'failure', error: outcome ? toSnapshotError(outcome.failure)
-                    : { kind: 'unknown', retryable: true, code: null } }]);
+            if (known || first.kind !== 'success' || !first.resources.some(isTeamCredentialSourceUnobserved)) {
+                applyTeamCredentialResourceCatalogWave([first]);
+                return;
+            }
+            // The share shows at once; whether its connection works comes when its owner's computer answers.
+            applyTeamCredentialResourceCatalogWave([first, { ...target, kind: 'start' }]);
+            const observed = await read(true);
+            if (!context.isCurrent()) return;
+            applyTeamCredentialResourceCatalogWave([observed]);
             return;
         }
         const demands = new Map<string, CredentialCatalogLoad[]>();

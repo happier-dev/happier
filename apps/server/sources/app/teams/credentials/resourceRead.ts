@@ -980,6 +980,8 @@ type CredentialReadInput = Readonly<{
     authentication: TeamOperationAuthenticationContext;
     application?: ProviderBrokerApplicationBindingV1;
     executionMachineId?: string;
+    /** The read of one exact resource whose Provider connection the sharer's computer is asked about. */
+    observeSource?: true;
     cursor?: string;
     limit?: number;
     filter?: 'all' | 'needs_attention' | 'brokered' | 'direct' | 'external_api';
@@ -1294,7 +1296,8 @@ async function readAdmittedTeamCredentialCatalogInTx(tx: Tx, input: Omit<Credent
         hasCurrentDirectMaterial: resource.mayReceiveDirect && resource.directMaterialState === 'current',
         credentialSource: (() => {
             const source = projectionFactsByResourceId.get(row.id)?.source;
-            return source?.kind === 'connected_account' && !source.providerPurpose
+            return (source?.kind === 'connected_account' && !source.providerPurpose)
+                || (source?.kind === 'provider_connection' && input.observeSource)
                 ? { source, teamId: row.teamId, resourceRevision: row.revision }
                 : null;
         })(),

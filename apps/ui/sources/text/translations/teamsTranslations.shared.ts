@@ -1227,6 +1227,10 @@ export const english = {
                 connectionChanged: "This connection was changed.",
                 connectionChooseAgain: "Choose it again to share the new version.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} changed this shared connection. Ask them to share it again.`,
+                connectionOff: "This shared connection is turned off.",
+                connectionTurnOn: "Turn it on so your Team can use it.",
+                connectionOffAsk: "Ask the person who shared this to turn it on.",
+                connectionOffNamed: ({ name }: { name: string }) => `This shared connection is turned off. Ask ${name} to turn it on.`,
                 checkFailed: "Couldn’t check whether this needs to be shared again.",
                 keyTitle: "Share from a device with your encryption key",
                 keyBody: "This device doesn’t have your encryption key, so you can’t share from here. Use a device that has it, or add the key to this one.",
@@ -1243,6 +1247,7 @@ export const english = {
                 sourceUnnamed: "Couldn’t read which account this is, so it can’t be shared again right now.",
             },
             unavailableShort: {
+                connectionOff: 'Turned off',
                 brokerOffline: 'Machine offline',
                 sourceRemoved: 'Source removed',
                 updateNeeded: 'Update needed',
@@ -1251,6 +1256,7 @@ export const english = {
                 askOwner: 'Ask the owner',
             },
             recovery: {
+                openConnection: 'Open connection',
                 openSettings: 'Open credential settings',
                 selectBroker: 'Choose a machine',
                 ownerHandoff: 'Ask the person who shared this credential to fix it',
@@ -1362,6 +1368,7 @@ export const english = {
                 mixed: 'Mixed delivery',
             },
             state: {
+                checking: 'Checking…',
                 available: 'Available',
                 needsAttention: 'Needs attention',
                 disabled: 'Disabled',

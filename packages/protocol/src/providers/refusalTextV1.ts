@@ -62,6 +62,7 @@ const ERROR_SUMMARIES = {
   provider_authorization_changed: 'Provider authorization changed during the request.',
   share_again_required: 'The person who shared this account has to share it again.',
   shared_connection_changed: 'This shared connection was changed. The person who shared it has to share it again.',
+  shared_connection_off: 'This shared connection is turned off. The person who shared it has to turn it on.',
   share_record_unavailable: 'Whether this account is still shared could not be checked. Try again.',
   provider_binding_changed: 'The persisted Provider binding no longer matches.',
   provider_switch_unsupported: 'The running session cannot switch Provider bindings.',

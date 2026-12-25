@@ -1,3 +1,4 @@
+import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { z } from 'zod/mini';
 import { randomUUID } from 'node:crypto';
@@ -10,7 +11,7 @@ import { readLeasedConnectedAccountService } from '@/daemon/connectedServices/pu
 import { connectedAccountProjectionFamily } from '@/plugins/projection/registry/connectedAccounts';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
-import { createProviderErrorV1, ProviderErrorV1Schema, sharedConnectionErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorV1Schema, sharedConnectionErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { resolveProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/providers/catalog/currentSelectionRecoveryV1';
@@ -131,6 +132,13 @@ import type { PrepareTeamCredentialNativeProviderSourceResult } from '@/provider
 export type ProviderModelManagementFeatureGate = Readonly<{
   isEnabled(featureId: 'providers' | 'providers.localModelManagement'): boolean;
 }>;
+
+/** Why nobody can use this shared connection now, in the words for the people it is shared with. */
+function readSharedConnectionRefusal(observation: Awaited<ReturnType<typeof readProviderConnectionSourceCatalog>>): ProviderErrorV1 | null {
+  if (observation.status !== 'success') return sharedConnectionErrorV1(observation.error);
+  const { authorization } = observation.context.connection;
+  return authorization.authorized ? null : sharedConnectionErrorV1(createProviderErrorV1(authorization.errorCode));
+}
 
 function leasedCatalogParserResolver(lease: PluginRuntimeRegistryLease): ResolveContributedProviderCatalogParsers {
   return async identity => {
@@ -513,12 +521,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
           snapshot, registry, runtime: sourceRuntime, lifetime, readAdmittedSnapshot: () => readAdmittedSnapshot(undefined, signal, false),
           resolveAddresses: input.resolveAddresses, refreshPolicy: request.refreshPolicy, forceRefresh: request.forceRefresh });
-        if (observation.status !== 'success') return { ...observation, error: sharedConnectionErrorV1(observation.error) };
+        const refusal = readSharedConnectionRefusal(observation);
+        if (observation.status !== 'success') return { status: 'error', error: refusal ?? observation.error };
         if ((input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot)()?.scopeKey !== snapshot.scopeKey) {
           return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
         }
-        if (!observation.context.connection.authorization.authorized) return { status: 'error',
-          error: createProviderErrorV1(observation.context.connection.authorization.errorCode) };
+        if (refusal) return { status: 'error', error: refusal };
         return projectCurrentProviderConnectionBrokerCatalogs({ observation, registry, application: request.application });
       }
       const resolveSelection = input.resolveManagedPurposeBindingIntentSelection;
@@ -1672,7 +1680,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       return {
         status: 'unavailable' as const,
         reason: caught.reason === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired ? caught.reason
-          : 'error' in caught && ProviderErrorV1Schema.safeParse(caught.error).data?.code === 'shared_connection_changed' ? 'shared_connection_changed' as const
+          : isSharedConnectionRefusalCodeV1(caught.reason) ? caught.reason
           : caught.reason === 'incompatible' ? 'model_unavailable' as const : 'source_unavailable' as const,
       };
     });
@@ -1745,9 +1753,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
                 snapshot: snapshot!, registry, runtime: sourceRuntime, lifetime: createProviderOperationLifetime({ signal }),
                 resolveAddresses: input.resolveAddresses, refreshPolicy: 'current_only' });
-              if (observation.status !== 'success' && sharedConnectionErrorV1(observation.error).code === 'shared_connection_changed') {
-                return { status: 'unavailable' as const, reason: 'shared_connection_changed' as const };
-              }
+              const refusal = readSharedConnectionRefusal(observation)?.code;
+              if (isSharedConnectionRefusalCodeV1(refusal)) return { status: 'unavailable' as const, reason: refusal };
               return observation.status === 'success' && projectCurrentProviderConnectionBrokerCatalogs({ observation, registry }).catalogs.length > 0
                 ? { status: 'eligible' as const }
                 : { status: 'unavailable' as const, reason: 'source_unavailable' as const };
@@ -1800,11 +1807,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       snapshot, registry, runtime: sourceRuntime, lifetime: createProviderOperationLifetime({ signal: request.signal }),
       readAdmittedSnapshot: () => readAdmittedSnapshot(undefined, request.signal, false),
       resolveAddresses: input.resolveAddresses, refreshPolicy: 'current_only' });
-    if (observation.status !== 'success') {
-      const error = sharedConnectionErrorV1(observation.error);
-      if (error.code === 'shared_connection_changed') throw error;
-      return null;
-    }
+    const refusal = readSharedConnectionRefusal(observation);
+    if (refusal && isSharedConnectionRefusalCodeV1(refusal.code)) throw refusal;
+    if (observation.status !== 'success') return null;
     const { catalogs } = projectCurrentProviderConnectionBrokerCatalogs({ observation, registry, application: request.application });
     request.signal.throwIfAborted();
     const candidates = catalogs.flatMap((catalog) => {

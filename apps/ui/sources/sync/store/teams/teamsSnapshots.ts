@@ -1233,7 +1233,7 @@ type TeamCredentialResourceCatalogResult = TeamCredentialResourceCatalogAddress 
 
 type TeamCredentialResourceCatalogRefusal = TeamCredentialResourceCatalogAddress & Readonly<{ error: ScopedSnapshotError }>;
 
-type TeamCredentialResourceCatalogUpdate =
+export type TeamCredentialResourceCatalogUpdate =
     | (TeamCredentialResourceCatalogAddress & Readonly<{ kind: 'start' }>)
     | (TeamCredentialResourceCatalogResult & Readonly<{ kind: 'success' }>)
     | (TeamCredentialResourceCatalogRefusal & Readonly<{ kind: 'failure' }>);

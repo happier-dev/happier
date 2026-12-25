@@ -214,7 +214,7 @@ export function resolveSessionSpawnNewResultFailureMessage(
         ? result.launchError : undefined;
     const shared = !sharedConnection || !refusal ? null
         : refusal.code === 'provider_secret_unavailable' ? describeSharedUnreadableKey(sharedConnection)
-        : sharedConnection.brokered ? describeSharedModelRefusal(refusal.code, refusal.failureCause, sharedConnection.sharedBy) : null;
+        : describeSharedModelRefusal(refusal.code, refusal.failureCause, sharedConnection.sharedBy, sharedConnection.brokered === true);
     const message = shared ?? resolveSessionSpawnNewResultFailureBody(result, codePlacement);
     return requestId && codePlacement === 'inline' ? `${message}\n\n${t('session.startFailure.requestId', { id: requestId })}` : message;
 }

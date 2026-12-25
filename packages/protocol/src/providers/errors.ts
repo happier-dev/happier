@@ -2,6 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
+import { SHARED_CONNECTION_REFUSAL_CODES_V1, type SharedConnectionRefusalCodeV1 } from './sharedConnectionRefusalV1.js';
 import type { ProviderBindingCompatibilityV1 } from './compatibility/v1.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
@@ -29,7 +30,7 @@ export const ProviderErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'provider_endpoint_rate_limited', 'provider_endpoint_auth_required', 'provider_endpoint_unauthorized',
   'provider_probe_response_invalid', 'provider_model_not_found', 'provider_model_unloaded',
   'provider_model_config_option_unsupported',
-  'provider_authorization_changed', 'share_again_required', 'share_record_unavailable', 'shared_connection_changed', 'provider_binding_changed', 'provider_switch_unsupported',
+  'provider_authorization_changed', 'share_again_required', 'share_record_unavailable', ...SHARED_CONNECTION_REFUSAL_CODES_V1, 'provider_binding_changed', 'provider_switch_unsupported',
   'provider_agent_runtime_unsupported', 'provider_managed_requires_daemon', 'provider_materialization_failed',
   'runner_entrypoint_unavailable',
   'provider_probe_authorization_invalid', 'provider_settings_limit_exceeded',
@@ -106,6 +107,8 @@ const ERROR_DEFAULTS = {
   share_record_unavailable: [true, 'retry'],
   // Its owner changed the connection after sharing it; only a new share names the new version.
   shared_connection_changed: [false, 'choose_connection'],
+  // Turned off for its owner too; nobody else can turn it on.
+  shared_connection_off: [false, 'choose_connection'],
   provider_binding_changed: [false, 'review_and_restart'],
   provider_switch_unsupported: [false, 'review_and_restart'],
   provider_agent_runtime_unsupported: [false, 'review_connection'],
@@ -173,10 +176,27 @@ export function providerBindingIncompatibilityCodeV1(
   return 'provider_incompatible_with_agent';
 }
 
-/** A Team share names the connection as it was shared. For its members a mismatch means that its owner changed it since. */
+/**
+ * A Team share names the connection as it was shared. For its members a mismatch means that its owner changed it since,
+ * and a missing consent that it is turned off. Only its owner can repair either.
+ */
 export function sharedConnectionErrorV1(error: ProviderErrorV1): ProviderErrorV1 {
-  return error.code === 'provider_connection_changed'
-    ? createProviderErrorV1('shared_connection_changed', { connectionId: error.connectionId, machineId: error.machineId }) : error;
+  const code = readSharedConnectionRefusalCode(error.code);
+  return code === null ? error : createProviderErrorV1(code, { connectionId: error.connectionId, machineId: error.machineId });
+}
+
+function readSharedConnectionRefusalCode(code: ProviderErrorCodeV1): SharedConnectionRefusalCodeV1 | null {
+  switch (code) {
+    case 'provider_connection_changed':
+      return 'shared_connection_changed';
+    case 'provider_connection_disabled':
+    case 'provider_account_grant_stale':
+    case 'provider_not_enabled_on_machine':
+    case 'provider_machine_grant_stale':
+      return 'shared_connection_off';
+    default:
+      return null;
+  }
 }
 
 export function createProviderErrorV1(

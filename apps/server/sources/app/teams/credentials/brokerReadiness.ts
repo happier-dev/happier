@@ -1,6 +1,8 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
+import { SHARED_CONNECTION_REFUSAL_CODES_V1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
+import type { TeamCredentialResourceCatalogEntryV1, TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { z } from 'zod/mini';
 import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 
@@ -13,6 +15,7 @@ import { groupTeamCredentialBrokerPlacementResources, readTeamCredentialBrokerPl
     type TeamCredentialBrokerPlacementResource } from './brokerPlacementResolver';
 import { readBrokerMachinesForReadinessInTx } from './brokerMachineEligibility';
 import type { readTeamCredentialCatalogInTx } from './resourceRead';
+import { readTeamCredentialBrokerRefusalReason } from './resourceRequestPolicySupport';
 
 type CatalogRead = Extract<Awaited<ReturnType<typeof readTeamCredentialCatalogInTx>>, { ok: true }>;
 type BrokerReadinessObservation = Readonly<{
@@ -59,11 +62,80 @@ export async function readTeamCredentialBrokerSourceEligibility(
     }));
 }
 
+/** Whether the connection on its owner's computer still is the one that was shared, and what names its Provider. */
+export async function readTeamCredentialProviderConnectionPresentation(
+    app: Fastify,
+    input: Readonly<{
+        custodianAccountId: string;
+        machineId: string;
+        source: Extract<TeamCredentialSourceBindingV1, { kind: 'provider_connection' }>;
+    }>,
+) {
+    const rpc = await app.forwardRpcForUser({
+        userId: input.custodianAccountId,
+        method: `${input.machineId}:${RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE}`,
+        params: { machineId: input.machineId, connectionId: input.source.connectionId },
+    });
+    if (!rpc.ok) return { status: 'unknown' } as const;
+    const parsed = DaemonProviderConnectionsDescribeResponseV1Schema.safeParse(rpc.result);
+    if (!parsed.success || parsed.data.status !== 'success') return { status: 'unknown' } as const;
+    const connection = parsed.data.connections.find(candidate => candidate.connectionId === input.source.connectionId);
+    if (!connection) return { status: 'changed' } as const;
+    const offer = connection.teamCredentialSourceOffer;
+    if (offer === null
+        || offer.connectionId !== input.source.connectionId
+        || offer.connectionSecurityFingerprint !== input.source.connectionSecurityFingerprint
+        || offer.credentialSlotId !== input.source.credentialSlotId) {
+        return { status: 'changed' } as const;
+    }
+    // A provider set up by hand has no plugin declaration. It is as current as a declared one.
+    if (connection.contributionKey === null) {
+        return { status: 'current', sourcePresentation: { kind: 'provider' as const, provider: null } } as const;
+    }
+    const contribution = parseProviderContributionIdentityV1(connection.contributionKey);
+    if (contribution === null) return { status: 'unknown' } as const;
+    return {
+        status: 'current',
+        sourcePresentation: {
+            kind: 'provider' as const,
+            provider: { identity: contribution.identity, definitionRevision: 1 as const },
+        },
+    } as const;
+}
+
+/**
+ * What the sharer's computers answered about one source. Its owner's page and a member's page read this one decision.
+ * `readiness` is null while the answers name no fault of the source itself.
+ */
+export function decideTeamCredentialBrokerSource(
+    source: TeamCredentialSourceBindingV1,
+    eligibility: readonly Readonly<{ eligibility: TeamCredentialBrokerEligibility | null }>[],
+    presentations: readonly Awaited<ReturnType<typeof readTeamCredentialProviderConnectionPresentation>>[],
+) {
+    const isConnection = source.kind === 'provider_connection';
+    const eligible = eligibility.some(candidate => candidate.eligibility?.status === 'eligible');
+    const current = presentations.find(presentation => presentation.status === 'current');
+    const changed = !current && presentations.some(presentation => presentation.status === 'changed');
+    const refusal = projectTeamCredentialBrokerSourceRefusal(eligibility);
+    return {
+        ready: eligible && (!isConnection || current !== undefined),
+        sourcePresentation: current?.sourcePresentation ?? null,
+        // A Provider connection can still match its offer while the broker has no usable model.
+        readiness: isConnection && changed ? refusal ?? { kind: 'source_unavailable' as const }
+            : isConnection && refusal?.reason === undefined ? null : refusal,
+        unavailableReason: readTeamCredentialBrokerRefusalReason(eligibility.map(({ eligibility }) => (
+            eligibility?.status === 'unavailable' ? eligibility.reason : null
+        ))),
+        unanswered: eligibility.some(candidate => candidate.eligibility === null)
+            || (eligible && isConnection && !current && !changed),
+    };
+}
+
 /** Every computer of the sharer reads the same record, so one answer that the person has to share again settles it. */
 export function projectTeamCredentialShareRefusal(
     answers: readonly (Readonly<{ status: string; reason?: string }> | null)[],
 ): Extract<TeamCredentialResourceReadinessV1, { kind: 'source_unavailable' }> | null {
-    const reason = (['share_again_required', 'share_record_unavailable', 'shared_connection_changed'] as const)
+    const reason = (['share_again_required', 'share_record_unavailable', ...SHARED_CONNECTION_REFUSAL_CODES_V1] as const)
         .find(refusal => answers.some(answer => answer?.status === 'unavailable' && answer.reason === refusal));
     return reason ? { kind: 'source_unavailable', reason } : null;
 }
@@ -188,16 +260,38 @@ export async function projectTeamCredentialCatalogBrokerReadiness(app: Fastify, 
         result.brokerReadinessRequests.map(request => request.resource), undefined,
         new Set(result.projectionRequests.filter(request => request.deliveryMode === 'direct').map(request => request.custodianAccountId)));
     const unavailable = new Map(brokerReadiness.unavailable);
+    const observed = new Map<string, Pick<TeamCredentialResourceCatalogEntryV1, 'readiness' | 'recoveryAction' | 'sourcePresentation'>>();
     await Promise.all(result.brokerReadinessRequests.map(async request => {
         const { resource, credentialSource } = request;
-        // Provider applications own their own model and connection observations.
+        // Provider applications own their own model and connection observations. A read of one exact
+        // resource without an application asks the connection itself (`observeSource`).
         // An unqualified Connected Account uses the same source observation as administration.
-        if (!credentialSource || request.hasCurrentDirectMaterial) return;
-        const machineIds = brokerReadiness.candidateMachineIds.get(resource.id);
-        if (!machineIds?.length) return;
-        const observations = await readTeamCredentialBrokerSourceEligibility(app, {
-            ...credentialSource, resourceId: resource.id, custodianAccountId: resource.custodianAccountId, machineIds,
-        });
+        if (!credentialSource) return;
+        const { source } = credentialSource;
+        if (request.hasCurrentDirectMaterial && source.kind !== 'provider_connection') return;
+        const machineIds = brokerReadiness.candidateMachineIds.get(resource.id) ?? [];
+        // Someone who holds the key can use it with every computer of its owner off.
+        if (machineIds.length === 0 && !request.hasCurrentDirectMaterial) return;
+        const [observations, presentations] = await Promise.all([
+            readTeamCredentialBrokerSourceEligibility(app, {
+                ...credentialSource, resourceId: resource.id, custodianAccountId: resource.custodianAccountId, machineIds,
+            }),
+            source.kind !== 'provider_connection' ? [] : Promise.all(machineIds.map(machineId =>
+                readTeamCredentialProviderConnectionPresentation(app, { custodianAccountId: resource.custodianAccountId, machineId, source }))),
+        ]);
+        if (source.kind === 'provider_connection') {
+            const decided = decideTeamCredentialBrokerSource(source, observations, presentations);
+            // A question its owner's computer leaves open says nothing against the key this person already holds.
+            const usable = decided.ready || request.hasCurrentDirectMaterial;
+            const reason = decided.unavailableReason ?? (decided.unanswered ? 'projection_unavailable' as const : null);
+            observed.set(resource.id, {
+                sourcePresentation: decided.sourcePresentation ?? (usable && !decided.readiness ? { kind: 'provider', provider: null } : null),
+                readiness: decided.readiness ?? (usable ? { kind: 'available' }
+                    : { kind: 'broker_unavailable', ...(reason === null ? {} : { reason }) }),
+                recoveryAction: decided.readiness ? 'source_owner_action' : usable ? null : 'retry',
+            });
+            return;
+        }
         const refusal = projectTeamCredentialBrokerSourceRefusal(observations);
         if (refusal) unavailable.set(resource.id, refusal);
     }));
@@ -207,6 +301,14 @@ export async function projectTeamCredentialCatalogBrokerReadiness(app: Fastify, 
         brokerReadiness,
         projectionRequests: result.projectionRequests.filter(request => request.deliveryMode !== 'brokered' || !unavailable.has(request.resourceId)),
         page: { ...result.page, resources: result.page.resources.map(resource => {
+            const source = observed.get(resource.id);
+            if (source) {
+                // A working source never clears the allowance this person has used up.
+                return source.readiness.kind === 'available' && resource.usageLimit
+                    ? { ...resource, ...source, recoveryAction: 'retry' as const, readiness: { kind: 'limit_reached' as const,
+                        metric: resource.usageLimit.metric, resetsAtUtc: resource.usageLimit.resetsAtUtc } }
+                    : { ...resource, ...source };
+            }
             const refusal = unavailable.get(resource.id);
             if (!refusal || resource.readiness.kind === 'source_unavailable') return resource;
             // An unavailable-only row keeps its configured choice for recovery.

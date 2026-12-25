@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { TeamCredentialResourceSummaryV1, TeamCredentialTestActionOutputV1 } from '@happier-dev/protocol/teams';
+import { providerConnectionDetailRoute } from '@/components/settings/providers/collection/providerCollectionModel';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -43,7 +44,7 @@ import {
     resourceDeliverySummary,
     resourceStateLabel,
     sessionUsePolicyLabel,
-    sourceKindLabel,
+    resourceSourceLabel,
 } from './teamCredentialPresentation';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import {
@@ -154,12 +155,14 @@ function openCredentialRecovery(
         router: ReturnType<typeof useRouter>;
         address: TeamSectionContext['address'];
         resourceId: string;
+        connectionId?: string;
         reload: () => unknown;
     }>,
 ): void {
     if (recovery.destination === 'retry') void target.reload();
     else if (recovery.destination === 'app_update') target.router.push(UPDATES_ROUTE);
     else if (recovery.destination === 'choose_another_resource') target.router.push(teamCredentialsPath(target.address));
+    else if (recovery.destination === 'provider_connection' && target.connectionId !== undefined) target.router.push(providerConnectionDetailRoute(target.connectionId));
     else target.router.push(teamCredentialEditPath(target.address, target.resourceId));
 }
 
@@ -267,21 +270,22 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
         // recipient is never the person who can repair the source: the state row
         // says the cause and whom to ask, or carries a repair anyone can make.
         const status = teamCredentialStatusPresentation(resource);
-        const recovery = status.recovery;
+        const checking = view.catalogChecking;
+        const recovery = checking ? null : status.recovery;
         return frame(
             <>
                 <ItemGroup>
                     <Item
                         testID="team-credential-recipient-source"
                         title={t('teams.credentials.detail.sourceLabel')}
-                        detail={sourceKindLabel(resource.sourcePresentation)}
+                        detail={resourceSourceLabel(resource)}
                         showChevron={false}
                     />
                     <Item
                         testID="team-credential-recipient-state"
                         // A short label; the state and whom to ask are its description.
                         title={t('teams.authentication.detail.status')}
-                        subtitle={[status.cause, status.handoff].filter(Boolean).join('\n')}
+                        subtitle={checking ? t('teams.credentials.state.checking') : [status.cause, status.handoff].filter(Boolean).join('\n')}
                         subtitleLines={0}
                         detail={(() => {
                             const mode = recipientDeliveryMode(resource);
@@ -401,7 +405,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                 <Item
                     testID="team-credential-source"
                     title={t('teams.credentials.detail.sourceLabel')}
-                    detail={sourceKindLabel(resource.source ?? resource.sourcePresentation)}
+                    detail={resourceSourceLabel(resource)}
                     showChevron={false}
                 />
                 <Item
@@ -434,6 +438,7 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                             disabled={busy}
                             onPress={() => openCredentialRecovery(rowRecovery, {
                                 router, address: context.address, resourceId, reload: view.reload,
+                                ...(resource.source?.kind === 'provider_connection' ? { connectionId: resource.source.connectionId } : {}),
                             })}
                         />
                     ) : waitsForSharer ? undefined : (

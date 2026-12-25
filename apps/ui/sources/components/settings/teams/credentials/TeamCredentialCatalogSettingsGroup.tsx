@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
+import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup, type ItemGroupProps } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -15,7 +16,7 @@ import {
     deliveryModeLabel,
     recipientDeliveryMode,
     resourceStateLabel,
-    sourceKindLabel,
+    resourceSourceLabel,
     teamCredentialRecoveryLabel,
     teamCredentialRecoveryPresentation,
 } from './teamCredentialPresentation';
@@ -93,10 +94,12 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         // applies the Home's viewer decision. Recoveries without a
         // destination here — owner handoff, app update, choosing another
         // resource — keep the row visible and say what to do instead.
-        const recovery = teamCredentialRecoveryPresentation(resource.recoveryAction);
+        const recovery = isTeamCredentialSourceUnobserved(resource) ? null : teamCredentialRecoveryPresentation(resource.recoveryAction);
         const canOpen = resourceCurrent;
         const teamName = props.catalog.teamNameById[resource.teamId] ?? t('teams.title');
-        const state = teamCredentialCatalogStatusLabel(status) ?? resourceStateLabel(resource.readiness);
+        const state = teamCredentialCatalogStatusLabel(status)
+            // A list asks no computer, so a connection nobody was asked about has no state to report.
+            ?? (isTeamCredentialSourceUnobserved(resource) ? null : resourceStateLabel(resource.readiness));
         // A disabled row must still say why it cannot open and what its
         // recovery is; an openable row's destination is the recovery, so
         // the state alone is enough.
@@ -126,7 +129,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
                 accessibilityLabel={[
                     displayName,
                     teamName,
-                    sourceKindLabel(resource.sourcePresentation),
+                    resourceSourceLabel(resource),
                     delivery,
                     state,
                     confidence,

@@ -1,6 +1,7 @@
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../connect/connectedServiceUxDiagnostics.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { SHARED_CONNECTION_REFUSAL_CODES_V1 } from './sharedConnectionRefusalV1.js';
 
 export const ProviderBrokerAdmissionFailureCodeV1Schema = lazyZodSchema(() => z.enum([
   CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
@@ -12,7 +13,7 @@ export const ProviderBrokerAdmissionFailureCodeV1Schema = lazyZodSchema(() => z.
   'resource_unavailable',
   'share_again_required',
   'share_record_unavailable',
-  'shared_connection_changed',
+  ...SHARED_CONNECTION_REFUSAL_CODES_V1,
   'resource_changed',
   'model_not_allowed',
   'session_not_active',

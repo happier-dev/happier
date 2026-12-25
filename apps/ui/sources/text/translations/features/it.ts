@@ -21056,6 +21056,10 @@ const italian: TeamsTranslationRoot = {
                 connectionChanged: "Questa connessione è stata modificata.",
                 connectionChooseAgain: "Sceglila di nuovo per condividere la nuova versione.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} ha modificato questa connessione condivisa. Chiedi di condividerla di nuovo.`,
+                connectionOff: "Questa connessione condivisa è disattivata.",
+                connectionTurnOn: "Attivala perché il tuo team possa usarla.",
+                connectionOffAsk: "Chiedi a chi l’ha condivisa di attivarla.",
+                connectionOffNamed: ({ name }: { name: string }) => `Questa connessione condivisa è disattivata. Chiedi a ${name} di attivarla.`,
                 checkFailed: "Impossibile verificare se va condivisa di nuovo.",
                 keyTitle: "Condividi da un dispositivo con la tua chiave di crittografia",
                 keyBody: "Questo dispositivo non ha la tua chiave di crittografia, quindi non puoi condividere da qui. Usa un dispositivo che ce l’ha o aggiungi la chiave a questo.",
@@ -21072,6 +21076,7 @@ const italian: TeamsTranslationRoot = {
                 sourceUnnamed: "Impossibile leggere di quale account si tratta, quindi ora non può essere condiviso di nuovo.",
             },
             unavailableShort: {
+                connectionOff: 'Disattivata',
                 brokerOffline: 'Macchina offline',
                 sourceRemoved: 'Fonte rimossa',
                 updateNeeded: 'Aggiornamento necessario',
@@ -21080,6 +21085,7 @@ const italian: TeamsTranslationRoot = {
                 askOwner: 'Chiedi al proprietario',
             },
             recovery: {
+                openConnection: 'Apri connessione',
                 openSettings: 'Apri le impostazioni della credenziale',
                 selectBroker: 'Scegli una macchina',
                 ownerHandoff: 'Chiedi a chi ha condiviso questa credenziale di ripararla',
@@ -21191,6 +21197,7 @@ const italian: TeamsTranslationRoot = {
                 mixed: 'Consegna mista',
             },
             state: {
+                checking: 'Verifica in corso…',
                 available: 'Disponibile',
                 needsAttention: 'Richiede attenzione',
                 disabled: 'Disattivata',

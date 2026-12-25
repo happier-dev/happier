@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1 } from '@happier-dev/protocol/teams/credentials/externalProviderApiV1';
 import { MachinePoolPrivateLabelProjectionV1Schema } from '@happier-dev/protocol/machines/pools/v1';
@@ -461,6 +463,61 @@ describe('TeamCredentialDetailScreen', () => {
         expect(lines[0]).toBe(t('teams.credentials.errors.sourceMissing'));
         if (owner) expect(lines).not.toContain(t('teams.credentials.recovery.ownerHandoff'));
         else expect(lines[1]).toBe(t('teams.credentials.recovery.ownerHandoffNamed', { name: 'Ada Lovelace' }));
+    });
+
+    it('shows a shared connection at once and its state when its owner’s computer has answered', async () => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-maya',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        harness.answer(serverId, GET_PATH, { status: 404, body: { error: 'not_found_or_not_visible' } });
+        const page = (observed: object) => ({ body: TeamCredentialResourceEntitledPageV1Schema.parse({ nextCursor: null, resources: [{
+            id: 'resource-1', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Team gateway'), resourceRevision: 3,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', allowedRoutes: ['brokered'],
+            sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [], ...observed,
+        }] }) });
+        const answered = createDeferred<void>();
+        harness.answer(serverId, ENTITLED_PATH, { select: async input => {
+            if (!(input as { observeSource?: boolean }).observeSource) return page({ sourcePresentation: null, recoveryAction: 'retry',
+                readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' } });
+            await answered.promise;
+            return page({ sourcePresentation: { kind: 'provider', provider: null }, recoveryAction: null, readiness: { kind: 'available' } });
+        } });
+        const { Item } = await import('@/components/ui/lists/Item');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        const row = (testID: string) => screen.findAllByType(Item).find(item => item.props.testID === testID)?.props;
+        await vi.waitFor(() => expect(row('team-credential-recipient-state')?.subtitle).toBe(t('teams.credentials.state.checking')));
+        expect(screen.getTextContent()).toContain('Team gateway');
+        expect(row('team-credential-recipient-source')?.detail).toBe(t('teams.credentials.source.providerConnection'));
+        expect(screen.findByTestId('team-credential-recipient-retry')).toBeNull();
+        await act(async () => answered.resolve());
+        await vi.waitFor(() => expect(row('team-credential-recipient-state')?.subtitle).toBe(t('teams.credentials.state.available')));
+        expect(harness.requestsFor(ENTITLED_PATH).map(request => request.input)).toEqual([
+            { teamId: 'team-1', resourceId: 'resource-1', limit: 50 },
+            { teamId: 'team-1', resourceId: 'resource-1', limit: 50, observeSource: true },
+        ]);
+    });
+
+    it('opens the connection itself for the owner of a share whose connection is turned off', async () => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        harness.answer(serverId, GET_PATH, { body: teamCredentialResourceFixture({
+            custodianAccountId: 'account-ada', sourcePresentation: { kind: 'provider', provider: null },
+            source: { v: 1, kind: 'provider_connection', connectionId: ProviderConnectionIdSchema.parse('pc_team-gateway'), credentialSlotId: 'apiKey',
+                connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse(`connection-security:v1:${'c'.repeat(43)}`) },
+            readiness: { kind: 'source_unavailable', reason: 'shared_connection_off' }, recoveryAction: 'source_owner_action',
+        }) });
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-recovery')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-credential-recovery');
+        expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('/settings/providers/pc_team-gateway'));
     });
 
     it.each([true, false])('keeps unavailable broker guidance role-specific and names the saved machine consistently (custodian=%s)', async (custodian) => {

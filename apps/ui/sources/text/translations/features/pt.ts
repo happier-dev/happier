@@ -21041,6 +21041,10 @@ const portuguese: TeamsTranslationRoot = {
                 connectionChanged: "Esta ligação foi alterada.",
                 connectionChooseAgain: "Escolha-a novamente para partilhar a nova versão.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} alterou esta ligação partilhada. Peça-lhe para a partilhar novamente.`,
+                connectionOff: "Esta ligação partilhada está desativada.",
+                connectionTurnOn: "Ative-a para que a sua equipa a possa usar.",
+                connectionOffAsk: "Peça à pessoa que a partilhou para a ativar.",
+                connectionOffNamed: ({ name }: { name: string }) => `Esta ligação partilhada está desativada. Peça a ${name} para a ativar.`,
                 checkFailed: "Não foi possível verificar se é preciso partilhar novamente.",
                 keyTitle: "Partilhe a partir de um dispositivo com a sua chave de encriptação",
                 keyBody: "Este dispositivo não tem a sua chave de encriptação, por isso não pode partilhar a partir daqui. Use um que a tenha ou adicione a chave a este.",
@@ -21057,6 +21061,7 @@ const portuguese: TeamsTranslationRoot = {
                 sourceUnnamed: "Não foi possível ler que conta é esta, por isso não pode ser partilhada novamente agora.",
             },
             unavailableShort: {
+                connectionOff: 'Desativada',
                 brokerOffline: 'Máquina offline',
                 sourceRemoved: 'Fonte removida',
                 updateNeeded: 'Atualização necessária',
@@ -21065,6 +21070,7 @@ const portuguese: TeamsTranslationRoot = {
                 askOwner: 'Pergunte ao proprietário',
             },
             recovery: {
+                openConnection: 'Abrir ligação',
                 openSettings: 'Abrir defini\u00e7\u00f5es da credencial',
                 selectBroker: 'Escolher uma máquina',
                 ownerHandoff: 'Peça a quem compartilhou esta credencial para repará-la',
@@ -21176,6 +21182,7 @@ const portuguese: TeamsTranslationRoot = {
                 mixed: 'Entrega mista',
             },
             state: {
+                checking: 'A verificar…',
                 available: 'Dispon\u00edvel',
                 needsAttention: 'Precisa de aten\u00e7\u00e3o',
                 disabled: 'Desativada',

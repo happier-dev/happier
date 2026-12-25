@@ -1,8 +1,21 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionBrokerApplicationEvidence } from './sessionBrokerApplicationEvidence';
 import { logger } from '@/ui/logger';
+import { providerBrokerApplicationFailureHeaders } from './providerBrokerApplicationFailure';
+import { createSessionBrokerHttpObserver } from './sessionBrokerHttpObservation';
 
 describe('Session broker application evidence', () => {
+  it('keeps for the running turn that the shared connection was turned off', async () => {
+    const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: 123, processStartTimeMs: 456,
+      readActiveTurnId: () => 'turn-1', isCurrent: () => true });
+    const observe = createSessionBrokerHttpObserver({ resourceId: 'shared', sessionId: 'session-1', beginRequest: evidence.beginRequest });
+    await observe({ kind: 'request', connectionId: 'connection', requestId: 'request' });
+    await observe({ kind: 'response', connectionId: 'connection', requestId: 'request', status: 403,
+      headers: providerBrokerApplicationFailureHeaders({ ok: false, reasonCode: 'shared_connection_off' }) });
+    await expect(evidence.readFailureEvidence('turn-1')).resolves.toEqual({
+      denial: { v: 1, resourceId: 'shared', reasonCode: 'shared_connection_off' } });
+  });
+
   it.each([false, true])('keeps delayed request outcomes on their captured turn and retires them with the host (logging failed=%s)', async loggingFailed => {
     let turnId: string | null = null;
     let current = true;

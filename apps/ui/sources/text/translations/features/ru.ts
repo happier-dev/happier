@@ -21095,6 +21095,10 @@ const russian: TeamsTranslationRoot = {
                 connectionChanged: "Это подключение изменено.",
                 connectionChooseAgain: "Выберите его снова, чтобы поделиться новой версией.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name}: общее подключение изменено. Попросите этого человека поделиться им снова.`,
+                connectionOff: "Это общее подключение выключено.",
+                connectionTurnOn: "Включите его, чтобы команда могла им пользоваться.",
+                connectionOffAsk: "Попросите того, кто им поделился, включить его.",
+                connectionOffNamed: ({ name }: { name: string }) => `Это общее подключение выключено. Включить его может ${name}.`,
                 checkFailed: "Не удалось проверить, нужно ли поделиться снова.",
                 keyTitle: "Поделитесь с устройства, где есть ваш ключ шифрования",
                 keyBody: "На этом устройстве нет вашего ключа шифрования, поэтому поделиться отсюда нельзя. Используйте устройство, где он есть, или добавьте ключ сюда.",
@@ -21111,6 +21115,7 @@ const russian: TeamsTranslationRoot = {
                 sourceUnnamed: "Не удалось определить, какой это аккаунт, поэтому поделиться им снова сейчас нельзя.",
             },
             unavailableShort: {
+                connectionOff: 'Выключено',
                 brokerOffline: 'Машина не в сети',
                 sourceRemoved: 'Источник удалён',
                 updateNeeded: 'Нужно обновление',
@@ -21119,6 +21124,7 @@ const russian: TeamsTranslationRoot = {
                 askOwner: 'Спросите владельца',
             },
             recovery: {
+                openConnection: 'Открыть подключение',
                 openSettings: '\u041e\u0442\u043a\u0440\u044b\u0442\u044c \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0438 \u0443\u0447\u0451\u0442\u043d\u044b\u0445 \u0434\u0430\u043d\u043d\u044b\u0445',
                 selectBroker: 'Выбрать машину',
                 ownerHandoff: 'Попросите того, кто поделился этими учётными данными, исправить их',
@@ -21230,6 +21236,7 @@ const russian: TeamsTranslationRoot = {
                 mixed: '\u0421\u043c\u0435\u0448\u0430\u043d\u043d\u0430\u044f \u0434\u043e\u0441\u0442\u0430\u0432\u043a\u0430',
             },
             state: {
+                checking: 'Проверка…',
                 available: '\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e',
                 needsAttention: '\u0422\u0440\u0435\u0431\u0443\u0435\u0442 \u0432\u043d\u0438\u043c\u0430\u043d\u0438\u044f',
                 disabled: '\u041e\u0442\u043a\u043b\u044e\u0447\u0435\u043d\u043e',

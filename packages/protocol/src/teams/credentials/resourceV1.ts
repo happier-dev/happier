@@ -374,9 +374,12 @@ export const TeamCredentialResourceReadInputV1Schema = lazyZodSchema(() => z.str
   application: z.optional(ProviderBrokerApplicationBindingV1Schema),
   /** Current policy offer for a selected brokered model. No other model is disclosed by the check. */
   brokerModelId: z.optional(ProviderModelIdSchema),
+  /** Also asks the sharer's computer whether this one resource can be used now, as its owner's page does. */
+  observeSource: z.optional(z.literal(true)),
   cursor: z.optional(z.string().check(z.minLength(1), z.maxLength(512))),
   limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
-}).check(z.refine(input => input.brokerModelId === undefined || Boolean(input.resourceId && input.application))));
+}).check(z.refine(input => input.brokerModelId === undefined || Boolean(input.resourceId && input.application)),
+  z.refine(input => input.observeSource === undefined || (input.resourceId !== undefined && input.application === undefined))));
 export type TeamCredentialResourceReadInputV1 = z.infer<typeof TeamCredentialResourceReadInputV1Schema>;
 
 /** Account-scoped set read; Team authority is still admitted independently. */

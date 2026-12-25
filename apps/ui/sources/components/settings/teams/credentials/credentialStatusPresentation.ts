@@ -7,7 +7,7 @@ import type {
 import { t } from '@/text';
 import { resourceStateLabel } from './readinessPresentation';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
-import { isTeamCredentialShareAgainReason, teamCredentialConnectionChangedMessage, teamCredentialOwnerHandoffLabel, teamCredentialShareAgainHandoff } from './sourceHealthPresentation';
+import { isTeamCredentialShareAgainReason, teamCredentialConnectionChangedMessage, teamCredentialConnectionOffMessage, teamCredentialOwnerHandoffLabel, teamCredentialShareAgainHandoff } from './sourceHealthPresentation';
 
 /**
  * The Home's recovery instruction for one unavailable resource, mapped to the
@@ -25,12 +25,14 @@ export type TeamCredentialRecoveryDestination =
     | 'source_owner_handoff'
     | 'app_update'
     | 'choose_another_resource'
+    | 'provider_connection'
     | 'share_again';
 
 export type TeamCredentialRecoveryTranslationKey =
     | 'teams.credentials.share.again'
     | 'teams.unavailable.retry'
     | 'teams.credentials.recovery.openSettings'
+    | 'teams.credentials.recovery.openConnection'
     | 'teams.credentials.recovery.selectBroker'
     | 'teams.credentials.recovery.ownerHandoff'
     | 'teams.credentials.recovery.updateApp'
@@ -148,6 +150,12 @@ export function teamCredentialStatusPresentation(
         return teamCredentialViewerIsSourceCustodian(resource) ? {
             cause: `${resourceStateLabel(resource.readiness)} ${t('teams.credentials.share.connectionChooseAgain')}`, handoff: null, recovery,
         } : { cause: teamCredentialConnectionChangedMessage(ownerName), handoff: null, recovery: null };
+    }
+    if (resource.readiness.kind === 'source_unavailable' && resource.readiness.reason === 'shared_connection_off') {
+        return teamCredentialViewerIsSourceCustodian(resource) ? {
+            cause: `${resourceStateLabel(resource.readiness)} ${t('teams.credentials.share.connectionTurnOn')}`, handoff: null,
+            recovery: { destination: 'provider_connection', labelKey: 'teams.credentials.recovery.openConnection' },
+        } : { cause: teamCredentialConnectionOffMessage(ownerName), handoff: null, recovery: null };
     }
     if (resource.readiness.kind === 'broker_unavailable'
         && (recovery?.destination === 'broker_selection' || recovery?.destination === 'source_owner_handoff')) {

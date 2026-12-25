@@ -609,6 +609,10 @@ describe('TeamCredentialResourcePageV1Schema', () => {
     expect(TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [] })).toEqual({ resources: [], nextCursor: null });
     expect(TeamCredentialResourceReadInputV1Schema.parse({ teamId: 'team-1' })).toMatchObject({ limit: 50 });
     expect(TeamCredentialResourceReadInputV1Schema.safeParse({ teamId: 'team-1', limit: 101 }).success).toBe(false);
+    // Only a read of one resource may set off a question to its owner's computer.
+    expect(TeamCredentialResourceReadInputV1Schema.parse({ teamId: 'team-1', resourceId: 'resource-1', observeSource: true }))
+      .toMatchObject({ resourceId: 'resource-1', observeSource: true });
+    expect(TeamCredentialResourceReadInputV1Schema.safeParse({ teamId: 'team-1', observeSource: true }).success).toBe(false);
     expect(TeamCredentialResourceDiscoverInputV1Schema.parse({ teamIds: ['team-1', 'team-2'] }))
       .toEqual({ teamIds: ['team-1', 'team-2'], limit: 50 });
     expect(TeamCredentialResourceReadInputV1Schema.safeParse({ teamIds: ['team-1'] }).success).toBe(false);

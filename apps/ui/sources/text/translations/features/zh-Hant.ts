@@ -20952,6 +20952,10 @@ const traditionalChinese: TeamsTranslationRoot = {
                 connectionChanged: "此連線已變更。",
                 connectionChooseAgain: "請重新選擇它以共用新版本。",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} 變更了此共用連線。請讓對方再次共用。`,
+                connectionOff: "此共用連線已關閉。",
+                connectionTurnOn: "請將其開啟，讓您的團隊可以使用。",
+                connectionOffAsk: "請讓分享者將其開啟。",
+                connectionOffNamed: ({ name }: { name: string }) => `此共用連線已關閉。請讓 ${name} 將其開啟。`,
                 checkFailed: "無法檢查是否需要再次共用。",
                 keyTitle: "請在有加密金鑰的裝置上共用",
                 keyBody: "此裝置沒有你的加密金鑰，因此無法從這裡共用。請使用有金鑰的裝置，或將金鑰新增到此裝置。",
@@ -20968,6 +20972,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 sourceUnnamed: "無法讀取這是哪個帳號，因此暫時無法再次共用。",
             },
             unavailableShort: {
+                connectionOff: '已關閉',
                 brokerOffline: '機器離線',
                 sourceRemoved: '來源已移除',
                 updateNeeded: '需要更新',
@@ -20976,6 +20981,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 askOwner: '詢問擁有者',
             },
             recovery: {
+                openConnection: '開啟連線',
                 openSettings: '\u958b\u555f\u6191\u8b49\u8a2d\u5b9a',
                 selectBroker: '選擇機器',
                 ownerHandoff: '請分享此憑證的人修復它',
@@ -21087,6 +21093,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                 mixed: '\u6df7\u5408\u905e\u9001',
             },
             state: {
+                checking: '正在檢查…',
                 available: '\u53ef\u7528',
                 needsAttention: '\u9700\u8981\u8655\u7406',
                 disabled: '\u5df2\u505c\u7528',

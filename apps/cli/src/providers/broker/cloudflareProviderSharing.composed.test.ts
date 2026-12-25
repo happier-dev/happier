@@ -238,7 +238,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       .toEqual({ status: 'unavailable', reason: 'source_changed' });
     fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, accountGrants: [] }));
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility(input))
-      .toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      .toEqual({ status: 'unavailable', reason: 'shared_connection_off' });
   });
   it('offers every application the published API key carries', async () => {
     const fixture = await sourceFixture(machineId, false, false, 'openai-chat', 'contribution', true);
@@ -286,9 +286,9 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(routed.modelCatalog.resolveModel('claude-sonnet')?.id).toBe('claude-sonnet');
     expect(sourceReads).toBe(2);
     fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, accountGrants: [] }));
-    await expect(resolve(request)).rejects.toMatchObject({ failure: { reasonCode: 'provider_connection_disabled' } });
+    await expect(resolve(request)).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_off' } });
     await expect(resolve({ method: 'GET', pathAndQuery: '/v1/models' })).rejects.toMatchObject({
-      failure: { reasonCode: 'provider_connection_disabled' },
+      failure: { reasonCode: 'shared_connection_off' },
     });
     expect(fixture.probeRequests()).toBe(0);
   });
@@ -369,6 +369,12 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, manualModelsByConnectionId: {} }));
     expect(await fixture.models.resolveTeamCredentialResourceTestCandidate(request))
       .toEqual({ status: 'unavailable', reason: 'model_unavailable' });
+    // The shared version is current, but its owner has it turned off.
+    fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, accountGrants: [] }));
+    const off = { status: 'unavailable', reason: 'shared_connection_off' };
+    expect(await fixture.models.resolveTeamCredentialResourceTestCandidate(request)).toEqual(off);
+    const { refreshPolicy: _refreshPolicy, ...shared } = request;
+    expect(await fixture.models.resolveTeamCredentialBrokerEligibility({ ...shared, scope: 'source_any' })).toEqual(off);
   });
   it('refuses encrypted source material when its key becomes unavailable without treating it as plain', async () => {
     const fixture = await sourceFixture(machineId, true);

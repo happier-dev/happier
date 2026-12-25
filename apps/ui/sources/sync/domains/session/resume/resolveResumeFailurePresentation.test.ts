@@ -18,6 +18,16 @@ describe('session resume failure presentation', () => {
             message: 'The computer of the person who shares this model couldn\u2019t open it right now. Try again, or ask them.' });
     });
 
+    it.each(['brokered', 'direct'] as const)('says that a shared connection is turned off (%s)', deliveryMode => {
+        const code = 'shared_connection_off';
+        const session = { acceptedTeamCredentialBinding: { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'resource-1',
+            teamId: 'team-1', expectedResourceRevision: 1, deliveryMode } };
+        const errorDetail = { kind: 'launch_error', code, message: 'Private diagnostic' };
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, 'Resume failed', null, session)).toEqual({
+            kind: 'alert', errorCode: code,
+            message: 'This shared connection is turned off. Ask the person who shared this to turn it on.' });
+    });
+
     it.each(['action', 'wake'] as const)('keeps the native writer recovery available on %s', source => {
         const code = 'agent_resume_session_in_use';
         const errorDetail = { kind: 'launch_error', code, message: 'Private diagnostic /private/session' };

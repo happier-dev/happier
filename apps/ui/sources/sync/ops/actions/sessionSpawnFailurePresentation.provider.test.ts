@@ -78,6 +78,13 @@ describe('Provider causes in Session-start failures', () => {
             }
         } finally { setPreferredLanguageFromSettings('en'); }
     });
+    it.each([true, false])('names whom to ask when the shared connection is turned off (through their computer: %s)', brokered => {
+        const result = SessionSpawnNewResultV1Schema.parse({ type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code: 'shared_connection_off', message: 'PRIVATE_DAEMON_BODY' } });
+        if (result.type !== 'error') throw new Error('Expected refusal');
+        expect(resolveSessionSpawnNewResultFailureMessage(result, undefined, 'details', { connectionName: 'Work pool', sharedBy: 'Ada', brokered }))
+            .toBe('This shared connection is turned off. Ask Ada to turn it on.');
+    });
     it('localizes each typed workspace refusal without exposing producer prose', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await preloadTranslations(language);

@@ -31,7 +31,8 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import type { TeamCredentialResourceState } from './readinessPresentation';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
-import { teamCredentialConnectionChangedMessage, teamCredentialReconnectPresentation } from './sourceHealthPresentation';
+import { teamCredentialConnectionChangedMessage, teamCredentialConnectionOffMessage, teamCredentialReconnectPresentation } from './sourceHealthPresentation';
+import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
 import { teamCredentialRecoveryPresentation, teamCredentialStatusPresentation, type TeamCredentialRecoveryPresentation } from './credentialStatusPresentation';
 import { teamCredentialBrokerMachineLabel } from './teamCredentialBrokerMachineSelection';
@@ -106,6 +107,14 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
         case 'provider':
             return t('teams.credentials.source.providerConnection');
     }
+}
+
+/** The source family of a resource. A shared connection its owner's computer hasn't described yet still is one. */
+export function resourceSourceLabel(resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1): string {
+    const source = ('capabilities' in resource ? resource.source : null) ?? resource.sourcePresentation;
+    const missing = resource.readiness.kind === 'resource_corrupt'
+        || (resource.readiness.kind === 'source_unavailable' && resource.readiness.reason === undefined);
+    return source === null && !missing ? t('teams.credentials.source.providerConnection') : sourceKindLabel(source);
 }
 
 export function recipientDeliveryMode(
@@ -222,13 +231,15 @@ function resourceRowFacts(
     const administration = 'capabilities' in resource ? resource : null;
     const recipientDelivery = 'allowedRoutes' in resource ? recipientDeliveryMode(resource) : null;
     const identity = [
-        sourceKindLabel(administration?.source ?? resource.sourcePresentation),
+        resourceSourceLabel(resource),
         administration
             ? administration.capabilities.manageAudience ? resourceDeliverySummary(administration) : null
             : recipientDelivery ? deliveryModeLabel(recipientDelivery) : null,
         // Only the person's own share has a state on this device.
         share === null ? null : t('teams.credentials.sharedByYou'),
     ].filter((part): part is string => part !== null && part !== '');
+    // A list asks no computer, so a connection nobody was asked about has no state to report.
+    if (isTeamCredentialSourceUnobserved(resource) && administration === null) return { identity, state: [] };
     // The same status owner as the detail page: the cause, then whom to ask for a viewer who cannot repair it.
     const status = teamCredentialStatusPresentation(resource, share);
     return { identity, state: status.handoff === null ? [status.cause] : [status.cause, status.handoff] };
@@ -286,6 +297,7 @@ export function teamCredentialListSharedState(
     for (const resource of resources) {
         if (resourceState(resource) === 'available') continue;
         const state = resourceRowFacts(resource).state.join('\n');
+        if (state === '') continue;
         if (shared !== null && state !== shared) return null;
         shared = state;
         count += 1;
@@ -504,6 +516,8 @@ export function credentialFailureMessage(failure: HomeDomainFailure<string>): st
             return `${t('teams.credentials.share.againWaiting')} ${t('teams.credentials.share.askAgain')}`;
         case 'shared_connection_changed':
             return teamCredentialConnectionChangedMessage();
+        case 'shared_connection_off':
+            return teamCredentialConnectionOffMessage();
         case 'resource_changed':
             return t('teams.credentials.edit.conflict');
         case 'model_not_allowed':

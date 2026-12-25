@@ -16,6 +16,7 @@ it('preserves the Provider Broker wire denial codes', () => {
     'share_again_required',
     'share_record_unavailable',
     'shared_connection_changed',
+    'shared_connection_off',
     'resource_changed',
     'model_not_allowed',
     'session_not_active',

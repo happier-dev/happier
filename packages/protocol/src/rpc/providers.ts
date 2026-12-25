@@ -18,6 +18,7 @@ import {
   ProviderGatewayPlacementV1Schema,
 } from '../providers/connections/v1.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
+import { SHARED_CONNECTION_REFUSAL_CODES_V1 } from '../providers/sharedConnectionRefusalV1.js';
 import { MANAGED_PURPOSE_BINDING_INPUT_ISSUE } from '../actions/executor/actionInputValidation.js';
 import {
   ProviderConnectionSecurityFingerprintV1Schema,
@@ -138,7 +139,7 @@ export const DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema =
   }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', 'shared_connection_changed', 'application_unavailable', 'model_unavailable',
+    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', ...SHARED_CONNECTION_REFUSAL_CODES_V1, 'application_unavailable', 'model_unavailable',
       CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));
@@ -184,7 +185,7 @@ export const DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema = laz
   z.strictObject({ status: z.literal('eligible') }),
   z.strictObject({
     status: z.literal('unavailable'),
-    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', 'shared_connection_changed', 'application_unavailable', 'model_unavailable', 'source_changed',
+    reason: z.enum(['source_unavailable', 'share_again_required', 'share_record_unavailable', ...SHARED_CONNECTION_REFUSAL_CODES_V1, 'application_unavailable', 'model_unavailable', 'source_changed',
       CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired]),
   }),
 ]));

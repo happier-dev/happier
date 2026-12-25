@@ -21129,6 +21129,10 @@ const french: TeamsTranslationRoot = {
                 connectionChanged: "Cette connexion a été modifiée.",
                 connectionChooseAgain: "Choisis-la à nouveau pour partager la nouvelle version.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} a modifié cette connexion partagée. Demande-lui de la partager à nouveau.`,
+                connectionOff: "Cette connexion partagée est désactivée.",
+                connectionTurnOn: "Active-la pour que ton équipe puisse l’utiliser.",
+                connectionOffAsk: "Demande à la personne qui l’a partagée de l’activer.",
+                connectionOffNamed: ({ name }: { name: string }) => `Cette connexion partagée est désactivée. Demande à ${name} de l’activer.`,
                 checkFailed: "Impossible de vérifier s’il faut partager à nouveau.",
                 keyTitle: "Partage depuis un appareil qui a ta clé de chiffrement",
                 keyBody: "Cet appareil n’a pas ta clé de chiffrement, tu ne peux donc pas partager d’ici. Utilise un appareil qui l’a, ou ajoute la clé à celui-ci.",
@@ -21145,6 +21149,7 @@ const french: TeamsTranslationRoot = {
                 sourceUnnamed: "Impossible de lire de quel compte il s’agit, il ne peut donc pas être partagé à nouveau pour le moment.",
             },
             unavailableShort: {
+                connectionOff: 'Désactivée',
                 brokerOffline: 'Machine hors ligne',
                 sourceRemoved: 'Source supprimée',
                 updateNeeded: 'Mise à jour requise',
@@ -21153,6 +21158,7 @@ const french: TeamsTranslationRoot = {
                 askOwner: 'Demander au propriétaire',
             },
             recovery: {
+                openConnection: 'Ouvrir la connexion',
                 openSettings: 'Ouvrir les r\u00e9glages de l\u2019identifiant',
                 selectBroker: 'Choisir une machine',
                 ownerHandoff: 'Demande à la personne qui a partagé cet identifiant de le réparer',
@@ -21264,6 +21270,7 @@ const french: TeamsTranslationRoot = {
                 mixed: 'Distribution mixte',
             },
             state: {
+                checking: 'Vérification…',
                 available: 'Disponible',
                 needsAttention: 'Attention requise',
                 disabled: 'D\u00e9sactiv\u00e9',

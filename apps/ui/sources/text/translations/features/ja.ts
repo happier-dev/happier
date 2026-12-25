@@ -20992,6 +20992,10 @@ const japanese: TeamsTranslationRoot = {
                 connectionChanged: "この接続は変更されました。",
                 connectionChooseAgain: "新しいバージョンを共有するには、もう一度選択してください。",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} さんがこの共有接続を変更しました。もう一度共有するよう依頼してください。`,
+                connectionOff: "この共有接続はオフになっています。",
+                connectionTurnOn: "チームが使えるように、オンにしてください。",
+                connectionOffAsk: "共有した人にオンにするよう依頼してください。",
+                connectionOffNamed: ({ name }: { name: string }) => `この共有接続はオフになっています。${name} さんにオンにするよう依頼してください。`,
                 checkFailed: "もう一度共有する必要があるか確認できませんでした。",
                 keyTitle: "暗号化キーのあるデバイスから共有してください",
                 keyBody: "このデバイスには暗号化キーがないため、ここからは共有できません。キーのあるデバイスを使うか、このデバイスにキーを追加してください。",
@@ -21008,6 +21012,7 @@ const japanese: TeamsTranslationRoot = {
                 sourceUnnamed: "どのアカウントか読み込めなかったため、今はもう一度共有できません。",
             },
             unavailableShort: {
+                connectionOff: 'オフ',
                 brokerOffline: 'マシンがオフライン',
                 sourceRemoved: 'ソースが削除されました',
                 updateNeeded: '更新が必要',
@@ -21016,6 +21021,7 @@ const japanese: TeamsTranslationRoot = {
                 askOwner: '所有者に依頼',
             },
             recovery: {
+                openConnection: '接続を開く',
                 openSettings: '\u8a8d\u8a3c\u60c5\u5831\u306e\u8a2d\u5b9a\u3092\u958b\u304f',
                 selectBroker: 'マシンを選択',
                 ownerHandoff: 'この資格情報を共有した人に修復を依頼してください',
@@ -21127,6 +21133,7 @@ const japanese: TeamsTranslationRoot = {
                 mixed: '\u6df7\u5728\u3057\u305f\u914d\u4fe1',
             },
             state: {
+                checking: '確認中…',
                 available: '\u5229\u7528\u53ef\u80fd',
                 needsAttention: '\u8981\u5bfe\u5fdc',
                 disabled: '\u7121\u52b9',

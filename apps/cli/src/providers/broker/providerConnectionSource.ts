@@ -1,6 +1,6 @@
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { compareProviderCanonicalStringsV1 } from '@happier-dev/protocol/providers/canonicalOrderV1';
-import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, sharedConnectionErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentProviderCredentialTransport } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -195,7 +195,8 @@ function projectProviderConnectionBrokerSource(
   const sourceFingerprint = resolveProviderConnectionSecurityFingerprintMatch(record, input.source.connectionSecurityFingerprint);
   if (!sourceFingerprint.matches) return fail('shared_connection_changed', input.source, input.machineId);
   if (!record.authorization.authorized) {
-    return fail(record.authorization.errorCode, input.source, input.machineId);
+    const refused = fail(record.authorization.errorCode, input.source, input.machineId);
+    return { ...refused, error: sharedConnectionErrorV1(refused.error) };
   }
   if (!supportsTeamProviderConnectionDeployment(record.deployment)) {
     return fail('provider_authorization_changed', input.source, input.machineId);
@@ -822,7 +823,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
           resolveAddresses: input.resolveAddresses,
         });
         if (!dispatch.ok) {
-          preserveBrokerSourceHealthFailure(dispatch.error);
+          preserveBrokerSourceHealthFailure(sharedConnectionErrorV1(dispatch.error));
           return unavailable('endpoint_resolution_unavailable');
         }
         endpoint = { ...endpoint, resolvedAddresses: dispatch.addresses };

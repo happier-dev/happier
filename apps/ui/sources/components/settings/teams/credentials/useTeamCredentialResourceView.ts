@@ -10,6 +10,7 @@ import {
     useTeamCredentialResource,
     useTeamCredentialResourceCatalog,
 } from '@/hooks/teams/useTeamCredentialResources';
+import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { presentCredentialReadFailure } from './teamCredentialPresentation';
@@ -29,6 +30,8 @@ export type TeamCredentialResourceView = Readonly<{
     resource: TeamCredentialResourceSummaryV1 | null;
     /** Least-privilege row for a recipient who has no administration row. */
     catalogResource: TeamCredentialResourceCatalogEntryV1 | null;
+    /** The recipient row is shown while its owner's computer is still being asked about the connection. */
+    catalogChecking: boolean;
     /** Locally opened resource label; unavailable E2EE material remains unlabeled. */
     displayName: string | null;
     viewer: TeamCredentialViewerCapabilitiesV1 | null;
@@ -107,6 +110,8 @@ export function useTeamCredentialResourceView(params: Readonly<{
         featureEnabled,
         resource: exact.resource,
         catalogResource,
+        catalogChecking: !catalog.isCurrent && catalog.error === null && catalogResource !== null
+            && isTeamCredentialSourceUnobserved(catalogResource),
         displayName,
         viewer,
         resolved: exact.resource !== null || (exact.resolved && (!includeRecipient || catalog.resolved)),
@@ -116,5 +121,5 @@ export function useTeamCredentialResourceView(params: Readonly<{
         writesSuspended: context.approvalPending || !exact.isCurrent,
         refusal,
         reload,
-    }), [catalog.resolved, catalogResource, context.approvalPending, context.archived, context.mutationsAvailable, displayName, exact.isCurrent, exact.resolved, exact.resource, featureEnabled, includeRecipient, managesResources, refusal, reload, viewer]);
+    }), [catalog.error, catalog.isCurrent, catalog.resolved, catalogResource, context.approvalPending, context.archived, context.mutationsAvailable, displayName, exact.isCurrent, exact.resolved, exact.resource, featureEnabled, includeRecipient, managesResources, refusal, reload, viewer]);
 }

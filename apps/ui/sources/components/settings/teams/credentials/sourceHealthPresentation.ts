@@ -18,6 +18,7 @@ export function isTeamCredentialShareAgainReason(reason: unknown): boolean {
 export function teamCredentialShareRefusalForMember(code: unknown, sourceOwnerDisplayName?: string | null): string | null {
     if (code === 'share_record_unavailable') return t('teams.credentials.share.memberCheckFailed');
     if (code === 'shared_connection_changed') return teamCredentialConnectionChangedMessage(sourceOwnerDisplayName);
+    if (code === 'shared_connection_off') return teamCredentialConnectionOffMessage(sourceOwnerDisplayName);
     if (!isTeamCredentialShareAgainReason(code)) return null;
     return `${t('teams.credentials.share.againWaiting')} ${teamCredentialShareAgainHandoff(sourceOwnerDisplayName)}`;
 }
@@ -27,6 +28,13 @@ export function teamCredentialConnectionChangedMessage(sourceOwnerDisplayName?: 
     const name = sourceOwnerDisplayName?.trim();
     return name ? t('teams.credentials.share.connectionChangedNamed', { name })
         : `${t('teams.credentials.share.connectionChanged')} ${teamCredentialShareAgainHandoff()}`;
+}
+
+/** The connection is turned off, for its owner too, and only they can turn it on. */
+export function teamCredentialConnectionOffMessage(sourceOwnerDisplayName?: string | null): string {
+    const name = sourceOwnerDisplayName?.trim();
+    return name ? t('teams.credentials.share.connectionOffNamed', { name })
+        : `${t('teams.credentials.share.connectionOff')} ${t('teams.credentials.share.connectionOffAsk')}`;
 }
 
 /** "Ask <sharer> to share it again.", or the person who shared it when the name isn't known. */

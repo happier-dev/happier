@@ -21084,6 +21084,10 @@ const polish: TeamsTranslationRoot = {
                 connectionChanged: "To połączenie zostało zmienione.",
                 connectionChooseAgain: "Wybierz je ponownie, aby udostępnić nową wersję.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} – ta osoba zmieniła to udostępnione połączenie. Poproś ją o ponowne udostępnienie.`,
+                connectionOff: "To udostępnione połączenie jest wyłączone.",
+                connectionTurnOn: "Włącz je, aby zespół mógł z niego korzystać.",
+                connectionOffAsk: "Poproś osobę, która je udostępniła, o włączenie.",
+                connectionOffNamed: ({ name }: { name: string }) => `To udostępnione połączenie jest wyłączone. O jego włączenie poproś: ${name}.`,
                 checkFailed: "Nie udało się sprawdzić, czy trzeba to udostępnić ponownie.",
                 keyTitle: "Udostępnij z urządzenia z Twoim kluczem szyfrowania",
                 keyBody: "To urządzenie nie ma Twojego klucza szyfrowania, więc nie możesz stąd udostępniać. Użyj urządzenia, które go ma, lub dodaj klucz do tego.",
@@ -21100,6 +21104,7 @@ const polish: TeamsTranslationRoot = {
                 sourceUnnamed: "Nie udało się odczytać, które to konto, więc nie można go teraz udostępnić ponownie.",
             },
             unavailableShort: {
+                connectionOff: 'Wyłączone',
                 brokerOffline: 'Maszyna offline',
                 sourceRemoved: 'Źródło usunięte',
                 updateNeeded: 'Wymaga aktualizacji',
@@ -21108,6 +21113,7 @@ const polish: TeamsTranslationRoot = {
                 askOwner: 'Zapytaj właściciela',
             },
             recovery: {
+                openConnection: 'Otwórz połączenie',
                 openSettings: 'Otw\u00f3rz ustawienia po\u015bwiadczenia',
                 selectBroker: 'Wybierz maszynę',
                 ownerHandoff: 'Poproś osobę, która udostępniła te poświadczenia, o ich naprawę',
@@ -21219,6 +21225,7 @@ const polish: TeamsTranslationRoot = {
                 mixed: 'Mieszane dostarczanie',
             },
             state: {
+                checking: 'Sprawdzanie…',
                 available: 'Dost\u0119pne',
                 needsAttention: 'Wymaga uwagi',
                 disabled: 'Wy\u0142\u0105czone',

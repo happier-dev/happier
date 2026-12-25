@@ -20095,6 +20095,15 @@ change is introduced. The scoped-clean `../0.2` frontier at
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no corresponding
 `packages/protocol/src/providers/brokerRouteGrantV1.ts` contract.
 
+## Shared connection that is off, and its state for members (unreleased 0.3)
+
+A shared Provider connection that its owner turned off has the reason
+`shared_connection_off` beside `shared_connection_changed`. The read of one Team
+share accepts the optional `observeSource: true`, which asks the owner's computer
+for the connection's state. Both schemas are strict. Update the 0.3 Home, App and
+daemon together: an earlier 0.3 App can't read a page that has the new reason, and
+an earlier Home refuses a read that has the field. Released 0.2 has no Team shares.
+
 ## Team Credential Test broker update refusal (unreleased 0.3)
 
 The private V1 resource-test redemption response can return

@@ -77,6 +77,14 @@ describe('teamCredentialStatusPresentation', () => {
     expect(member).toEqual({ cause: 'This connection was changed. Ask the person who shared this to share it again.', handoff: null, recovery: null });
   });
 
+  it('sends the owner of a connection that is turned off to it and tells everyone else whom to ask', () => {
+    const off = { readiness: { kind: 'source_unavailable', reason: 'shared_connection_off' }, recoveryAction: 'source_owner_action' } as const;
+    expect(teamCredentialStatusPresentation(teamCredentialResourceFixture(off))).toMatchObject({
+      cause: 'This shared connection is turned off. Turn it on so your Team can use it.', handoff: null, recovery: { destination: 'provider_connection' } });
+    expect(teamCredentialStatusPresentation({ ...recipientEntry('retry'), ...off, sourceOwnerDisplayName: 'Rina Okafor' })).toEqual({
+      cause: 'This shared connection is turned off. Ask Rina Okafor to turn it on.', handoff: null, recovery: null });
+  });
+
   it('keeps a repair anyone can make as the viewer’s own action', () => {
     const member = teamCredentialStatusPresentation(recipientEntry('retry'));
     expect(member.recovery?.destination).toBe('retry');

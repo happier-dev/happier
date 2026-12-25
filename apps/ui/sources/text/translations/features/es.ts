@@ -20991,6 +20991,10 @@ const spanish: TeamsTranslationRoot = {
                 connectionChanged: "Esta conexión ha cambiado.",
                 connectionChooseAgain: "Vuelve a elegirla para compartir la versión nueva.",
                 connectionChangedNamed: ({ name }: { name: string }) => `${name} cambió esta conexión compartida. Pídele que vuelva a compartirla.`,
+                connectionOff: "Esta conexión compartida está desactivada.",
+                connectionTurnOn: "Actívala para que tu equipo pueda usarla.",
+                connectionOffAsk: "Pide a la persona que la compartió que la active.",
+                connectionOffNamed: ({ name }: { name: string }) => `Esta conexión compartida está desactivada. Pide a ${name} que la active.`,
                 checkFailed: "No se pudo comprobar si hay que volver a compartirla.",
                 keyTitle: "Comparte desde un dispositivo con tu clave de cifrado",
                 keyBody: "Este dispositivo no tiene tu clave de cifrado, así que no puedes compartir desde aquí. Usa uno que la tenga o añade la clave a este.",
@@ -21007,6 +21011,7 @@ const spanish: TeamsTranslationRoot = {
                 sourceUnnamed: "No se pudo leer qué cuenta es, así que ahora no se puede volver a compartir.",
             },
             unavailableShort: {
+                connectionOff: 'Desactivada',
                 brokerOffline: 'Máquina sin conexión',
                 sourceRemoved: 'Fuente eliminada',
                 updateNeeded: 'Requiere actualización',
@@ -21015,6 +21020,7 @@ const spanish: TeamsTranslationRoot = {
                 askOwner: 'Pregunta al propietario',
             },
             recovery: {
+                openConnection: 'Abrir conexión',
                 openSettings: 'Abrir ajustes de la credencial',
                 selectBroker: 'Elegir una máquina',
                 ownerHandoff: 'Pide a quien compartió esta credencial que la repare',
@@ -21126,6 +21132,7 @@ const spanish: TeamsTranslationRoot = {
                 mixed: 'Entrega mixta',
             },
             state: {
+                checking: 'Comprobando…',
                 available: 'Disponible',
                 needsAttention: 'Necesita atenci\u00f3n',
                 disabled: 'Desactivado',

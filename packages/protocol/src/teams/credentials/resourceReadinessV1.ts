@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
+import { SHARED_CONNECTION_REFUSAL_CODES_V1 } from '../../providers/sharedConnectionRefusalV1.js';
 import { TeamCredentialUsageLimitMetricV1Schema } from './usageV1.js';
 
 /** Safe, content-free readiness reported by the credential-resource owner. */
@@ -10,7 +11,7 @@ export const TeamCredentialResourceReadinessV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ kind: z.literal('resource_unavailable') }),
   z.strictObject({ kind: z.literal('source_unavailable'),
     reason: z.optional(z.enum([CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired,
-      'share_again_required', 'share_record_unavailable', 'shared_connection_changed'])),
+      'share_again_required', 'share_record_unavailable', ...SHARED_CONNECTION_REFUSAL_CODES_V1])),
   }),
   z.strictObject({
     kind: z.literal('broker_unavailable'),

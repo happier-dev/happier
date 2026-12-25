@@ -341,7 +341,7 @@ describe('Provider direct source admits its shared Saved Secret before preparati
       upsert, withdrawPublication: async () => ({ ok: true }),
     });
     if (kind === 'custom without Machine grant') {
-      expect(result).toEqual({ ok: false, reason: 'provider_not_enabled_on_machine', prepared: 0 });
+      expect(result).toEqual({ ok: false, reason: 'shared_connection_off', prepared: 0 });
       expect(upsert).not.toHaveBeenCalled();
       return;
     }

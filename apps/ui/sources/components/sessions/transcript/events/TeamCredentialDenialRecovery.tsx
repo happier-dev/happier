@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { TurnFailureRecovery } from './TurnFailureRecovery';
+import { isSharedConnectionRefusalCodeV1 } from '@happier-dev/protocol/providers/sharedConnectionRefusalV1';
 import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { isTeamCredentialShareAgainReason } from '@/components/settings/teams/credentials/sourceHealthPresentation';
@@ -52,7 +53,7 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     const denial = presentSessionTeamCredentialDenial({ issue: props.issue, resolveResourceDisplayName: () => credentialName });
     // The row above says what happened; only this viewer's catalog knows whom to ask.
     const reason = props.issue.teamCredential?.reasonCode;
-    const sharer = (isTeamCredentialShareAgainReason(reason) || reason === 'shared_connection_changed') && resource?.sourceOwnerDisplayName
+    const sharer = (isTeamCredentialShareAgainReason(reason) || isSharedConnectionRefusalCodeV1(reason)) && resource?.sourceOwnerDisplayName
         ? t('session.sharing.sharedBy', { name: resource.sourceOwnerDisplayName }) : null;
     if (!denial) return null;
     // Only a viewer who can change the model is offered the choice; a read-only viewer reads the refusal alone,

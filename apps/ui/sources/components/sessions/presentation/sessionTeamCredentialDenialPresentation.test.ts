@@ -44,6 +44,14 @@ describe('presentSessionTeamCredentialDenial', () => {
             .toBe('Acme OpenAI · This connection was changed. Ask the person who shared this to share it again.');
     });
 
+    it('says who turned the shared connection off, not that the provider refused', () => {
+        const issue = runtimeIssue({ teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'shared_connection_off' } });
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName, resolveSourceOwnerName: () => 'Ada Lovelace' })?.body)
+            .toBe('Acme OpenAI · This shared connection is turned off. Ask Ada Lovelace to turn it on.');
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.body)
+            .toBe('Acme OpenAI · This shared connection is turned off. Ask the person who shared this to turn it on.');
+    });
+
     it('preserves reconnect recovery from the real retained transcript reader', () => {
         const issue = runtimeIssue({ teamCredential: {
             v: 1, resourceId: 'resource-acme', reasonCode: 'connected_service_credential_reconnect_required',

@@ -2807,6 +2807,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
         const team = await db.team.create({ data: { name: "Exact broker readiness" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "admin" } });
+        const member = await createAccount();
+        const memberSeat = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
         const createMachine = async (suffix: string, data: Record<string, unknown> = {}) => await db.machine.create({ data: {
             id: `exact-readiness-${suffix}-${custodian.id}`,
             accountId: custodian.id,
@@ -2846,6 +2848,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             sessionUsePolicy: "personal_allowed",
             sourceBindingJson: JSON.stringify(source),
             brokerMachineId: online.id,
+            memberGrants: { create: { teamMembershipId: memberSeat.id, deliveryMode: "brokered" } },
         } });
         app.machineDaemonPresence = {
             in: () => ({
@@ -2884,7 +2887,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             runtime: { health: "available" as const, modelCount: 1, checkedAt: 1 },
         };
         let describedConnections: Array<Omit<typeof providerConnection, "contributionKey"> & { contributionKey: string | null }> = [providerConnection];
-        let brokerRefusal: "shared_connection_changed" | "application_unavailable" | "model_unavailable" | "source_unavailable" | null = null;
+        let brokerRefusal: "shared_connection_changed" | "shared_connection_off" | "application_unavailable" | "model_unavailable" | "source_unavailable" | null = null;
         app.forwardRpcForUser = vi.fn(async (input: Readonly<{ method: string }>) => {
             if (input.method.endsWith("daemon.providers.connections.describe")) {
                 return { ok: true as const, result: {
@@ -2950,6 +2953,27 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect(managerList.body).not.toContain(online.id);
         expect(managerList.body).not.toContain(source.connectionId);
         expect(managerList.body).not.toContain(source.connectionSecurityFingerprint);
+
+        // A member's page asks the same question for the one share it shows, and is told only the answer.
+        const readAs = async (accountId: string, observeSource: boolean) => {
+            const response = await post("/v1/teams/credential-resources/entitled/list", accountId,
+                { teamId: team.id, resourceId: resource.id, ...(observeSource ? { observeSource } : {}) });
+            expect(response.statusCode, response.body).toBe(200);
+            for (const ownerFact of [online.id, source.connectionId, source.connectionSecurityFingerprint]) {
+                expect(response.body).not.toContain(ownerFact);
+            }
+            return response.json().resources[0];
+        };
+        const questions = vi.mocked(app.forwardRpcForUser);
+        questions.mockClear();
+        expect(await readAs(member.id, false)).toMatchObject({ sourcePresentation: null,
+            readiness: { kind: "broker_unavailable", reason: "projection_unavailable" } });
+        // Administering the Team is no share: nobody's computer is asked for it.
+        expect(await readAs(manager.id, true)).toBeUndefined();
+        expect(questions).not.toHaveBeenCalled();
+        expect(await readAs(member.id, true)).toMatchObject({
+            readiness: { kind: "available" }, recoveryAction: null, sourcePresentation: projected.sourcePresentation });
+        expect(questions).toHaveBeenCalledTimes(2);
 
         const listSources = () => post("/v1/teams/credential-resources/sources/list", custodian.id, { teamId: team.id });
         const sources = await listSources();
@@ -3094,6 +3118,8 @@ describe("Team credential resource routes (SQLite integration)", () => {
                     ...(viewer.id === custodian.id ? { brokerPresentation: { selectedTarget: { machineId: online.id, availability: "offline" } } } : {}),
                 });
             }
+            expect(await readAs(member.id, true)).toMatchObject({ readiness: { kind: "broker_unavailable" },
+                recoveryAction: "source_owner_action", sourcePresentation: null });
             const offerable = async () => (await listSources()).json().brokerPresentation.eligibleTargets
                 .find((target: { machineId: string }) => target.machineId === online.id)?.availability;
             expect(await offerable()).toBe("offline");
@@ -3135,6 +3161,18 @@ describe("Team credential resource routes (SQLite integration)", () => {
             expect(changed.json()).toMatchObject({ readiness: { kind: "source_unavailable", reason: "shared_connection_changed" },
                 recoveryAction: "source_owner_action" });
         }
+        expect(await readAs(member.id, true)).toMatchObject({ recoveryAction: "source_owner_action",
+            readiness: { kind: "source_unavailable", reason: "shared_connection_changed" } });
+        // Chosen again, but turned off: the version matches, and its owner's computer says why it can't be used.
+        brokerRefusal = "shared_connection_off";
+        describedConnections = [providerConnection];
+        for (const viewer of [custodian, manager]) {
+            const off = await post("/v1/teams/credential-resources/get", viewer.id, { resourceId: resource.id });
+            expect(off.json()).toMatchObject({ readiness: { kind: "source_unavailable", reason: "shared_connection_off" },
+                recoveryAction: "source_owner_action" });
+        }
+        expect(await readAs(member.id, true)).toMatchObject({ recoveryAction: "source_owner_action",
+            readiness: { kind: "source_unavailable", reason: "shared_connection_off" } });
         brokerRefusal = null;
         describedConnections = [];
         const managerRecovery = await post("/v1/teams/credential-resources/get", manager.id, { resourceId: resource.id });
@@ -3532,12 +3570,13 @@ describe("Team credential resource routes (SQLite integration)", () => {
             [{ status: "error", error: { v: 1, code: "provider_endpoint_unavailable", retryable: true, action: "retry" } }, "projection_unavailable"],
             [{ status: "error", error: { v: 1, code: "connected_service_credential_reconnect_required", retryable: false, action: "review_connection" } }, "connected_service_credential_reconnect_required"],
             [{ status: "error", error: { v: 1, code: "provider_connection_changed", retryable: true, action: "review_connection" } }, "shared_connection_changed"],
+            [{ status: "error", error: { v: 1, code: "provider_connection_disabled", retryable: false, action: "enable_connection" } }, "shared_connection_off"],
         ] as const) {
             app.forwardRpcForUser = vi.fn(async () => ({ ok: true as const, result }));
             const failed = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id, application });
             expect(failed.statusCode, failed.body).toBe(200);
             expect(failed.json().resources.find((resource: { id: string }) => resource.id === combinedResource.id)).toMatchObject({
-                readiness: { kind: reason === "connected_service_credential_reconnect_required" || reason === "shared_connection_changed" ? "source_unavailable" : "broker_unavailable", reason },
+                readiness: { kind: reason === "connected_service_credential_reconnect_required" || reason.startsWith("shared_connection_") ? "source_unavailable" : "broker_unavailable", reason },
                 mayBroker: true,
                 mayReceiveDirect: true,
                 providerModels: [],
@@ -3552,6 +3591,17 @@ describe("Team credential resource routes (SQLite integration)", () => {
             readiness: { kind: "broker_unavailable", reason: "projection_unavailable" },
             recoveryAction: "retry",
         });
+        // Without an application the key this person holds still works, whatever the owner's computer leaves open.
+        const direct = await post("/v1/teams/credential-resources/entitled/list", recipient.id,
+            { teamId: team.id, resourceId: combinedResource.id, observeSource: true });
+        expect(direct.json().resources).toMatchObject([{ id: combinedResource.id, directMaterialState: "current", readiness: { kind: "available" } }]);
+        const presence = app.machineDaemonPresence;
+        app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [] }) };
+        const directWhileOff = await post("/v1/teams/credential-resources/entitled/list", recipient.id,
+            { teamId: team.id, resourceId: combinedResource.id, observeSource: true });
+        expect(directWhileOff.json().resources).toMatchObject([{ id: combinedResource.id, readiness: { kind: "available" },
+            sourcePresentation: { kind: "provider", provider: null } }]);
+        app.machineDaemonPresence = presence;
         app.forwardRpcForUser = vi.fn(async () => { throw new Error("private source details"); });
         const rejected = await post("/v1/teams/credential-resources/entitled/list", recipient.id, { teamId: team.id, application });
         expect(rejected.statusCode, rejected.body).toBe(200);
