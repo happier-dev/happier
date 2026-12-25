@@ -22,7 +22,7 @@ import {
   resolveStackEnvPath,
 } from './utils/paths/paths.mjs';
 import { isTcpPortFree, pickNextFreeTcpPort } from './utils/net/ports.mjs';
-import { collectReservedStackPorts, getDefaultPortStart, isPortFree, pickNextFreePort, readPortFromEnvFile } from './stack/port_reservation.mjs';
+import { collectReservedStackPorts, getDefaultPortStart, isPortFree, pickNextFreePort } from './stack/port_reservation.mjs';
 import {
   createWorktreeFromBaseWorktree,
   WORKTREE_CATEGORIES,

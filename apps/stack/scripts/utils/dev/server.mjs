@@ -41,7 +41,6 @@ import {
 } from '../stack/runtime_state.mjs';
 import { getProcessGroupId, isPidOwnedByStack, killProcessGroupOwnedByStack } from '../proc/ownership.mjs';
 import { waitForPgliteDirLockRelease } from '../pglite_lock.mjs';
-import { pickMetroPort, resolveStablePortStart } from '../expo/metro_ports.mjs';
 import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
@@ -382,24 +381,6 @@ async function assertServerPortOwnedBySpawnedProcessGroup({
     { port: serverPort, spawnedPid },
     { ...options, observationScope: listenerObservationScope },
   );
-}
-
-async function isServerPortOwnedByProcessGroup({
-  serverPort,
-  rootPid,
-  listListenPidsImpl = listListenPids,
-  listListenPidsWithStatusImpl = listListenPidsWithStatus,
-  getProcessGroupIdImpl = getProcessGroupId,
-  listenerObservationScope,
-}) {
-  return Boolean(await resolveServerPortListenerPidInProcessGroup({
-    serverPort,
-    rootPid,
-    listListenPidsImpl,
-    listListenPidsWithStatusImpl,
-    getProcessGroupIdImpl,
-    listenerObservationScope,
-  }));
 }
 
 async function resolveServerPortListenerPidInProcessGroup({
@@ -811,26 +792,6 @@ export async function preflightDevServerRestart(
     ran: true,
     reason: runtimeTypecheckScript === 'typecheck:runtime' ? 'runtime-typecheck-ok' : 'build-ok',
   };
-}
-
-export function resolveStackUiDevPortStart({ env = process.env, stackName }) {
-  return resolveStablePortStart({
-    env: {
-      ...env,
-      HAPPIER_STACK_UI_DEV_PORT_BASE: (env.HAPPIER_STACK_UI_DEV_PORT_BASE ?? '8081').toString(),
-      HAPPIER_STACK_UI_DEV_PORT_RANGE: (env.HAPPIER_STACK_UI_DEV_PORT_RANGE ?? '1000').toString(),
-    },
-    stackName,
-    baseKey: 'HAPPIER_STACK_UI_DEV_PORT_BASE',
-    rangeKey: 'HAPPIER_STACK_UI_DEV_PORT_RANGE',
-    defaultBase: 8081,
-    defaultRange: 1000,
-  });
-}
-
-export async function pickDevMetroPort({ startPort, reservedPorts = new Set(), host = '127.0.0.1' } = {}) {
-  const forcedPort = (process.env.HAPPIER_STACK_UI_DEV_PORT ?? '').toString().trim();
-  return await pickMetroPort({ startPort, forcedPort, reservedPorts, host });
 }
 
 export async function startDevServer({

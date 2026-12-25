@@ -5,7 +5,6 @@ import { userInfo } from 'node:os';
 
 import {
   coerceHappyMonorepoRootFromPath,
-  getComponentRepoDir,
   getDevRepoDir,
   getRepoDir,
   getWorkspaceDir,
@@ -71,10 +70,6 @@ export function getWorktreeCategoryRoot(rootDir, category, env = process.env) {
 
 export function getWorktreeArchiveRoot(rootDir, env = process.env) {
   return join(getWorkspaceDir(rootDir, env), 'archive', 'worktrees');
-}
-
-export function componentRepoDir(rootDir, component, env = process.env) {
-  return getComponentRepoDir(rootDir, component, env);
 }
 
 function resolveWorktreeRootFromPath({ workspaceDir, absPath }) {
@@ -258,15 +253,6 @@ export async function inferRemoteNameForOwner({ repoDir, owner }) {
     }
   }
   return 'upstream';
-}
-
-export async function getRemoteOwner({ repoDir, remoteName = 'upstream' }) {
-  const url = (await runCapture('git', ['remote', 'get-url', remoteName], { cwd: repoDir })).trim();
-  const owner = parseGithubOwner(url);
-  if (!owner) {
-    throw new Error(`[worktrees] unable to parse owner for ${repoDir} remote ${remoteName} (${url})`);
-  }
-  return owner;
 }
 
 function categoryFromSlug(slug) {

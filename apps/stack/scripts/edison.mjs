@@ -12,7 +12,7 @@ import { sanitizeStackName } from './utils/stack/names.mjs';
 import { resolveStackServerEndpoint } from './utils/server/urls.mjs';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
-import { mkdir, lstat, rename, symlink, writeFile, readdir, chmod } from 'node:fs/promises';
+import { mkdir, lstat, rename, writeFile, readdir, chmod } from 'node:fs/promises';
 import os from 'node:os';
 import { normalizeGitRoots } from './utils/edison/git_roots.mjs';
 import { worktreeSpecFromDir } from './utils/git/worktrees.mjs';
@@ -334,10 +334,6 @@ function resolveComponentDirsFromStackEnv({ rootDir, stackEnv }) {
     out.push(getComponentDir(rootDir, name, stackEnv));
   }
   return out;
-}
-
-function hasFlag(argv, name) {
-  return argv.some((a) => a === name || a.startsWith(`${name}=`));
 }
 
 function parseFrontmatter(content) {
@@ -863,21 +859,6 @@ async function cmdTaskScaffold({ rootDir, argv, json }) {
       .filter(Boolean)
       .join('\n'),
   });
-}
-
-async function ensureSymlink({ linkPath, targetPath }) {
-  try {
-    const st = await lstat(linkPath);
-    if (st.isSymbolicLink()) {
-      return { ok: true, skipped: true, reason: 'already_symlink' };
-    }
-    return { ok: false, skipped: false, reason: 'exists_not_symlink' };
-  } catch {
-    // missing
-  }
-  await mkdir(join(linkPath, '..'), { recursive: true }).catch(() => {});
-  await symlink(targetPath, linkPath);
-  return { ok: true, skipped: false, reason: 'created' };
 }
 
 async function cmdMetaInit({ rootDir, json }) {

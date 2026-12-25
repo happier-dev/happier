@@ -6,6 +6,3 @@ export function getVerbosityLevel(env = process.env) {
   return Math.max(0, Math.min(3, Math.floor(n)));
 }
 
-export function isVerbose(env = process.env) {
-  return getVerbosityLevel(env) > 0;
-}

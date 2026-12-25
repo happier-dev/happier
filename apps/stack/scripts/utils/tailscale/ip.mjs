@@ -48,16 +48,6 @@ export async function getTailscaleIpv4({ env = process.env } = {}) {
 }
 
 /**
- * Check if Tailscale is available and connected.
- *
- * @returns {Promise<boolean>}
- */
-export async function isTailscaleAvailable({ env = process.env } = {}) {
-  const ip = await getTailscaleIpv4({ env });
-  return Boolean(ip);
-}
-
-/**
  * Get Tailscale status information.
  *
  * @returns {Promise<{ available: boolean, ip: string | null, error: string | null }>}

@@ -9,14 +9,6 @@ import { findExistingStackCredentialPath, resolveStackCredentialPaths } from './
  * which leads to "no machines" in the UI.
  */
 
-export function credentialsPathForCliHomeDir(cliHomeDir, serverUrl = '', env = process.env) {
-  const resolved = resolveStackCredentialPaths({ cliHomeDir, serverUrl, env });
-  return (
-    findExistingStackCredentialPath({ cliHomeDir, serverUrl, env }) ||
-    resolved.serverScopedPath
-  );
-}
-
 export function hasStackCredentials({ cliHomeDir, serverUrl = '', env = process.env }) {
   if (!cliHomeDir) return false;
   return Boolean(findExistingStackCredentialPath({ cliHomeDir, serverUrl, env }));

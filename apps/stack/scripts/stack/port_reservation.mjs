@@ -5,7 +5,7 @@ import { readTextOrEmpty } from '../utils/fs/ops.mjs';
 import { isTcpPortFree, pickNextFreeTcpPort } from '../utils/net/ports.mjs';
 import { getStacksStorageRoot } from '../utils/paths/paths.mjs';
 import { parseEnvToObject } from '../utils/env/dotenv.mjs';
-import { coercePort, listPortsFromEnvObject, readPinnedServerPortFromEnvFile, STACK_RESERVED_PORT_KEYS } from '../utils/server/port.mjs';
+import { coercePort, listPortsFromEnvObject, STACK_RESERVED_PORT_KEYS } from '../utils/server/port.mjs';
 
 const readExistingEnv = readTextOrEmpty;
 
@@ -31,10 +31,6 @@ export async function pickNextFreePort(startPort, { reservedPorts = new Set(), h
     const msg = e instanceof Error ? e.message : String(e);
     throw new Error(msg.replace(/^\[local\]/, '[stack]'));
   }
-}
-
-export async function readPortFromEnvFile(envPath) {
-  return await readPinnedServerPortFromEnvFile(envPath);
 }
 
 async function readPortsFromEnvFile(envPath) {

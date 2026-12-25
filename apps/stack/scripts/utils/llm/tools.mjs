@@ -1,10 +1,6 @@
 import { commandExists } from '../proc/commands.mjs';
 import { getKnownLlmToolSpecs } from './registry.mjs';
 
-export function getKnownLlmTools() {
-  return getKnownLlmToolSpecs();
-}
-
 export async function detectInstalledLlmTools({ onlyAutoExec = false } = {}) {
   const installed = [];
   for (const t of getKnownLlmToolSpecs()) {

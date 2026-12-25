@@ -881,13 +881,6 @@ const matchingVisibleElement = selector => `[...document.querySelectorAll(${JSON
 const visibleElement = testId => matchingVisibleElement(`[data-testid="${testId}"]`);
 const visible = testId => `!!(${visibleElement(testId)})`;
 
-const visibleRows = selector => `[...document.querySelectorAll(${JSON.stringify(selector)})].filter(row => {
-  const box = row.getBoundingClientRect();
-  return box.width > 0 && box.height > 0 && box.right > 0 && box.bottom > 0 &&
-    box.left < innerWidth && box.top < innerHeight &&
-    row.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-})`;
-
 // A second animation frame gives qualifying content a paint opportunity.
 const paintMark = (predicate, maxMs) => `new Promise(resolve => {
   let visibleInPreviousFrame = false;

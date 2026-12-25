@@ -58,61 +58,6 @@ function isServiceMode(env = process.env) {
   return raw !== '' && raw !== '0';
 }
 
-function resolveWorkspaceDistImportValidationRetryAttempts(env = process.env) {
-  const raw = Number.parseInt(String(env.HAPPIER_WORKSPACE_DIST_IMPORT_VALIDATION_RETRY_ATTEMPTS ?? ''), 10);
-  return Number.isFinite(raw) && raw > 0 ? raw : 24;
-}
-
-function resolveWorkspaceDistImportValidationRetryDelayMs(env = process.env) {
-  const raw = Number.parseInt(String(env.HAPPIER_WORKSPACE_DIST_IMPORT_VALIDATION_RETRY_DELAY_MS ?? ''), 10);
-  return Number.isFinite(raw) && raw >= 0 ? raw : 250;
-}
-
-async function waitForWorkspaceDistImportValidationRetry(ms) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-async function assertNoMissingLocalImportsWithRetry({
-  distDir,
-  entryPath,
-  label = 'dist build',
-  env = process.env,
-  onRetry = null,
-}) {
-  const attempts = resolveWorkspaceDistImportValidationRetryAttempts(env);
-  const delayMs = resolveWorkspaceDistImportValidationRetryDelayMs(env);
-  let lastError = null;
-
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      const { assertNoMissingLocalImports } = await loadSourceWorkspaceModule('distLocalImports.mjs');
-      await assertNoMissingLocalImports({ distDir, entryPath, label });
-      return;
-    } catch (error) {
-      lastError = error;
-      if (typeof onRetry === 'function') {
-        try {
-          onRetry({
-            attempt,
-            attempts,
-            delayMs,
-            entryPath,
-            label,
-            waitedMs: attempt * delayMs,
-            error,
-          });
-        } catch {}
-      }
-      if (attempt >= attempts - 1) {
-        throw error;
-      }
-      await waitForWorkspaceDistImportValidationRetry(delayMs);
-    }
-  }
-
-  throw lastError ?? new Error(`[local] ${label} import validation failed for ${entryPath}`);
-}
-
 async function readUsableCliDistState(distEntrypoint) {
   const integrity = readCliDistIntegrity(distEntrypoint);
   if (!integrity.ok || !integrity.manifestPath) return null;

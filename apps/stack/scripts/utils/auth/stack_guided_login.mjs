@@ -454,11 +454,6 @@ export async function resolveStackWebappTargetForAuth({ rootDir, stackName, env 
   }
 }
 
-export async function resolveStackWebappUrlForAuth({ rootDir, stackName, env = process.env }) {
-  const resolved = await resolveStackWebappTargetForAuth({ rootDir, stackName, env });
-  return String(resolved?.webappUrl ?? '').trim();
-}
-
 export async function resolveServerPortForCoreAuth({ stackName, env = process.env }) {
   return (await resolveStackServerEndpoint({ stackName, env, defaultPort: null })).port;
 }

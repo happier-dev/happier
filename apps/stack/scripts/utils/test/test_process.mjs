@@ -28,16 +28,6 @@ export function runCommandSync(command, args, {
   });
 }
 
-export function runNodeTestFilesSync(testFiles, {
-  cwd,
-  env = process.env,
-  serial = false,
-  stdio = 'inherit',
-} = {}) {
-  const args = buildNodeTestArgs(testFiles, { serial });
-  return runCommandSync(process.execPath, args, { cwd, env, stdio });
-}
-
 export async function runNodeTestFiles(testFiles, {
   cwd,
   env = process.env,

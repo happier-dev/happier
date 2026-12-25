@@ -1,4 +1,3 @@
-import { isPidAlive } from '../proc/pids.mjs';
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -72,6 +71,3 @@ export function getStackRuntimeProcessEntries(runtimeState) {
   return entries;
 }
 
-export function hasLiveStackRuntimeProcesses(runtimeState, { isPidAliveImpl = isPidAlive } = {}) {
-  return getStackRuntimeProcessEntries(runtimeState).some(({ pid }) => isPidAliveImpl(pid));
-}

@@ -305,6 +305,3 @@ export async function configureExecutionHostPrimary(sshPrimary, env = process.en
     mode: sshPrimary ? 'ssh-dev-target' : 'managed-lima', ...(sshPrimary ? { sshPrimary } : {}) }, env);
 }
 
-export function validateExecutionHostProfile(raw) {
-  return normalizeExecutionHostProfile(raw);
-}

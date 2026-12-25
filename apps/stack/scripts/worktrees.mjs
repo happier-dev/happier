@@ -38,7 +38,6 @@ import { withPnpmInstallGuard } from './utils/worktrees/pnpm_install_guard.mjs';
 import { resolvePnpmCommandInvocation } from '../../../scripts/workspaces/execPnpmCommand.mjs';
 import { existsSync } from 'node:fs';
 import { getHomeEnvLocalPath, getHomeEnvPath, resolveUserConfigEnvPath } from './utils/env/config.mjs';
-import { detectServerComponentDirMismatch } from './utils/server/validate.mjs';
 import { listAllStackNames } from './utils/stack/stacks.mjs';
 import { parseDotenv } from './utils/env/dotenv.mjs';
 import { bold, cyan, dim, green } from './utils/ui/ansi.mjs';
@@ -53,13 +52,6 @@ function getActiveStackName() {
 
 function isMainStack() {
   return getActiveStackName() === 'main';
-}
-
-function worktreeRepoKeyForComponent(rootDir, component) {
-  // Worktrees are repo-scoped (monorepo-only) and no longer nested by component key.
-  void rootDir;
-  void component;
-  return '';
 }
 
 function getActiveRepoDir(rootDir) {
@@ -520,21 +512,6 @@ function getComponentRepoRoot(rootDir, component) {
   return getComponentRepoDir(rootDir, component);
 }
 
-async function resolveOwners(repoRoot) {
-  const originRemote = await normalizeRemoteName(repoRoot, 'origin') || 'origin';
-  const originUrl = (await git(repoRoot, ['remote', 'get-url', originRemote])).trim();
-  const upstreamUrl = (await git(repoRoot, ['remote', 'get-url', 'upstream']).catch(() => '')).trim();
-
-  const originOwner = parseGithubOwner(originUrl);
-  const upstreamOwner = parseGithubOwner(upstreamUrl);
-
-  if (!originOwner) {
-    throw new Error(`[wt] unable to parse origin owner for ${repoRoot} (${originRemote} -> ${originUrl})`);
-  }
-
-  return { originOwner, upstreamOwner: upstreamOwner ?? originOwner };
-}
-
 async function resolveRemoteOwner(repoRoot, remoteName) {
   const resolvedRemoteName = await normalizeRemoteName(repoRoot, remoteName);
   const remoteUrl = (await git(repoRoot, ['remote', 'get-url', resolvedRemoteName])).trim();
@@ -562,26 +539,6 @@ async function resolveRemoteDefaultBranchName(repoRoot, remoteName, { component 
   }
 
   return 'main';
-}
-
-function inferTargetOwner({ branchName, branchRemote, originOwner, upstreamOwner }) {
-  const lower = branchName.toLowerCase();
-  if (branchName.startsWith(`${originOwner}/`)) {
-    return originOwner;
-  }
-  if (branchName.startsWith(`${upstreamOwner}/`)) {
-    return upstreamOwner;
-  }
-
-  if (branchRemote === 'upstream' || lower.includes('upstream')) {
-    return upstreamOwner;
-  }
-
-  return originOwner;
-}
-
-function branchRest({ branchName, owner }) {
-  return branchName.startsWith(`${owner}/`) ? branchName.slice(owner.length + 1) : branchName;
 }
 
 // NOTE: legacy migrate command removed (no compatibility with old multi-repo layouts).

@@ -521,21 +521,6 @@ function resolveFallbackRunningDaemon(cliHomeDir, allowAnyRunningFallback, alive
   return findRunningDaemonStateInHome(cliHomeDir, alive);
 }
 
-function readDaemonStateStartedAtMs({ cliHomeDir, serverUrl = '', env = process.env }) {
-  const { statePath } = resolvePreferredStackDaemonStatePaths({ cliHomeDir, serverUrl, env });
-  try {
-    const state = JSON.parse(readFileSync(statePath, 'utf-8'));
-    const startedAt = Number(state?.startedAt);
-    if (Number.isFinite(startedAt) && startedAt > 0) {
-      return startedAt;
-    }
-    const startTimeMs = Date.parse(String(state?.startTime ?? ''));
-    return Number.isFinite(startTimeMs) && startTimeMs > 0 ? startTimeMs : null;
-  } catch {
-    return null;
-  }
-}
-
 export function resolveDaemonDistRestartReason({
   distEntrypoint = '',
   distClosure = null,

@@ -142,57 +142,6 @@ export function wantsStablePortStrategy({ env = process.env, strategyKey, legacy
   return raw === 'stable';
 }
 
-export async function pickUiDevMetroPort({
-  env = process.env,
-  stackMode,
-  stackName,
-  reservedPorts = new Set(),
-  host = '127.0.0.1',
-} = {}) {
-  // Legacy alias: UI dev Metro is now the unified Expo dev server port.
-  return await pickExpoDevMetroPort({ env, stackMode, stackName, reservedPorts, host });
-}
-
-export async function pickMobileDevMetroPort({
-  env = process.env,
-  stackMode,
-  stackName,
-  reservedPorts = new Set(),
-  host = '127.0.0.1',
-} = {}) {
-  // Legacy alias: mobile dev Metro is now the unified Expo dev server port.
-  return await pickExpoDevMetroPort({ env, stackMode, stackName, reservedPorts, host });
-}
-
-export async function pickExpoDevMetroPort({
-  env = process.env,
-  stackMode,
-  stackName,
-  reservedPorts = new Set(),
-  host = '127.0.0.1',
-} = {}) {
-  const forcedPort = (env.HAPPIER_STACK_EXPO_DEV_PORT ?? '').toString().trim() || '';
-
-  const stable =
-    stackMode &&
-    wantsStablePortStrategy({
-      env,
-      strategyKey: 'HAPPIER_STACK_EXPO_DEV_PORT_STRATEGY',
-    });
-  const startPort = stable
-    ? resolveStablePortStart({
-        env,
-        stackName,
-        baseKey: 'HAPPIER_STACK_EXPO_DEV_PORT_BASE',
-        rangeKey: 'HAPPIER_STACK_EXPO_DEV_PORT_RANGE',
-        defaultBase: 8081,
-        defaultRange: 1000,
-      })
-    : 8081;
-
-  return await pickMetroPort({ startPort, forcedPort, reservedPorts, host });
-}
-
 export async function selectExpoDevMetroPort({
   env = process.env,
   stackMode,

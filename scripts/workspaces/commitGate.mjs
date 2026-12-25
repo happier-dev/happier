@@ -403,30 +403,6 @@ function fastForwardToOrigin(git, { repo, head, remote, ref, checkedOut, scratch
   }
 }
 
-/** Bring a checkout of v0.3 to origin without publishing anything. Returns whether HEAD moved. */
-export async function catchUpFromOrigin({ repo, lane }) {
-  const git = gitIn(repo);
-  const ref = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim();
-  if (ref !== 'refs/heads/v0.3') throw new Error(`Catch-up needs a checkout of v0.3; found ${ref}`);
-  const scratch = mkdtempSync(join(tmpdir(), 'happier-commit-catch-up-'));
-  const cleanup = registerCommitIndexScratch(scratch);
-  try {
-    const result = await withCommitLock({ repo, lane }, () => {
-      const head = git(['rev-parse', '--verify', ref]).trim();
-      git(['fetch', '--no-tags', '--no-write-fetch-head', '--no-auto-maintenance', 'origin', `+${ref}:${originTrackingRef}`]);
-      const remote = git(['rev-parse', '--verify', originTrackingRef]).trim();
-      if (remote === head) return {};
-      git(['merge-base', '--is-ancestor', head, remote]);
-      return fastForwardToOrigin(git, { repo, head, remote, ref, checkedOut: true, scratch });
-    });
-    if (result.syncOrigin) await syncPublishedIndex({ repo, ...result.syncOrigin });
-    if (result.gate) throw new Error(formatCommitGateIncomplete(result.gate));
-    return Boolean(result.retryOrigin);
-  } finally {
-    cleanup();
-  }
-}
-
 function publishToOrigin(git, { repo, head, commit, ref, checkedOut, scratch }) {
   const incomplete = (code, message) => ({ gate: {
     verdict: 'incomplete', check: 'origin publication', reason: { code, message },

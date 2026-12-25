@@ -1,7 +1,7 @@
 import './utils/env/env.mjs';
 
 import { pathToFileURL } from 'node:url';
-import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { run } from './utils/proc/proc.mjs';
 import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
@@ -44,20 +44,6 @@ function takeFlag(args, name) {
     rest.push(a);
   }
   return { present, rest };
-}
-
-function safeBashSingleQuote(s) {
-  const raw = String(s ?? '');
-  if (raw === '') return "''";
-  // Wrap in single quotes and escape embedded single quotes safely.
-  // bash: 'foo'\''bar'
-  return `'${raw.replaceAll("'", `'\"'\"'`)}'`;
-}
-
-function displayChannel(channel) {
-  const normalized = normalizePublicReleaseRingId(channel);
-  if (!normalized) return String(channel ?? '').trim() || 'stable';
-  return getReleaseRingCatalogEntry(normalized).publicLabel;
 }
 
 function assertPublicChannel(channel, source = '--channel') {

@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { SCHEMA_SYNC_GRAPH, TRACKED_MIGRATIONS_GRAPH, loadSchemaSync, loadTrackedMigrations } from './schema-migration-probes.mjs';
 import { BUNDLED_MANIFEST_GRAPH, loadBundledManifestContracts } from './contract-manifests.mjs';
 import { WEB_BUNDLE_GRAPH, loadWebBundle } from './web-bundle.mjs';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ENTRY_GRAPHS, loadEntryGraph } from './entry-load.mjs';
@@ -498,15 +498,3 @@ export async function watchLoadSentinel({ repoDir, signal, post, onResult, graph
   if (failure && !signal.aborted) throw failure;
 }
 
-/** Read the sentinel runner's existing completed verdicts; graph samples and
- * partial/in-progress passes never manufacture a green result. */
-export async function readLoadSentinelPasses(repoDir) {
-  let history;
-  try { history = await readFile(join(repoDir, STATUS_DIR, 'HISTORY.txt'), 'utf8'); }
-  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
-  return history.split('\n').flatMap(line => {
-    const match = /^\S+ PASS failed=0 passStartedAt~(\S+) passEndedAt~(\S+) graphs=\d+\s*$/.exec(line);
-    if (!match || !Number.isFinite(Date.parse(match[1])) || !(Date.parse(match[2]) >= Date.parse(match[1]))) return [];
-    return [{ startedAt: match[1], endedAt: match[2] }];
-  });
-}

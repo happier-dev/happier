@@ -457,43 +457,6 @@ async function runMonorepoPort({ rootDir, targetMonorepoRoot, sources, branch, d
   await run(process.execPath, [join(rootDir, 'scripts/monorepo.mjs'), ...args], { cwd: rootDir });
 }
 
-async function runMonorepoPortRun({ rootDir, targetMonorepoRoot, sources, branch }) {
-  const args = ['port', `--target=${targetMonorepoRoot}`, `--branch=${branch}`, '--3way', '--json'];
-  if (sources.happy) args.push(`--from-happy=${sources.happy}`);
-  if (sources['happy-cli']) args.push(`--from-happy-cli=${sources['happy-cli']}`);
-  if (sources['happy-server']) args.push(`--from-happy-server=${sources['happy-server']}`);
-  const out = await runCapture(process.execPath, [join(rootDir, 'scripts/monorepo.mjs'), ...args], { cwd: rootDir });
-  return JSON.parse(String(out ?? '').trim() || '{}');
-}
-
-async function runMonorepoPortPreflight({ rootDir, targetMonorepoRoot, sources }) {
-  const args = ['port', 'preflight', `--target=${targetMonorepoRoot}`, '--3way', '--json'];
-  if (sources.happy) args.push(`--from-happy=${sources.happy}`);
-  if (sources['happy-cli']) args.push(`--from-happy-cli=${sources['happy-cli']}`);
-  if (sources['happy-server']) args.push(`--from-happy-server=${sources['happy-server']}`);
-  const out = await runCapture(process.execPath, [join(rootDir, 'scripts/monorepo.mjs'), ...args], { cwd: rootDir });
-  return JSON.parse(String(out ?? '').trim() || '{}');
-}
-
-function summarizePreflightFailures(preflight) {
-  const results = Array.isArray(preflight?.results) ? preflight.results : [];
-  const lines = [];
-  for (const r of results) {
-    const failed = r?.report?.failed ?? [];
-    if (!Array.isArray(failed) || failed.length === 0) continue;
-    const label = String(r.label ?? '').trim() || 'source';
-    lines.push(`- ${cyan(label)}: ${failed.length} failed patch(es)`);
-    for (const f of failed.slice(0, 5)) {
-      const subj = String(f.subject ?? '').replace(/^\[PATCH \d+\/\d+\]\s*/, '');
-      const kind = f.kind ? ` (${f.kind})` : '';
-      const paths = (f.paths ?? []).slice(0, 3).join(', ');
-      lines.push(`  - ${subj || f.patch}${kind}${paths ? ` → ${paths}` : ''}`);
-    }
-    if (failed.length > 5) lines.push(`  - ...and ${failed.length - 5} more`);
-  }
-  return lines;
-}
-
 function summarizePins(pins) {
   const lines = [];
   for (const [k, v] of Object.entries(pins)) {
@@ -562,40 +525,6 @@ function buildLlmPromptForMigrate({ stackName }) {
     'Conflict handling:',
     '- This uses `hs monorepo port guide` which pauses on conflicts.',
     '- To inspect machine-readably: `hs monorepo port status --target=<monorepo-root> --json`',
-  ].join('\n');
-}
-
-function buildMonorepoMigrationPrompt({ targetMonorepoRoot, branch, sources }) {
-  const args = [
-    `hs monorepo port --target=${targetMonorepoRoot} --branch=${branch} --3way`,
-    sources.happy ? `--from-happy=${sources.happy}` : '',
-    sources['happy-cli'] ? `--from-happy-cli=${sources['happy-cli']}` : '',
-    sources['happy-server'] ? `--from-happy-server=${sources['happy-server']}` : '',
-  ]
-    .filter(Boolean)
-    .join(' \\\n+  ');
-
-  return [
-    'You are an assistant helping the user migrate split-repo commits into the Happy monorepo layout.',
-    '',
-    buildhstackRunnerShellSnippet(),
-    `Target monorepo worktree: ${targetMonorepoRoot}`,
-    `Port branch: ${branch}`,
-    '',
-    'Goal:',
-    '- Run the port command.',
-    '- If conflicts occur, resolve them cleanly and continue until complete.',
-    '',
-    'Start the port:',
-    args,
-    '',
-    'If it stops with conflicts:',
-    `- Inspect: hs monorepo port status --target=${targetMonorepoRoot} --json`,
-    `- Resolve conflicted files (keep changes scoped to packages/happy-*/ or legacy expo-app/, cli/, server/)`,
-    `- Stage:  git -C ${targetMonorepoRoot} add <files>`,
-    `- Continue: hs monorepo port continue --target=${targetMonorepoRoot}`,
-    '',
-    'Repeat status/resolve/continue until ok.',
   ].join('\n');
 }
 

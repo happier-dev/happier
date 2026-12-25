@@ -1117,12 +1117,6 @@ export function isServerSchemaOutput(path) {
   return SERVER_SCHEMA_SYNC.outputs.includes(path);
 }
 
-export function isProductGeneratedOutput(path) {
-  return !isRollingGeneratedOutput(path) && (isRuntimeGeneratedOutput(path) || isActionDtoOutput(path)
-    || isPluginProductOutput(path) || isStandaloneProductOutput(path)
-    || (!TEST_OR_DOC.test(path) && /(?:\.generated\.(?:(?:d\.)?[cm]?[jt]sx?|json)$|\/generated(?:\/|\.ts$))/u.test(path)));
-}
-
 function generatedOutputProducer(path) {
   if (path === SDK_API_CENSUS) return 'sdk-api';
   if (WEBSITE_REPLAY_OUTPUTS.has(path)) return 'website';

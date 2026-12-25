@@ -132,10 +132,6 @@ function resolveMatchingStackServerIdsFromCliSettings({ cliHomeDir, serverUrl = 
   ].filter(Boolean))];
 }
 
-export function resolvePreferredStackServerIdFromCliSettings(params = {}) {
-  return resolveMatchingStackServerIdsFromCliSettings(params)[0] || '';
-}
-
 function resolveActiveServerIdOverride(env = process.env) {
   const raw = String(env?.HAPPIER_ACTIVE_SERVER_ID ?? '').trim();
   if (!raw) return '';

@@ -103,19 +103,6 @@ function usage() {
   ].join('\n');
 }
 
-function stringifyEnvFile(env) {
-  const lines = [];
-  for (const [k, v] of Object.entries(env ?? {})) {
-    const key = String(k ?? '').trim();
-    if (!key) continue;
-    if (v == null) continue;
-    const val = String(v);
-    if (!val.trim()) continue;
-    lines.push(`${key}=${val}`);
-  }
-  return lines.join('\n') + '\n';
-}
-
 function coercePositiveInt(v) {
   const n = Number(String(v ?? '').trim());
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : null;

@@ -6,11 +6,6 @@ import { cyan, dim, green } from '../ui/ansi.mjs';
 import { sectionTitle, warn } from '../ui/layout.mjs';
 import { normalizeStackNameOrNull } from './names.mjs';
 
-function wantsNo(raw) {
-  const v = String(raw ?? '').trim().toLowerCase();
-  return v === 'n' || v === 'no' || v === '0' || v === 'false';
-}
-
 async function promptStackName({ rl } = {}) {
   while (true) {
     // eslint-disable-next-line no-await-in-loop

@@ -7,7 +7,6 @@ import cliDistBuildManifest from './cliDistBuildManifestLoader.mjs';
 import { probeRuntimeImport } from '../proc/runtimeImportProbe.mjs';
 
 export const CLI_DIST_INTEGRITY_PROBE_ENV = 'HAPPIER_CLI_DIST_INTEGRITY_PROBE';
-export const CLI_DIST_BUILD_MANIFEST = cliDistBuildManifest.CLI_DIST_BUILD_MANIFEST;
 export const DEFAULT_CLI_DIST_RUNTIME_IMPORT_TIMEOUT_MS = 120_000;
 
 export function isCliScriptEntrypoint(pathLike) {

@@ -4,8 +4,8 @@ import { findKnownLlmToolSpecById, resolveLlmToolInteractiveLaunchLine } from '.
 import { canLaunchNewTerminal, launchScriptInNewTerminal } from '../ui/terminal_launcher.mjs';
 import { clipboardAvailable, copyTextToClipboard } from '../ui/clipboard.mjs';
 import { isTty, promptSelect, withRl } from '../cli/wizard.mjs';
-import { banner, bullets, cmd as cmdFmt, sectionTitle } from '../ui/layout.mjs';
-import { bold, cyan, dim, green, red, yellow } from '../ui/ansi.mjs';
+import { banner, cmd as cmdFmt } from '../ui/layout.mjs';
+import { bold, cyan, dim, green, red } from '../ui/ansi.mjs';
 import { run } from '../proc/proc.mjs';
 
 function codexPermissionOptions() {
@@ -14,10 +14,6 @@ function codexPermissionOptions() {
     { value: 'safe', label: `safe — always ask on risky actions (workspace sandbox)` },
     { value: 'yolo', label: `${red('danger')} — run without approvals/sandbox (YOLO)` },
   ];
-}
-
-function shouldAsk(options) {
-  return isTty() && options.length > 1;
 }
 
 function buildInteractiveLaunchScript({ toolSpec, cd, title, promptText }) {
@@ -214,37 +210,3 @@ export async function launchLlmAssistant({
   return { ok: true, launched: true, mode: 'new-terminal', tool: chosenTool.id, permissionMode, terminalSupport };
 }
 
-export async function printAndMaybeCopyPrompt({ promptText, copy = false }) {
-  const prompt = String(promptText ?? '').trimEnd();
-  // eslint-disable-next-line no-console
-  console.log(prompt);
-  if (!copy) return { ok: true, copied: false };
-  if (!(await clipboardAvailable())) return { ok: true, copied: false };
-  const res = await copyTextToClipboard(prompt);
-  return { ok: true, copied: Boolean(res.ok) };
-}
-
-export function renderLlmHelpBlock({ title, subtitle, promptText, detectedTools, terminalSupport }) {
-  const tools = Array.isArray(detectedTools) ? detectedTools : [];
-  const lines = [];
-  lines.push('');
-  lines.push(banner(title || 'LLM help', { subtitle: subtitle || 'Copy/paste this into your LLM to drive the migration.' }));
-  lines.push(promptText);
-  if (tools.length) {
-    lines.push('');
-    lines.push(sectionTitle('Detected LLM CLIs'));
-    lines.push(bullets(tools.map((t) => `- ${dim(t.id)}: ${t.label}${t.note ? ` ${dim(`— ${t.note}`)}` : ''}`)));
-  } else {
-    lines.push('');
-    lines.push(dim('No supported LLM CLI detected. You can still paste the prompt into any LLM UI.'));
-  }
-  if (terminalSupport?.ok) {
-    lines.push('');
-    lines.push(dim(`Terminal launch: ${green('supported')}`));
-  } else if (terminalSupport) {
-    lines.push('');
-    lines.push(dim(`Terminal launch: ${yellow('not available')} ${dim(`(${terminalSupport.reason || 'unknown'})`)}`));
-  }
-  lines.push('');
-  return lines.join('\n');
-}

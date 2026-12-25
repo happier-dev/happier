@@ -61,16 +61,6 @@ export async function readStackRuntimeDaemonPidsForCliHome(runtimeState, { cliHo
   return pids.filter((_pid, index) => ownership[index].owned === true);
 }
 
-function pruneLiveDaemonPids(pids, isPidAliveImpl) {
-  const out = [];
-  for (const pid of pids) {
-    if (!normalizeDaemonPid(pid)) continue;
-    if (typeof isPidAliveImpl === 'function' && !isPidAliveImpl(pid)) continue;
-    if (!out.includes(pid)) out.push(pid);
-  }
-  return out;
-}
-
 async function isDaemonPidEligible(pid, { isPidAliveImpl, isDaemonPidEligibleImpl } = {}) {
   const normalized = normalizeDaemonPid(pid);
   if (!normalized) return false;

@@ -8,44 +8,10 @@ export function textHunks(diff) {
     }));
 }
 
-// Both diffs share HEAD as their reference: the right side of the landed diff
-// is the left side of the checkout diff. Compare only those lines and modes.
-export function missingHunk(landed, checkout) {
-  if (!landed || !checkout) return null;
-  const mode = /^(?:new file|deleted file|old|new) mode |^Binary files .* differ$/m;
-  if (mode.test(landed) && (mode.test(checkout) || /^Binary files .* differ$/m.test(landed))) {
-    return 'file content or mode differs from the landed change';
-  }
-  const checkoutHunks = textHunks(checkout);
-  for (const hunk of textHunks(landed)) {
-    const missing = missingTextHunk(hunk, checkoutHunks);
-    if (missing) return missing;
-  }
-  return null;
-}
-
-export function missingTextHunk(hunk, checkoutHunks) {
-  for (const edit of checkoutHunks) {
-    const line = Math.max(hunk.newLine, edit.oldLine);
-    if (hunk.newCount && edit.oldCount && line < Math.min(hunk.newLine + hunk.newCount, edit.oldLine + edit.oldCount)) {
-      return `${line}: missing landed hunk`;
-    }
-    if (!hunk.newCount && coversDeletion(edit, hunk) && edit.added.some(line => hunk.removed.includes(line))) {
-      return `${hunk.newLine}: restored text removed by the landed hunk`;
-    }
-  }
-  return null;
-}
-
 export const nonTextChange = /^(?:new file|deleted file|old|new) mode |^Binary files .* differ$/m;
 
 function oldStart(hunk) {
   return hunk.oldLine - Number(hunk.oldCount > 0);
-}
-
-export function coversDeletion(edit, deletion) {
-  const start = oldStart(edit);
-  return start <= deletion.newLine && deletion.newLine <= start + edit.oldCount;
 }
 
 // Translate a landed hunk only through disjoint working-tree edits. Then check

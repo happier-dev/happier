@@ -1065,20 +1065,6 @@ async function controllerStatus(repo, exact, requestId) {
   return status;
 }
 
-export async function supersedePublishedExactRequest(repo, publication) {
-  const address = controllerAddress(repo, { exact: true });
-  const control = { exactSupersession: publication, status: true, requestId: publication.requestId };
-  let fallback = 'missing';
-  for (const peer of [address, ...drainingExactAddresses(address)]) {
-    const reply = await readControllerReply(peer, control);
-    if (!reply || reply.supersession === 'missing') continue;
-    if (reply.supersession) return reply.supersession;
-    // Older residents reply with read-only status and keep their original work.
-    if (reply.status?.exactRequest?.state !== 'missing') fallback = 'unsupported';
-  }
-  return fallback;
-}
-
 if (process.argv[1] && resolve(process.argv[1]) === entry) try {
   if (process.argv[2] === '--serve') await serve(process.argv[3]);
   else if (process.argv[2] === '--status') {

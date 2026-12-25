@@ -18,7 +18,7 @@ import { resolveDependencyInstallRoot, retainDependencyGenerationForProcess, wai
 import { readEnvValueFromFile } from '../env/read.mjs';
 import { getStackRuntimeProcessEntries, getStackRuntimeProcessInstanceFingerprint, normalizeProcessInstanceRecord,
   normalizeRuntimePid, readStackRuntimeProcessMembership } from './runtime_processes.mjs';
-export { getStackRuntimeProcessEntries, getStackRuntimeProcessInstanceFingerprint, hasLiveStackRuntimeProcesses } from './runtime_processes.mjs';
+export { getStackRuntimeProcessEntries, getStackRuntimeProcessInstanceFingerprint } from './runtime_processes.mjs';
 
 export { isPidAlive };
 

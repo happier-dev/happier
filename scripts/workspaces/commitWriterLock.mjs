@@ -336,6 +336,3 @@ export function withCommitLock(options, run) {
   return withRefLock(options, '-x', run);
 }
 
-export function withStableCommitRef(options, run) {
-  return withRefLock(options, '-s', run);
-}

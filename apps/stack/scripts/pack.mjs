@@ -454,13 +454,6 @@ async function resolvePackSandboxSourceRelDirsFromWorkspaceStaging({
   });
 }
 
-export async function resolvePackSandboxSourceRelDirs({ monorepoRoot, packageRelDir }) {
-  return await resolvePackSandboxSourceRelDirsFromWorkspaceStaging({
-    monorepoRoot,
-    workspaceStaging: await resolvePackSandboxWorkspaceStaging({ monorepoRoot, packageRelDir }),
-  });
-}
-
 async function resolveMonorepoComponentDir({ startDir, component }) {
   if (!startDir) return null;
   const monorepoRoot = await findMonorepoRoot(startDir);

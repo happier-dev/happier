@@ -365,19 +365,6 @@ export async function getPsEnvLine(
   return null;
 }
 
-export async function getPidStartTime(pid) {
-  const n = Number(pid);
-  if (!Number.isFinite(n) || n <= 1) return null;
-  if (process.platform === 'win32') return null;
-  try {
-    const out = await runCapture('ps', ['-o', 'lstart=', '-p', String(n)]);
-    const v = String(out ?? '').trim();
-    return v || null;
-  } catch {
-    return null;
-  }
-}
-
 export async function listPidsWithEnvNeedle(needle) {
   return listPidsWithEnvNeedles([needle]);
 }

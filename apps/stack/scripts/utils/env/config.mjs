@@ -36,12 +36,3 @@ export async function ensureCanonicalHomeEnvUpdated({ updates }) {
   await ensureEnvFileUpdated({ envPath: getCanonicalHomeEnvPath(), updates });
 }
 
-export async function ensureHomeEnvLocalUpdated({ updates }) {
-  await ensureEnvFileUpdated({ envPath: getHomeEnvLocalPath(), updates });
-}
-
-export async function ensureUserConfigEnvUpdated({ cliRootDir, updates }) {
-  const envPath = resolveUserConfigEnvPath({ cliRootDir });
-  await ensureEnvFileUpdated({ envPath, updates });
-  return envPath;
-}

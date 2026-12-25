@@ -131,10 +131,6 @@ function cyan(s) {
   return supportsAnsi() ? `\x1b[36m${s}\x1b[0m` : String(s);
 }
 
-function redBold(s) {
-  return supportsAnsi() ? `\x1b[1;31m${s}\x1b[0m` : String(s);
-}
-
 function yellowBold(s) {
   return supportsAnsi() ? `\x1b[1;33m${s}\x1b[0m` : String(s);
 }
@@ -245,10 +241,6 @@ function resolveStacklessSummaryEnv({ rootDir }) {
 }
 
 const readEnvObject = readEnvObjectFromFile;
-
-function getEnvVal(env, key) {
-  return getEnvValueAny(env, [key]) || '';
-}
 
 function nextLineBreakIndex(s) {
   const n = s.indexOf('\n');
