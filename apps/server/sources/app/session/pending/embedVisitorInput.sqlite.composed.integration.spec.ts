@@ -20,6 +20,7 @@ import { readSessionInputAuthority } from "@happier-dev/protocol/sessions/messag
 
 import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
 import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
+import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { listPendingMessages } from "./pendingMessageService";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
@@ -29,6 +30,7 @@ import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSoc
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { auth } from "@/app/auth/auth";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
+import { createSessionMessage } from "@/app/session/sessionWriteService";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -228,6 +230,28 @@ describe("whose request a message is, by the sign-in it came with", () => {
         if (!listed.ok) throw new Error(listed.error);
         const waiting = listed.pending.filter((row) => row.localId.startsWith("from-"));
         expect(waiting.map((row) => [row.localId, row.accountActor])).toEqual([["from-the-visitor", null], ["from-a-limited-token", null]]);
+        await session.home.close();
+    });
+
+    it("says whose an encrypted message is when it names no role", async () => {
+        const session = await open();
+        const encrypted = await db.session.create({ data: { accountId: session.ownerId, tag: randomUUID(), metadata: "e", encryptionMode: "e2ee", currentStorageState: "hosted" } });
+        const principal = await auth.verifyPat(await session.visitor());
+        if (!principal.ok) throw new Error("The visitor's token is not current");
+        // As the Home reads a message the owner's computer sends for a visitor's signed Action, and one it sends for the owner.
+        const forVisitor = readSessionAccessAuthenticationFromRequest({ authAuthority: "account_automation", authTokenKind: "api_token", apiTokenPrincipal: principal,
+            externalActionExecutionAuthorized: true, externalActionSessionAccessAdmitted: true, externalActionInputConstraints: { models: null, permissionModes: null } });
+        const send = async (localId: string, authentication: typeof forVisitor) => {
+            const result = await createSessionMessage({ actorUserId: session.ownerId, sessionId: encrypted.id, localId, content: { t: "encrypted", c: "sealed" },
+                inputAdmission: "authenticatedAccount", authentication });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+            return (await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: encrypted.id, localId } } })).inputAdmissionReceipt;
+        };
+        expect(await send("visitor", forVisitor)).toMatchObject({ sentByEmbedVisitor: true });
+        const forOwner = createPresentUserSessionAccessAuthentication(session.ownerId);
+        expect(await send("owner", forOwner)).toBeNull();
+        // The same message sent again by a visitor.
+        expect(await send("owner", forVisitor)).toMatchObject({ sentByEmbedVisitor: true });
         await session.home.close();
     });
 

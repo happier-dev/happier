@@ -2194,7 +2194,7 @@ async function createSessionMessageAttempt(
                 toolOutputPart: params.trustedToolOutputPart,
                 // A collaborator's declared transcript role cannot establish the role of opaque input.
                 ...(params.inputAdmission === "authenticatedAccount" && !hasTrustedProvenance
-                    && (resolvedRole === "user" || access.access.level !== "owner")
+                    && (resolvedRole === "user" || access.access.level !== "owner" || params.authentication.sentByEmbedVisitor !== undefined)
                     ? { inputAdmissionReceipt: buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
                         sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
                             callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant }) }
@@ -2468,7 +2468,7 @@ async function createSessionMessageAttempt(
                     const storedReceipt = existing.inputAdmissionReceipt == null ? null
                         : createStoredReadSchema(SessionInputAdmissionReceiptV1Schema).safeParse(existing.inputAdmissionReceipt);
                     const admittedReceipt = params.inputAdmission === "authenticatedAccount"
-                        && (resolvedRole === "user" || access.access.level !== "owner")
+                        && (resolvedRole === "user" || access.access.level !== "owner" || params.authentication.sentByEmbedVisitor !== undefined)
                         ? buildSessionInputAdmissionReceipt({ issuer: "authenticatedAccount", access: access.access,
                             sentByEmbedVisitor: params.authentication.sentByEmbedVisitor,
                             callerInputConstraints: params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant })
