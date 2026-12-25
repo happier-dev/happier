@@ -3034,9 +3034,10 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    // An operation that already settled as failed is this same refusal: the composer still says why.
-                    const operationFailed = readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.state === 'failed';
-                    if (!observedCanonicalSettlement && !operationFailed && adoptCanonicalActionOperationSettlement()) {
+                    // A lost answer already became a pending result, so any other failure here is the Machine's own
+                    // refusal, however far its operation record got: the composer says why.
+                    if (!observedCanonicalSettlement && actionResult.errorCode === 'action_operation_result_unavailable'
+                        && adoptCanonicalActionOperationSettlement()) {
                         if (mountedRef.current) {
                             current.setIsCreating(false);
                         }

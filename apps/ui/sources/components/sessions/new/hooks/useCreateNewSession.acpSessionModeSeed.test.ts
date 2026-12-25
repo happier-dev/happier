@@ -1797,16 +1797,16 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     await hook.unmount();
   });
 
-  it('says why above the composer when the start is refused and its operation is already settled as failed', async () => {
+  it.each(['running', 'failed'] as const)('says why above the composer when the start is refused while its operation reads %s', async state => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
     const requestId = 'request-refused-with-settled-operation';
     const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
     sessionSpawnNewRpcSpy.mockImplementationOnce(async () => {
       actionOperationStore.mergeSnapshots({ serverId: 'server-a', snapshots: [{
-        version: 1, operationId: 'operation-refused', revision: 1, actionId: 'session.spawn_new', state: 'failed',
+        version: 1, operationId: 'operation-refused', revision: 1, actionId: 'session.spawn_new', state,
         scope: { accountId: 'account-a', machineId: 'm1' }, title: 'Create session', requestId,
-        createdAt: 1, settledAt: 2, cancellation: 'supported',
-        error: { errorCode: 'REMOTE_RATE_LIMITED', error: 'REMOTE_RATE_LIMITED' },
+        createdAt: 1, cancellation: 'supported',
+        ...(state === 'failed' ? { settledAt: 2, error: { errorCode: 'REMOTE_RATE_LIMITED', error: 'REMOTE_RATE_LIMITED' } } : { startedAt: 1 }),
       }] });
       // The Machine answers with the Action envelope of the refusal.
       return { ok: false, error: 'REMOTE_RATE_LIMITED', errorCode: 'REMOTE_RATE_LIMITED' } as never;
