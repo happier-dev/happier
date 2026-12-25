@@ -2744,7 +2744,7 @@ describe('ApprovalDetailScreen', () => {
     const artifact = createTargetActionApprovalArtifact();
     const request = TargetActionApprovalRequestV1Schema.parse({
       ...JSON.parse(artifact.body), qualifiedActionId: `${manifest.id}/actions/${localId}`, input,
-      summary: declaration.confirmation.title,
+      summary: typeof declaration.confirmation.title === 'string' ? declaration.confirmation.title : declaration.confirmation.title.fallback,
       ...(declaration.confirmation.inputFields ? { inputFields: declaration.confirmation.inputFields } : {}),
     });
     currentArtifact = { ...artifact, header: buildTargetActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) };
@@ -2793,7 +2793,7 @@ describe('ApprovalDetailScreen', () => {
         expect(readRenderedText(screen)).toContain(input.railwayEnvironmentId);
         expect(readRenderedText(screen)).toContain('Expected revision');
       } else {
-        await vi.waitFor(() => expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe(declaration.title));
+        await vi.waitFor(() => expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe(typeof declaration.title === 'string' ? declaration.title : declaration.title.fallback));
         expect(decisionButton(screen, 'approvals.approve')?.props.display).toBe('destructive');
       }
       expect(loadDeclaration).not.toHaveBeenCalled();
