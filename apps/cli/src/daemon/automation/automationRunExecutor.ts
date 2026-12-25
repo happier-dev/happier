@@ -250,7 +250,7 @@ export async function executeClaimedRun(params: {
   const claimedAutomationId = claimed.run.automationId;
   const settleUninitializedRun = async (result: WorkflowClaimCoordinationResult) => {
     if (!isCurrent() || !('preInitializationFailure' in result)) return;
-    if (result.reason === 'recipient_key_unavailable' && !isDirectWorkflowRunClaim(claimed)) {
+    if ('recipientReason' in result && !isDirectWorkflowRunClaim(claimed)) {
       const encryption = await resolveMatchingAutomationCurrentness({
         signal: executionController.signal,
         expected: claimed.accountCurrentness,

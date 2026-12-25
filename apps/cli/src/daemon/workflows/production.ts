@@ -2137,7 +2137,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   admission: 'refused';
 }>;
 export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
-  | Readonly<{ state: 'failed'; reason: 'waiting_for_keys'; preInitializationFailure: true }>
+  | Readonly<{ state: 'failed'; reason: string; preInitializationFailure: true }>
   | Readonly<{ state: 'failed'; reason: 'recipient_key_unavailable'; preInitializationFailure: true;
       recipientReason: AccountRecipientKeyUnavailableError['reason'] }>;
 
@@ -3355,14 +3355,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           const page = WorkflowRunListResultV1Schema.parse(listed.result);
           if (page.runs.length === 0) break;
           for (const priorRun of page.runs) {
-            // Exact reads of failed pre-execution Runs can return a typed refusal.
-            if (!priorRun.availability.inspectExecution && priorRun.state !== 'failed') continue;
+            if (!priorRun.availability.inspectExecution) continue;
             const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
               runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
             }, executeContext);
             if (!opened.ok) {
               claim.signal?.throwIfAborted();
-              continue;
+              if (opened.errorCode === 'run_not_found' || opened.errorCode === 'history_not_readable') continue;
+              return { state: 'failed', reason: opened.errorCode, preInitializationFailure: true };
             }
             const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
               detail.progress.blockKind === 'root');

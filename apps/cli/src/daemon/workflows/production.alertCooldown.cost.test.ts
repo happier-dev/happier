@@ -11,6 +11,7 @@ import {
   type WorkflowDefinitionV1,
   type WorkflowProgressEnvelopeV1,
 } from '@happier-dev/protocol';
+import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutionDeps } from './production';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 
@@ -199,7 +200,7 @@ function makeCoordinatorForScan(params: Readonly<{
     isAcceptedAuthorizationCurrent: async () => true,
   });
 
-  const runClaim = () => coordinate({
+  const claim = {
     runId,
     attempt: 0,
     expectedRevision: 0,
@@ -215,10 +216,39 @@ function makeCoordinatorForScan(params: Readonly<{
     },
     accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
     acceptedEnvelope: params.acceptedEnvelope,
-  });
+  } as const;
+  const failRun = vi.fn<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>(async () => {});
 
   return {
-    runClaim,
+    runClaim: () => coordinate(claim),
+    executeScheduledClaim: () => executeClaimedRun({
+      machineId,
+      heartbeatMs: 60_000,
+      leaseDurationMs: 120_000,
+      claimClient: { failRun, heartbeatRun: async ({ leaseDurationMs }) => Date.now() + leaseDurationMs },
+      coordinateWorkflowRun: coordinate,
+      resolveAutomationAccountEncryption: async () => ({ kind: 'available', witness: claim.accountCurrentness }),
+      claimed: {
+        protocol: 'v3',
+        accountCurrentness: claim.accountCurrentness,
+        automation: { id: claim.automationId, name: 'Metric alert', enabled: true },
+        run: {
+          id: claim.runId,
+          automationId: claim.automationId,
+          revision: claim.expectedRevision,
+          attempt: claim.attempt,
+          leaseExpiresAt: Date.now() + 120_000,
+          recipeKind: 'workflow-v2',
+          triggerId: claim.automationCause.triggerId,
+          cause: claim.automationCause,
+          causeWorkDepth: 0,
+          executionInputEnvelope: params.acceptedEnvelope,
+          workflowAcceptedSnapshotEnvelope: params.acceptedEnvelope,
+          resultDelivery: { kind: 'none' },
+        },
+      },
+    }),
+    failRun,
     stopAfterInitialize,
     readInitializedRootProgress: () => {
       if (!initializedRoot) return undefined;
@@ -447,7 +477,7 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
     const unrootedRuns = Array.from({ length: 23 }, (_, index) => ({
       ...template,
       id: makeRunUuid(index + 1),
-      state: 'cancelled' as const,
+      state: index % 2 === 0 ? 'failed' as const : 'cancelled' as const,
       availability: { ...template.availability, inspectExecution: false },
     }));
     const pagedListRequests: Array<{ limit?: number; cursor?: string }> = [];
@@ -540,9 +570,18 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
     expect(pageFailureListCalls).toBe(2);
   });
 
-  it.each(['unreadable', 'missing alert state', 'empty alert state'] as const)(
-    'inherits the older observation when the newest root has %s',
-    async newerRoot => {
+  it.each([
+    { newerRoot: 'run_not_found', outcome: 'inherits' },
+    { newerRoot: 'history_not_readable', outcome: 'inherits' },
+    { newerRoot: 'missing alert state', outcome: 'inherits' },
+    { newerRoot: 'empty alert state', outcome: 'inherits' },
+    { newerRoot: 'storage_unavailable', outcome: 'fails' },
+    { newerRoot: 'content_unavailable', outcome: 'fails' },
+    { newerRoot: 'waiting_for_keys', outcome: 'fails' },
+    { newerRoot: 'unrecognized_read_failure', outcome: 'fails' },
+  ] as const)(
+    '$outcome when the newest prior Run returns $newerRoot',
+    async ({ newerRoot, outcome }) => {
       const priorState = {
         notice: {
           conditionFingerprint: 'metric-condition',
@@ -575,8 +614,8 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
             const prior = [newer, older].find(candidate => candidate.run.id === input.runId);
             if (!prior) throw new Error('unexpected_prior_run');
             openedRunIds.push(prior.run.id);
-            if (prior === newer && newerRoot === 'unreadable') {
-              return { ok: false as const, errorCode: 'content_unavailable' };
+            if (prior === newer && newerRoot !== 'missing alert state' && newerRoot !== 'empty alert state') {
+              return { ok: false as const, errorCode: newerRoot };
             }
             return {
               ok: true as const,
@@ -591,12 +630,21 @@ describe('alert cooldown prior-run scan cost contracts (W6-5)', () => {
         },
       });
 
-      await expect(harness.runClaim()).rejects.toBe(harness.stopAfterInitialize);
-      expect(harness.readInitializedRootProgress()).toMatchObject({
-        kind: 'available',
-        content: { alertConditionStates: priorState },
-      });
-      expect(openedRunIds).toEqual([newer.run.id, older.run.id]);
+      if (outcome === 'fails') {
+        await expect(harness.executeScheduledClaim()).resolves.toEqual({ custodySettled: true });
+        expect(harness.failRun).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          runId, errorCode: newerRoot,
+        }));
+        expect(harness.readInitializedRootProgress()).toBeUndefined();
+        expect(openedRunIds).toEqual([newer.run.id]);
+      } else {
+        await expect(harness.runClaim()).rejects.toBe(harness.stopAfterInitialize);
+        expect(harness.readInitializedRootProgress()).toMatchObject({
+          kind: 'available',
+          content: { alertConditionStates: priorState },
+        });
+        expect(openedRunIds).toEqual([newer.run.id, older.run.id]);
+      }
     },
   );
 });
