@@ -698,14 +698,22 @@ describe('MachineServicesTab rendered production wiring', () => {
         const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
         await vi.waitFor(() => expect({ text: screen.getTextContent(), page: screen.findHostByTestId('machine-service-state') !== null })
             .toMatchObject({ page: true }));
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull());
+        if (role === 'use') {
+            // The Machine refuses Use for control, command, shell and Unwatch alike, so the page offers none of them.
+            expect(screen.findHostByTestId('machine-service-restart')).toBeNull();
+            expect(screen.findHostByTestId('machine-service-more')).toBeNull();
+            return;
+        }
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-restart')).not.toBeNull());
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-more')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-service-more');
-        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-stop')).not.toBeNull());
         await vi.waitFor(() => {
             for (const id of ['machine-service-command', 'machine-service-shell', 'machine-service-unwatch']) {
                 // Command and Shell follow the row's admitted exec capability, watched or deployed alike.
                 const supportedTarget = id === 'machine-service-unwatch' ? target === 'watched' : true;
-                if (role === 'manage' && supportedTarget) expect(screen.findHostByTestId(id), id).not.toBeNull();
+                if (supportedTarget) expect(screen.findHostByTestId(id), id).not.toBeNull();
                 else expect(screen.findHostByTestId(id), id).toBeNull();
             }
         });

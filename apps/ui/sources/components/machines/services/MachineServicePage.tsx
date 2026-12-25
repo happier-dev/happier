@@ -7,6 +7,8 @@ import { InvestigationAgentActionButtons, type InvestigationAgentActionButtonMod
 import { defaultInvestigateAction } from '@/components/inbox/detail/healthNoticeInvestigation';
 import { InvestigationOutcomeBanner } from '@/components/inbox/detail/InvestigationOutcomeBanner';
 import { useInvestigateFailure } from '@/hooks/inbox/useInvestigateFailure';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePortEntry } from '@/components/machines/localServices/MachinePortActions';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { MachineTabSubHead } from '@/components/machines/page/MachineTabSubHead';
@@ -200,10 +202,12 @@ function MachineServicePresent(props: Readonly<{
   const control = useMachineServiceControl({ serverId: props.serverId, machineId: props.machineId, service });
   const offered = machineServiceControls(service);
   // One visible control (lab `services/detail`): Restart, or Start when the service is down; the rest sit in ⋯.
-  // A Machine that isn't answering can't act on its services, so none of them is offered.
-  const visible = props.offline ? null : offered.restart ? 'restart' as const : offered.start ? 'start' as const : null;
-  const menuStart = !props.offline && offered.start && visible !== 'start';
-  const menuStop = !props.offline && offered.stop;
+  // A Machine that isn't answering can't act on its services, and it lets only Manage control them.
+  const canManage = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
+  const controllable = canManage && !props.offline;
+  const visible = !controllable ? null : offered.restart ? 'restart' as const : offered.start ? 'start' as const : null;
+  const menuStart = controllable && offered.start && visible !== 'start';
+  const menuStop = controllable && offered.stop;
   const serviceActions = useMachineServiceActions({ serverId: props.serverId, machineId: props.machineId,
     machineName, service, offline: props.offline, active: props.active });
   // Run a command (P30 §463) reaches the service's own container at the generation the page shows; a watched
