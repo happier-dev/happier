@@ -1290,6 +1290,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: '移動到',
       modeLabel: '同步模式',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `${machine} 上 ${path} 中已有的檔案將被此工作區取代。`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `${machine} 上 ${path} 中的同名檔案會被取代。其他內容都會保留，包括 .env。`,
+      copyBack: ({ machine }: { machine: string }) => `如果那裡的檔案屬於你選擇的工作區內容，也會複製到${machine || '另一個資料夾'}。`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `完整鏡像期間，只存在於 ${machine} 上 ${path} 的檔案可能會被永久刪除。`,
       decision: {
         replaceDestination: '取代目的地的檔案',
@@ -1351,7 +1353,7 @@ const sessionHandoffTranslationExtensions = {
 
 const settingsSessionHandoffTranslationExtensions = {
   'zh-Hant': {
-    targetBootstrap: { materializeSubtitle: '資料夾中已有的檔案將被取代。' },
+    targetBootstrap: { materializeSubtitle: '同名檔案會被取代。' },
     title: '工作階段移交',
     groupTitle: '工作階段移交',
     groupFooter: '選擇在機器之間移動工作階段時使用的預設選項。',

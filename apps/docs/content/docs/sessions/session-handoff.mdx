@@ -281,10 +281,10 @@ first.
 ### One confirmation for the destination
 
 Ordinary copy and safe-sync modes proceed without a prompt when the destination is missing or
-empty. If the destination already contains files that must be replaced, Happier asks once after
-the destination machine inspects that exact folder. The confirmation names both machines and
-paths, shows the sync mode you chose, explains the replacement, and the action says
-**Replace destination files**.
+empty. If the destination already contains files, Happier asks once after the destination machine
+inspects that exact folder. The confirmation names both machines and paths, shows the sync mode
+you chose, says that files with the same name are replaced and everything else stays, and the
+action says **Replace destination files**.
 
 **Mirror exactly** can delete files you never asked it to touch, so it always asks — even when
 the destination is missing or empty today, because it authorizes removing destination-only
@@ -324,11 +324,32 @@ Happier inspects the exact destination before it stops the session on the source
 - **Missing or empty destination** — prepared and populated with no extra approval for Copy once
   or Keep updated. Mirror exactly still asks once because it authorizes future
   removal of destination-only files.
-- **Non-empty destination** — one approval, naming the destination machine and path, telling
-  you its files will be replaced. For Mirror exactly, replacement and future removals are combined
-  in that same approval rather than asked twice. If the destination changes between your approval
-  and the work actually running, Happier stops and reports it rather than replacing something you
-  did not look at.
+- **Non-empty destination** — one approval, naming the destination machine and path. Files with
+  the same name are replaced; everything else in the folder stays. For Mirror exactly, replacement
+  and future removals are combined in that same approval rather than asked twice. If the
+  destination changes between your approval and the work actually running, Happier stops and
+  reports it rather than replacing something you did not look at.
+
+With Copy once, Keep updated and Keep both in sync, this is what stays in a destination folder
+that already has files:
+
+- **Files the copy does not bring**, such as `.env`, `node_modules` or your own notes. They are
+  moved, not copied, so they keep their permissions. A file that the destination's own Git
+  repository holds unchanged, and that the source no longer has, is not put back; you can get it
+  from that repository's history.
+- **The destination's Git repository**, with its branches, stashes, remotes and linked worktrees.
+  Its current branch moves to the copied commit. If a commit existed only there, it stays reachable
+  as a branch named `<branch>-before-copy-<commit>`. Its remotes stay too, so a push from this
+  folder goes to the destination's remote.
+
+If something cannot be put back, for example because the copy has a folder where you had a file, or
+because a program on Windows holds a file open, Happier deletes nothing: it leaves the earlier files
+in a folder beside the destination and tells you where. Mirror exactly keeps the Git repository but
+not the other files.
+
+**Keep both in sync** works in both directions: files that stay in the destination are also copied
+to the source if they belong to the workspace content you chose. With **Version-controlled files**,
+files that Git ignores there are not copied. With **All files**, everything is, including `.env`.
 
 Some paths are refused outright, for both the source and the destination: the filesystem
 root, your home directory, the `~` shorthand, a blank path, and anything that is not an

@@ -1326,6 +1326,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: 'Movendo para',
       modeLabel: 'Modo de sincronização',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `Os arquivos que já estão em ${path} em ${machine} serão substituídos por este espaço de trabalho.`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Os arquivos com o mesmo nome em ${path} em ${machine} são substituídos. Todo o resto permanece, inclusive .env.`,
+      copyBack: ({ machine }: { machine: string }) => `Os arquivos de lá também são copiados para ${machine || 'a outra pasta'} se fizerem parte do conteúdo do espaço de trabalho escolhido.`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `Durante o espelhamento exato, os arquivos que existem apenas em ${path} em ${machine} podem ser removidos permanentemente.`,
       decision: {
         replaceDestination: 'Substituir arquivos de destino',
@@ -1406,7 +1408,7 @@ const settingsSessionHandoffTranslationExtensions = {
     targetBootstrap: {
       title: 'Pasta de destino',
       materializeTitle: 'Preparar a partir deste workspace',
-      materializeSubtitle: 'Os arquivos que já estão na pasta serão substituídos.',
+      materializeSubtitle: 'Os arquivos com o mesmo nome são substituídos.',
       useExistingTitle: 'Usar pasta existente',
       useExistingSubtitle: 'Mantenha o conteúdo atual da pasta e comece a sincronizar com ele.',
       useExistingUnavailable: 'Esta pasta está vazia ou ainda não existe.',

@@ -9690,6 +9690,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           destinationLabel: 'Verschieben nach',
           modeLabel: 'Sync-Modus',
           replaceTarget: ({ machine, path }: { machine: string; path: string }) => `Dateien, die bereits in ${path} auf ${machine} liegen, werden durch diesen Workspace ersetzt.`,
+          replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Gleichnamige Dateien in ${path} auf ${machine} werden ersetzt. Alles andere dort bleibt, auch .env.`,
+          copyBack: ({ machine }: { machine: string }) => `Dateien von dort werden auch ${machine ? `nach ${machine}` : 'in den anderen Ordner'} kopiert, wenn sie zum gewählten Workspace-Inhalt gehören.`,
           exactMirror: ({ machine, path }: { machine: string; path: string }) => `Beim exakten Spiegeln können Dateien, die nur in ${path} auf ${machine} vorhanden sind, dauerhaft gelöscht werden.`,
           decision: {
             replaceDestination: 'Dateien am Ziel ersetzen',
@@ -15600,7 +15602,7 @@ settingsSession: {
               targetBootstrap: {
                   title: 'Zielordner',
                   materializeTitle: 'Aus diesem Workspace vorbereiten',
-                  materializeSubtitle: 'Dateien, die schon im Ordner liegen, werden ersetzt.',
+                  materializeSubtitle: 'Gleichnamige Dateien werden ersetzt.',
                   useExistingTitle: 'Bestehenden Ordner verwenden',
                   useExistingSubtitle: 'Den aktuellen Inhalt des Ordners behalten und mit ihm synchronisieren.',
                   useExistingUnavailable: 'Dieser Ordner ist leer oder existiert noch nicht.',

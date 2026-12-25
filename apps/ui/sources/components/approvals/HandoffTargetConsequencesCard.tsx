@@ -2,16 +2,17 @@ import { Typography } from '@/constants/Typography';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HandoffWorkspaceActionV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import {
+    HandoffWorkspaceActionV1Schema,
+    WorkspaceSyncPersistentModeV1Schema,
+    type WorkspaceSyncPersistentModeV1,
+} from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffTargetReplacementApprovalV1';
 
 import { Text } from '@/components/ui/text/Text';
 import { SessionContextChips } from '@/components/sessions/context/SessionContextChips';
 import { t } from '@/text';
-import {
-    resolveWorkspaceSyncModeTranslationKey,
-    type WorkspaceSyncModeTranslationKey,
-} from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
+import { resolveWorkspaceSyncModeTranslationKey } from '@/sync/domains/sessionHandoff/workspaceSyncPresentation';
 import type { ApprovalEndpointLabels } from './approvalEndpointLabels';
 
 export type HandoffTargetApprovalPresentation = {
@@ -28,17 +29,20 @@ export type HandoffTargetApprovalPresentation = {
  * caller to re-derive it. An unparseable or unrelated shape yields no mode row
  * instead of a guessed label.
  */
-function readHandoffWorkspaceActionModeKey(actionArgs: unknown): WorkspaceSyncModeTranslationKey | null {
+function readHandoffWorkspaceActionMode(actionArgs: unknown): WorkspaceSyncPersistentModeV1 | 'copy_once' | null {
     if (typeof actionArgs !== 'object' || actionArgs === null) return null;
     // Boundary read into persisted Action arguments; validated by the schema below.
-    const workspaceAction = (actionArgs as { workspaceAction?: unknown }).workspaceAction;
+    const { workspaceAction, mode } = actionArgs as { workspaceAction?: unknown; mode?: unknown };
+    // Linking two folders names its mode directly; a move wraps it in its workspace action.
+    const linkMode = WorkspaceSyncPersistentModeV1Schema.safeParse(mode);
+    if (linkMode.success) return linkMode.data;
     const parsed = HandoffWorkspaceActionV1Schema.safeParse(workspaceAction);
     if (!parsed.success) return null;
     if (parsed.data.kind === 'create_relationship') {
-        return resolveWorkspaceSyncModeTranslationKey(parsed.data.mode);
+        return parsed.data.mode;
     }
     if (parsed.data.kind === 'copy_once') {
-        return resolveWorkspaceSyncModeTranslationKey('copy_once');
+        return 'copy_once';
     }
     return null;
 }
@@ -58,18 +62,22 @@ export function describeHandoffTargetApproval(input: Readonly<{
     const machine = input.destination.machineLabel ?? input.approval.machineId;
     const path = input.destination.pathLabel ?? input.approval.canonicalRoot;
     const mirrorsExactly = input.approval.consequences.includes('delete_target_only_files_during_exact_mirror');
-    const modeKey = readHandoffWorkspaceActionModeKey(input.actionArgs);
+    const mode = readHandoffWorkspaceActionMode(input.actionArgs);
+    const modeKey = mode ? resolveWorkspaceSyncModeTranslationKey(mode) : null;
 
     return {
         source: input.source,
         destination: input.destination,
         modeText: modeKey ? t(modeKey) : null,
-        consequenceLines: input.approval.consequences.map((consequence) => ({
+        consequenceLines: [...input.approval.consequences.map((consequence) => ({
             key: consequence,
             text: consequence === 'replace_nonempty_workspace_target'
-                ? t('sessionHandoff.targetApproval.replaceTarget', { machine, path })
+                ? t(mirrorsExactly ? 'sessionHandoff.targetApproval.replaceTarget' : 'sessionHandoff.targetApproval.replaceSameNames', { machine, path })
                 : t('sessionHandoff.targetApproval.exactMirror', { machine, path }),
-        })),
+        })), ...(mode === 'keep_both_in_sync' ? [{
+            key: 'copy_back',
+            text: t('sessionHandoff.targetApproval.copyBack', { machine: input.source.machineLabel ?? '' }),
+        }] : [])],
         decisionLabel: mirrorsExactly
             ? t('sessionHandoff.targetApproval.decision.mirrorAndAllowRemovals')
             : t('sessionHandoff.targetApproval.decision.replaceDestination'),

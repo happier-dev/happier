@@ -21,6 +21,7 @@ import { projectActionFailureCauseV1, readActionErrorCodeV1 } from '@happier-dev
 import type { WorkspaceSyncSourceContextV1 } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { logger } from '@/ui/logger';
+import { isPreviousFilesSetAside } from '@/scm/workspace/settleReplacedWorkspaceTarget';
 import { measureSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveProjectAccountRowsSnapshot, ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
@@ -225,6 +226,8 @@ type PreparedOperation = Readonly<{
   finalizedStatus?: WorkspaceSyncStatusV1;
   finalizedRoute?: Extract<WorkspaceSyncPrepareBetweenResultV1, { ok: true }>['traversed'];
   finalized?: boolean;
+  /** Earlier files that wait beside the new link's folder; told once everything is settled. */
+  setAside?: unknown;
   relationshipTransaction?: PreparedWorkspaceSyncRelationship;
   materializedEndpoints?: MaterializedWorkspaceSyncEndpoints;
   /** The admitted requester; the later phases reach the link's controller with it. */
@@ -502,8 +505,12 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           if (!preparedInput) throw adapterError('workspace_sync_prepare_missing', 'Workspace sync preparation authority is unavailable');
           traversed = await prepareLinkedRoute(deps, operation!.admittedInput, operation!.context);
         }
-        await operation?.relationshipTransaction?.commit();
-        if (operation) preparedOperations.set(input.operationId, { ...operation, finalized: true, finalizedStatus: status, finalizedRoute: traversed });
+        let setAside: unknown;
+        await operation?.relationshipTransaction?.commit().catch((error: unknown) => {
+          if (!isPreviousFilesSetAside(error)) throw error;
+          setAside = error;
+        });
+        if (operation) preparedOperations.set(input.operationId, { ...operation, finalized: true, setAside, finalizedStatus: status, finalizedRoute: traversed });
         return buildSettledResult(input.operationId, prepared, status, traversed);
       } finally {
         const retained = registry.getByOperationId(input.operationId);
@@ -520,7 +527,11 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
       if (prepared.action.kind !== 'none' && !operation?.finalized) {
         throw adapterError('workspace_sync_finalize_missing', 'Workspace sync finalization is required before target resume');
       }
-      await operation?.fence?.release('commit');
+      let setAside = operation?.setAside;
+      await operation?.fence?.release('commit').catch((error: unknown) => {
+        if (!isPreviousFilesSetAside(error)) throw error;
+        setAside = error;
+      });
       if (prepared.relationshipId) await registry.bindRelationship(input.operationId, prepared.relationshipId, 'relationship');
       else if (!operation?.hadPrivateExecution
         || (!operation.fence && registry.getByOperationId(input.operationId)?.execution.onSourceRootReleased)) {
@@ -528,6 +539,8 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         await registry.release(input.operationId);
       }
       preparedOperations.delete(input.operationId);
+      // Everything is settled; what waits beside the folder is the one thing left to tell.
+      if (setAside) throw setAside;
       return buildSettledResult(input.operationId, prepared, operation?.finalizedStatus ?? prepared.status, operation?.finalizedRoute ?? prepared.traversed);
     },
     async abort(input) {

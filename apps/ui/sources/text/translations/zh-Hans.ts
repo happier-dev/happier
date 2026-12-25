@@ -1296,6 +1296,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: '移动到',
       modeLabel: '同步模式',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `${machine} 上 ${path} 中已有的文件将被此工作区替换。`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `${machine} 上 ${path} 中的同名文件会被替换。其他内容都会保留，包括 .env。`,
+      copyBack: ({ machine }: { machine: string }) => `如果那里的文件属于你选择的工作区内容，也会复制到${machine || '另一个文件夹'}。`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `完全镜像期间，仅存在于 ${machine} 上 ${path} 的文件可能会被永久删除。`,
       decision: {
         replaceDestination: '替换目标位置的文件',
@@ -1380,7 +1382,7 @@ const settingsSessionHandoffTranslationExtensions = {
     targetBootstrap: {
       title: '目标文件夹',
       materializeTitle: '从此工作区准备',
-      materializeSubtitle: '文件夹中已有的文件将被替换。',
+      materializeSubtitle: '同名文件会被替换。',
       useExistingTitle: '使用现有文件夹',
       useExistingSubtitle: '保留文件夹的当前内容，并以这些内容开始同步。',
       useExistingUnavailable: '此文件夹为空或尚不存在。',

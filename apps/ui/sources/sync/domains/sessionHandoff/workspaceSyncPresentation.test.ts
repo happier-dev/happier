@@ -30,6 +30,13 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
     });
 
+    it('says that the folders are linked and where earlier files wait', () => {
+        const sentence = 'The folders are linked. Some files that were in /target before could not be put back. Nothing was deleted: they are in /.before.1.';
+        expect(presentWorkspaceSyncFailure(new RpcError(sentence, 'workspace_previous_files_set_aside'), 'source_relationship'))
+            .toEqual(failure(sentence, 'workspace_previous_files_set_aside'));
+        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: 'workspace_previous_files_set_aside', error: sentence })?.message).toBe(sentence);
+    });
+
     it('explains unavailable requester access while preserving the original relationship refusal', () => {
         const code = 'relationship_not_owned';
         expect(resolveWorkspaceSyncErrorTranslationKey(code)).toBe('workspaceSync.error.requesterAccessUnavailable');

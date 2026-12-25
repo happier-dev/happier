@@ -10193,6 +10193,8 @@ const enSessionHandoff = {
     modeLabel: 'Sync mode',
     replaceTarget: ({ machine, path }: { machine: string; path: string }) =>
       `Files already in ${path} on ${machine} will be replaced by this workspace.`,
+    replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Files with the same name in ${path} on ${machine} are replaced. Everything else there stays, including .env.`,
+    copyBack: ({ machine }: { machine: string }) => `Files there are also copied to ${machine || 'the other folder'}, if they belong to the workspace content you chose.`,
     exactMirror: ({ machine, path }: { machine: string; path: string }) =>
       `While mirroring exactly, files that exist only in ${path} on ${machine} may be permanently deleted.`,
     decision: {
@@ -17169,7 +17171,7 @@ const enSettingsSession = {
     targetBootstrap: {
       title: 'Destination folder',
       materializeTitle: 'Prepare from this workspace',
-      materializeSubtitle: 'Files already in the folder are replaced.',
+      materializeSubtitle: 'Files with the same name are replaced.',
       useExistingTitle: 'Use existing folder',
       useExistingSubtitle:
         'Keep the folder’s current contents and begin syncing with them.',

@@ -128,7 +128,11 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         key = 'workspaceSync.error.reviewedFolderChanged';
     }
     if (key === 'workspaceSync.error.ownFolderOnly' && placement !== 'destination_open') key = 'workspaceSync.error.needsAttention';
-    const message = key ? t(key) : presentation.reason;
+    const message = key ? t(key)
+        // The link stands; the computer's own sentence is the only place that names the folder.
+        : code === 'workspace_previous_files_set_aside'
+            ? redactBugReportSensitiveText(received?.error ?? (error instanceof Error ? error.message : failure.error))
+            : presentation.reason;
     const reason = (failureCause?.phase === 'dispatch' || failureCause?.phase === 'session_handoff.source_export') && typeof record.error === 'string'
         ? redactBugReportSensitiveText(record.error).trim() : '';
     return { message, code: shownCode,

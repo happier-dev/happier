@@ -1298,6 +1298,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: '移行先',
       modeLabel: '同期モード',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `${machine} の ${path} にすでにあるファイルは、このワークスペースの内容に置き換えられます。`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `${machine} の ${path} にある同じ名前のファイルは置き換えられます。.env を含め、それ以外はすべてそのまま残ります。`,
+      copyBack: ({ machine }: { machine: string }) => `そこにあるファイルも、選択したワークスペースの内容に含まれる場合は${machine || 'もう一方のフォルダー'}にコピーされます。`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `完全なミラー中は、${machine} の ${path} にのみ存在するファイルが完全に削除される場合があります。`,
       decision: {
         replaceDestination: '移行先のファイルを置き換える',
@@ -1382,7 +1384,7 @@ const settingsSessionHandoffTranslationExtensions = {
     targetBootstrap: {
       title: '移行先フォルダー',
       materializeTitle: 'このワークスペースから準備',
-      materializeSubtitle: 'フォルダー内にすでにあるファイルは置き換えられます。',
+      materializeSubtitle: '同じ名前のファイルは置き換えられます。',
       useExistingTitle: '既存のフォルダーを使用',
       useExistingSubtitle: 'フォルダーの現在の内容を保持し、それを使って同期を開始します。',
       useExistingUnavailable: 'このフォルダーは空か、まだ存在しません。',

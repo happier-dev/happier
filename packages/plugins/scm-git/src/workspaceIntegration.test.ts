@@ -14,7 +14,6 @@ import {
     isGitAdministrativeWorkspacePath,
     materializeGitWorkspaceSourceCheckout,
     verifyGitPreparedReviewWorkspace,
-    reconcileGitWorkspacePostMaterialization,
     realizeGitWorkspaceCheckout,
 } from './workspaceIntegration.js';
 import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
@@ -169,51 +168,6 @@ describe('git workspace integration', { timeout: 20_000 }, () => {
         await expect(assertPortableGitWorkspaceEntries({
             entries: [{ relativePath: '.git/worktrees/feature-auth/HEAD' }],
         })).rejects.toMatchObject({ code: 'git_selection_unavailable' });
-    });
-
-    it('uses the shared checkout materialization request as the source-of-truth for reconcile inputs', async () => {
-        const sourceRoot = await makeTempDir('git-workspace-integration-source-');
-        const targetRoot = await makeTempDir('git-workspace-integration-target-');
-
-        try {
-            await runGit(sourceRoot, ['init']);
-            await configureGitRepo(sourceRoot);
-            await runGit(sourceRoot, ['branch', '-M', 'main']);
-            await writeTrackedFile(sourceRoot, 'README.md', 'main\n');
-            await runGit(sourceRoot, ['commit', '-m', 'initial']);
-            await runGit(sourceRoot, ['checkout', '-b', 'feature']);
-            await writeTrackedFile(sourceRoot, 'README.md', 'feature\n');
-            await runGit(sourceRoot, ['commit', '-m', 'feature']);
-
-            await runGit(tmpdir(), ['clone', sourceRoot, targetRoot]);
-            await configureGitRepo(targetRoot);
-            await runGit(targetRoot, ['checkout', 'main']);
-
-            const sourceHead = await runGit(sourceRoot, ['rev-parse', 'HEAD']);
-
-            await runWithRealGitScmRuntime(() => reconcileGitWorkspacePostMaterialization({
-                context: {
-                    cwd: targetRoot,
-                    projectKey: `test:${targetRoot}`,
-                    detection: {
-                        isRepo: true,
-                        rootPath: targetRoot,
-                        mode: '.git',
-                    },
-                },
-                checkoutMaterialization: {
-                    targetPath: targetRoot,
-                    sourcePath: sourceRoot,
-                },
-                sourcePath: '/stale/source-path',
-            }));
-
-            await expect(runGit(targetRoot, ['rev-parse', '--abbrev-ref', 'HEAD'])).resolves.toBe('feature');
-            await expect(runGit(targetRoot, ['rev-parse', 'HEAD'])).resolves.toBe(sourceHead);
-        } finally {
-            await rm(sourceRoot, { recursive: true, force: true });
-            await rm(targetRoot, { recursive: true, force: true });
-        }
     });
 
     it('materializes a linked worktree through the plugin checkout materialization leaf', async () => {

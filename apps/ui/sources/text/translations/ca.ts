@@ -1291,6 +1291,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: 'Es mou cap a',
       modeLabel: 'Mode de sincronització',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `Els fitxers que ja hi ha a ${path} a ${machine} se substituiran per aquest espai de treball.`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Els fitxers amb el mateix nom a ${path} a ${machine} se substitueixen. Tota la resta s’hi queda, inclòs .env.`,
+      copyBack: ({ machine }: { machine: string }) => `Els fitxers d’allà també es copien a ${machine || 'l’altra carpeta'} si formen part del contingut de l’espai de treball que has triat.`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `Durant la rèplica exacta, els fitxers que només existeixen a ${path} a ${machine} es poden eliminar permanentment.`,
       decision: {
         replaceDestination: 'Substitueix els fitxers de destinació',
@@ -1360,7 +1362,7 @@ const settingsSessionHandoffTranslationExtensions = {
         relationshipTitle: 'Relació d’espais de treball', linkedTitle: ({ hub }: { hub: string }) => `Fes servir l’espai de treball enllaçat · via ${hub}`,
         relationshipId: 'ID de la relació d’espais de treball', relationshipPlaceholder: 'Tria una relació existent per continuar sincronitzant.', relationshipSelected: 'Aquesta carpeta ja se sincronitza amb aquest espai de treball. Obre’n els detalls.',
     },
-    targetBootstrap: { title: 'Carpeta de destinació', materializeTitle: 'Prepara-la des d’aquest espai de treball', materializeSubtitle: 'Els fitxers que ja hi ha a la carpeta se substituiran.', useExistingTitle: 'Fes servir la carpeta existent', useExistingSubtitle: 'Conserva el contingut actual de la carpeta i comença a sincronitzar-lo.', useExistingUnavailable: 'Aquesta carpeta és buida o encara no existeix.' },
+    targetBootstrap: { title: 'Carpeta de destinació', materializeTitle: 'Prepara-la des d’aquest espai de treball', materializeSubtitle: 'Els fitxers amb el mateix nom se substitueixen.', useExistingTitle: 'Fes servir la carpeta existent', useExistingSubtitle: 'Conserva el contingut actual de la carpeta i comença a sincronitzar-lo.', useExistingUnavailable: 'Aquesta carpeta és buida o encara no existeix.' },
     advanced: { title: 'Avançat', subtitle: 'Rèplica, sincronització bidireccional i selecció de contingut.', modeTitle: 'Comportament avançat de sincronització' },
     contentSelection: { title: 'Contingut de l’espai de treball', gitTitle: 'Fitxers amb control de versions', gitSubtitle: 'Fes servir la selecció i les exclusions de Git de l’espai de treball.', allFilesTitle: 'Tots els fitxers', allFilesSubtitle: 'Inclou tota la carpeta autoritzada, també els espais de treball sense Git.' },
     title: 'Transferencia de sessio',

@@ -14,10 +14,7 @@ import type {
     ScmWorkspaceIntegrationWorkspaceLocationInspection,
 } from './types.js';
 import { createScmWorkspaceIntegrationWorkspaceTransferResult } from './workspace/workspaceTransfer.js';
-import {
-    resolveScmWorkspaceIntegrationCheckoutMaterializationPreviousTargetPath,
-    resolveScmWorkspaceIntegrationCheckoutMaterializationSourcePath,
-} from './workspace/checkoutMaterialization.js';
+import { resolveScmWorkspaceIntegrationCheckoutMaterializationPreviousTargetPath } from './workspace/checkoutMaterialization.js';
 import {
     resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBaseRef,
     resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBranchMode,
@@ -50,7 +47,7 @@ import {
     prepareGitReviewWorkspace,
     readGitRevision,
 } from './operations/materializeGitWorkspaceCheckout.js';
-import { reconcileGitWorkspaceCheckout } from './operations/reconcileWorkspaceCheckout.js';
+import { adoptReplacedGitRepository } from './operations/adoptReplacedGitRepository.js';
 import { resolveGitWorkspaceTransferEntries, resolveGitWorkspaceTransferSelection } from './operations/resolveGitWorkspaceTransferEntries.js';
 import { resolveGitWorkspaceTransferMetadata } from './workspaceTransferMetadata.js';
 import {
@@ -100,14 +97,14 @@ export async function inspectGitWorkspaceLocation(input: Readonly<{
 }
 
 export async function reconcileGitWorkspacePostMaterialization(input: ScmWorkspaceIntegrationPostMaterializationInput): Promise<void> {
+    const previousTargetPath = resolveScmWorkspaceIntegrationCheckoutMaterializationPreviousTargetPath(input.checkoutMaterialization);
+    // The copy is committed: what it replaced is settled now, never while the replaced folder may still have to return.
+    if (previousTargetPath) {
+        await adoptReplacedGitRepository({ targetPath: input.context.cwd, previousTargetPath });
+        return;
+    }
     await materializePortableGitWorkspaceBundle({
         targetPath: input.context.cwd,
-        workspaceIntegrationMetadata: input.workspaceIntegrationMetadata,
-    });
-    await reconcileGitWorkspaceCheckout({
-        context: input.context,
-        sourcePath: resolveScmWorkspaceIntegrationCheckoutMaterializationSourcePath(input.checkoutMaterialization),
-        previousTargetPath: resolveScmWorkspaceIntegrationCheckoutMaterializationPreviousTargetPath(input.checkoutMaterialization),
         workspaceIntegrationMetadata: input.workspaceIntegrationMetadata,
     });
 }

@@ -7,6 +7,7 @@ import { z } from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
 import type { ScmBackendRegistry } from '../registry';
+import { logger } from '@/ui/logger';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { cleanupWorkspaceStaging } from './workspaceExportStaging/cleanupWorkspaceStaging';
 import {
@@ -17,6 +18,7 @@ import {
 import type { WorkspaceMaterializedEntryAccess } from './workspaceExportStaging/promoteStagedWorkspace';
 import type { WorkspaceExportBlobProvider } from './workspaceExportStaging/stageWorkspaceEntries';
 import { resolveWorkspaceMaterializationTargetPath } from './workspaceMaterializationTargetPath';
+import { settleReplacedWorkspaceTarget, type ReplacedWorkspaceTargetRegistry } from './settleReplacedWorkspaceTarget';
 
 import type { ScmWorkspaceIntegrationWorkspaceExportArtifacts } from './workspaceExportArtifacts';
 import type { ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy } from './workspaceTransfer';
@@ -50,6 +52,8 @@ export type WorkspaceTargetMaterializationReceiptV1 = Readonly<{
     workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
     /** Settled promotion custody; rollback must never delete this copy. */
     committed?: Readonly<{ canonicalRoot: string; rootFingerprint: string }>;
+    /** What the copy did not bring stays in the folder; absent when the replacement was asked for as exact. */
+    keepsUncopiedFiles?: true;
     /** Explicit removal began; retain the exact moved name for inspection, never blind replay. */
     removalTargetName?: string;
 }>;
@@ -73,6 +77,7 @@ const MaterializationReceiptSchema = z.strictObject({
     promotedTargetIdentity: z.nullable(WorkspaceSyncRootObjectIdentityV1Schema),
     workerCopyCreation: z.optional(WorkerCopyCreationSchema),
     committed: z.optional(CommittedTargetSchema),
+    keepsUncopiedFiles: z.optional(z.literal(true)),
     removalTargetName: z.optional(RemovalTargetNameSchema),
 });
 const StoredMaterializationReceiptSchema = createStoredReadSchema(MaterializationReceiptSchema);
@@ -95,6 +100,8 @@ export type WorkspaceTargetMaterializationFence = Readonly<{
     identity: WorkspaceSyncRootObjectIdentityV1 | null;
     /** Derived from the original current Home relationship by the physical target custodian. */
     workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
+    /** The person confirmed replacing files of the same name, not deleting the others. */
+    keepsUncopiedFiles?: true;
 }>;
 
 async function readMaterializationReceipt(path: string): Promise<WorkspaceTargetMaterializationReceiptV1 | null> {
@@ -190,6 +197,7 @@ export async function prepareWorkspaceTargetMaterializationReceipt(input: Readon
     receiptPath: string;
     originalTargetExists: boolean;
     workerCopyCreation?: WorkspaceTargetMaterializationWorkerCopyCreation;
+    keepsUncopiedFiles?: true;
 }>): Promise<WorkspaceTargetMaterializationReceiptV1> {
     if (!isWorkerCopyCreation(input.workerCopyCreation)) throw workerCopyCreationError();
     const existing = await readMaterializationReceipt(input.receiptPath);
@@ -214,6 +222,7 @@ export async function prepareWorkspaceTargetMaterializationReceipt(input: Readon
         originalTargetIdentity,
         promotedTargetIdentity: null,
         ...(input.workerCopyCreation ? { workerCopyCreation: Object.freeze({ ...input.workerCopyCreation }) } : {}),
+        ...(input.keepsUncopiedFiles ? { keepsUncopiedFiles: true as const } : {}),
     });
     await writeJsonAtomic(input.receiptPath, receipt);
     return receipt;
@@ -315,6 +324,9 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
     originalTargetExists?: boolean;
     /** Exact root object and empty/non-empty consequence admitted by the bootstrap owner. */
     targetFence?: WorkspaceTargetMaterializationFence;
+    /** Outlives this call: the replaced folder is settled at commit. */
+    registry?: ScmBackendRegistry;
+    repositoryIsRemote?: boolean;
 }>, dependencies: Readonly<{
     /** Filesystem rename boundary injection used to prove the final empty-target race. */
     replaceTarget?: typeof rename;
@@ -332,6 +344,7 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
             receiptPath: input.receiptPath,
             originalTargetExists,
             ...(input.targetFence?.workerCopyCreation ? { workerCopyCreation: Object.freeze({ ...input.targetFence.workerCopyCreation }) } : {}),
+            ...(input.targetFence?.keepsUncopiedFiles ? { keepsUncopiedFiles: true as const } : {}),
         })
         : Object.freeze({
             v: 1 as const,
@@ -341,6 +354,7 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
             originalTargetIdentity: await readObjectIdentityOrAbsent(input.targetPath),
             promotedTargetIdentity: null,
             ...(input.targetFence?.workerCopyCreation ? { workerCopyCreation: Object.freeze({ ...input.targetFence.workerCopyCreation }) } : {}),
+            ...(input.targetFence?.keepsUncopiedFiles ? { keepsUncopiedFiles: true as const } : {}),
         });
     const previousTargetPath = receipt.previousTargetName === null
         ? undefined
@@ -383,21 +397,25 @@ export async function beginWorkspaceTargetMaterialization(input: Readonly<{
                 throw materializationRecoveryError('Promoted target identity was not bound');
             }
             await assertObjectIdentity(input.targetPath, receipt.promotedTargetIdentity);
-            if (previousTargetPath) {
-                if (input.targetFence?.state === 'empty') {
-                    await rmdir(previousTargetPath).catch((error: unknown) => {
-                        if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') {
-                            throw Object.assign(new Error('Workspace target replacement approval is stale'), { code: 'approval_stale' });
-                        }
-                        throw error;
-                    });
-                } else {
-                    await removeMaterializedPath(previousTargetPath, input.pinnedTargetParent);
-                }
+            if (previousTargetPath && input.targetFence?.state === 'empty') {
+                await rmdir(previousTargetPath).catch((error: unknown) => {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOTEMPTY') {
+                        throw Object.assign(new Error('Workspace target replacement approval is stale'), { code: 'approval_stale' });
+                    }
+                    throw error;
+                });
             }
+            // Recorded before the replaced folder changes: from here on nothing rolls back, and a restart finishes.
             receipt = await committedReceipt(input.targetPath, receipt);
             if (input.receiptPath) await writeJsonAtomic(input.receiptPath, receipt);
             settled = true;
+            if (previousTargetPath) {
+                await settleReplacedWorkspaceTarget({
+                    targetPath: input.targetPath, previousTargetPath, keepsUncopiedFiles: receipt.keepsUncopiedFiles,
+                    registry: input.registry, repositoryIsRemote: input.repositoryIsRemote,
+                    removePreviousTarget: async path => await removeMaterializedPath(path, input.pinnedTargetParent),
+                });
+            }
         },
         abort: async () => {
             if (settled) return;
@@ -423,6 +441,7 @@ export async function rehydrateWorkspaceTargetMaterialization(input: Readonly<{
     backupDirectoryPrefix: string;
     receipt: WorkspaceTargetMaterializationReceiptV1;
     receiptPath?: string;
+    registry?: ReplacedWorkspaceTargetRegistry;
 }>): Promise<WorkspaceExportMaterializationCustody | null> {
     const parsedReceipt = MaterializationReceiptSchema.safeParse(input.receipt);
     if (!parsedReceipt.success) {
@@ -430,13 +449,6 @@ export async function rehydrateWorkspaceTargetMaterialization(input: Readonly<{
     }
     const validatedReceipt = parsedReceipt.data;
     const targetPath = resolve(input.targetPath);
-    if (validatedReceipt.committed) {
-        await inspectCommittedWorkspaceTargetMaterialization({
-            targetPath, receipt: validatedReceipt,
-            rootFingerprint: validatedReceipt.committed.rootFingerprint,
-        });
-        return null;
-    }
     const expectedPrefix = `${input.backupDirectoryPrefix}.`;
     const previousTargetName = validatedReceipt.previousTargetName;
     if (previousTargetName !== null && (
@@ -450,6 +462,23 @@ export async function rehydrateWorkspaceTargetMaterialization(input: Readonly<{
     const previousTargetPath = previousTargetName === null
         ? undefined
         : join(dirname(targetPath), previousTargetName);
+    const settleReplacedTarget = async (previousPath: string) => await settleReplacedWorkspaceTarget({
+        targetPath, previousTargetPath: previousPath, keepsUncopiedFiles: validatedReceipt.keepsUncopiedFiles,
+        registry: input.registry,
+        removePreviousTarget: async path => await rm(path, { recursive: true, force: true }),
+    });
+    if (validatedReceipt.committed) {
+        await inspectCommittedWorkspaceTargetMaterialization({
+            targetPath, receipt: validatedReceipt,
+            rootFingerprint: validatedReceipt.committed.rootFingerprint,
+        });
+        if (previousTargetPath) {
+            await settleReplacedTarget(previousTargetPath).catch((error: unknown) => {
+                logger.warnLocalFile('[workspace] A replaced folder is still set aside', { error: error instanceof Error ? error.message : String(error) });
+            });
+        }
+        return null;
+    }
     const targetIdentity = await readObjectIdentityOrAbsent(targetPath);
     const backupIdentity = previousTargetPath ? await readObjectIdentityOrAbsent(previousTargetPath) : null;
     const targetIsOriginal = targetIdentity !== null
@@ -492,11 +521,9 @@ export async function rehydrateWorkspaceTargetMaterialization(input: Readonly<{
                 throw materializationRecoveryError('Promoted target identity was not durably bound');
             }
             await assertObjectIdentity(targetPath, validatedReceipt.promotedTargetIdentity);
-            if (previousTargetPath) {
-                await rm(previousTargetPath, { recursive: true, force: true });
-            }
             if (input.receiptPath) await writeJsonAtomic(input.receiptPath, await committedReceipt(targetPath, validatedReceipt));
             settled = true;
+            if (previousTargetPath) await settleReplacedTarget(previousTargetPath);
         },
         abort: async () => {
             if (settled) return;
@@ -709,6 +736,7 @@ export async function rehydrateWorkspaceTargetMaterializationFromReceiptPath(inp
     targetPath: string;
     backupDirectoryPrefix: string;
     receiptPath: string;
+    registry?: ReplacedWorkspaceTargetRegistry;
 }>): Promise<WorkspaceExportMaterializationCustody | null> {
     const receipt = await readMaterializationReceipt(input.receiptPath);
     if (!receipt) return null;
@@ -717,6 +745,7 @@ export async function rehydrateWorkspaceTargetMaterializationFromReceiptPath(inp
         backupDirectoryPrefix: input.backupDirectoryPrefix,
         receipt,
         receiptPath: input.receiptPath,
+        ...(input.registry ? { registry: input.registry } : {}),
     });
 }
 
@@ -790,6 +819,8 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
     conflictPolicy: ScmWorkspaceIntegrationWorkspaceTransferConflictPolicy;
     blobProvider: WorkspaceExportBlobProvider;
     registry?: ScmBackendRegistry;
+    /** This registry's lease ends with the call, before the replaced folder is settled. */
+    registryIsLeased?: true;
     sourcePath?: string;
     /** SCM executes in the admitted controller when this filesystem is a native guest. */
     reconcilePostMaterialization?: typeof import('./workspacePostMaterialization').reconcilePostMaterializationWithScmWorkspace;
@@ -811,6 +842,7 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             await materializeWorkspaceExportArtifactsWithScmWorkspace({
                 ...params,
                 registry,
+                registryIsLeased: true,
             }));
     }
 
@@ -900,6 +932,8 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
             ...(params.materializationReceiptPath ? { receiptPath: params.materializationReceiptPath } : {}),
             ...(params.originalTargetExists === undefined ? {} : { originalTargetExists: params.originalTargetExists }),
             ...(params.targetFence ? { targetFence: params.targetFence } : {}),
+            ...(params.registryIsLeased ? {} : { registry: params.registry }),
+            repositoryIsRemote: params.reconcilePostMaterialization !== undefined,
         });
         await promoteStagedWorkspace({
             stagingRoot,
@@ -915,7 +949,6 @@ export async function materializeWorkspaceExportArtifactsWithScmWorkspace(params
         await assertCanContinue?.();
         await (params.reconcilePostMaterialization ?? reconcilePostMaterializationWithScmWorkspace)({
             targetPath,
-            previousTargetPath: targetMaterialization.previousTargetPath,
             sourcePath: params.sourcePath,
             workspaceIntegrationMetadata: params.workspaceExportArtifacts.workspaceIntegrationMetadata,
             registry: params.registry,

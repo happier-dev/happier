@@ -1581,7 +1581,7 @@ jobs:
               - 'packages/plugins/scm-git/src/worktreeListParser.ts'
               - 'packages/plugins/scm-git/src/providers/shared/nonInteractiveEnv.ts'
               - 'packages/plugins/scm-git/src/operations/materializeGitWorkspaceCheckout*'
-              - 'packages/plugins/scm-git/src/operations/reconcileWorkspaceCheckout*'
+              - 'packages/plugins/scm-git/src/operations/adoptReplacedGitRepository*'
               - 'packages/plugins/scm-git/src/operations/resolveGitWorkspaceTransferEntries*'
               - 'packages/plugins/scm-git/src/operations/repairGitWorktreeAdminReference*'
               - 'packages/plugins/scm-git/src/operations/worktreeName*'

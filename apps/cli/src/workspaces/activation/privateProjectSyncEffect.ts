@@ -268,6 +268,11 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
           },
         });
       },
+      // This process has no daemon plugin runtime of its own; a finished copy settles through the same SCM owner.
+      rehydrateMaterializationFromReceiptPath: async input => {
+        const { rehydrateWorkspaceTargetMaterializationFromReceiptPath } = await import('@/scm/workspace/workspaceExportMaterialization');
+        return rehydrateWorkspaceTargetMaterializationFromReceiptPath({ ...input, registry: readScmRegistry });
+      },
       materializeLocalSeed: async input => {
         assertLocalRoot(input.sourcePath);
         // Same-machine source must be readable by the already selected member;

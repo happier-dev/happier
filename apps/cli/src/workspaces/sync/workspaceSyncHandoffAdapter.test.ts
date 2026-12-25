@@ -295,6 +295,35 @@ describe('WorkspaceSyncHandoffAdapter', () => {
     expect(abort).toHaveBeenCalledOnce();
   });
 
+  it('goes on with a move whose new link left earlier files beside the folder, and names them when it settles', async () => {
+    const setAside = Object.assign(new Error('Some files are in /dst-before'), { code: 'workspace_previous_files_set_aside' });
+    const abort = vi.fn(async () => undefined);
+    const adapter = createWorkspaceSyncHandoffAdapter({
+      sync: managedSync({ flush: vi.fn(async () => relationshipStatus) }),
+      bootstrap: vi.fn(async () => { throw new Error('relationship creation must use its prepared transaction'); }),
+      relationshipOwner: {
+        materializeEndpoints: vi.fn(),
+        prepareCreate: vi.fn(async () => ({
+          relationship: {
+            v: 1 as const, relationshipId: 'rel-created', controllerMachineId: 'machine-a',
+            alphaWorkspaceRefId: 'workspace-created-a', betaWorkspaceRefId: 'workspace-created-b',
+            mode: 'keep_synced' as const, contentPolicy: allFilesPolicy(), enabled: true, createdAtMs: 1, updatedAtMs: 1,
+          },
+          status: relationshipStatus, reused: false as const, commit: vi.fn(async () => { throw setAside; }), abort,
+        })),
+      },
+    });
+    const prepared = await adapter.prepare({
+      operationId: 'handoff-create', accountServerId: 'server-a',
+      action: { kind: 'create_relationship', mode: 'keep_synced', contentPolicy: allFilesPolicy(), flushBeforeCommit: true },
+      sourceMachineId: 'machine-a', targetMachineId: 'machine-b', sourceRootPath: '/src', targetRootPath: '/dst',
+    });
+
+    await expect(adapter.finalize({ operationId: 'handoff-create', prepared })).resolves.toMatchObject({ relationshipId: 'rel-created' });
+    await expect(adapter.commit({ operationId: 'handoff-create', prepared })).rejects.toBe(setAside);
+    expect(abort).not.toHaveBeenCalled();
+  });
+
   it('admits a clean completed result even when a benign next scan has already started', async () => {
     const scanning = { ...relationshipStatus, state: 'starting' as const };
     const sync = managedSync({ flush: vi.fn(async () => scanning) });

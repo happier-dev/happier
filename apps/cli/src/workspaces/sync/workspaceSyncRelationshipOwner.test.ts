@@ -475,6 +475,20 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     expect(harness.read().relationships).toEqual([]);
   });
 
+  it('publishes the link when only some earlier files of its folder wait beside it, and says so once', async () => {
+    const harness = createHarness();
+    const setAside = Object.assign(new Error('Some files are in /target-before'), { code: 'workspace_previous_files_set_aside' });
+    harness.commitRelationshipTarget.mockRejectedValueOnce(setAside);
+    const prepared = await harness.owner.prepareCreate(createInput);
+
+    await expect(prepared.commit()).rejects.toMatchObject({ code: 'workspace_previous_files_set_aside',
+      message: 'The folders are linked. Some files are in /target-before' });
+
+    expect(harness.read().relationships).toEqual([expect.objectContaining({ relationshipId: 'relationship_1', enabled: true })]);
+    expect(harness.terminateRelationshipRuntime).not.toHaveBeenCalled();
+    await expect(prepared.commit()).resolves.toMatchObject({ relationshipId: 'relationship_1' });
+  });
+
   it('withdraws the staged link when a retained Copy holds its source root', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'workspace-sync-stage-'));
     try {

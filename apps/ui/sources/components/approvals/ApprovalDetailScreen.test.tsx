@@ -755,7 +755,7 @@ function createSessionTitleApprovalArtifact(serverId?: string) {
 
 function createHandoffApprovalArtifact(
   input: Readonly<{
-    mode: 'keep_synced' | 'mirror_exactly' | 'copy_once';
+    mode: 'keep_synced' | 'mirror_exactly' | 'keep_both_in_sync' | 'copy_once';
     consequences: readonly HandoffTargetApprovalConsequenceV1[];
   }>,
 ) {
@@ -4080,7 +4080,7 @@ describe('ApprovalDetailScreen', () => {
 
     const text = readRenderedText(screen);
     const destination = { machine: 'Studio laptop', path: '/workspace/target' };
-    expect(text).toContain(t('sessionHandoff.targetApproval.replaceTarget', destination));
+    expect(text).toContain(t('sessionHandoff.targetApproval.replaceSameNames', destination));
     expect(text).not.toContain(t('sessionHandoff.targetApproval.exactMirror', destination));
     expect(text).toContain('machine-target');
     expect(text).toContain('~/repo');
@@ -4090,6 +4090,21 @@ describe('ApprovalDetailScreen', () => {
     expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe(
       t('sessionHandoff.targetApproval.decision.replaceDestination'),
     );
+  });
+
+  it('says for a two-way link that files of the destination are also copied to the source', async () => {
+    currentArtifact = createHandoffApprovalArtifact({
+      mode: 'keep_both_in_sync',
+      consequences: ['replace_nonempty_workspace_target'],
+    });
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    // The source machine is named once the requester's exact-Home reading settles.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('approvals.requester-title')).not.toBeNull());
+
+    const text = readRenderedText(screen);
+    expect(text).toContain(t('sessionHandoff.targetApproval.replaceSameNames', { machine: 'Studio laptop', path: '/workspace/target' }));
+    expect(text).toContain(t('sessionHandoff.targetApproval.copyBack', { machine: 'Rebound workstation' }));
   });
 
   it('names the copy-once mode from the persisted action arguments without implying mirror deletions', async () => {
@@ -4107,7 +4122,7 @@ describe('ApprovalDetailScreen', () => {
     expect(text).toContain(t('workspaceSync.mode.copyOnce'));
     expect(text).not.toContain(t('workspaceSync.mode.mirrorExactly'));
     const destination = { machine: 'Studio laptop', path: '/workspace/target' };
-    expect(text).toContain(t('sessionHandoff.targetApproval.replaceTarget', destination));
+    expect(text).toContain(t('sessionHandoff.targetApproval.replaceSameNames', destination));
     expect(text).not.toContain(t('sessionHandoff.targetApproval.exactMirror', destination));
     expect(decisionButton(screen, 'approvals.approve')?.props.title).toBe(
       t('sessionHandoff.targetApproval.decision.replaceDestination'),

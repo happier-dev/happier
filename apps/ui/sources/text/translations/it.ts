@@ -1290,6 +1290,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: 'Si sposta su',
       modeLabel: 'Modalità di sincronizzazione',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `I file già presenti in ${path} su ${machine} verranno sostituiti da questo workspace.`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `I file con lo stesso nome in ${path} su ${machine} vengono sostituiti. Tutto il resto rimane, compreso .env.`,
+      copyBack: ({ machine }: { machine: string }) => `Anche i file presenti lì vengono copiati ${machine ? `su ${machine}` : 'nell’altra cartella'} se fanno parte del contenuto del workspace scelto.`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `Durante la replica esatta, i file presenti solo in ${path} su ${machine} potrebbero essere eliminati definitivamente.`,
       decision: {
         replaceDestination: 'Sostituisci i file di destinazione',
@@ -1374,7 +1376,7 @@ const settingsSessionHandoffTranslationExtensions = {
     targetBootstrap: {
       title: 'Cartella di destinazione',
       materializeTitle: 'Prepara da questa area di lavoro',
-      materializeSubtitle: 'I file già presenti nella cartella vengono sostituiti.',
+      materializeSubtitle: 'I file con lo stesso nome vengono sostituiti.',
       useExistingTitle: 'Usa la cartella esistente',
       useExistingSubtitle: 'Mantieni il contenuto attuale della cartella e avvia la sincronizzazione con esso.',
       useExistingUnavailable: 'Questa cartella è vuota o non esiste ancora.',

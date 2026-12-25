@@ -30,7 +30,7 @@ function createWorkspaceSyncActionSpecs() {
       presentation: { onStart: 'current' },
     },
     title: 'Add machine to workspace',
-    description: 'Link a workspace to a folder on the machine you choose, which can be the one it is on. Attaching an existing folder preserves its contents; creating from this workspace replaces them.',
+    description: 'Link a workspace to a folder on the machine you choose, which can be the one it is on. Attaching an existing folder preserves its contents; creating from this workspace replaces files with the same name and keeps the rest, unless the mode mirrors exactly.',
     safety: 'danger',
     placements: [],
     surfaces: {

@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { access, mkdtemp, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, lstat, mkdtemp, mkdir, readFile, readdir, readlink, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { createScmBackendRegistry } from '@/scm/registry';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
@@ -357,7 +357,8 @@ describe('workspace export materialization custody', () => {
             await mkdir(target);
             await writeFile(join(target, 'old.txt'), 'old');
             child = spawn(process.execPath, [
-                '--import', 'tsx', childFixturePath, target, receiptPath,
+                '--conditions=happier-source', '--import', '../../packages/cli-common/registerSourceRuntime.mjs',
+                childFixturePath, target, receiptPath,
             ], {
                 cwd: join(dirname(childFixturePath), '../../..'),
                 env: process.env,
@@ -418,6 +419,7 @@ describe('workspace export materialization custody', () => {
             const materialization = await beginWorkspaceTargetMaterialization({
                 targetPath: target,
                 backupDirectoryPrefix: '.backup',
+                registry,
             });
             await mkdir(target);
             await writeFile(join(target, 'new.txt'), 'new');
@@ -803,6 +805,116 @@ describe('workspace export materialization custody', () => {
         } finally {
             await rm(fixture, { recursive: true, force: true });
         }
+    });
+
+    describe('files a copy does not bring', () => {
+        let fixture: string;
+        let target: string;
+        let receiptPath: string;
+        beforeEach(async () => {
+            fixture = await realpath(await mkdtemp(join(tmpdir(), 'workspace-export-kept-')));
+            target = join(fixture, 'target');
+            receiptPath = join(fixture, 'materialization.json');
+            for (const path of ['source/shared', 'source/now-a-folder', 'target/shared', 'target/node_modules/dep', 'target/now-a-file']) {
+                await mkdir(join(fixture, path), { recursive: true });
+            }
+            for (const [path, contents] of Object.entries({
+                'source/both.txt': 'copied', 'source/shared/new.txt': 'copied',
+                'target/both.txt': 'before', 'target/.env': 'SECRET=1', 'target/shared/mine.txt': 'mine', 'target/node_modules/dep/index.js': 'dep',
+            })) await writeFile(join(fixture, path), contents);
+            await chmod(join(target, '.env'), 0o600);
+            await symlink('../outside', join(target, 'link'));
+        });
+        afterEach(async () => {
+            await rm(fixture, { recursive: true, force: true });
+        });
+        const materialize = async (paths: readonly string[] = ['both.txt', 'shared/new.txt']) => {
+            const built = await buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries({
+                entries: paths.map(relativePath => ({ relativePath, sourcePath: join(fixture, 'source', relativePath) })),
+            });
+            return await materializeWorkspaceExportArtifactsWithScmWorkspace({
+                workspaceExportArtifacts: built.workspaceExportArtifacts, targetPath: target, conflictPolicy: 'replace_existing',
+                blobProvider: built.blobProvider, registry, naming, materializationReceiptPath: receiptPath,
+                targetFence: { state: 'nonempty', identity: await readWorkspaceSyncRootObjectIdentity(target), keepsUncopiedFiles: true },
+            });
+        };
+        const setAsideName = async () => (await readdir(fixture)).find(name => name.startsWith('.backup.'));
+        const expectKept = async () => {
+            expect(await readFile(join(target, 'both.txt'), 'utf8')).toBe('copied');
+            expect(await readFile(join(target, 'shared/new.txt'), 'utf8')).toBe('copied');
+            expect(await readFile(join(target, 'shared/mine.txt'), 'utf8')).toBe('mine');
+            expect(await readFile(join(target, '.env'), 'utf8')).toBe('SECRET=1');
+            expect(await readFile(join(target, 'node_modules/dep/index.js'), 'utf8')).toBe('dep');
+            expect(await setAsideName()).toBeUndefined();
+        };
+
+        it('stay in the folder, moved and not copied, with their rights and links', async () => {
+            const [environment, dependencies] = await Promise.all([lstat(join(target, '.env')), lstat(join(target, 'node_modules'))]);
+            await (await materialize()).custody.commit();
+            await expectKept();
+            expect(await lstat(join(target, '.env'))).toMatchObject({ ino: environment.ino, mode: environment.mode });
+            expect((await lstat(join(target, 'node_modules'))).ino).toBe(dependencies.ino);
+            expect(await readlink(join(target, 'link'))).toBe('../outside');
+        });
+
+        it('are finished by a restart that finds the commit recorded and the moving half done', async () => {
+            const { custody } = await materialize();
+            await writeFile(receiptPath, JSON.stringify({ ...custody.receipt,
+                committed: { canonicalRoot: target, rootFingerprint: await computeWorkspaceSyncRootFingerprint(target) } }));
+            await rename(join(fixture, (await setAsideName())!, '.env'), join(target, '.env'));
+
+            expect(await rehydrateWorkspaceTargetMaterializationFromReceiptPath({ targetPath: target, backupDirectoryPrefix: '.backup', receiptPath, registry })).toBeNull();
+
+            await expectKept();
+        });
+
+        it('come back whole when the copy is stopped', async () => {
+            await (await materialize()).custody.abort();
+            expect((await readdir(target)).sort()).toEqual(['.env', 'both.txt', 'link', 'node_modules', 'now-a-file', 'shared']);
+            expect(await readFile(join(target, 'both.txt'), 'utf8')).toBe('before');
+        });
+
+        it('stay set aside, and are named, when a file and a folder want the same path', async () => {
+            await writeFile(join(fixture, 'source/now-a-file'), 'copied');
+            await writeFile(join(fixture, 'source/now-a-folder/new.txt'), 'copied');
+            await writeFile(join(target, 'now-a-folder'), 'was a file');
+            await writeFile(join(target, 'now-a-file/mine.txt'), 'mine');
+            const { custody } = await materialize(['both.txt', 'now-a-file', 'now-a-folder/new.txt']);
+
+            const failure = await custody.commit().then(() => null, (error: unknown) => error as Error);
+
+            const setAside = join(fixture, (await setAsideName())!);
+            expect(failure).toMatchObject({ code: 'workspace_previous_files_set_aside', message: expect.stringContaining(setAside) });
+            expect(await readFile(join(setAside, 'now-a-file/mine.txt'), 'utf8')).toBe('mine');
+            expect(await readFile(join(setAside, 'now-a-folder'), 'utf8')).toBe('was a file');
+            expect(await readFile(join(target, 'now-a-file'), 'utf8')).toBe('copied');
+            expect(await readFile(join(target, '.env'), 'utf8')).toBe('SECRET=1');
+        });
+
+        it('never mix two repositories where no SCM plugin is loaded', async () => {
+            for (const side of ['source', 'target']) await mkdir(join(fixture, side, '.git'));
+            await writeFile(join(fixture, 'source/.git/HEAD'), 'copied');
+            await writeFile(join(target, '.git/packed-refs'), 'before');
+            const { custody } = await materialize(['both.txt', '.git/HEAD']);
+
+            await expect(custody.commit()).rejects.toMatchObject({ code: 'workspace_previous_files_set_aside' });
+
+            expect(await readdir(join(target, '.git'))).toEqual(['HEAD']);
+            expect(await readFile(join(fixture, (await setAsideName())!, '.git/packed-refs'), 'utf8')).toBe('before');
+            expect(await readFile(join(target, '.env'), 'utf8')).toBe('SECRET=1');
+        });
+
+        it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('are not deleted when the system refuses to move one', async () => {
+            const { custody } = await materialize();
+            const setAside = join(fixture, (await setAsideName())!);
+            await chmod(join(setAside, 'shared'), 0o555);
+
+            await expect(custody.commit()).rejects.toMatchObject({ code: 'workspace_previous_files_set_aside' });
+
+            expect(await readFile(join(setAside, 'shared/mine.txt'), 'utf8')).toBe('mine');
+            expect(await readFile(join(target, '.env'), 'utf8')).toBe('SECRET=1');
+            await chmod(join(setAside, 'shared'), 0o755);
+        });
     });
 
     it('keeps materialization custody metadata outside the synchronized workspace', async () => {

@@ -1273,6 +1273,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: 'Déplacement vers',
       modeLabel: 'Mode de synchronisation',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `Les fichiers déjà présents dans ${path} sur ${machine} seront remplacés par ce workspace.`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Les fichiers du même nom dans ${path} sur ${machine} sont remplacés. Tout le reste est conservé, y compris .env.`,
+      copyBack: ({ machine }: { machine: string }) => `Les fichiers qui s’y trouvent sont aussi copiés vers ${machine || 'l’autre dossier'} s’ils font partie du contenu du workspace choisi.`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `Pendant la reproduction exacte, les fichiers présents uniquement dans ${path} sur ${machine} peuvent être supprimés définitivement.`,
       decision: {
         replaceDestination: 'Remplacer les fichiers de destination',
@@ -15574,7 +15576,7 @@ settingsSession: {
         targetBootstrap: {
           title: 'Dossier de destination',
           materializeTitle: 'Préparer à partir de ce workspace',
-          materializeSubtitle: 'Les fichiers déjà présents dans le dossier sont remplacés.',
+          materializeSubtitle: 'Les fichiers du même nom sont remplacés.',
           useExistingTitle: 'Utiliser le dossier existant',
           useExistingSubtitle: 'Conserver le contenu actuel du dossier et commencer la synchronisation avec celui-ci.',
           useExistingUnavailable: 'Ce dossier est vide ou n’existe pas encore.',

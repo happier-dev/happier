@@ -60,6 +60,7 @@ import {
   type WorkspaceSyncTargetBootstrapDependencies,
   type WorkspaceSyncTargetBootstrapInput,
 } from './workspaceSyncTargetBootstrap';
+import { isPreviousFilesSetAside } from '@/scm/workspace/settleReplacedWorkspaceTarget';
 import { matchesWorkspaceSyncFinalReadyFact, type WorkspaceSyncRequesterCopyCustody } from './workspaceSyncFinalReadyFact';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 import type { WorkspaceSyncCopySourceRequester, WorkspaceSyncSourceRootLoan } from './workspaceSyncTypes';
@@ -1294,9 +1295,13 @@ export function createWorkspaceSyncTargetAuthority(
   });
   let closing = false;
 
-  const commitPublishedMaterializationCustody = async (entry: RetainedBootstrap): Promise<void> => {
+  const commitPublishedMaterializationCustody = async (entry: RetainedBootstrap, reportsSetAside = false): Promise<void> => {
     if (!entry.readyPublished) return;
-    await entry.materializationCustody?.commit();
+    await entry.materializationCustody?.commit().catch((error: unknown) => {
+      if (reportsSetAside || !isPreviousFilesSetAside(error)) throw error;
+      // The copy stands and only the call that commits it can tell the person; recovery goes on.
+      logger.warnLocalFile('[Workspace Sync] A replaced folder is still set aside', { failureCause: projectActionFailureCauseV1(error) });
+    });
   };
 
   const parseCommittedCopy = async (request: WorkspaceSyncCommittedCopyRequest) => {
@@ -1506,6 +1511,7 @@ export function createWorkspaceSyncTargetAuthority(
     const cleanupFailures: unknown[] = [];
     let materializationCustodyExternalized = false;
     let custodySettlementFailed = false;
+    let setAside: unknown;
     await closeActiveIngressesFor(authorityKey);
     if ((sourceLoans.get(authorityKey)?.size ?? 0) > 0) {
       // The relationship may stop while a copy is reading its old spoke.
@@ -1520,11 +1526,14 @@ export function createWorkspaceSyncTargetAuthority(
           entry = { ...entry, readyPublished: true };
           physicalRetained.set(authorityKey, entry);
         }
-        await commitPublishedMaterializationCustody(entry);
+        await commitPublishedMaterializationCustody(entry, true);
       } else await entry.materializationCustody?.abort();
     } catch (error) {
-      custodySettlementFailed = true;
-      materializationCustodyExternalized = (error as { code?: unknown }).code === 'workspace_target_materialization_manual_recovery';
+      // The copy is committed and its custody settled: the folder is released, and the person is told what waits beside it.
+      setAside = isPreviousFilesSetAside(error) ? error : undefined;
+      custodySettlementFailed = setAside === undefined;
+      materializationCustodyExternalized = setAside !== undefined
+        || (error as { code?: unknown }).code === 'workspace_target_materialization_manual_recovery';
       // The durable receipt is now the sole recovery authority; drop process-local entry on custody proof failure.
       if (!materializationCustodyExternalized) cleanupFailures.push(error);
     }
@@ -1538,7 +1547,10 @@ export function createWorkspaceSyncTargetAuthority(
       activeIngresses.delete(authorityKey);
       deferredDiscards.delete(authorityKey);
       notifyActivity();
-      if (cleanupFailures.length === 0) return;
+      if (cleanupFailures.length === 0) {
+        if (setAside) throw setAside;
+        return;
+      }
     }
     throwFailures(cleanupFailures, 'Workspace sync target authority cleanup failed');
   };
@@ -4274,7 +4286,7 @@ export function createWorkspaceSyncTargetAuthority(
               entry = { ...entry, readyPublished: true };
               physicalRetained.set(authorityKey, entry);
             }
-            await commitPublishedMaterializationCustody(entry);
+            await commitPublishedMaterializationCustody(entry, true);
           }
           // The persistent relationship still owns this endpoint: its fence
           // must survive abort/copy_committed until the relationship is

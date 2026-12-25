@@ -18,6 +18,7 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/
 import type { ProjectAccountSnapshotMutation, ProjectAccountSnapshotMutationResult } from '@/workspaces/projectAccountRows';
 import type { ProjectWorkerDependency } from '@/workspaces/execution/projectWorkerAdmission';
 import { isManagedSessionDirectoryPath } from '@/session/creation/managedSessionDirectories';
+import { isPreviousFilesSetAside, previousFilesSetAsideError } from '@/scm/workspace/settleReplacedWorkspaceTarget';
 import { deriveWorkspaceSyncRelationshipId } from './workspaceSyncRelationshipIdentity';
 import type { WorkspaceSyncRelationshipPreparation, WorkspaceSyncRequesterTarget } from './workspaceSyncTypes';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -680,10 +681,15 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
         async commit(): Promise<WorkspaceSyncRelationshipV1> {
           if (closed) return publishedRelationship;
           let outcomeUnknownThisAttempt = false;
+          let setAside: unknown;
           try {
             await stageDurableIntent();
             if (!targetCommitted) {
-              await options.commitRelationshipTarget(runtimeRelationship, ...heldRequesterTarget());
+              await options.commitRelationshipTarget(runtimeRelationship, ...heldRequesterTarget()).catch((error: unknown) => {
+                if (!isPreviousFilesSetAside(error)) throw error;
+                // The folder is ready. The link is published first; then the person is told which files wait beside it.
+                setAside = previousFilesSetAsideError(`The folders are linked. ${error instanceof Error ? error.message : ''}`.trim());
+              });
               targetCommitted = true;
             }
             if (!published) {
@@ -720,6 +726,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
             }
             const committedSettings = await options.readProjectSnapshot();
             publishedRelationship = resolveWorkspaceSyncEndpointPairV1(parseRelationships(committedSettings), relationship) ?? publishedRelationship;
+            if (setAside) throw setAside;
             return publishedRelationship;
           } catch (error) {
             const failure = !published && outcomeUnknownThisAttempt && !isIndeterminate(error)

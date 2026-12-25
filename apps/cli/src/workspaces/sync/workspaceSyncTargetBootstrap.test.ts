@@ -17,7 +17,8 @@ import {
   rehydrateWorkspaceSyncTargetBootstrap,
   workspaceSyncTargetBootstrap,
 } from './workspaceSyncTargetBootstrap';
-import { beginWorkspaceTargetMaterialization } from '@/scm/workspace/workspaceExportMaterialization';
+import { createScmBackendRegistry } from '@/scm/registry';
+import { beginWorkspaceTargetMaterialization, rehydrateWorkspaceTargetMaterializationFromReceiptPath } from '@/scm/workspace/workspaceExportMaterialization';
 import { readWorkspaceSyncRootObjectIdentity } from './workspaceSyncRootIdentity';
 import { createWorkspaceRootOwnershipManager, type WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
 
@@ -96,6 +97,12 @@ async function killBootstrapChildAtBoundary(input: Readonly<{
     await completed;
   }
 }
+
+/** The daemon's plugin runtime, which owns the SCM registry in production, does not run in this process. */
+const settlesWithScm = {
+  rehydrateMaterializationFromReceiptPath: async (request: Parameters<typeof rehydrateWorkspaceTargetMaterializationFromReceiptPath>[0]) =>
+    await rehydrateWorkspaceTargetMaterializationFromReceiptPath({ ...request, registry: createScmBackendRegistry([]) }),
+};
 
 describe('workspaceSyncTargetBootstrap', () => {
   it('returns approval_stale without mutation when the approved root object was replaced', async () => {
@@ -827,7 +834,7 @@ describe('workspaceSyncTargetBootstrap', () => {
       rootPath: target,
       materializationDirectory,
       rootOwnershipManager: createWorkspaceRootOwnershipManager({ lockDirectory }),
-    }));
+    }), settlesWithScm);
     expect(restarted).not.toBeNull();
     expect(restarted?.readyPublished).toBe(true);
     await expect(readFile(join(target, 'seeded.txt'), 'utf8')).resolves.toBe('seed');
@@ -889,7 +896,7 @@ describe('workspaceSyncTargetBootstrap', () => {
         expect(targetBootstrap).toBe('use_existing');
         throw verificationFailure;
       },
-    }))).rejects.toBe(verificationFailure);
+    }), settlesWithScm)).rejects.toBe(verificationFailure);
 
     await expect(readFile(join(target, 'seeded.txt'), 'utf8')).resolves.toBe('seed');
     await expect(readFile(join(target, 'existing.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });

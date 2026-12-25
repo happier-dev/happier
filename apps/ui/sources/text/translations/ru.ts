@@ -1292,6 +1292,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: 'Куда переносим',
       modeLabel: 'Режим синхронизации',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `Файлы, которые уже находятся в ${path} на ${machine}, будут заменены этим рабочим пространством.`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Файлы с такими же именами в ${path} на ${machine} будут заменены. Всё остальное останется, включая .env.`,
+      copyBack: ({ machine }: { machine: string }) => `Файлы оттуда также копируются ${machine ? `на ${machine}` : 'в другую папку'}, если они входят в выбранное содержимое рабочего пространства.`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `При точном копировании файлы, существующие только в ${path} на ${machine}, могут быть удалены безвозвратно.`,
       decision: {
         replaceDestination: 'Заменить файлы в месте назначения',
@@ -1376,7 +1378,7 @@ const settingsSessionHandoffTranslationExtensions = {
     targetBootstrap: {
       title: 'Папка назначения',
       materializeTitle: 'Подготовить из этого рабочего пространства',
-      materializeSubtitle: 'Файлы, которые уже есть в папке, будут заменены.',
+      materializeSubtitle: 'Файлы с такими же именами будут заменены.',
       useExistingTitle: 'Использовать существующую папку',
       useExistingSubtitle: 'Сохранить текущее содержимое папки и начать его синхронизацию.',
       useExistingUnavailable: 'Эта папка пуста или ещё не существует.',

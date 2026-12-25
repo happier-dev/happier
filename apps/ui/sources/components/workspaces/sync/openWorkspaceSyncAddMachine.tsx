@@ -286,14 +286,16 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
         const machineName = selectedMachine ? getMachineSentenceName(selectedMachine, undefined, allMachines) : '';
         const pathLabel = formatPathRelativeToHome(resolvedPath, homeDir);
         const consequence = destinationIntent === 'materialize_from_source_workspace'
-            ? t('sessionHandoff.targetApproval.replaceTarget', { machine: machineName, path: pathLabel })
+            ? t(mode === 'mirror_exactly' ? 'sessionHandoff.targetApproval.replaceTarget' : 'sessionHandoff.targetApproval.replaceSameNames', { machine: machineName, path: pathLabel })
             : t('settingsSession.handoff.targetBootstrap.useExistingSubtitle');
-        const exactMirrorConsequence = mode === 'mirror_exactly'
+        const modeConsequence = mode === 'mirror_exactly'
             ? `\n${t('sessionHandoff.targetApproval.exactMirror', { machine: machineName, path: pathLabel })}`
-            : '';
+            : mode === 'keep_both_in_sync' && destinationIntent === 'materialize_from_source_workspace'
+                ? `\n${t('sessionHandoff.targetApproval.copyBack', { machine: hubMachineLabel ?? '' })}`
+                : '';
         const accepted = await Modal.confirm(
             t('sessionHandoff.targetApproval.title'),
-            `${consequence}${exactMirrorConsequence}`,
+            `${consequence}${modeConsequence}`,
             {
                 cancelText: t('common.cancel'),
                 confirmText: mode === 'mirror_exactly'
@@ -322,7 +324,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
                 : readAddMachineFailure(caught, placement ?? undefined));
             setPhase('approval_pending');
         }
-    }, [destinationIntent, homeDir, mode, placement, props.source.serverId, resolvedPath, selectedMachine]);
+    }, [destinationIntent, homeDir, hubMachineLabel, mode, placement, props.source.serverId, resolvedPath, selectedMachine]);
 
     const submit = React.useCallback(async () => {
         if (submissionInFlight.current || busy || phase === 'linked' || inspectRequired) return;

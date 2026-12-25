@@ -1291,6 +1291,8 @@ const sessionHandoffTranslationExtensions = {
       destinationLabel: 'Przenoszenie do',
       modeLabel: 'Tryb synchronizacji',
       replaceTarget: ({ machine, path }: { machine: string; path: string }) => `Pliki znajdujące się już w ${path} na ${machine} zostaną zastąpione przez ten obszar roboczy.`,
+      replaceSameNames: ({ machine, path }: { machine: string; path: string }) => `Pliki o tej samej nazwie w ${path} na ${machine} zostaną zastąpione. Wszystko inne pozostanie, także .env.`,
+      copyBack: ({ machine }: { machine: string }) => `Pliki stamtąd są też kopiowane ${machine ? `na ${machine}` : 'do drugiego folderu'}, jeśli należą do wybranej zawartości obszaru roboczego.`,
       exactMirror: ({ machine, path }: { machine: string; path: string }) => `Podczas dokładnego odzwierciedlania pliki istniejące tylko w ${path} na ${machine} mogą zostać trwale usunięte.`,
       decision: {
         replaceDestination: 'Zastąp pliki w miejscu docelowym',
@@ -1371,7 +1373,7 @@ const settingsSessionHandoffTranslationExtensions = {
     targetBootstrap: {
       title: 'Folder docelowy',
       materializeTitle: 'Przygotuj z tego obszaru roboczego',
-      materializeSubtitle: 'Pliki, które już są w folderze, zostaną zastąpione.',
+      materializeSubtitle: 'Pliki o tej samej nazwie zostaną zastąpione.',
       useExistingTitle: 'Użyj istniejącego folderu',
       useExistingSubtitle: 'Zachowaj bieżącą zawartość folderu i rozpocznij jej synchronizację.',
       useExistingUnavailable: 'Ten folder jest pusty albo jeszcze nie istnieje.',

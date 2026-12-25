@@ -680,6 +680,8 @@ export async function workspaceSyncTargetBootstrap(
           state: (await readdir(canonicalRoot)).length === 0 ? 'empty' : 'nonempty',
           identity: await readWorkspaceSyncRootObjectIdentity(canonicalRoot),
           ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}),
+          // Mirror exactly asks for that deletion by name; every other mode replaces only files of the same name.
+          ...(input.activatesExactMirror ? {} : { keepsUncopiedFiles: true as const }),
         };
       }
       // The complete consequence set is derived here, from the target this

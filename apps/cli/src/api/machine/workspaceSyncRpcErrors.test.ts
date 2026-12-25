@@ -12,3 +12,10 @@ it('keeps the target\'s word that a failed preparation wrote nothing', () => {
   expect(project(Object.assign(failure, { effectAttempted: false })))
     .toMatchObject({ rpcErrorCode: 'target_bootstrap_offline', effectAttempted: false });
 });
+
+it('tells the asking computer where earlier files of the folder wait', () => {
+  const waiting = Object.assign(new Error('They are in /home/me/project-before.'), { code: 'workspace_previous_files_set_aside' });
+
+  expect(projectWorkspaceSyncRpcError(waiting, RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE))
+    .toMatchObject({ rpcErrorCode: 'workspace_previous_files_set_aside', message: 'They are in /home/me/project-before.' });
+});

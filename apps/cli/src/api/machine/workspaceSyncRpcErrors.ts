@@ -46,6 +46,7 @@ const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
   'target_unavailable',
   'workspace_file_unsupported',
   'workspace_machine_not_enrolled',
+  'workspace_previous_files_set_aside',
   'workspace_ref_not_ready',
   'workspace_unavailable',
   'workspace_root_identity_unavailable',

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,7 @@ import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationEr
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createScmBackendRegistry } from '@/scm/registry';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
+import { readWorkspaceSyncRootObjectIdentity } from './workspaceSyncRootIdentity';
 import { writeTransferPayloadSourceToFile } from '@/machines/transfer/transferPayloadFileSink';
 import { createRegisteredScmBackendAdapter } from '@/scm/pluginBackends/registeredScmBackendAdapter';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -104,6 +105,73 @@ describe('workspace sync seed transfer', () => {
       expect(await readFile(join(targetPath, 'tracked.txt'), 'utf8')).toBe('local changes');
       expect((await readFile(join(targetPath, '.git', 'HEAD'), 'utf8')).length).toBeGreaterThan(0);
     } finally { await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]); }
+  });
+
+  it.each(['local', 'remote'] as const)('keeps what a %s copy does not bring when it replaces a folder with files', async transport => {
+    const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'seed-kept-files-' });
+    const root = await mkdtemp(join(tmpdir(), 'seed-kept-files-target-'));
+    const targetPath = join(root, 'target');
+    const registration = createGitScmBackendRuntimeRegistration();
+    const registry = createScmBackendRegistry([createRegisteredScmBackendAdapter({
+      definition: { id: 'git', kind: 'git' }, qualifiedId: 'happier.scm.git/git',
+      executableDefinition: registration.runtime!, registration,
+    })]);
+    const operationId = `seed-kept-files-${transport}`;
+    const workspaceTransfer = resolveWorkspaceSyncSeedTransfer({ selection: 'git_worktree', extraIncludePatterns: [], extraIgnorePatterns: [] });
+    try {
+      runScmExecutable(root, 'git', ['clone', repository.rootPath, targetPath]);
+      await writeFile(join(repository.rootPath, '.gitignore'), '.env\nnode_modules\n');
+      await writeFile(join(repository.rootPath, 'newer.txt'), 'newer');
+      runScmExecutable(repository.rootPath, 'git', ['add', 'newer.txt']);
+      runScmExecutable(repository.rootPath, 'git', ['-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-m', 'newer']);
+      const copiedHead = runScmExecutable(repository.rootPath, 'git', ['rev-parse', 'HEAD']);
+      await writeFile(join(repository.rootPath, 'both.txt'), 'from the source');
+      await mkdir(join(targetPath, 'node_modules', 'dep'), { recursive: true });
+      await mkdir(join(targetPath, 'notes'));
+      await writeFile(join(targetPath, 'committed-here.txt'), 'commit');
+      runScmExecutable(targetPath, 'git', ['add', 'committed-here.txt']);
+      runScmExecutable(targetPath, 'git', ['-c', 'user.name=T', '-c', 'user.email=t@example.test', 'commit', '-m', 'only here']);
+      const onlyHere = runScmExecutable(targetPath, 'git', ['rev-parse', 'HEAD']);
+      await writeFile(join(targetPath, '.env'), 'SECRET=1');
+      await writeFile(join(targetPath, 'node_modules', 'dep', 'index.js'), 'dep');
+      await writeFile(join(targetPath, 'notes', 'mine.txt'), 'mine');
+      await writeFile(join(targetPath, 'both.txt'), 'from the target');
+      const targetFence = { state: 'nonempty' as const, identity: await readWorkspaceSyncRootObjectIdentity(targetPath), keepsUncopiedFiles: true as const };
+      const copy = async () => {
+        if (transport === 'local') {
+          return await materializeLocalWorkspaceSyncSeed({ operationId, activeServerDir: root,
+            sourcePath: repository.rootPath, targetPath, workspaceTransfer, registry, targetFence });
+        }
+        const exported = await createWorkspaceSyncSeedExport({ operationId, activeServerDir: root,
+          sourcePath: repository.rootPath, workspaceTransfer, registry });
+        const custody = await materializeWorkspaceSyncSeedExport({ operationId, targetPath, targetFence,
+          requestPayload: async request => {
+            const payload = request.transferId === operationId ? exported.payloadSource
+              : await exported.onDemandScope.resolvePayloadSourceOnOpen({ transferId: request.transferId, requestBody: {} });
+            try { await writeTransferPayloadSourceToFile({ source: payload, destinationPath: request.destinationPath }); }
+            finally { if (payload !== exported.payloadSource) await payload.dispose?.(); }
+          }, materializeWorkspaceExportArtifacts: input => materializeWorkspaceExportArtifactsWithScmWorkspace({ ...input, registry }),
+        });
+        await exported.payloadSource.dispose?.();
+        return custody;
+      };
+      const read = (path: string) => readFile(join(targetPath, path), 'utf8').catch(() => 'GONE');
+      const statusBefore = runScmExecutable(targetPath, 'git', ['status', '--porcelain']);
+
+      await (await copy()).abort();
+      expect(runScmExecutable(targetPath, 'git', ['rev-parse', 'HEAD'])).toBe(onlyHere);
+      expect(runScmExecutable(targetPath, 'git', ['status', '--porcelain'])).toBe(statusBefore);
+
+      await (await copy()).commit();
+      expect(runScmExecutable(targetPath, 'git', ['rev-parse', 'HEAD'])).toBe(copiedHead);
+      expect({ env: await read('.env'), dependency: await read('node_modules/dep/index.js'), notes: await read('notes/mine.txt'),
+        both: await read('both.txt'), inHistory: await read('committed-here.txt') })
+        .toEqual({ env: 'SECRET=1', dependency: 'dep', notes: 'mine', both: 'from the source', inHistory: 'GONE' });
+      expect(runScmExecutable(targetPath, 'git', ['branch', '--contains', onlyHere])).toContain(`-before-copy-${onlyHere.slice(0, 7)}`);
+      expect((await readdir(root)).filter(name => name.startsWith('.happier-sync-backup'))).toEqual([]);
+    } finally {
+      await Promise.all([rm(repository.rootPath, { recursive: true, force: true }), rm(root, { recursive: true, force: true })]);
+    }
   });
 
   it.each([
