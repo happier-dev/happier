@@ -6,6 +6,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installTimerCensus } from '@/dev/testkit/performance/timerCensus';
 import type { DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -65,7 +66,7 @@ describe('shared Agent sign-in', () => {
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
         protocolVersion: 1, projection: { v: 2, generation: 1,
           installedPackagesById: Object.fromEntries([github, onepassword].map(manifest => [manifest.id, {
-            id: manifest.id, displayName: manifest.displayName, version: manifest.version, enabled: true,
+            id: manifest.id, displayName: resolvePluginLocalizedStringV2Text(manifest.displayName), version: manifest.version, enabled: true,
             source: { kind: 'path', locator: `/plugins/${manifest.id}` }, occurrenceId: manifest.id,
           }])),
           agentsById: { 'acme/helper': { id: 'helper', title: 'Helper', cli: grok.contributes?.agents?.[0]?.cli },

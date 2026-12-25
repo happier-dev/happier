@@ -1,13 +1,11 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { PluginManifestV2Schema, PluginManagedDependencyContributionV2Schema, projectMachineAgentsDetectResponse, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
+import { PluginManifestV2Schema, projectMachineAgentsDetectResponse, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as processBoundary from '@happier-dev/cli-common/process';
 
 import { createProbeTempDir, writeExecutableScript } from '@/capabilities/probes/agentModelsProbe.testkit';
-import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { observeCurrentAgentSessionFactory } from '@/agent/catalog/runtimeEntry';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { buildCliCapabilityData } from '@/capabilities/probes/cliBase';
@@ -290,7 +288,7 @@ describe('machine agent inventory on the daemon', () => {
         }
     });
 
-    it.each([true, false])('does not treat an installed alternate ACP server as required by the native Antigravity runtime (includeVersion=%s)', async includeVersion => {
+    it.each([true, false])('offers a missing Antigravity through the vendor installer, without other dependencies (includeVersion=%s)', async includeVersion => {
         const fixture = await createProbeTempDir('happier-agent-inventory');
         try {
             vi.stubEnv('HAPPIER_HOME_DIR', fixture.dir);
@@ -298,21 +296,6 @@ describe('machine agent inventory on the daemon', () => {
             vi.stubEnv('USERPROFILE', fixture.dir);
             vi.stubEnv('PATH', '');
             vi.stubEnv('HAPPIER_ANTIGRAVITY_PATH', join(fixture.dir, 'missing-agy'));
-            const contribution = readCurrentContributionRegistry().managedDependencies?.find((entry) => (
-                entry.pluginId === 'happier.agent.antigravity' && entry.definition.id === 'agy-acp-server'
-            ));
-            expect(contribution).toBeDefined();
-            const definition = PluginManagedDependencyContributionV2Schema.parse(contribution?.definition);
-            const source = definition.sources.find((entry) => entry.kind === 'pinnedArchive');
-            if (!source || source.kind !== 'pinnedArchive') throw new Error('Missing pinned fixture source');
-            const asset = Object.entries(source.assetsByPlatform).find(([key]) => key === `${process.platform}-${process.arch}`)?.[1];
-            if (!asset) throw new Error('Inventory fixture requires a supported Antigravity host');
-            const root = join(fixture.dir, 'tools', source.installId, 'current');
-            await mkdir(root, { recursive: true });
-            const binary = '#!/bin/sh\necho 1.1.1\n';
-            await writeExecutableScript(join(root, asset.executableSubpath), binary);
-            await writeFile(join(root, '.happier-managed-version'), source.version);
-            await writeFile(join(root, '.happier-managed-executable-sha256'), `sha256:${createHash('sha256').update(binary).digest('hex')}`);
             const snapshot = await detectCliSnapshotOnDaemonPath({ requestedCliNames: ['antigravity'], includeVersion, includeLoginStatus: true, bypassCache: true });
             const data = buildCliCapabilityData({
                 request: { id: 'cli.antigravity', params: { includeLoginStatus: true } }, entry: snapshot.clis.antigravity,
