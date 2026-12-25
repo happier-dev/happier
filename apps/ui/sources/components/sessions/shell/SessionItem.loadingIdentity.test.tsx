@@ -176,17 +176,18 @@ describe('SessionItem loading identity', () => {
         expect(loopSpy).not.toHaveBeenCalled();
     });
 
-    it.each([true, false])('waits for the title of a working Session only when it has a message to name it after (message: %s)', async (hasMessage) => {
+    it.each([true, false])('waits for the title of a working Session only while its own turn runs, not a Run in the background (own turn: %s)', async (ownTurn) => {
         const { buildSessionListRowViewModels } = await import('./sessionListRowViewModels');
         const { SessionItem } = await import('./SessionItem');
         const session = createSessionListRenderableSessionFixture({
             id: 'sess_awaiting_title',
             metadata: { path: '/work/workspace-is-not-the-title' },
-            seq: hasMessage ? 1 : 0,
+            // A background Run writes its own rows, so a Session nobody wrote to has them too.
+            seq: 2,
             active: true,
             activeAt: Date.now(),
-            thinking: true,
-            thinkingAt: Date.now(),
+            ...(ownTurn ? { thinking: true, thinkingAt: Date.now() }
+                : { runtimeActivityState: 'active' as const, runtimeActivityActiveCount: 1, runtimeActivityObservedAt: Date.now() }),
         });
         const item = { type: 'session', sessionId: session.id, serverId: 'server_a',
             storageKind: 'persisted', groupKind: 'date', groupKey: 'date' } satisfies SessionListIndexItem;
@@ -210,9 +211,9 @@ describe('SessionItem loading identity', () => {
         );
 
         expect(rowViewModel.sessionStatus.bucket).toBe('working');
-        // A Run can work in a Session nobody wrote to yet: no title is coming, so the row says its folder.
-        expect(Boolean(screen.findByTestId('session-list-title-loading-sess_awaiting_title'))).toBe(hasMessage);
-        expect(screen.getTextContent().includes('workspace-is-not-the-title')).toBe(!hasMessage);
+        // No title is coming from a background Run, so the row says its folder.
+        expect(Boolean(screen.findByTestId('session-list-title-loading-sess_awaiting_title'))).toBe(ownTurn);
+        expect(screen.getTextContent().includes('workspace-is-not-the-title')).toBe(!ownTurn);
         expect(screen.findByTestId('session-list-avatar-loading-sess_awaiting_title')).toBeNull();
     });
 
