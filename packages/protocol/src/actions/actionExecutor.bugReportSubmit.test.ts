@@ -4,6 +4,7 @@ import { BugReportSubmitInputSchema, type BugReportSubmitInput } from './specs/b
 import { getActionSpec } from './actionSpecs.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 
@@ -73,7 +74,7 @@ describe('bug report Submit Action admission', () => {
     expect(request.actionArgs).toMatchObject({ destination: input.destination, draft: {
       acceptedPrivacyNotice: true, diagnosticsKinds: ['daemon'] }, pastedCliDoctorSnapshotJson: '[supplied privately]' });
     if (decision === 'canceled') await coordinator.resolveBlockingDecision({ artifactId: 'submit-approval',
-      request: { ...request, status: 'canceled' }, decision: 'reject' });
+      request: { ...settleApprovalRequestReplayInputs(request), status: 'canceled' }, decision: 'reject' });
     else await coordinator.resolveBlockingDecision({ artifactId: 'submit-approval', request,
       decision, decisionAuthority: 'present_user' });
     const result = await pending;

@@ -156,7 +156,7 @@ describe('personal Saved Secret Action boundary', () => {
       source: { ...source, reference: 'op://vault/item/rotated' } }]);
     expect(getActionSpec('secrets.create').inputSchema.safeParse({ name: 'ambiguous', source, value: 'copied' }).success).toBe(false);
   });
-  it('keeps plaintext in live input custody and reuses exact UI confirmation while automated writes require approval', () => {
+  it('keeps plaintext in live input custody and reuses exact UI confirmation while automated writes and a typed delete require approval', () => {
     const settings = normalizeActionsSettingsV1({ v: 1, actions: {} });
     for (const id of ['secrets.create', 'secrets.update', 'secrets.delete'] as const) {
       const spec = getActionSpec(id);
@@ -169,7 +169,9 @@ describe('personal Saved Secret Action boundary', () => {
       for (const surface of ['ui', 'agent', 'cli', 'mcp'] as const) {
         expect(resolveActionApprovalRouting({ actionId: id, spec, settings,
           context: { surface, authority: 'present_user', actionCaller: { kind: 'host' },
-            ...(surface === 'ui' ? { presentUserConfirmation: { actionId: id } } : {}) } }).required).toBe(surface !== 'ui');
+            ...(surface === 'ui' ? { presentUserConfirmation: { actionId: id } } : {}) } }).required, `${id} ${surface}`)
+          // A typed command is the person's yes, except for what can't be undone.
+          .toBe(surface === 'agent' || surface === 'mcp' || surface === 'cli' && id === 'secrets.delete');
       }
       if (id !== 'secrets.delete') {
         expect(spec.approvalInputCustody).toBe('live_only');

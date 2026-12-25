@@ -3847,7 +3847,10 @@ describe('workflow trigger Automation composition', () => {
     const request = { automationId: added.set.automationId, triggerId: added.triggerId, expectedRevision: added.set.revision,
       patch: { project: destination, target: { kind: 'inline' as const, definition: destinationDefinition('session-c', destination.machineId) } } };
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home',
-      runtimeAccountId: 'owner', actionRequestId: 'destination-request', actionCaller: { kind: 'host' as const } };
+      runtimeAccountId: 'owner', actionRequestId: 'destination-request', actionCaller: { kind: 'host' as const },
+      // The person wants to be asked after typing this command.
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'workflow.trigger.update': { approvalRequiredSurfaces: ['cli'] } } }) };
     // A missing family registration must not produce a receipt or mutate storage.
     expect(await createActionExecutor({}).execute('workflow.trigger.update', request, {
       ...context, surface: 'ui', presentUserConfirmation: { actionId: 'workflow.trigger.update' },

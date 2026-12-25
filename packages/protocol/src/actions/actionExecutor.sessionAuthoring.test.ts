@@ -50,6 +50,7 @@ describe('ordinary editable Session authoring Action', () => {
     expect(definition.inputSchema).toMatchObject({ anyOf: [
       { type: 'object', required: ['seed'], additionalProperties: false },
       { type: 'object', required: ['sourceSession'], additionalProperties: false },
+      { type: 'object', required: ['browserTab', 'browserContext'], additionalProperties: false },
     ] });
     expect(summary.outputSchema).toEqual(definition.outputSchema);
     // Public catalogs must retain these domain members, including the recursive

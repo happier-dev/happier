@@ -71,7 +71,9 @@ describe('declared Machine approval scope', () => {
     const input = (machineId: string) => ({ serverId: 'home', machineId, enabled: true, expectedMetadataVersion: 1,
       expectedPolicy: { enabled: false }, expectedPlanDigest: 'digest' });
     const actionsSettings = setScopedActionApprovalPreference({ actionId, scope: { kind: 'machine', machineId: 'vps-1' },
-      surface: 'cli', mode: 'waived', settings: ActionsSettingsV1Schema.parse({ v: 1, actions: {} }) });
+      surface: 'cli', mode: 'waived', settings: ActionsSettingsV1Schema.parse({ v: 1,
+        // The person wants to be asked after typing this command, except on the Machine below.
+        actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }) });
     const context = { surface: 'cli' as const, authority: 'present_user' as const, serverId: 'home', actionsSettings };
     const waived = await executor.prepare(actionId, input('vps-1'), context);
     const other = await executor.prepare(actionId, input('shop-prod'), context);

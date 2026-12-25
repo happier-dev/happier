@@ -137,7 +137,11 @@ describe('workflow effect Actions', () => {
     let dispatches = 0;
     // The receipt store and local Machine transport are the external boundaries.
     const executor = createActionExecutor({ actionAutomations,
-      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'automatic-approval' }; },
+      approvalsCreate: async ({ request, prepareNewRequest }) => {
+        const artifactId = 'automatic-approval';
+        stored = await prepareNewRequest?.(artifactId) ?? request;
+        return { artifactId, request: stored };
+      },
       approvalsGet: async () => stored,
       approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
       isApprovalExecutionOriginCurrent: async () => true,

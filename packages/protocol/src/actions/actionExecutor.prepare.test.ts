@@ -11,8 +11,6 @@ import { ActionsSettingsV1Schema } from './actionSettings.js';
 
 import { markSessionListQueryResultV1 } from '../sessions/awareness/action.js';
 import { createSessionMembershipReadFixture } from '../sessions/read/sessionReadBatchV1.testkit.js';
-import { SessionReadBatchResponseV1Schema } from '../sessions/read/sessionReadBatchV1.js';
-import { V2SessionRecordSchema } from '../sessions/control/contract.js';
 import { projectSessionAwarenessV1 } from '../sessions/awareness/projectV1.js';
 import { SessionAwarenessProjectionV1Schema } from '../sessions/awareness/projectionV1.js';
 import { waitForSessionAwarenessV1 } from '../sessions/awareness/waitV1.js';
@@ -496,42 +494,20 @@ describe('ActionExecutor prepared invocation', () => {
     expect(changes).toEqual(['parent']);
   });
 
-  it('refuses a still-led child headless Resume before the Session open effect', async () => {
+  it('admits headless Resume of the current Session and a led child, and refuses one outside a host that shows only led Sessions', async () => {
     const { caller, sessionRead } = sessionReadHarness();
     const opened: string[] = [];
     const executor = createExecutor({ sessionRead,
       sessionOpen: async ({ sessionId }) => { opened.push(sessionId); return { ok: true }; },
     });
     const context = caller('parent');
-    await expect(executor.execute('session.open', { sessionId: 'child', intent: 'resume' }, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' } });
-    expect(opened).toEqual([]);
-    // The same port remains reachable for the current Session.
-    await expect(executor.execute('session.open', { sessionId: 'parent', intent: 'resume' }, context))
-      .resolves.toMatchObject({ ok: true });
-    expect(opened).toEqual(['parent']);
+    for (const sessionId of ['parent', 'child']) {
+      await expect(executor.execute('session.open', { sessionId, intent: 'resume' }, context)).resolves.toMatchObject({ ok: true });
+    }
+    await expect(executor.execute('session.open', { sessionId: 'unrelated', intent: 'resume' }, context))
+      .resolves.toMatchObject({ ok: false, details: { cause: 'target_outside_led_subtree' } });
+    expect(opened).toEqual(['parent', 'child']);
   });
-
-  it('admits headless Resume of the caller\'s direct managed child and refuses other led descendants', async () => {
-    const { caller } = sessionReadHarness();
-    const session = (id: string, manager: string) => V2SessionRecordSchema.parse({ id, seq: 0, createdAt: 1, updatedAt: 1,
-      active: false, activeAt: 1, metadata: '{}', metadataVersion: 0, agentState: null, agentStateVersion: 0,
-      encryptionMode: 'plain', dataEncryptionKey: null, manager: { sessionId: manager } });
-    const sessionRead = vi.fn<NonNullable<ActionExecutorDeps['sessionRead']>>(async ({ sessionIds }) => SessionReadBatchResponseV1Schema.parse({
-      results: sessionIds.map(sessionId => ({ sessionId, detail: { status: 200,
-        body: { session: session(sessionId, sessionId === 'child' ? 'parent' : 'child') } } })) }));
-    const opened: string[] = [];
-    const executor = createExecutor({ sessionRead,
-      sessionOpen: async ({ sessionId }) => { opened.push(sessionId); return { ok: true }; },
-    });
-    const context = caller('parent');
-    await expect(executor.execute('session.open', { sessionId: 'child', intent: 'resume' }, context))
-      .resolves.toMatchObject({ ok: true });
-    await expect(executor.execute('session.open', { sessionId: 'grandchild', intent: 'resume' }, context))
-      .resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action', details: { cause: 'action_scope_restricted' } });
-    expect(opened).toEqual(['child']);
-  });
-
 
   it('runs registered Agent setters under the requester’s Session authority', async () => {
     const { caller, sessionRead } = sessionReadHarness();

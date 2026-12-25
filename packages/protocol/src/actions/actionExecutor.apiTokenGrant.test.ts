@@ -458,6 +458,8 @@ describe('ActionExecutor API token grant admission', () => {
     ctx.serverId = 'home';
     if (!ctx.externalActionCredential?.grant) throw new Error('expected grant');
     ctx.externalActionTarget = { kind: 'machine', machineId: 'm1' };
+    // The token may start work only on a Machine that its targets name too.
+    ctx.externalActionCredential.grant.targets = { sessions: ['s1'], machines: ['m1'] };
     ctx.externalActionCredential.grant.create = {
       machineId: 'm1', agentTargetKey: buildBackendTargetKeyV2(agentTarget), directory: 'managed',
       placement: { folderId: spawnInput.organizationPlacement.sectionId, tagIds: spawnInput.organizationPlacement.tagIds },

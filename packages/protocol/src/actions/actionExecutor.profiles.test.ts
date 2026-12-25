@@ -83,7 +83,7 @@ async function artifactEditStore() {
 }
 
 describe('Profile entity Actions', () => {
-  it('asks a person when an Agent saves a Preset that chooses an approval profile, its own included, and not when it leaves the choice alone', async () => {
+  it('asks a person when an Agent saves a Preset that chooses another approval profile, and not when it keeps its own or leaves the choice alone', async () => {
     const store = catalogStore();
     const own = 'agent-profile';
     let asks = 0;
@@ -98,10 +98,10 @@ describe('Profile entity Actions', () => {
     const asked = async (run: Promise<unknown>) => { const before = asks; const result = await run; return { asked: asks > before, result }; };
     const create = (id: string, approvalProfileId: string | null | undefined, caller: ActionExecutorContext = agent) => asked(executor.execute('launch_profiles.create',
       { profile: { ...authored, id, name: id, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) }, expectedRevision: 'absent' }, caller));
-    expect(await create('own', own)).toMatchObject({ asked: true });
+    expect(await create('own', own)).toMatchObject({ asked: false, result: { ok: true, result: { status: 'updated' } } });
     expect(await create('settings', null)).toMatchObject({ asked: true });
     expect((await create('plain', undefined)).result).toMatchObject({ ok: true, result: { status: 'updated' } });
-    expect((await create('restricted', EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).result).toMatchObject({ ok: true, result: { status: 'updated' } });
+    expect(await create('restricted', EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toMatchObject({ asked: true });
     // A person is never asked, and keeps the choice.
     expect((await create('persons', 'careful', context)).result).toMatchObject({ ok: true, result: { status: 'updated' } });
 

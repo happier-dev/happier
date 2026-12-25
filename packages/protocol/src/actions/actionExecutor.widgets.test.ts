@@ -1079,7 +1079,7 @@ describe('configured widget Actions', () => {
     expect(await executor.execute('widgets.snapshot.post', { ...snapshot,
       surface: { ...snapshot.surface, accountId: 'another' } }, context))
       .toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
-    expect(await executor.execute('widgets.snapshot.post', snapshot, { ...context, defaultSessionId: 'origin' }))
+    expect(await executor.execute('widgets.snapshot.post', snapshot, { ...context, defaultSessionId: 'origin', sessionListAccess: 'current_session' }))
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: null, targets: { sessions: ['origin'], machines: ['origin-machine'] },
       approve: false, origins: [], models: null, permissionModes: null, create: null });
@@ -1100,7 +1100,7 @@ describe('configured widget Actions', () => {
     const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
     const another = { ...surface, owner: { kind: 'sessionBoard' as const, sessionId: 'another' } };
     expect(await executor.execute('widgets.item.list', { surface: another }, {
-      surface: 'agent', defaultSessionId: 'origin', serverId: 'home', bypassApprovals: true,
+      surface: 'agent', defaultSessionId: 'origin', serverId: 'home', sessionListAccess: 'current_session', bypassApprovals: true,
     })).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: null, targets: { sessions: ['origin'], machines: ['origin-machine'] },
       approve: false, origins: [], models: null, permissionModes: null, create: null });
@@ -1114,14 +1114,14 @@ describe('configured widget Actions', () => {
     expect(await executor.execute('widgets.catalog.list', { surface: physicalOrigin, boundSession: { serverId: 'home', sessionId: 'another' } }, context))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(await executor.execute('widgets.catalog.list', { surface: physicalOrigin, boundSession: { serverId: 'home', sessionId: 'another' } },
-      { surface: 'agent', defaultSessionId: 'origin', serverId: 'home' }))
+      { surface: 'agent', defaultSessionId: 'origin', serverId: 'home', sessionListAccess: 'current_session' }))
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     expect(await executor.execute('widgets.item.move', {
       ref: { surface: physicalOrigin, instanceId: 'copy' }, to: { surface: another, tabId: 'metrics', index: 0 },
     }, context)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(await executor.execute('widgets.item.move', {
       ref: { surface: physicalOrigin, instanceId: 'copy' }, to: { surface: another, tabId: 'metrics', index: 0 },
-    }, { surface: 'agent', defaultSessionId: 'origin', serverId: 'home', bypassApprovals: true }))
+    }, { surface: 'agent', defaultSessionId: 'origin', serverId: 'home', sessionListAccess: 'current_session', bypassApprovals: true }))
       .toMatchObject({ ok: false, errorCode: 'unsupported_action' });
   });
 
