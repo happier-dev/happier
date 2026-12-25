@@ -26,11 +26,15 @@ export type ServerCredentialAccountScopeResolution =
 type RetryListener = (serverId: string) => void;
 const retryListeners = new Set<RetryListener>();
 
-const accountLifetimes = new Map<string, Readonly<{
+type BoundServerCredentialAccountScopeResolution = Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }>;
+
+const accountLifetimes = new Map<string, {
     credentialKey: string | undefined;
-    lifetime: ServerAccountScopeLifetime;
-    retire(): void;
-}>>();
+    /** The credential read this lifetime was last confirmed by; absent once that credential is renewed. */
+    resolution: BoundServerCredentialAccountScopeResolution | undefined;
+    readonly lifetime: ServerAccountScopeLifetime;
+    readonly retire: () => void;
+}>();
 
 let demoScope: Extract<ServerCredentialAccountScopeResolution, { kind: 'bound' }> | null = null;
 
@@ -53,6 +57,18 @@ export function readCurrentServerCredentialAccountScopeLifetime(serverId: string
     if (isEmbedWindowContext()) return null;
     const lifetime = accountLifetimes.get(resolveServerProfileScopeIdForIdentifier(serverId))?.lifetime;
     return lifetime?.isCurrent() ? lifetime : null;
+}
+
+/**
+ * The settled credential read a new reader of this Home starts from while its own read confirms it.
+ * It ends with the Account, the credential or the Home target, exactly like the lifetime that holds it.
+ */
+export function readCurrentServerCredentialAccountScopeResolution(
+    serverId: string,
+): BoundServerCredentialAccountScopeResolution | null {
+    if (isDemoRuntimeInstalled() || isEmbedWindowContext()) return null;
+    const known = accountLifetimes.get(resolveServerProfileScopeIdForIdentifier(serverId));
+    return known?.resolution && known.lifetime.isCurrent() ? known.resolution : null;
 }
 
 /** Presentation can outlive a disconnected reader, for example inside a hidden Activity. */
@@ -78,11 +94,16 @@ export function captureServerCredentialAccountScopeLifetime(
         };
     }
     const credentialKey = credentials ? resolveAuthCredentialsScopeKey(credentials) : resolution.credentialKey;
+    // Only a read of this device's own credential, not a caller's key, can start another reader.
+    const confirmed = credentials && credentialKey === resolution.credentialKey ? resolution : undefined;
     const previous = accountLifetimes.get(scope.serverId);
     // A caller that brings only a key may still hold the sign-in this Account just exchanged; the credential
     // subscription below already decided whether the Account stayed.
     if (previous?.lifetime.isCurrent() && (previous.credentialKey === credentialKey
-        || (!credentials && areServerAccountScopesEqual(previous.lifetime.scope, scope)))) return previous.lifetime;
+        || (!credentials && areServerAccountScopesEqual(previous.lifetime.scope, scope)))) {
+        if (confirmed) previous.resolution = confirmed;
+        return previous.lifetime;
+    }
     previous?.retire();
     const serverUrl = getServerProfileById(scope.serverId)?.serverUrl;
     const callbacks = new Set<() => void>();
@@ -106,7 +127,7 @@ export function captureServerCredentialAccountScopeLifetime(
             return { dispose() { callbacks.delete(callback); } };
         },
     });
-    const entry = { credentialKey, lifetime, retire };
+    const entry = { credentialKey, resolution: confirmed, lifetime, retire };
     const stopCredentials = subscribeHomeCredentialChange((event, { accountLeft }) => {
         if (!areServerProfileIdentifiersEquivalent(event.serverId, scope.serverId)) return;
         if (accountLeft || !event.credentials) {
@@ -115,6 +136,7 @@ export function captureServerCredentialAccountScopeLifetime(
         }
         // A proven key exchange keeps this Account but may give its sign-in a new scope key.
         entry.credentialKey = resolveAuthCredentialsScopeKey(event.credentials);
+        entry.resolution = undefined;
     });
     const stopProfiles = subscribeServerProfiles(() => {
         if (getServerProfileById(scope.serverId)?.serverUrl !== serverUrl) retire();

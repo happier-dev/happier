@@ -23,6 +23,7 @@ import {
     resolveAdmittedEmbedServerCredentialAccountScope,
     resolveServerCredentialAccountScope,
     captureServerCredentialAccountScopeLifetime,
+    readCurrentServerCredentialAccountScopeResolution,
     subscribeServerCredentialAccountScopeRetry,
     type ServerCredentialAccountScopeResolution,
 } from './serverCredentialAccountScope';
@@ -46,6 +47,7 @@ type UnboundScopeResolution =
     | Readonly<{ kind: 'signed_out' }>;
 type BoundScopeResolution = Readonly<{ kind: 'bound'; scope: ServerAccountScope }>;
 type ScopeResolutionLifetime = Readonly<{ revision: number; isCurrent: () => boolean }>;
+type ScopeRetirementCallbacks = Map<string, Map<() => void, boolean>>;
 
 type ScopeEntry =
     | Readonly<{ resolution: UnboundScopeResolution }>
@@ -72,6 +74,44 @@ const EMPTY_SCOPE_BINDINGS: ReadonlyMap<string, ServerCredentialAccountScopeBind
 
 export function normalizeCredentialScopeServerId(serverId: string | null | undefined): string {
     return isEmbedWindowContext() ? serverId?.trim() ?? '' : resolveServerProfileScopeIdForIdentifier(serverId);
+}
+
+/** One reader's cancellable lifetime over a settled credential read. */
+function createScopeBinding(
+    serverId: string,
+    resolution: Extract<ServerCredentialAccountScopeResolution, Readonly<{ kind: 'bound' }>>,
+    { revision, isCurrent }: ScopeResolutionLifetime,
+    retirementCallbacks: ScopeRetirementCallbacks,
+): ServerCredentialAccountScopeBinding {
+    const { scope } = resolution;
+    const subscribeRetirement = (cancel: () => void, isInvocation: boolean) => {
+        if (!isCurrent()) {
+            cancel();
+            return Object.freeze({ dispose(): void {} });
+        }
+        const callbacks = retirementCallbacks.get(serverId) ?? new Map<() => void, boolean>();
+        callbacks.set(cancel, isInvocation);
+        retirementCallbacks.set(serverId, callbacks);
+        return Object.freeze({
+            dispose(): void {
+                callbacks.delete(cancel);
+                if (callbacks.size === 0 && retirementCallbacks.get(serverId) === callbacks) {
+                    retirementCallbacks.delete(serverId);
+                }
+            },
+        });
+    };
+    return Object.freeze({
+        serverId,
+        accountId: scope.accountId,
+        scope,
+        revision,
+        credentialKey: resolution.credentialKey,
+        accountLifetime: captureServerCredentialAccountScopeLifetime(resolution),
+        isCurrent,
+        onRetire: (cancel: () => void) => subscribeRetirement(cancel, false),
+        onInvocationRetire: (cancel: () => void) => subscribeRetirement(cancel, true),
+    });
 }
 
 /**
@@ -128,16 +168,39 @@ function useCredentialScopeEntries(
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [synchronousScope, embedScopeRevision, serverIdsKey]);
     const resolutionLifetimesRef = React.useRef(new Map<string, ScopeResolutionLifetime>());
-    const retirementCallbacksRef = React.useRef(new Map<string, Map<() => void, boolean>>());
+    const retirementCallbacksRef = React.useRef<ScopeRetirementCallbacks>(new Map());
     const mountedRef = React.useRef(true);
-    // The first render already reads every requested Home as resolving, so the effect's resolving
-    // publication below is not a state change and costs no render.
-    const [entries, setEntries] = React.useState<ReadonlyMap<string, ScopeEntry>>(
-        () => new Map(synchronousScope ? [] : normalizedServerIds.map((serverId) => [serverId, RESOLVING_ENTRY] as const)),
-    );
+    const committedHomesRef = React.useRef<ReadonlyMap<string, string | null> | null>(null);
+    /** Homes this reader started bound from an earlier read, until its own subscription takes over. */
+    const startedBoundRef = React.useRef(new Map<string, ServerCredentialAccountScopeResolution>());
+    // The first render reads a Home whose credential is already known as bound, so a new page is not
+    // drawn once without its Account and once with it. Every other Home reads as resolving, so the
+    // effect's resolving publication below is not a state change and costs no render. A projection
+    // lifecycle observes the binding itself and therefore always resolves in the effect.
+    const [entries, setEntries] = React.useState<ReadonlyMap<string, ScopeEntry>>(() => new Map(synchronousScope ? []
+        : normalizedServerIds.map((serverId): [string, ScopeEntry] => {
+            const resolution = projectionLifecycle ? null : readCurrentServerCredentialAccountScopeResolution(serverId);
+            if (!resolution) return [serverId, RESOLVING_ENTRY];
+            const requestedServerUrl = credentialTargets.get(serverId);
+            const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+            const lifetime: ScopeResolutionLifetime = {
+                revision: 1,
+                // Until this reader subscribes itself, the Home's own lifetime tells it about a change.
+                isCurrent: () => mountedRef.current
+                    && (!startedBoundRef.current.has(serverId) || accountLifetime.isCurrent())
+                    && resolutionLifetimesRef.current.get(serverId)?.revision === 1
+                    && (committedHomesRef.current === null || (committedHomesRef.current.has(serverId)
+                        && committedHomesRef.current.get(serverId) === requestedServerUrl)),
+            };
+            resolutionLifetimesRef.current.set(serverId, lifetime);
+            startedBoundRef.current.set(serverId, resolution);
+            preparePluginUiProjectionWarmCacheEntries(resolution.scope.serverId, resolution.scope.accountId);
+            return [serverId, Object.freeze({
+                resolution, binding: createScopeBinding(serverId, resolution, lifetime, retirementCallbacksRef.current),
+            })];
+        })));
     /** Homes whose latest settled read failed on this device's secure storage. */
     const unreadableServerIdsRef = React.useRef(new Set<string>());
-    const committedHomesRef = React.useRef<ReadonlyMap<string, string | null> | null>(null);
     // Projection callbacks observe credential transitions; their identity is
     // not a credential transition. Read the latest committed callbacks without
     // retiring and republishing a binding on each consumer render.
@@ -167,8 +230,6 @@ function useCredentialScopeEntries(
                 return new Map([...current].filter(([serverId]) => trackedServerIds.has(serverId)));
             });
         }
-
-        if (trackedServerIds.size === 0) return;
 
         const publishEntry = (serverId: string, entry: ScopeEntry): void => {
             setEntries((current) => {
@@ -209,9 +270,28 @@ function useCredentialScopeEntries(
             return lifetime;
         };
 
-        const resolveBinding = async (requestedServerId: string, { revision, isCurrent }: ScopeResolutionLifetime): Promise<void> => {
+        // A reader that was hidden from its first render can leave a Home before it ever subscribed to it.
+        for (const serverId of [...startedBoundRef.current.keys()]) {
+            if (trackedServerIds.has(serverId)) continue;
+            startedBoundRef.current.delete(serverId);
+            invalidate(serverId, null);
+        }
+
+        if (trackedServerIds.size === 0) return;
+
+        const resolveBinding = async (
+            requestedServerId: string, lifetime: ScopeResolutionLifetime, startedFrom?: ServerCredentialAccountScopeResolution,
+        ): Promise<void> => {
             const resolution = await resolveServerCredentialAccountScope(requestedServerId);
-            if (!isCurrent()) return;
+            if (!lifetime.isCurrent()) return;
+            if (startedFrom?.kind === 'bound') {
+                // The usual answer: the same sign-in, so the reader keeps its binding and is not drawn again.
+                if (resolution.kind === 'bound' && resolution.credentialKey === startedFrom.credentialKey
+                    && areServerAccountScopesEqual(resolution.scope, startedFrom.scope)) return;
+                // Another tab can replace a stored credential without telling this one; this read finds out.
+                lifetime = invalidate(requestedServerId);
+            }
+            const { revision, isCurrent } = lifetime;
             if (resolution.kind === 'unavailable') unreadableServerIdsRef.current.add(requestedServerId);
             else unreadableServerIdsRef.current.delete(requestedServerId);
             if (resolution.kind !== 'bound') {
@@ -223,34 +303,7 @@ function useCredentialScopeEntries(
                 return;
             }
             const scope = resolution.scope;
-            const subscribeRetirement = (cancel: () => void, isInvocation: boolean) => {
-                if (!isCurrent()) {
-                    cancel();
-                    return Object.freeze({ dispose(): void {} });
-                }
-                const callbacks = retirementCallbacksRef.current.get(requestedServerId) ?? new Map<() => void, boolean>();
-                callbacks.set(cancel, isInvocation);
-                retirementCallbacksRef.current.set(requestedServerId, callbacks);
-                return Object.freeze({
-                    dispose(): void {
-                        callbacks.delete(cancel);
-                        if (callbacks.size === 0 && retirementCallbacksRef.current.get(requestedServerId) === callbacks) {
-                            retirementCallbacksRef.current.delete(requestedServerId);
-                        }
-                    },
-                });
-            };
-            const binding: ServerCredentialAccountScopeBinding = Object.freeze({
-                serverId: requestedServerId,
-                accountId: scope.accountId,
-                scope,
-                revision,
-                credentialKey: resolution.credentialKey,
-                accountLifetime: captureServerCredentialAccountScopeLifetime(resolution),
-                isCurrent,
-                onRetire: cancel => subscribeRetirement(cancel, false),
-                onInvocationRetire: cancel => subscribeRetirement(cancel, true),
-            });
+            const binding = createScopeBinding(requestedServerId, resolution, { revision, isCurrent }, retirementCallbacksRef.current);
             preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
             projectionLifecycleRef.current?.beforeBinding?.(binding);
             setEntries((current) => {
@@ -268,13 +321,21 @@ function useCredentialScopeEntries(
             const previous = entries.get(serverId);
             // Pending and settled reads belong to the exact lookup target, even
             // when no credential was bound. A sibling's selection cannot restart them.
-            if (resolutionLifetimesRef.current.get(serverId)?.isCurrent()) continue;
+            const currentLifetime = resolutionLifetimesRef.current.get(serverId);
+            const isCurrent = currentLifetime?.isCurrent() === true;
+            const startedFrom = startedBoundRef.current.get(serverId);
+            startedBoundRef.current.delete(serverId);
+            if (currentLifetime && isCurrent) {
+                if (startedFrom) void resolveBinding(serverId, currentLifetime, startedFrom);
+                continue;
+            }
             // An actual lookup-target change retires authority immediately.
             // Keep its identity while resolving the new credential; metadata-only
             // publications retain the current binding through the guard above.
             // A binding-less entry is already the retained identity; republishing a copy would only
             // render every reader of it again.
-            const retainedEntry: ScopeEntry = previous
+            // An Account that left before this reader subscribed is not named while the next one resolves.
+            const retainedEntry: ScopeEntry = previous && !startedFrom
                 ? 'binding' in previous ? Object.freeze({ resolution: previous.resolution }) : previous
                 : RESOLVING_ENTRY;
             const lifetime = invalidate(serverId, retainedEntry);

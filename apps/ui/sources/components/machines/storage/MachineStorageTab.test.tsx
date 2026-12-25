@@ -1691,6 +1691,8 @@ describe('MachineStorageTab', () => {
         expect(screen.findByTestId('machine-storage-category-worktrees')).toBeNull();
         await act(async () => { screen.pressByTestId('machine-storage-category-trash'); });
         expect(setParams).toHaveBeenCalledWith({ id: 'storage', page: 'category', categoryId: 'trash' });
+        // An open page shares its answers with the next page of the same machine.
+        await screen.unmount();
 
         const page = await mount({ id: 'storage', page: 'category', categoryId: 'trash' }, { isShared: true,
             access: { role: 'use', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } }, (rpc) => {
@@ -2437,6 +2439,8 @@ describe('MachineStorageTab', () => {
             await act(async () => { first.screen.pressByTestId('machine-storage-disk-folder'); });
             await act(async () => { await vi.waitFor(() => expect(first.screen.findByTestId('machine-storage-disk-start-failed')).not.toBeNull()); });
             expect(first.setParams).not.toHaveBeenCalled();
+            // An open page shares its answers with the next page of the same machine.
+            await first.screen.unmount();
             // Resume continues the scan being looked at, so it stays where the person was.
             const stopped = scanState({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' }, status: 'cancelled' });
             const resumable = daemon(stopped, { retained: [folder('/Users/leeroy/old/sub', '/')] });

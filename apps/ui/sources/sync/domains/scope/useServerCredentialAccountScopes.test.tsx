@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { storage } from '@/sync/domains/state/storage';
 import * as serverProfiles from '@/sync/domains/server/serverProfiles';
@@ -87,6 +87,127 @@ describe('useServerCredentialAccountScopes', () => {
             // as a fresh object, multiplied by every row of a picker that reads the scope.
             expect(renders).toBe(2);
         } finally { await hook.unmount(); }
+    });
+    it('binds a new reader of an already bound Home in its first render and draws it once', async () => {
+        await signIn('home-a', 'account-a');
+        const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        const first = await renderHook(() => useServerCredentialAccountScopeBinding('home-a'));
+        await vi.waitFor(() => expect(first.getCurrent().binding?.accountId).toBe('account-a'));
+        const observed: (string | null)[] = [];
+        const second = await renderHook(() => {
+            const state = useServerCredentialAccountScopeBinding('home-a');
+            observed.push(state.binding?.isCurrent() ? state.binding.accountId : null);
+            return state;
+        });
+        try {
+            // Every page mounts such readers; a page that starts without its Account is drawn a second time.
+            await flushHookEffects({ cycles: 4 });
+            expect(observed).toEqual(['account-a']);
+
+            // Each reader still owns its lifetime, and it follows the Home's credential from the first render on.
+            const binding = second.getCurrent().binding!;
+            const retired = vi.fn();
+            binding.onRetire(retired);
+            await act(async () => { await signIn('home-a', 'account-next'); });
+            expect(binding.isCurrent()).toBe(false);
+            expect(retired).toHaveBeenCalledOnce();
+            await vi.waitFor(() => expect(second.getCurrent().binding?.accountId).toBe('account-next'));
+            const next = second.getCurrent().binding!;
+            await second.unmount();
+            expect(next.isCurrent()).toBe(false);
+            expect(first.getCurrent().binding?.isCurrent()).toBe(true);
+        } finally { await second.unmount(); await first.unmount(); }
+    });
+    it('never starts a new reader with an Account that left, or with a Home that was removed', async () => {
+        await signIn('home-a', 'account-a');
+        await signIn('home-b', 'account-b');
+        const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        for (const serverId of ['home-a', 'home-b']) {
+            const known = await renderHook(() => useServerCredentialAccountScopeBinding(serverId));
+            await vi.waitFor(() => expect(known.getCurrent().binding?.isCurrent()).toBe(true));
+            await known.unmount();
+        }
+        await act(async () => {
+            await TokenStorage.removeCredentialsForServerUrl(homeUrl('home-a'), { serverId: 'home-a' });
+            await serverProfiles.removeServerProfile('home-b');
+        });
+        for (const [serverId, settled] of [['home-a', 'signed_out'], ['home-b', 'unknown_home']] as const) {
+            const bindings: unknown[] = [];
+            const reader = await renderHook(() => {
+                const state = useServerCredentialAccountScopeBinding(serverId);
+                bindings.push(state.binding);
+                return state;
+            });
+            try {
+                await vi.waitFor(() => expect(reader.getCurrent().resolution.kind).toBe(settled));
+                expect(new Set(bindings)).toEqual(new Set([null]));
+            } finally { await reader.unmount(); }
+        }
+    });
+    // A surface that mounts hidden renders first and runs its effects only when it is shown.
+    async function renderHiddenReader(initialServerId: string) {
+        const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        const known = await renderHook(() => useServerCredentialAccountScopeBinding(initialServerId));
+        await vi.waitFor(() => expect(known.getCurrent().binding?.isCurrent()).toBe(true));
+        await known.unmount();
+        const states: ReturnType<typeof useServerCredentialAccountScopeBinding>[] = [];
+        function Reader(props: Readonly<{ serverId: string }>) {
+            states.push(useServerCredentialAccountScopeBinding(props.serverId));
+            return null;
+        }
+        const frame = (mode: 'visible' | 'hidden', serverId: string) => <React.Activity mode={mode}><Reader serverId={serverId} /></React.Activity>;
+        const screen = await renderScreen(frame('hidden', initialServerId));
+        return { states, latest: () => states.at(-1)!, unmount: () => screen.unmount(),
+            show: (serverId: string) => screen.update(frame('visible', serverId)),
+            hide: (serverId: string) => screen.update(frame('hidden', serverId)) };
+    }
+    it('names no departed Account when the credential changed between a reader\'s first render and its subscription', async () => {
+        await signIn('home-a', 'account-a');
+        const reader = await renderHiddenReader('home-a');
+        const early = reader.latest().binding;
+        expect(early?.accountId).toBe('account-a');
+        await act(async () => { await signIn('home-a', 'account-next'); });
+        expect(early?.isCurrent()).toBe(false);
+        reader.states.length = 0;
+        await reader.show('home-a');
+        await vi.waitFor(() => expect(reader.latest().binding?.accountId).toBe('account-next'));
+        expect(reader.latest().binding?.isCurrent()).toBe(true);
+        // The first state after the reveal is the retained render itself; everything the effect publishes is new.
+        const named = reader.states.slice(1).map(({ resolution }) => resolution.kind === 'bound' ? resolution.scope.accountId : resolution.kind);
+        expect(named).toEqual(['resolving', 'account-next']);
+        await reader.unmount();
+    });
+    it('binds a Home again after a hidden reader left it for another Home', async () => {
+        await signIn('home-a', 'account-a');
+        await signIn('home-b', 'account-b');
+        const reader = await renderHiddenReader('home-a');
+        const early = reader.latest().binding!;
+        const retired = vi.fn();
+        early.onRetire(retired);
+        await reader.hide('home-b');
+        await reader.show('home-b');
+        await vi.waitFor(() => expect(reader.latest().binding?.accountId).toBe('account-b'));
+        expect(early.isCurrent()).toBe(false);
+        expect(retired).toHaveBeenCalledOnce();
+        await reader.show('home-a');
+        await vi.waitFor(() => expect(reader.latest().binding?.accountId).toBe('account-a'));
+        expect(reader.latest().binding?.isCurrent()).toBe(true);
+        await reader.unmount();
+    });
+    it('keeps a subscribed reader current when a late caller captures another Account for its Home', async () => {
+        await signIn('home-a', 'account-a');
+        const { useServerCredentialAccountScopeBinding } = await import('./useServerCredentialAccountScopes');
+        const { captureServerCredentialAccountScopeLifetime } = await import('./serverCredentialAccountScope');
+        const { createServerAccountScope } = await import('./serverAccountScope');
+        const first = await renderHook(() => useServerCredentialAccountScopeBinding('home-a'));
+        await vi.waitFor(() => expect(first.getCurrent().binding?.isCurrent()).toBe(true));
+        const second = await renderHook(() => useServerCredentialAccountScopeBinding('home-a'));
+        await flushHookEffects({ cycles: 4 });
+        captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope: createServerAccountScope('home-a', 'account-late')!, credentialKey: 'late' });
+        expect(first.getCurrent().binding?.isCurrent()).toBe(true);
+        expect(second.getCurrent().binding?.isCurrent()).toBe(true);
+        await second.unmount();
+        await first.unmount();
     });
     it('does not reacquire the profile resolver per entry on unchanged credential-scope renders', async () => {
         await signIn('home-a', 'account-a');
