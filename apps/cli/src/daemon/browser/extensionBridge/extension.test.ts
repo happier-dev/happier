@@ -2092,6 +2092,8 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     expect(firefox.mode).toBe('capture_only');
     expect(firefox.connectionText).toContain('Capture only');
     expect(firefox.captureDisabled).toBe(false);
+    const offlineFirefox = derivePopupViewModel({ connected: false, supportsCdpAutomation: false }, { destination: 'active_session' });
+    expect(offlineFirefox.privacyText).toBe('Happier sees nothing until you connect and send it.');
   });
 
   it('routes global and named Browser groups separately after an extension worker restart', async () => {

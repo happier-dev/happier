@@ -124,7 +124,9 @@ export function derivePopupViewModel(status, ui = {}) {
 
   let privacyText = 'Happier sees grouped tabs and what you send.';
   if (!connected) {
-    privacyText = 'Your tab groups stay in Chrome while it’s disconnected.';
+    privacyText = supportsCdpAutomation
+      ? 'Your tab groups stay in Chrome while it’s disconnected.'
+      : 'Happier sees nothing until you connect and send it.';
   } else if (!supportsCdpAutomation) {
     privacyText = 'Capture only · Happier sees only what you send.';
   }
