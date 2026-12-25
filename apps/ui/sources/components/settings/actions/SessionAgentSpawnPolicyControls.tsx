@@ -14,6 +14,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { machineReachForKind, MachineReachSection, type MachineReachKind } from '@/components/machines/policy/MachineReachSection';
 import { useMachineDriveReach } from '@/components/machines/policy/useMachineDriveReach';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
+import type { Href } from 'expo-router';
 import { ACTIONS_CREATE_SESSION_SETTINGS } from '@/components/settings/actions/actionsSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { t, type TranslationKey } from '@/text';
@@ -313,7 +314,7 @@ export const AgentStartRulesLink = React.memo(function AgentStartRulesLink(props
                 title={t('settingsActions.spawnPolicy.governed.row')}
                 subtitle={t(MACHINE_REACH_DESCRIPTION_KEYS[reach])}
                 showChevron
-                onPress={typeof route === 'string' ? () => router.push(route) : undefined}
+                onPress={typeof route === 'string' ? () => router.push(route as Href) : undefined}
             />
         </ItemGroup>
     );
