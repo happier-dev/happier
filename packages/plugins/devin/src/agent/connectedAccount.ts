@@ -34,7 +34,7 @@ export function createDevinConnectedAccountLaunch(platform = process.platform): 
       ], sharedStatePrivacyRiskAcknowledgementRequired: true, symlinkUnavailableDegradePolicy: 'block_continuity' },
       authIsolation: { mode: 'materialized_home', secretEntries: [DEVIN_NATIVE_FILE] },
     },
-    continuity: { generationApplicationScope: 'per_session_runtime',
+    continuity: { generationApplicationScope: 'per_session_runtime', cloudReadsCurrentAccount: true,
       async verifyResumeReachable({ vendorResumeId, sessionFiles }) {
         if (!vendorResumeId) return { ok: false, reason: 'vendor_resume_id_missing' };
         // The native ACP session/load remains the Session-id authority in this

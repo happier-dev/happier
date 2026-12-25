@@ -2,7 +2,10 @@ import { createHash } from 'node:crypto';
 
 import { isPluginError, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
+    buildAgentProviderLimitDiagnostic,
+    buildAgentResumeStateMissingDiagnostic,
     createCloudTurnRuntime,
     describeCloudInputCustodyUnknown,
     publishAgentSessionInputCustody,
@@ -26,9 +29,21 @@ type ActiveTurn = {
     replied: boolean;
     /** The finished state Devin gave with this prompt's receipt. It may still be the previous turn's. */
     endedBefore: Pick<RestSession, 'status' | 'statusDetail'> | null;
+    /** The pool's account that sent this prompt, until the pool has heard that it is used up. */
+    sentBy: ConnectedAccountRef | null;
 };
 
+/** Devin's reasons for pausing a Session that no message can lift. Only the first belongs to one key; the others hold for its organization. */
+const KEY_USED_UP = 'user_usage_limit_exceeded';
+const USED_UP = new Set([KEY_USED_UP, 'usage_limit_exceeded', 'out_of_credits', 'out_of_quota', 'no_quota_allocation', 'payment_declined',
+    'org_usage_limit_exceeded', 'total_session_limit_exceeded', 'contract_expired']);
+
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
+/** The HTTP status of Devin's own answer. */
+const readVendorStatus = (error: unknown): number | null => {
+    const status = isPluginError(error) ? (error.data.details as { status?: unknown } | undefined)?.status : undefined;
+    return typeof status === 'number' ? status : null;
+};
 const providerFailure = (error: unknown) => isPluginError(error)
     ? issue(error.code, error.message)
     : issue('devin_cloud_observation_unavailable', 'Devin Cloud could not be reached.');
@@ -52,13 +67,21 @@ function readSessionState(session: RestSession) {
         case 'waiting_for_user':
             return { kind: 'waiting', message: 'Devin is waiting for input. Open Devin to respond.' } as const;
     }
+    if (session.statusDetail && USED_UP.has(session.statusDetail)) {
+        return { kind: 'terminal', outcome: 'used-up', reason: session.statusDetail } as const;
+    }
     if (session.status === 'error') return { kind: 'terminal', outcome: 'failed' } as const;
     if (session.status === 'exit' || session.statusDetail === 'finished') return { kind: 'terminal', outcome: 'complete' } as const;
     return { kind: 'pending' } as const;
 }
 
-function describeTurnEnd(turnId: string, outcome: 'failed' | 'complete') {
-    return outcome === 'failed' ? {
+function describeTurnEnd(turnId: string, end: Readonly<{ outcome: 'failed' | 'complete' } | { outcome: 'used-up'; reason: string }>) {
+    if (end.outcome === 'used-up') return {
+        kind: 'turn-failed', turnId,
+        diagnostic: buildAgentProviderLimitDiagnostic({ limitCategory: 'usage_limit', quotaScope: end.reason === KEY_USED_UP ? 'account' : 'unknown',
+            message: `Devin paused this Session: ${end.reason.replaceAll('_', ' ')}.` }),
+    } as const;
+    return end.outcome === 'failed' ? {
         kind: 'turn-failed', turnId,
         diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
     } as const : { kind: 'turn-complete', turnId } as const;
@@ -97,14 +120,24 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                 if (material.facts?.organizationId !== organizationId) {
                     throw new PluginError({ code: 'devin_cloud_organization_mismatch', message: 'The selected Devin Cloud key belongs to a different organization.', effectAttempted: false });
                 }
-                return material.headers;
+                return { headers: material.headers, account };
             }
             await acquireHeaders(context.signal);
 
             // The Open check leaves no credential in the long-lived Session.
             async function clientForEffect(signal: AbortSignal) {
-                const headers = await acquireHeaders(signal);
-                return createDevinRestSessionClient({ orgId: organizationId, http: context.services.http, headers });
+                const { headers, account } = await acquireHeaders(signal);
+                return { client: createDevinRestSessionClient({ orgId: organizationId, http: context.services.http, headers }), account };
+            }
+            async function leaveRefusedKey(error: unknown, account: ConnectedAccountRef | undefined, signal: AbortSignal, whileReading?: true) {
+                return !named && account !== undefined && readVendorStatus(error) === 401 && await turn.leaveRefusedAccount(context,
+                    { purpose: DEVIN_REST_PURPOSE, account, refusal: { kind: 'auth_expired' }, ...(whileReading ? { whileReading } : {}) }, signal);
+            }
+            async function leaveUsedUpKey(ended: ActiveTurn, end: Parameters<typeof describeTurnEnd>[1], signal: AbortSignal) {
+                const account = ended.sentBy;
+                if (end.outcome !== 'used-up' || end.reason !== KEY_USED_UP || !account) return;
+                ended.sentBy = null;
+                await turn.leaveRefusedAccount(context, { purpose: DEVIN_REST_PURPOSE, account, refusal: { kind: 'usage_limit' } }, signal);
             }
             const { emit } = turn;
             let providerSessionId = request.kind === 'resume' ? request.providerSessionId : null;
@@ -121,8 +154,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     const refusal = turn.readTurnRefusal(input, signal,
                         issue('provider_request_rejected', 'Devin Cloud requires a text message in the admitted Session.'));
                     if (refusal) return reject(refusal);
+                    let account: ConnectedAccountRef | undefined;
                     try {
-                        const client = await clientForEffect(signal);
+                        const effect = await clientForEffect(signal);
+                        const { client } = effect;
+                        account = effect.account;
                         const submittedAt = Math.floor(Date.now() / 1000);
                         const followsUp = providerSessionId !== null;
                         const session = providerSessionId
@@ -146,17 +182,26 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         activeTurn = {
                             id, submittedAt, replied: false,
                             endedBefore: followsUp && state.kind === 'terminal' ? session : null,
+                            sentBy: named ? null : account,
                         };
                         // Devin names no turn; when it got the prompt is what a later runtime needs to go on.
                         emit({ kind: 'turn-start', startedBy: 'host', turnId: id, agentTurnId: String(submittedAt) });
                         // A new Session has only this prompt, so its end is this turn's end.
-                        if (!followsUp && state.kind === 'terminal') emit(describeTurnEnd(id, state.outcome));
+                        if (!followsUp && state.kind === 'terminal') {
+                            await leaveUsedUpKey(activeTurn, state, signal);
+                            emit(describeTurnEnd(id, state));
+                        }
                     } catch (error) {
                         const unsent = turn.readUnsentPrompt(error);
                         if (unsent) return reject(unsent);
+                        const status = readVendorStatus(error);
                         if (isPluginError(error) && (error.data.effectAttempted === false
-                            || error.code === 'credential_unavailable' || error.code === 'permission_denied')) {
-                            return reject(providerFailure(error));
+                            || (status !== null && status >= 400 && status < 500 && status !== 408))) {
+                            await leaveRefusedKey(error, account, signal);
+                            return reject(!named && providerSessionId !== null && error.code === 'devin_cloud_organization_mismatch'
+                                ? buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code,
+                                    message: "The pool's current key belongs to another Devin organization, which can't open this Session. Start a new Session to go on." })
+                                : providerFailure(error));
                         }
                         publishAgentSessionInputCustody(input, {
                             kind: 'unknown',
@@ -168,7 +213,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     return { status: 'admitted' };
                 },
                 takeUpCloudTurn({ turnId, agentTurnId }) {
-                    activeTurn = { id: turnId, submittedAt: Number(agentTurnId), replied: false, endedBefore: null };
+                    activeTurn = { id: turnId, submittedAt: Number(agentTurnId), replied: false, endedBefore: null, sentBy: null };
                     emit({ kind: 'turn-start', startedBy: 'provider', turnId, agentTurnId });
                 },
                 async readCloudTranscript({ after, signal: demand }) {
@@ -176,8 +221,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     const sessionId = providerSessionId;
                     const observedTurn = activeTurn;
                     const signal = turn.signalFor(demand);
+                    let account: ConnectedAccountRef | undefined;
                     try {
-                        const client = await clientForEffect(signal);
+                        const effect = await clientForEffect(signal);
+                        const { client } = effect;
+                        account = effect.account;
                         const [session, page] = await Promise.all([
                             client.read(sessionId, signal),
                             client.readMessages(sessionId, after ?? undefined, signal),
@@ -215,7 +263,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })),
                         // While Devin works its state and usage change with every reading; only a result is worth a message.
-                        ...(state.kind === 'pending' ? [] : [{
+                        ...(state.kind === 'pending' || (state.kind === 'terminal' && state.outcome === 'used-up') ? [] : [{
                             ...turn.stamp({
                                 kind: 'transcript-message-committed',
                                 messageId: `devin-result:${createHash('sha256').update(text).digest('hex')}`,
@@ -223,8 +271,10 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             }),
                             emittedAtMs,
                         }])];
-                        const terminalTurn = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn && !observedTurn.endedBefore ? {
-                            ...turn.stamp(describeTurnEnd(observedTurn.id, state.outcome)),
+                        const end = state.kind === 'terminal' && observedTurn && observedTurn === activeTurn && !observedTurn.endedBefore ? state : null;
+                        if (end && observedTurn) await leaveUsedUpKey(observedTurn, end, signal);
+                        const terminalTurn = end && observedTurn ? {
+                            ...turn.stamp(describeTurnEnd(observedTurn.id, end)),
                             emittedAtMs,
                         } : null;
                         return {
@@ -234,7 +284,10 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             ...(terminalTurn ? { terminalTurn } : {}),
                         };
                     } catch (error) {
-                        return turn.readingFailed(error, providerFailure(error), observedTurn?.id, signal);
+                        const left = await leaveRefusedKey(error, account, signal, true);
+                        return turn.readingFailed(error, left
+                            ? issue('connected_account_refused', 'Devin declined this key. The next reading uses the current key of the pool.')
+                            : providerFailure(error), observedTurn?.id, signal);
                     }
                 },
             };

@@ -237,7 +237,7 @@ import {
 } from '@/api/client/qualifiedConnectedAccountApi';
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { ComposerRefV1Schema } from '@happier-dev/protocol/plugins/ui/composerRef';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
   ConnectedServiceBindingsV2IngressSchema,
   ConnectedAccountServiceKeySchema,
@@ -680,7 +680,9 @@ import {
 import {
   ConnectedAccountRequestAuthError,
   createConnectedAccountRequestAuthService,
+  type ConnectedAccountRequestAuthBindingAuthority,
   type ConnectedAccountRequestAuthResolvedBinding,
+  type ConnectedAccountRequestAuthSubject,
 } from '../connectedServices/requestAuth/ConnectedAccountRequestAuthService';
 import {
   createConnectedAccountRequestAuthSubjectRegistry,
@@ -2788,6 +2790,15 @@ export async function startDaemonSessionControlRuntime(
     const refusal = tracked ? modelSourceRefusals.get(tracked) ?? null : null;
     return serviceId === undefined || refusal?.classification.serviceId === serviceId ? refusal : null;
   };
+  const readSessionApplicationScope = (tracked: TrackedSession | null, serviceId: ConnectedAccountServiceKey, ownerId: string | null = null) =>
+    resolveConnectedServiceGenerationApplicationScope(serviceId, (resolveTrackedSessionCatalogAgentId(tracked) ?? ownerId) as CatalogAgentId | null,
+      tracked?.spawnOptions?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local');
+  /** Other cloud Sessions keep the account they opened with, so for them a moved pool still has to be applied. */
+  const readsPoolForEveryCloudRequest = async (tracked: TrackedSession | null, serviceId: ConnectedAccountServiceKey): Promise<boolean> => {
+    if (tracked?.spawnOptions?.runtimeDescriptorV1?.agent.source !== 'cloud') return false;
+    const application = await readSessionApplicationScope(tracked, serviceId);
+    return application.status === 'supported' && application.scope === 'request_time_auth';
+  };
   const switchAfterConnectedAccountRequestAuthFailure = async (
     input: Readonly<{
       accountContext: RequesterSessionRuntimeContext | null;
@@ -2808,11 +2819,14 @@ export async function startDaemonSessionControlRuntime(
     const { accountContext, parentSessionId, refusedSessionId } = input;
     const serviceKey = buildQualifiedPluginContributionKey(input.service);
     // A Session that signs its Agent in with this service reports its failed turn itself,
-    // and that recovery writes the notice. A pool used as its model source has no such report.
-    const noticeSessionId = refusedSessionId && !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
-      .getBySessionId(refusedSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey)
+    // and that recovery writes the notice. A pool used as its model source has no such report, and the report
+    // of a cloud Session that reads its pool for every request ends here.
+    const refusedInCloud = refusedSessionId !== null
+      && await readsPoolForEveryCloudRequest(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), refusedSessionId), serviceKey);
+    const noticeSessionId = refusedSessionId && (refusedInCloud || !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+      .getBySessionId(refusedSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey))
       ? refusedSessionId : null;
-    const refusedSession = noticeSessionId
+    const refusedSession = noticeSessionId && !refusedInCloud
       ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), noticeSessionId) : null;
     const refusal = refusedSession && isConnectedServiceAuthGroupLimiterFailureKind(input.failure.reason)
       ? sanitizeConnectedServiceRuntimeFailureClassification({
@@ -3002,11 +3016,8 @@ export async function startDaemonSessionControlRuntime(
   };
   const recoverConnectedAccountRequestAuthFailure = async (
     input: Readonly<{
-      subject: Parameters<
-        ReturnType<
-          typeof createConnectedAccountRequestAuthService
-        >['lookupRequestAuth']
-      >[0]['subject'];
+      subject: Pick<ConnectedAccountRequestAuthSubject, 'parentSessionId' | 'modelSourceSessionId' | 'isCurrent'>
+        & Readonly<{ bindingAuthority?: Pick<ConnectedAccountRequestAuthBindingAuthority, 'accountId' | 'readAccountRuntime'> }>;
       resolved: ConnectedAccountRequestAuthResolvedBinding;
       failure: ConnectedAccountRequestAuthRecoveryInput['failure'];
       signal: AbortSignal;
@@ -3141,6 +3152,33 @@ export async function startDaemonSessionControlRuntime(
         };
       });
     }, undefined, input.signal);
+  };
+  /**
+   * The vendor's cloud runs this Session and refused the pool's account. The Session's process reads the pool again
+   * for every request, so the pool moves on as after any refused request: nothing restarts and nothing is sent again.
+   */
+  const leaveRefusedCloudAccount = async ({ sessionId, classification }: Readonly<{
+    sessionId: string; classification: ConnectedServiceRuntimeFailureClassification }>): Promise<boolean> => {
+    const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+    const service = parseQualifiedPluginContributionKey(classification.serviceId);
+    const { kind, profileId, groupId, groupGeneration, expectedCredentialRevision } = classification;
+    if (!tracked || tracked.scopedSessionRequester || !service || !profileId || !groupId
+      || typeof groupGeneration !== 'number' || !expectedCredentialRevision || (kind !== 'usage_limit' && kind !== 'auth_expired')
+      || !await readsPoolForEveryCloudRequest(tracked, buildQualifiedPluginContributionKey(service))) return false;
+    await recoverConnectedAccountRequestAuthFailure({
+      subject: { parentSessionId: sessionId, modelSourceSessionId: sessionId,
+        bindingAuthority: { accountId: params.externalActionAccountId ?? undefined },
+        isCurrent: () => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId) === tracked },
+      resolved: { account: { service, accountId: profileId }, credentialRevision: expectedCredentialRevision, group: { groupId, generation: groupGeneration } },
+      failure: kind === 'auth_expired'
+        ? { class: 'authentication', evidence: { limitCategory: 'auth_invalid', quotaScope: 'unknown', evidenceSource: { kind: 'structured' } } }
+        : { class: 'quota', evidence: { limitCategory: 'usage_limit', quotaScope: classification.quotaScope ?? 'unknown', evidenceSource: { kind: 'structured' },
+            ...(classification.resetsAtMs == null ? {} : { resetAtMs: classification.resetsAtMs }),
+            ...(classification.retryAfterMs == null ? {} : { retryAfterMs: classification.retryAfterMs }) } },
+      signal: new AbortController().signal,
+      allowCredentialRefresh: kind === 'auth_expired',
+    }).catch(() => logger.warn('[DAEMON RUN] The pool of a cloud Session could not leave its refused account', { sessionId }));
+    return true;
   };
   const qualifiedRequestAuthCallbacks =
     createDaemonQualifiedRequestAuthCallbacks({
@@ -11761,13 +11799,7 @@ export async function startDaemonSessionControlRuntime(
           params.trackedSessionsByKey.values(),
           sessionId,
         );
-        const agentId = resolveTrackedSessionCatalogAgentId(tracked);
-        return await resolveConnectedServiceGenerationApplicationScope(
-          serviceId,
-          agentId
-            ? (agentId as CatalogAgentId)
-            : (applicationOwnerId as CatalogAgentId | null),
-        );
+        return await readSessionApplicationScope(tracked, serviceId, applicationOwnerId);
       },
       applySharedGenerationApplication: async ({
         representativeSessionId,
@@ -17048,8 +17080,9 @@ export async function startDaemonSessionControlRuntime(
         refusal.reported = true;
         return { ...refusal.classification, runtimeIssueFingerprint };
       },
-      authorizeConnectedServiceRuntimeAuthFailure: ({ sessionId, classification, requestedSwitch }) =>
-        authorizeConnectedServiceRuntimeAuthFailureSource({
+      authorizeConnectedServiceRuntimeAuthFailure: async ({ sessionId, classification, requestedSwitch }) =>
+        !requestedSwitch && await leaveRefusedCloudAccount({ sessionId, classification }) ? { status: 'account_left' }
+        : await authorizeConnectedServiceRuntimeAuthFailureSource({
           getChildren: () => Array.from(params.trackedSessionsByKey.values()),
           sessionId,
           classification,

@@ -127,6 +127,7 @@ export const DROID_CONNECTED_ACCOUNT_LAUNCH = {
   switchContinuity: { continuityMode: 'restart_shared_state_required', supportedTransitions: ['native_to_connected', 'connected_to_native', 'connected_to_connected'] },
   continuity: {
     generationApplicationScope: 'per_session_runtime',
+    cloudReadsCurrentAccount: true,
     runtimeAuthAdapter: {
       classifyRuntimeAuthFailure: () => null,
       materializeActiveProfile: async () => unsupported(),

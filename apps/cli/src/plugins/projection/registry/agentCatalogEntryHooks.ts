@@ -155,6 +155,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
     | 'connectedAccountGenerationApplicationScope'
     | 'connectedAccountRequestAuthUses'
     | 'connectedAccountRequestAuthServiceIds'
+    | 'connectedAccountCloudRequestTimeServiceIds'
     | 'connectedAccountFileEnvironmentUses'
     | 'connectedAccountEnvironmentUses'
     | 'prepareConnectedAccountLaunchEnvironment'
@@ -169,10 +170,11 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
     | 'verifyLocalResumeWorkspace'
 > {
     const requestAuthUses = params.connectedAccountLaunch.requestAuthUses;
-    const requestAuthServiceIds = params.connectedAccountPurposes?.flatMap(declaration =>
-        requestAuthUses?.some(use => use.purpose === declaration.purpose)
-            ? [buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(declaration.service, params.pluginId))]
-            : []);
+    const readServiceIds = (matches: (declaration: ConnectedAccountPurposeDeclarationV1) => boolean) => params.connectedAccountPurposes?.filter(matches)
+        .map(declaration => buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(declaration.service, params.pluginId)));
+    const requestAuthServiceIds = readServiceIds(declaration => requestAuthUses?.some(use => use.purpose === declaration.purpose) === true);
+    const cloudRequestTimeServiceIds = params.connectedAccountLaunch.continuity?.cloudReadsCurrentAccount
+        ? readServiceIds(declaration => declaration.sessionSource === 'cloud') : undefined;
     const fileEnvironmentUses = params.connectedAccountLaunch.fileEnvironmentUses;
     const environmentUses = params.connectedAccountLaunch.environmentUses;
     const environmentUnsetUses = params.connectedAccountLaunch.environmentUnsetUses;
@@ -406,6 +408,9 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
             : { connectedAccountRequestAuthUses: requestAuthUses }),
         ...(requestAuthServiceIds?.length
             ? { connectedAccountRequestAuthServiceIds: Object.freeze(requestAuthServiceIds) }
+            : {}),
+        ...(cloudRequestTimeServiceIds?.length
+            ? { connectedAccountCloudRequestTimeServiceIds: Object.freeze(cloudRequestTimeServiceIds) }
             : {}),
         ...(fileEnvironmentUses === undefined
             ? {}

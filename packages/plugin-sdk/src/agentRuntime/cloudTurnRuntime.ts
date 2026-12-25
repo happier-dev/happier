@@ -2,10 +2,12 @@ import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/a
 import { canCloudAgentFollowPermissionV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { AGENT_STARTUP_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+import type { ConnectedAccountRef } from '../connectedAccounts.js';
 import type { PluginDiagnosticData } from '../diagnostics.js';
 import { parseRetryAfterHeader } from '../cloud/quotaTiming.js';
 import { isPluginError, PluginError } from '../errors.js';
-import type { AgentSessionInputFilesService } from './context.js';
+import { buildQualifiedPluginContributionKey } from '../identity.js';
+import type { AgentSessionInputFilesService, AgentSessionRuntimeContext } from './context.js';
 import { publishAgentSessionInputCustody } from './projections.js';
 import type {
   AgentSessionConfigurationResult,
@@ -106,7 +108,51 @@ export function createCloudTurnRuntime(
   /** The running Turn and why its last reading didn't get through; a change is told once, not with every reading. */
   let unreached: Readonly<{ turnId: string; reason: 'connection_failed' | 'rate_limited' | 'server_error' }> | null = null;
 
+  /** The accounts refused since a reading last got through. Their pool hears it once, not with every reading. */
+  const refusedReadings = new Set<string>();
+
+  /**
+   * Tells the pool behind this Session that the vendor refused `account`, so that the next request uses the pool's
+   * current one. False when no pool is chosen or it has heard so already. The caller still reports the refusal.
+   */
+  async function leaveRefusedAccount(
+    context: Pick<AgentSessionRuntimeContext, 'services' | 'session'>,
+    refused: Readonly<{
+      purpose: string;
+      account: ConnectedAccountRef;
+      refusal: Readonly<{ kind: 'auth_expired' } | { kind: 'usage_limit'; resetAtMs?: number | null; retryAfterMs?: number | null }>;
+      whileReading?: true;
+    }>,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const { account, refusal } = refused;
+    const auth = context.session.services.auth;
+    if (!auth || (refused.whileReading && refusedReadings.has(account.accountId))) return false;
+    try {
+      const binding = await context.services.connectedAccounts.getBinding(refused.purpose, { signal, observation: true });
+      if (!binding?.group || !binding.credentialRevision) return false;
+      const serviceId = buildQualifiedPluginContributionKey(account.service);
+      await auth.services.refreshRuntimeAuth({ serviceId, reason: refusal.kind, classification: {
+        kind: refusal.kind, serviceId, profileId: account.accountId,
+        groupId: binding.group.groupId, groupGeneration: binding.group.generation, expectedCredentialRevision: binding.credentialRevision,
+        ...(refusal.kind === 'usage_limit'
+          ? { limitCategory: 'usage_limit', quotaScope: 'account', resetsAtMs: refusal.resetAtMs ?? null, retryAfterMs: refusal.retryAfterMs ?? null }
+          : { limitCategory: 'auth_invalid', resetsAtMs: null }),
+        planType: null, rateLimits: null, source: 'structured_provider_error',
+      } }, { signal });
+    } catch {
+      return false;
+    }
+    if (refused.whileReading) refusedReadings.add(account.accountId);
+    return true;
+  }
+
   function readingAnswered() {
+    refusedReadings.clear();
+    vendorReached();
+  }
+
+  function vendorReached() {
     if (!unreached) return;
     const { turnId } = unreached;
     unreached = null;
@@ -117,7 +163,7 @@ export function createCloudTurnRuntime(
   function readingFailed(error: unknown, diagnostic: PluginDiagnosticData, turnId: string | undefined, signal: AbortSignal) {
     const failure = signal.aborted ? undefined : readCloudVendorFailure(error);
     if (!failure) {
-      if (!signal.aborted) readingAnswered();
+      if (!signal.aborted) vendorReached();
     } else if (turnId !== undefined && (unreached?.turnId !== turnId || unreached.reason !== failure.reason)) {
       unreached = { turnId, reason: failure.reason };
       emit({ kind: 'turn-progress', turnId, retry: { reason: failure.reason } });
@@ -202,5 +248,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, readTurnRefusal, readUnsentPrompt, readFixedConfigurationRefusal };
 }

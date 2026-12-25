@@ -216,6 +216,8 @@ export type AgentCatalogEntry = Readonly<{
   connectedAccountRequestAuthUses?: readonly ConnectedAccountRequestAuthUseV1[];
   /** Services of manifest purposes that the activated Agent reads at request time. */
   connectedAccountRequestAuthServiceIds?: readonly ConnectedAccountServiceKey[];
+  /** Services whose current account the Agent's cloud Sessions read for every request. */
+  connectedAccountCloudRequestTimeServiceIds?: readonly ConnectedAccountServiceKey[];
   connectedAccountFileEnvironmentUses?: readonly AgentConnectedAccountFileEnvironmentUseV1[];
   connectedAccountEnvironmentUses?: readonly AgentConnectedAccountEnvironmentUseV1[];
   prepareConnectedAccountLaunchEnvironment?: NonNullable<import('@happier-dev/plugin-sdk/agents/runtime').AgentConnectedAccountLaunchContributionV1['prepareEnvironment']>;

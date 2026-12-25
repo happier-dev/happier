@@ -8284,6 +8284,8 @@ describe('startDaemonSessionControlRuntime', () => {
         reportLimitOfUnknownScope: (resetsAtMs: number) => Promise<unknown>;
         /** The reset arrives. */
         reachReset: () => Promise<unknown>;
+        /** The vendor's cloud refuses the account a cloud Session used; its own process says which one. */
+        reportCloudRefusal: (kind: 'usage_limit' | 'auth_expired', used?: Readonly<{ accountId: string; generation: number }>) => Promise<unknown>;
     }>) => Promise<void>;
     /** A person's pool pays for a Session through the managed gateway; a pool the Agent asks for itself behaves the same. */
     const withSessionOnPool = async (ownSignIn: boolean, run: RunOnPool) => {
@@ -8292,7 +8294,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     };
     /** The real daemon around two Sessions on one pool of two keys; only the Home's saved pool and the vendor are substituted. */
-    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal', ownSignIn: boolean, run: RunOnPool, autoSwitch = true) => {
+    const withSessionsOnPool = async (road: 'gateway' | 'direct' | 'terminal' | 'cloud' | 'fixed-cloud', ownSignIn: boolean, run: RunOnPool, autoSwitch = true) => {
         const service = { pluginId: 'acme.accounts', localId: 'keys' };
         const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
         let active = 'first';
@@ -8344,9 +8346,20 @@ describe('startDaemonSessionControlRuntime', () => {
         answerPlainAccountCurrentness();
         const registry = new ConnectedServiceRuntimeRegistry();
         const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7791), happySessionId: 'pool-session', pid: 7791,
-            startedBy: road === 'terminal' ? 'happy directly - likely by user from terminal' : 'daemon' };
+            startedBy: road === 'terminal' ? 'happy directly - likely by user from terminal' : 'daemon',
+            ...(road === 'cloud' || road === 'fixed-cloud' ? { spawnOptions: { directory: '/repo', backendTarget: { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' }, runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { source: 'cloud' } } } } : {}) };
         const other: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(7792), startedBy: 'daemon', happySessionId: 'other-session', pid: 7792 };
         const trackedSessionsByKey = new Map([tracked, other].map(session => [session.trackingKey, session]));
+        const readRegistry = acquireAuthoritativePluginRuntimeRegistryLeaseMock.getMockImplementation();
+        if (road === 'cloud' || road === 'fixed-cloud') {
+            const { AGENTS } = await import('@/agent/catalog/registry');
+            const connectedAccountServiceIds = ['acme.accounts/keys'] as const;
+            // An Agent of a plugin whose cloud either asks for the pool's account every time or keeps the first one.
+            acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({ source: 'active', release: async () => {}, registry: {
+                contributes: getResolvedContributionRegistry(),
+                acquireAgentCatalogEntry: async (agentId: string) => agentId !== 'opencode' ? AGENTS[agentId] ?? null : { ...AGENTS.opencode, connectedAccountServiceIds,
+                    ...(road === 'cloud' ? { connectedAccountCloudRequestTimeServiceIds: connectedAccountServiceIds } : {}) } } }));
+        }
         const requestAuthDirectory = await mkdtemp(join(tmpdir(), 'happier-pool-gateway-'));
         // Saved recoveries belong to this daemon alone.
         const { activeServerDir } = configuration;
@@ -8457,7 +8470,18 @@ describe('startDaemonSessionControlRuntime', () => {
                 return response.json().result;
             };
             try {
-                await run({ staged, readActive: () => active, refuseCurrentAccount, reportFailedTurn, sendRequest,
+                await run({ staged, readActive: () => active,
+                    reportCloudRefusal: async (kind, used) => {
+                        const response = await control.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
+                            headers: { 'x-happier-daemon-token': 'control' },
+                            payload: { reportId: `cloud-${turn += 1}`, sessionId: 'pool-session', switchesThisTurn: 0, classification: { kind,
+                                serviceId: 'acme.accounts/keys', profileId: used?.accountId ?? active, groupId: 'two-keys', groupGeneration: used?.generation ?? generation,
+                                expectedCredentialRevision: credentialRevision, resetsAtMs: null, planType: null, rateLimits: null,
+                                ...(kind === 'usage_limit' ? { limitCategory: 'usage_limit', quotaScope: 'account' } : { limitCategory: 'auth_invalid' }),
+                                source: 'structured_provider_error' } } });
+                        return response.json();
+                    },
+                    refuseCurrentAccount, reportFailedTurn, sendRequest,
                     switchAccountNow: async failed => await reportLimit({ requestedSwitch: true, resetsAtMs: null, ...failed }),
                     endRunner: () => {
                         trackedSessionsByKey.delete(tracked.trackingKey);
@@ -8497,12 +8521,37 @@ describe('startDaemonSessionControlRuntime', () => {
             handleConnectedServiceRuntimeAuthFailureForSessionMock.mockImplementation(stubbedRecovery);
             resetFetchSessionByIdCompatMock();
             createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinatorMock.mockImplementation(stubbedCoordinator);
+            if (readRegistry) acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(readRegistry);
             accountRead.mockRestore();
             await runtime.stopControlServer();
             Object.assign(configuration, { activeServerDir });
             await rm(requestAuthDirectory, { recursive: true, force: true });
         }
     };
+
+    it.each(['usage_limit', 'auth_expired'] as const)('moves the pool on after the cloud refused its account (%s), and neither restarts the Session nor sends anything', async kind => {
+        await withSessionsOnPool('cloud', true, async ({ staged, readActive, reportCloudRefusal }) => {
+            await expect(reportCloudRefusal(kind)).resolves.toEqual({ ok: true, result: { status: 'account_left' } });
+            expect(readActive()).toBe('second');
+            // A late report about the account the pool has left changes nothing.
+            await reportCloudRefusal(kind, { accountId: 'first', generation: 1 });
+            expect(readActive()).toBe('second');
+            await new Promise(resolve => setImmediate(resolve));
+            expect(staged).toEqual([{ sessionId: 'pool-session', data: expect.objectContaining({
+                type: 'connected-service-account-switch', fromProfileId: 'first', toProfileId: 'second', mode: 'hot_apply' }) }]);
+            // Nobody is left with allowance: the pool stays. A refused sign-in sets no time, so the first account is offered again.
+            await reportCloudRefusal(kind);
+            expect(readActive()).toBe(kind === 'usage_limit' ? 'second' : 'first');
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+        });
+    });
+
+    it('does not count a cloud Session as moved while its Agent keeps the account it opened with', async () => {
+        await withSessionsOnPool('fixed-cloud', true, async ({ readActive, reportCloudRefusal }) => {
+            await expect(reportCloudRefusal('usage_limit')).resolves.not.toMatchObject({ result: { status: 'account_left' } });
+            expect(readActive()).toBe('first');
+        });
+    });
 
     describe('two Sessions that share one gateway', () => {
         const readNotices = (staged: readonly unknown[]) => (staged as readonly { sessionId: string; data: { type: string } }[]).map(({ sessionId, data }) => [sessionId, data.type]);

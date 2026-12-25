@@ -137,6 +137,7 @@ export type ConnectedServiceGenerationApplicationScopeResolution =
 export async function resolveConnectedServiceGenerationApplicationScope(
   serviceId: ConnectedAccountServiceKey,
   agentId?: CatalogAgentId | null,
+  sessionSource: 'local' | 'cloud' = 'local',
 ): Promise<ConnectedServiceGenerationApplicationScopeResolution> {
   const legacyServiceId =
     resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(serviceId);
@@ -156,6 +157,9 @@ export async function resolveConnectedServiceGenerationApplicationScope(
   try {
     return await readCurrentCatalogHook<ConnectedServiceGenerationApplicationScopeResolution>(ownerId, async (entry) => {
       if (!declaresService(entry)) return unsupported;
+      if (sessionSource === 'cloud' && entry.connectedAccountCloudRequestTimeServiceIds?.includes(serviceId)) {
+        return { status: 'supported', scope: 'request_time_auth', ownerId };
+      }
       if (entry.connectedAccountGenerationApplicationScope) {
         return { status: 'supported', scope: entry.connectedAccountGenerationApplicationScope, ownerId };
       }

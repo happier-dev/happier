@@ -60,15 +60,21 @@ export function buildAgentProviderLimitDiagnostic(input: AgentProviderLimitDiagn
  * not-found refusal). The host reads the closed missing-state code: the Session cannot resume it,
  * retrying asks for the same conversation, and the person can continue with the Session's history.
  */
-export function buildAgentResumeStateMissingDiagnostic(input: Readonly<{ providerErrorCode: number | string | null }>): PluginDiagnosticData {
+export function buildAgentResumeStateMissingDiagnostic(input: Readonly<{
+  providerErrorCode: number | string | null;
+  /** Why it is out of reach, when the Agent knows more than that it is gone. */
+  message?: string;
+}>): PluginDiagnosticData {
   const code = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
   return {
     code,
     severity: 'error',
+    ...(input.message ? { message: input.message } : {}),
     details: {
       v: 1,
       source: 'agent_session_error',
       failureCause: { code, phase: 'thread_open', failureReason: 'unknown', retryable: false,
+        ...(input.message ? { providerErrorMessage: input.message } : {}),
         ...(input.providerErrorCode === null ? {} : { providerErrorCode: input.providerErrorCode }) },
     },
   };

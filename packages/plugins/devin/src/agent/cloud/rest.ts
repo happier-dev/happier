@@ -102,7 +102,7 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
             throw new PluginError({
                 code: response.status === 401 ? 'credential_unavailable'
                     : response.status === 403 ? 'permission_denied' : 'devin_rest_request_rejected',
-                message: 'Devin returned an error for the session request.',
+                message: response.status === 401 ? 'Devin declined the selected key.' : 'Devin returned an error for the session request.',
                 details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null },
             });
         }

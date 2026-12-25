@@ -177,6 +177,105 @@ it('opens with a pool and takes the member it has moved on to for the next turn'
     } finally { await session.dispose(); }
 });
 
+/** Devin behind a pool of two service-user keys of one organization; both reach the Session. */
+async function openOnPool(kind: 'create' | 'resume') {
+    const signal = new AbortController().signal;
+    let current = 'first-key';
+    let generation = 1;
+    let refusal: Readonly<{ key: string; status: number }> | null = null;
+    let state: Readonly<{ status: string; status_detail?: string }> = { status: 'running' };
+    const accepted: string[] = [];
+    const request: HttpService['request'] = async (input) => {
+        const key = input.headers!.authorization!;
+        const reply = (status: number, body: unknown) => ({ status, headers: {}, finalUrl: input.url, body: new TextEncoder().encode(JSON.stringify(body)) });
+        if (refusal?.key === key) return reply(refusal.status, {});
+        if (input.method === 'POST') accepted.push(key);
+        return reply(200, input.method === 'GET' && input.url.includes('/messages') ? { items: [], has_next_page: false } : {
+            session_id: 'devin-retained', org_id: 'org', url: 'https://app.devin.ai/sessions/devin-retained', acus_consumed: 0, pull_requests: [], ...state,
+        });
+    };
+    // The Session's own process tells the daemon, which moves the pool.
+    const refreshRuntimeAuth = vi.fn(async (_request: unknown) => {
+        if (current === 'first-key') { current = 'second-key'; generation += 1; }
+        return { status: 'unavailable', reason: 'runtime_auth_adapter_unavailable' };
+    });
+    const service = { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' };
+    const context = { signal, services: { http: createPluginHttpFixture({ request }), connectedAccounts: {
+        getBinding: async (purpose: string, options?: { observation?: true }) => ({ purpose, service, account: { service, accountId: current },
+            target: { kind: 'group', displayName: 'Devin keys' },
+            ...(options?.observation ? { group: { groupId: 'devin-keys', generation }, credentialRevision: `revision-of-${current}` } : {}) }),
+        materialize: async (_purpose: string, _request: unknown, { expectedAccount }: { expectedAccount: { accountId: string } }) => ({
+            kind: 'httpHeaders', headers: { authorization: expectedAccount.accountId }, facts: { organizationId: 'org' } }),
+    } }, session: { id: 'happier-session', services: { auth: { services: { refreshRuntimeAuth } } } } } as unknown as AgentSessionRuntimeContext;
+    const runtime = await createDevinCloudRuntime({
+        plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal,
+    });
+    const session = await runtime.sessions!.open({ ...(kind === 'resume' ? { kind, providerSessionId: 'devin-retained' } : { kind }),
+        sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed', connectedAccounts: [],
+        runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org', repo: 'fixture/repo' } } }, context);
+    return { session, accepted, refreshRuntimeAuth, setState: (next: typeof state) => { state = next; },
+        refuse: (key: string, status: number) => { refusal = { key, status }; },
+        send: (id: string) => session.send({ inputIds: [id], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: id } }),
+        read: () => session.readCloudTranscript!({ after: null, signal }) };
+}
+
+it.each(['create', 'resume'] as const)('moves the pool on when Devin refuses the current key at a %s, and sends the message once', async (kind) => {
+    const { session, accepted, refreshRuntimeAuth, refuse, send } = await openOnPool(kind);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    try {
+        refuse('first-key', 401);
+        await expect(send('first')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'credential_unavailable' } });
+        expect(events.map(event => event.kind)).toEqual(['input-rejected']);
+        expect(refreshRuntimeAuth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ classification: expect.objectContaining({
+            kind: 'auth_expired', serviceId: 'happier.agent.devin/devin-cloud-account', profileId: 'first-key', groupId: 'devin-keys', groupGeneration: 1,
+        }) }), expect.anything());
+        await expect(send('second')).resolves.toEqual({ status: 'admitted' });
+        expect(accepted).toEqual(['second-key']);
+    } finally { await session.dispose(); }
+});
+
+it('goes on reading a running turn with the next key of the pool', async () => {
+    const { session, accepted, refuse, send, read, setState } = await openOnPool('create');
+    try {
+        await send('first');
+        refuse('first-key', 401);
+        await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'connected_account_refused' } });
+        setState({ status: 'exit' });
+        await expect(read()).resolves.toMatchObject({ status: 'replay', terminalTurn: { kind: 'turn-complete', turnId: 'first' } });
+        expect(accepted).toEqual(['first-key']);
+    } finally { await session.dispose(); }
+});
+
+it.each([
+    ['user_usage_limit_exceeded', 1, 'second-key'],
+    // Every key of the pool belongs to the same organization.
+    ['org_usage_limit_exceeded', 0, 'first-key'],
+] as const)('ends a turn that Devin paused with %s and leaves only a key that is used up itself', async (detail, moves, next) => {
+    const { session, accepted, refreshRuntimeAuth, send, read, setState } = await openOnPool('create');
+    try {
+        await send('first');
+        setState({ status: 'suspended', status_detail: detail });
+        const reading = await read();
+        // The refusal is the only line; Devin's state isn't repeated as a message.
+        expect(reading).toMatchObject({ status: 'replay', events: [], terminalTurn: { kind: 'turn-failed', turnId: 'first', diagnostic: { code: 'provider_usage_limit' } } });
+        await read();
+        expect(refreshRuntimeAuth).toHaveBeenCalledTimes(moves);
+        setState({ status: 'running' });
+        await expect(send('second')).resolves.toEqual({ status: 'admitted' });
+        expect(accepted).toEqual(['first-key', next]);
+    } finally { await session.dispose(); }
+});
+
+it('says that a message was refused when Devin answers with an error of the request', async () => {
+    const { session, accepted, refuse, send } = await openOnPool('resume');
+    try {
+        refuse('first-key', 422);
+        await expect(send('first')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'devin_rest_request_rejected' } });
+        expect(accepted).toEqual([]);
+    } finally { await session.dispose(); }
+});
+
 it('lets the person answer in Happier once Devin has replied and waits for them', async () => {
     const signal = new AbortController().signal;
     let detail = 'working';

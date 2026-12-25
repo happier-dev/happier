@@ -354,6 +354,8 @@ export type AgentConnectedAccountSharedStateFileMergeV1 = (
 export type AgentConnectedAccountContinuityV1 = Readonly<{
   /** Credential adoption authority: writing a home alone never proves process adoption. */
   generationApplicationScope?: 'per_session_runtime' | 'shared_group_auth_surface';
+  /** This Agent's cloud Sessions read their current account for every request, so a changed account needs no restart. */
+  cloudReadsCurrentAccount?: true;
   nativeAuthCodec?: AgentConnectedAccountNativeAuthCodecV1;
   mergeSharedStateFile?: AgentConnectedAccountSharedStateFileMergeV1;
   runtimeAuthAdapter?: AgentConnectedAccountRuntimeAuthAdapterV1;

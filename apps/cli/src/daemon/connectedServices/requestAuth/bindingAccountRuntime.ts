@@ -7,7 +7,7 @@ import type { ConnectedAccountRequestAuthSubject } from './ConnectedAccountReque
  * installed Account shares stays with it in another person's Session. `null` means nobody keeps them here.
  */
 export function resolveBindingAccountRuntime(input: Readonly<{
-    bindingAuthority: ConnectedAccountRequestAuthSubject['bindingAuthority'];
+    bindingAuthority: Pick<NonNullable<ConnectedAccountRequestAuthSubject['bindingAuthority']>, 'accountId' | 'readAccountRuntime'> | undefined;
     installedAccountId: string | null | undefined;
     /** The Session's own requester runtime, already admitted by its custody owner. */
     sessionContext: RequesterSessionRuntimeContext | null;

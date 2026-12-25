@@ -2,6 +2,8 @@ import { isPluginError, isRecord, PluginError, type PluginDiagnosticData } from 
 import {
   AGENT_STARTUP_FAILURE_PREVIEWS,
   buildAgentProviderAuthDiagnostic,
+  buildAgentProviderLimitDiagnostic,
+  buildAgentResumeStateMissingDiagnostic,
   createCloudTurnRuntime,
   publishAgentSessionInputCustody,
   describeCloudInputCustodyUnknown,
@@ -13,11 +15,13 @@ import {
   type AgentSessionRuntimeFactory,
   type RuntimeDescriptorV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { classifyProviderLimitEvidence, parseProviderResetAt, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 
 import { FACTORY_CLOUD_ORIGIN, FACTORY_CLOUD_PURPOSE, readFactoryWorkspace } from '../../connectedAccounts/cloudIdentity.js';
 
 type Target = { kind: 'environment'; environmentId: string } | { kind: 'computer'; computerId: string } | { kind: 'session'; sessionId: string };
-type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' }>;
+type TerminalTurn = Extract<AgentSessionRuntimeEvent, { kind: 'turn-complete' | 'turn-failed' }>;
 
 function issue(code: string, message: string): PluginDiagnosticData {
   return { code, message, severity: 'error' };
@@ -42,6 +46,30 @@ export const resolveFactoryCloudDescriptor: NonNullable<AgentSessionRuntimeFacto
 
 function invalidResponse(): never {
   throw new PluginError({ code: 'factory_cloud_invalid_response', message: 'Factory returned an invalid hosted Session response.' });
+}
+
+/** When the account may work again, if Factory refused it because its usage is spent; otherwise undefined. */
+function readSpentUsage({ status, headers, body }: HttpResponse) {
+  if (status < 400 || status >= 500) return undefined;
+  let payload: unknown;
+  try { payload = JSON.parse(new TextDecoder().decode(body)); } catch { payload = undefined; }
+  if (status !== 402 && classifyProviderLimitEvidence({ ...(isRecord(payload) ? payload : {}), status }).category !== 'usage_limit') return undefined;
+  const { resetAtMs, retryAfterMs } = parseProviderResetAt({ body: payload, headers, nowMs: Date.now() });
+  return { resetAtMs, retryAfterMs };
+}
+
+/** Whether Factory refused the account itself, not this request. */
+function readAccountRefusal(error: unknown) {
+  if (!isPluginError(error)) return null;
+  if (error.code === 'factory_cloud_http_401') return { kind: 'auth_expired' } as const;
+  const { spentUsage } = (error.data.details ?? {}) as { spentUsage?: NonNullable<ReturnType<typeof readSpentUsage>> };
+  return spentUsage ? { kind: 'usage_limit', ...spentUsage } as const : null;
+}
+
+function describeSessionOfAnotherAccount(providerErrorCode: string, turnIsRunning: boolean): PluginDiagnosticData {
+  return buildAgentResumeStateMissingDiagnostic({ providerErrorCode,
+    message: "The pool's current account can't open this Factory Session, because Factory keeps a Session with the account that started it. "
+      + `${turnIsRunning ? 'The answer to your last message is in Factory. ' : ''}Start a new Session to go on.` });
 }
 
 function readMessages(value: unknown) {
@@ -95,7 +123,7 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     const authorization = key.kind === 'httpHeaders' ? key.headers.authorization : undefined;
     if (!authorization) throw new PluginError({ code: 'connected_account_materialization_missing',
       message: 'The selected Factory Cloud key is unavailable.', effectAttempted: false });
-    return authorization;
+    return { authorization, account };
   }
   await acquireAuthorization(context.signal);
 
@@ -110,6 +138,21 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     turnId: string; messageId: string; promptTime: number | null; replyTime: number | null; terminalTurn?: TerminalTurn;
   } | null = null;
   let sending = false;
+  /** The account that last reached the Factory Session here. */
+  let reachedBy: string | null = null;
+
+  /** A pool may have moved to an account that Factory doesn't let into this Session. */
+  function isSessionOfAnotherAccount(error: unknown, account: ConnectedAccountRef | undefined): error is PluginError {
+    return !named && account !== undefined && sessionId !== null && account.accountId !== reachedBy
+      && isPluginError(error) && /^factory_cloud_http_(403|404)$/u.test(error.code);
+  }
+
+  async function leaveRefusedAccount(error: unknown, account: ConnectedAccountRef | undefined, signal: AbortSignal, whileReading?: true) {
+    const refusal = readAccountRefusal(error);
+    const left = !named && account !== undefined && refusal !== null && await cloudTurn.leaveRefusedAccount(context,
+      { purpose: FACTORY_CLOUD_PURPOSE, account, refusal, ...(whileReading ? { whileReading } : {}) }, signal);
+    return { refusal, left };
+  }
 
   async function call(authorization: string, path: string, signal: AbortSignal,
     payload?: { target: Target; prompt: string; model?: string }): Promise<unknown> {
@@ -118,8 +161,9 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         authorization, Accept: 'application/json', ...(payload ? { 'Content-Type': 'application/json' } : {}),
       }, ...(payload ? { body: new TextEncoder().encode(JSON.stringify(payload)) } : {}) }, { signal });
     if (response.status !== (payload ? 202 : 200)) {
+      const spentUsage = readSpentUsage(response);
       throw new PluginError({ code: `factory_cloud_http_${response.status}`, message: `Factory returned HTTP ${response.status}.`,
-        details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null } });
+        details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null, ...(spentUsage ? { spentUsage } : {}) } });
     }
     try { return JSON.parse(new TextDecoder().decode(response.body)); }
     catch { return invalidResponse(); }
@@ -145,8 +189,11 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       if (!target) return reject(issue('factory_cloud_invalid_target', 'A Factory target is required.'));
       sending = true;
       let accepted: { sessionId: string; computerId: string; messageId: string };
+      let account: ConnectedAccountRef | undefined;
       try {
-        const authorization = await acquireAuthorization(signal);
+        const acquired = await acquireAuthorization(signal);
+        const { authorization } = acquired;
+        account = acquired.account;
         const receipt = await call(authorization, '/droid/execute', signal, {
           target,
           prompt: input.input.text,
@@ -155,13 +202,18 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         if (!isRecord(receipt) || !identifier(receipt.sessionId) || !identifier(receipt.computerId) || !identifier(receipt.messageId)
           || (sessionId !== null && receipt.sessionId !== sessionId) || (target.kind === 'computer' && receipt.computerId !== target.computerId)) return invalidResponse();
         accepted = { sessionId: receipt.sessionId, computerId: receipt.computerId, messageId: receipt.messageId };
+        reachedBy = account.accountId;
       } catch (error) {
         const unsent = cloudTurn.readUnsentPrompt(error);
         if (unsent) return reject(unsent);
         const code = isPluginError(error) ? error.code : null;
         if (isPluginError(error) && error.data.effectAttempted === false) return reject(issue(error.code, error.message));
-        if (code && /^factory_cloud_http_(400|401|403|404|409|422|429)$/u.test(code)) {
-          if (code.endsWith('_401')) return reject(buildAgentProviderAuthDiagnostic('Factory declined the selected key.'));
+        if (code && /^factory_cloud_http_(400|401|402|403|404|409|413|422|429|451)$/u.test(code)) {
+          const { refusal } = await leaveRefusedAccount(error, account, signal);
+          if (refusal?.kind === 'auth_expired') return reject(buildAgentProviderAuthDiagnostic('Factory declined the selected key.'));
+          if (refusal) return reject(buildAgentProviderLimitDiagnostic({ ...refusal, limitCategory: 'usage_limit', quotaScope: 'account',
+            message: 'Factory declined the turn because this account has used up its allowance.' }));
+          if (isSessionOfAnotherAccount(error, account)) return reject(describeSessionOfAnotherAccount(code, false));
           return reject(code.endsWith('_404') && target.kind !== 'session'
             ? issue('cloud_target_not_found', AGENT_STARTUP_FAILURE_PREVIEWS.cloud_target_not_found)
             : issue(code, 'Factory declined the turn.'));
@@ -194,9 +246,13 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
       const path = `/sessions/${encodeURIComponent(sessionId)}`;
       const query = new URLSearchParams(computerId ? { computerId } : {});
       const turn = active;
+      let account: ConnectedAccountRef | undefined;
       try {
-        const authorization = await acquireAuthorization(signal);
+        const acquired = await acquireAuthorization(signal);
+        const { authorization } = acquired;
+        account = acquired.account;
         const status = await call(authorization, `${path}?${query}`, signal);
+        reachedBy = account.accountId;
         if (!isRecord(status) || status.sessionId !== sessionId
           || (status.status !== 'idle' && status.status !== 'pending' && status.status !== 'running')) return invalidResponse();
         if (!computerId && identifier(status.computerId)) {
@@ -259,8 +315,14 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
         }
         return { status: 'replay', events, nextCursor, ...(turn === active && turn?.terminalTurn ? { terminalTurn: turn.terminalTurn } : {}) };
       } catch (error) {
-        return cloudTurn.readingFailed(error,
-          issue(!isPluginError(error) ? 'factory_cloud_unreachable'
+        if (isSessionOfAnotherAccount(error, account) && turn && turn === active && !turn.terminalTurn) {
+          turn.terminalTurn = stamp({ kind: 'turn-failed', turnId: turn.turnId, diagnostic: describeSessionOfAnotherAccount(error.code, true) } as const);
+          return { status: 'replay', events: [], nextCursor: after, terminalTurn: turn.terminalTurn };
+        }
+        const { left } = await leaveRefusedAccount(error, account, signal, true);
+        return cloudTurn.readingFailed(error, left
+          ? issue('connected_account_refused', 'Factory declined this account. The next reading uses the current account of the pool.')
+          : issue(!isPluginError(error) ? 'factory_cloud_unreachable'
             : error.code === 'factory_cloud_http_401' ? 'credential_unavailable' : error.code, 'Factory history is unavailable.'),
           turn && !turn.terminalTurn ? turn.turnId : undefined, signal);
       }

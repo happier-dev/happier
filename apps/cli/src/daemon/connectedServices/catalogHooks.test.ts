@@ -131,6 +131,17 @@ describe('connected-service catalog hooks', () => {
   });
 
   it.each([
+    ['droid', 'happier.agent.droid/factory-cloud', 'request_time_auth'],
+    ['devin', 'happier.agent.devin/devin-cloud-account', 'request_time_auth'],
+    ['codex', 'happier.agent.codex/openai-codex', 'per_session_runtime'],
+    ['cursor', 'happier.agent.cursor/cursor-account', 'per_session_runtime'],
+  ] as const)('applies a changed account of the %s cloud as that cloud reads it', async (agentId, serviceId, scope) => {
+    await expect(resolveConnectedServiceGenerationApplicationScope(serviceId, agentId, 'cloud')).resolves.toEqual({
+      status: 'supported', scope, ownerId: agentId,
+    });
+  });
+
+  it.each([
     ['codex', 'happier.agent.codex/openai-codex', 'supported_in_turn'],
     ['codex', 'happier.agent.codex/openai-codex-access-token', 'unsupported'],
     ['codex', 'happier.agent.kimi/kimi-code', 'unsupported'],

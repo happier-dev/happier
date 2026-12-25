@@ -934,7 +934,7 @@ export function createDaemonControlApp({
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
     requestedSwitch?: true;
-  }>) => Promise<RuntimeAuthFailureSourceAuthorization>;
+  }>) => Promise<RuntimeAuthFailureSourceAuthorization | Readonly<{ status: 'account_left' }>>;
   resolveConnectedServiceRuntimeAuthResumePromptMode?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
@@ -2534,7 +2534,8 @@ export function createDaemonControlApp({
         errorCode: 'connected_service_runtime_auth_recovery_intake_failed' as const,
       };
     }
-    if (sourceAuthorization?.status === 'scoped_access_ended' || sourceAuthorization?.status === 'not_classified') {
+    if (sourceAuthorization?.status === 'scoped_access_ended' || sourceAuthorization?.status === 'not_classified'
+      || sourceAuthorization?.status === 'account_left') {
       return { ok: true as const, result: sourceAuthorization };
     }
     classification = applyAuthorizedRuntimeAuthFailureSourceBinding(classification, sourceAuthorization);
@@ -5026,7 +5027,7 @@ export function startDaemonControlServer({
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
     requestedSwitch?: true;
-  }>) => Promise<RuntimeAuthFailureSourceAuthorization>;
+  }>) => Promise<RuntimeAuthFailureSourceAuthorization | Readonly<{ status: 'account_left' }>>;
   resolveConnectedServiceRuntimeAuthResumePromptMode?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;

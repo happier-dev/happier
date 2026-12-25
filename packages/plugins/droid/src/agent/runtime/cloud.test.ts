@@ -129,6 +129,98 @@ describe('Factory hosted Droid Session', () => {
     } finally { await session.dispose(); }
   });
 
+  /** Factory behind a pool of two keys: a stand-in that keeps each Session with the key that started it. */
+  async function openOnPool(options: Readonly<{ providerSessionId?: string }> = {}) {
+    const factory = fixture();
+    let current = 'first-key';
+    let generation = 1;
+    let refusal: Readonly<{ key: string; status: number; body?: unknown }> | null = null;
+    const accepted: string[] = [];
+    let sessionOwner: string | null = options.providerSessionId ? 'first-key' : null;
+    const answer = factory.request.getMockImplementation()!;
+    factory.request.mockImplementation(async (request, requestOptions) => {
+      const key = request.headers!.authorization!;
+      const reply = (status: number, body: unknown) => ({ status, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)), finalUrl: request.url });
+      if (refusal?.key === key) return reply(refusal.status, refusal.body ?? {});
+      if (sessionOwner && sessionOwner !== key) return reply(404, { status: 404, title: 'Not found', detail: 'No such session' });
+      if (request.method === 'POST') { accepted.push(key); sessionOwner = key; }
+      return await answer({ ...request, headers: { ...request.headers, authorization: 'Bearer synthetic-factory-key' } }, requestOptions);
+    });
+    // The Session's own process tells the daemon, which moves the pool.
+    const refreshRuntimeAuth = vi.fn(async (_request: unknown) => {
+      if (current === 'first-key') { current = 'second-key'; generation += 1; }
+      return { status: 'unavailable', reason: 'runtime_auth_adapter_unavailable' };
+    });
+    const context = { ...factory.context, session: { id: 'session', services: { auth: { services: { refreshRuntimeAuth } } } },
+      services: { ...factory.context.services, connectedAccounts: {
+        getBinding: async (purpose: string, request?: { observation?: true }) => ({ purpose, service: account.service, account: { ...account, accountId: current },
+          target: { kind: 'group', displayName: 'Factory keys' },
+          ...(request?.observation ? { group: { groupId: 'factory-keys', generation }, credentialRevision: `revision-of-${current}` } : {}) }),
+        materialize: async (_purpose: string, _request: unknown, { expectedAccount }: { expectedAccount: typeof account }) =>
+          ({ kind: 'httpHeaders', headers: { authorization: expectedAccount.accountId } }),
+      } } } as unknown as AgentSessionRuntimeContext;
+    const target = { sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed' as const, connectedAccounts: [] };
+    const descriptor = (selection: Parameters<NonNullable<typeof factory.runtime.sessions.resolveCloudSourceDescriptor>>[0]) =>
+      factory.runtime.sessions.resolveCloudSourceDescriptor?.(selection) ?? undefined;
+    const session = await factory.runtime.sessions.open(options.providerSessionId
+      ? { ...target, kind: 'resume', providerSessionId: options.providerSessionId, runtimeDescriptorV1: descriptor({ kind: 'resume', providerSessionId: options.providerSessionId }) }
+      : { ...target, kind: 'create', runtimeDescriptorV1: descriptor({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } }) }, context);
+    return { factory, session, accepted, refreshRuntimeAuth, refuse: (key: string, status: number, body?: unknown) => { refusal = { key, status, body }; } };
+  }
+
+  it.each([
+    ['is used up', 402, { status: 402, title: 'Payment required' }, { kind: 'usage_limit', quotaScope: 'account' }, 'provider_usage_limit'],
+    ['is refused', 401, { status: 401, title: 'Unauthorized' }, { kind: 'auth_expired' }, 'provider_endpoint_auth_required'],
+  ] as const)('starts with the next account of the pool after the current one %s, and sends the message once', async (_name, status, body, classification, code) => {
+    const { session, accepted, refreshRuntimeAuth, refuse } = await openOnPool();
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    try {
+      refuse('first-key', status, body);
+      await expect(session.send(input)).resolves.toMatchObject({ status: 'rejected', diagnostic: { code } });
+      expect(events.map(event => event.kind)).toEqual(['input-rejected']);
+      expect(refreshRuntimeAuth).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ serviceId: 'happier.agent.droid/factory-cloud',
+        classification: expect.objectContaining({ ...classification, serviceId: 'happier.agent.droid/factory-cloud', profileId: 'first-key',
+          groupId: 'factory-keys', groupGeneration: 1, expectedCredentialRevision: 'revision-of-first-key' }) }), expect.anything());
+      expect(accepted).toEqual([]);
+      await expect(session.send({ ...input, inputIds: ['again'], delivery: { kind: 'newTurn', turnId: 'turn-two' } })).resolves.toEqual({ status: 'admitted' });
+      expect(accepted).toEqual(['second-key']);
+    } finally { await session.dispose(); }
+  });
+
+  it.each([
+    ['is used up', 402], ['is refused', 401],
+  ] as const)('ends a running turn and offers a new Session when its account %s, because Factory keeps the Session with that account', async (_name, status) => {
+    const { session, accepted, refreshRuntimeAuth, refuse } = await openOnPool();
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      refuse('first-key', status);
+      const refused = await session.readCloudTranscript!({ after: null, signal });
+      // A refused sign-in stops the reading until somebody looks; here the pool's next account goes on.
+      expect(refused).toMatchObject({ status: 'unavailable', diagnostic: { code: 'connected_account_refused' } });
+      const ended = await session.readCloudTranscript!({ after: null, signal });
+      expect(ended).toMatchObject({ status: 'replay', events: [], terminalTurn: { kind: 'turn-failed', turnId: 'turn-one',
+        diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', message: expect.stringContaining('Start a new Session') } } });
+      expect(refreshRuntimeAuth).toHaveBeenCalledOnce();
+      await expect(session.send({ ...input, inputIds: ['next'], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: 'turn-two' } }))
+        .resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING', message: expect.stringContaining('Start a new Session') } });
+      expect(accepted).toEqual(['first-key']);
+    } finally { await session.dispose(); }
+  });
+
+  it('tells the pool once while Factory keeps refusing the same account', async () => {
+    const { session, refreshRuntimeAuth, refuse } = await openOnPool({ providerSessionId: 'factory-session' });
+    try {
+      // Nobody else is left in the pool.
+      refreshRuntimeAuth.mockImplementation(async () => ({ status: 'unavailable', reason: 'runtime_auth_adapter_unavailable' }));
+      refuse('first-key', 401);
+      for (const code of ['connected_account_refused', 'credential_unavailable', 'credential_unavailable']) {
+        await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code } });
+      }
+      expect(refreshRuntimeAuth).toHaveBeenCalledOnce();
+    } finally { await session.dispose(); }
+  });
+
   it.each([
     [404, { code: 'cloud_target_not_found' }],
     [401, { code: 'provider_endpoint_auth_required', details: { source: 'auth_error' } }],
