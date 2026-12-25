@@ -1133,6 +1133,8 @@ it('retains reviewer omission explanations, partial coverage and question states
                     expect(screen.getTextContent()).toContain(modelOutput.questions[1]!.text);
                     expect(screen.getTextContent()).not.toContain(modelOutput.questions[2]!.text);
                     expect(screen.findByTestId('review-detail:quality')).not.toBeNull();
+                    // Under findings each reviewer's overview waits folded.
+                    await screen.pressByTestIdAsync(`review-detail:overview:${runId}.header`);
                     expect(screen.getTextContent()).toContain(explanation);
                     unavailable = true;
                     await act(async () => notifyExecutionRunActivityFromUpdate(fixture.scope.serverId, {
