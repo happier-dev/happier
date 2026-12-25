@@ -197,13 +197,14 @@ export function SessionBoardPane(props: SessionBoardPaneProps): React.ReactEleme
             && (binding.reason === 'offline' || binding.reason === 'server_error' || binding.reason === 'invalid_response')
             ? binding.refresh
             : undefined;
+        const accessLost = binding?.status === 'unavailable' && (binding.reason === 'forbidden' || binding.reason === 'not_found');
         return (
             <View style={styles.root} testID={testID}>
                 <SurfaceStateCard
                     testID={`${testID}-unavailable`}
                     kind="unavailable"
                     title={t('sessionBoard.board.unavailable.title')}
-                    reason={t('sessionBoard.board.unavailable.reason')}
+                    reason={t(accessLost ? 'session.follow.accessLost' : 'sessionBoard.board.unavailable.reason')}
                     diagnosticCode={binding?.status === 'unavailable' ? binding.reason : 'session_board_controller_unavailable'}
                     {...(retry ? { action: { label: t('common.retry'), onPress: retry } } : {})}
                     accessibilitySemantics="status"
