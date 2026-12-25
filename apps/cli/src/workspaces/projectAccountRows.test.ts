@@ -733,15 +733,19 @@ describe('Session Project association bursts', () => {
     const serverId = configuration.activeServerId;
     const account = { accountId: 'abort-account', serverHttpBaseUrl: 'http://localhost:3005' };
     const owner = holdSessionProjectAccountRows(account);
-    const read = (signal?: AbortSignal) => readProjectAccountRows({
+    // The second Session starts a little later, as it does when its saved sign-in is read from disk.
+    const later = vi.fn(async () => { await new Promise(resolve => setTimeout(resolve, 20)); return true; });
+    const read = (signal?: AbortSignal, isCurrent = async () => true) => readProjectAccountRows({
       credentials, serverId, signal, selection: { kinds: ['workspace-ref'], serverId },
-      sessionCustody: { ...account, serverId, isCurrent: async () => true },
+      sessionCustody: { ...account, serverId, isCurrent },
     });
     try {
       const controller = new AbortController();
       const first = read(controller.signal);
-      const peer = read();
+      const peer = read(undefined, later);
       await started.promise;
+      // Its own request is admitted: it now waits for the list that is on its way.
+      await vi.waitFor(async () => { expect(later).toHaveBeenCalledTimes(2); await later.mock.results[1]!.value; });
       await new Promise<void>(resolve => setImmediate(resolve));
       const reason = new Error('stopped Session turn');
       const cancelled = expect(first).rejects.toBe(reason);
