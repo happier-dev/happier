@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "Cette connexion est déjà partagée. Vérifie qui peut l’utiliser avant de la partager de nouveau.",
   "plugins.database.failure.database_read_only_share_unsupported": "Cette base de données ne peut pas créer d’identifiant en lecture seule, elle ne peut donc pas être partagée en lecture seule. Tu peux partager ton identifiant avec ses droits actuels.",
   "plugins.database.failure.database_saved_queries_unavailable": "Les requêtes enregistrées ne peuvent pas être lues pour le moment.",
-  "plugins.database.failure.collection_unavailable": "Les requêtes enregistrées ne peuvent pas être lues pour le moment.",
+  "plugins.database.failure.collection_unavailable": "Cet élément n’est pas disponible pour vous. Il a peut-être été supprimé, ou n’est plus partagé avec vous.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "Cette requête enregistrée a été modifiée ou supprimée. Recharge la liste, puis rouvre-la.",
   "plugins.database.failure.database_saved_query_share_separately": "Enregistre d’abord la requête, puis partage-la.",
   "plugins.database.failure.database_service_stopped": "Le serveur de développement qui fournit cette base de données est arrêté. Démarre-le, puis réessaie.",

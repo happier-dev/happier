@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "To połączenie jest już udostępnione. Zanim udostępnisz je ponownie, sprawdź, kto może z niego korzystać.",
   "plugins.database.failure.database_read_only_share_unsupported": "Ta baza danych nie może utworzyć konta tylko do odczytu, więc nie można jej tak udostępnić. Możesz zamiast tego udostępnić swoje konto z jego obecnymi uprawnieniami.",
   "plugins.database.failure.database_saved_queries_unavailable": "Nie można teraz odczytać zapisanych zapytań.",
-  "plugins.database.failure.collection_unavailable": "Nie można teraz odczytać zapisanych zapytań.",
+  "plugins.database.failure.collection_unavailable": "Ten element nie jest dla Ciebie dostępny. Mógł zostać usunięty lub nie jest już Ci udostępniany.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "To zapisane zapytanie zmieniono lub usunięto. Wczytaj listę ponownie i otwórz je jeszcze raz.",
   "plugins.database.failure.database_saved_query_share_separately": "Najpierw zapisz zapytanie, a potem je udostępnij.",
   "plugins.database.failure.database_service_stopped": "Serwer deweloperski udostępniający tę bazę danych jest zatrzymany. Uruchom go i spróbuj ponownie.",

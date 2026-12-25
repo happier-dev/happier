@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "Questa connessione è già condivisa. Controlla chi può usarla prima di condividerla di nuovo.",
   "plugins.database.failure.database_read_only_share_unsupported": "Questo database non può creare un accesso di sola lettura, quindi non può essere condiviso in sola lettura. Puoi condividere il tuo accesso con i privilegi attuali.",
   "plugins.database.failure.database_saved_queries_unavailable": "Al momento non è possibile leggere le query salvate.",
-  "plugins.database.failure.collection_unavailable": "Al momento non è possibile leggere le query salvate.",
+  "plugins.database.failure.collection_unavailable": "Questo elemento non è disponibile per te. Potrebbe essere stato eliminato o non essere più condiviso con te.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "Questa query salvata è stata modificata o rimossa. Ricarica l’elenco e riaprila.",
   "plugins.database.failure.database_saved_query_share_separately": "Salva prima la query, poi condividila.",
   "plugins.database.failure.database_service_stopped": "Il server di sviluppo che fornisce questo database è fermo. Avvialo e riprova.",

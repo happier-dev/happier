@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "Esta conexión ya está compartida. Comprueba quién puede usarla antes de volver a compartirla.",
   "plugins.database.failure.database_read_only_share_unsupported": "Esta base de datos no puede crear un acceso de solo lectura, así que no se puede compartir solo para lectura. Puedes compartir tu acceso con sus privilegios actuales.",
   "plugins.database.failure.database_saved_queries_unavailable": "Ahora mismo no se pueden leer las consultas guardadas.",
-  "plugins.database.failure.collection_unavailable": "Ahora mismo no se pueden leer las consultas guardadas.",
+  "plugins.database.failure.collection_unavailable": "Esto no está disponible para ti. Puede que se haya eliminado o que ya no se comparta contigo.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "Esta consulta guardada se cambió o se eliminó. Vuelve a cargar la lista y ábrela de nuevo.",
   "plugins.database.failure.database_saved_query_share_separately": "Guarda primero la consulta y después compártela.",
   "plugins.database.failure.database_service_stopped": "El servidor de desarrollo que proporciona esta base de datos está detenido. Inícialo y vuelve a intentarlo.",

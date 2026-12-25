@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "此連線已共用。再次共用之前，請查看誰可以使用它。",
   "plugins.database.failure.database_read_only_share_unsupported": "此資料庫無法建立唯讀登入，因此不能以唯讀方式共用。你可以改為共用自己的登入及其現有權限。",
   "plugins.database.failure.database_saved_queries_unavailable": "目前無法讀取已儲存的查詢。",
-  "plugins.database.failure.collection_unavailable": "目前無法讀取已儲存的查詢。",
+  "plugins.database.failure.collection_unavailable": "你無法使用此內容。它可能已被刪除，或不再與你共享。",
   "plugins.database.failure.database_saved_query_revision_unavailable": "此已儲存的查詢已變更或移除。請重新載入清單後再開啟。",
   "plugins.database.failure.database_saved_query_share_separately": "請先儲存查詢，再共用。",
   "plugins.database.failure.database_service_stopped": "提供此資料庫的開發伺服器已停止。請啟動它，然後重試。",

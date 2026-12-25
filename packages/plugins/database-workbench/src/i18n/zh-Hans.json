@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "此连接已共享。再次共享之前，请查看谁可以使用它。",
   "plugins.database.failure.database_read_only_share_unsupported": "此数据库无法创建只读登录，因此不能以只读方式共享。你可以改为共享自己的登录及其现有权限。",
   "plugins.database.failure.database_saved_queries_unavailable": "目前无法读取已保存的查询。",
-  "plugins.database.failure.collection_unavailable": "目前无法读取已保存的查询。",
+  "plugins.database.failure.collection_unavailable": "你无法使用此内容。它可能已被删除，或不再与你共享。",
   "plugins.database.failure.database_saved_query_revision_unavailable": "此已保存的查询已被更改或移除。请重新加载列表后再打开。",
   "plugins.database.failure.database_saved_query_share_separately": "请先保存查询，再共享。",
   "plugins.database.failure.database_service_stopped": "提供此数据库的开发服务器已停止。请启动它，然后重试。",

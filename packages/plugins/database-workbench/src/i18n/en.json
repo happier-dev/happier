@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "This connection is already shared. Check who can use it before you share it again.",
   "plugins.database.failure.database_read_only_share_unsupported": "This database can’t create a read-only login, so it can’t be shared read-only. You can share your login with its current privileges instead.",
   "plugins.database.failure.database_saved_queries_unavailable": "Saved queries can’t be read right now.",
-  "plugins.database.failure.collection_unavailable": "Saved queries can’t be read right now.",
+  "plugins.database.failure.collection_unavailable": "This isn’t available to you. It may have been deleted, or it’s no longer shared with you.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "This saved query was changed or removed. Reload the list and open it again.",
   "plugins.database.failure.database_saved_query_share_separately": "Save the query first, then share it.",
   "plugins.database.failure.database_service_stopped": "The dev server that provides this database is stopped. Start it, then try again.",

@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "この接続はすでに共有されています。もう一度共有する前に、誰が使えるかを確認してください。",
   "plugins.database.failure.database_read_only_share_unsupported": "このデータベースでは読み取り専用ログインを作成できないため、読み取り専用で共有できません。代わりに、現在の権限のまま自分のログインを共有できます。",
   "plugins.database.failure.database_saved_queries_unavailable": "保存済みクエリを現在読み取れません。",
-  "plugins.database.failure.collection_unavailable": "保存済みクエリを現在読み取れません。",
+  "plugins.database.failure.collection_unavailable": "この項目は利用できません。削除されたか、共有が解除された可能性があります。",
   "plugins.database.failure.database_saved_query_revision_unavailable": "この保存済みクエリは変更または削除されました。一覧を再読み込みして、もう一度開いてください。",
   "plugins.database.failure.database_saved_query_share_separately": "先にクエリを保存してから共有してください。",
   "plugins.database.failure.database_service_stopped": "このデータベースを提供する開発サーバーが停止しています。起動してから、もう一度お試しください。",

@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "Aquesta connexió ja està compartida. Comprova qui la pot fer servir abans de tornar-la a compartir.",
   "plugins.database.failure.database_read_only_share_unsupported": "Aquesta base de dades no pot crear un accés de només lectura, així que no es pot compartir només per llegir. Pots compartir el teu accés amb els privilegis actuals.",
   "plugins.database.failure.database_saved_queries_unavailable": "Ara mateix no es poden llegir les consultes desades.",
-  "plugins.database.failure.collection_unavailable": "Ara mateix no es poden llegir les consultes desades.",
+  "plugins.database.failure.collection_unavailable": "Això no està disponible per a tu. Potser s’ha suprimit o ja no es comparteix amb tu.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "Aquesta consulta desada s’ha canviat o eliminat. Torna a carregar la llista i obre-la de nou.",
   "plugins.database.failure.database_saved_query_share_separately": "Primer desa la consulta i després comparteix-la.",
   "plugins.database.failure.database_service_stopped": "El servidor de desenvolupament que proporciona aquesta base de dades està aturat. Inicia’l i torna-ho a provar.",

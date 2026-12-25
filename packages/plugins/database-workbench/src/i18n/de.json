@@ -768,7 +768,7 @@
   "plugins.database.failure.database_connection_already_shared": "Diese Verbindung ist bereits geteilt. Prüfe, wer sie nutzen kann, bevor du sie erneut teilst.",
   "plugins.database.failure.database_read_only_share_unsupported": "Diese Datenbank kann keine Leseanmeldung anlegen und deshalb nicht nur zum Lesen geteilt werden. Du kannst stattdessen deine Anmeldung mit ihren aktuellen Rechten teilen.",
   "plugins.database.failure.database_saved_queries_unavailable": "Gespeicherte Abfragen können gerade nicht gelesen werden.",
-  "plugins.database.failure.collection_unavailable": "Gespeicherte Abfragen können gerade nicht gelesen werden.",
+  "plugins.database.failure.collection_unavailable": "Das ist für dich nicht verfügbar. Es wurde vielleicht gelöscht oder wird nicht mehr mit dir geteilt.",
   "plugins.database.failure.database_saved_query_revision_unavailable": "Diese gespeicherte Abfrage wurde geändert oder entfernt. Lade die Liste neu und öffne sie erneut.",
   "plugins.database.failure.database_saved_query_share_separately": "Speichere die Abfrage zuerst und teile sie danach.",
   "plugins.database.failure.database_service_stopped": "Der Dev-Server, der diese Datenbank bereitstellt, ist gestoppt. Starte ihn und versuche es erneut.",
