@@ -657,6 +657,9 @@ export async function withChatListHarnessWebScrollerDom<T>(
         ...(hasCustomElementBoundary ? { createTreeWalker: undefined } : {}),
         ...(options.document ?? {}),
     });
+    // The same browser keeps its storage: a saved sign-in stays readable when the document changes.
+    const storage = previousWindow?.localStorage ?? (globalThis as any).localStorage;
+    if (storage) Object.defineProperty(dom.window, 'localStorage', { configurable: true, value: storage });
     (globalThis as any).document = document;
     Object.assign(dom.window, {
         getComputedStyle: () => ({ overflowY: 'auto' }),

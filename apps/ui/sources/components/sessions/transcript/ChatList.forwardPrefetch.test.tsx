@@ -17,6 +17,7 @@ import {
     triggerLegendChatListWheel,
     withChatListHarnessWebScrollerDom,
 } from '@/dev/testkit/harness/chatListHarness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createHomeHubArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -98,6 +99,7 @@ async function prepareHistory() {
     connection = await restoreServerAccountForTest({
         serverUrl: 'https://forward-history.example.test',
         accountId: 'reader',
+        credentials: { token: createAccountTokenForTests('reader', { currentAccount: true }) },
         request: createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === '/v2/sessions' || url.pathname === '/v2/sessions/active')
