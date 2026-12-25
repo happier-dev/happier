@@ -45,18 +45,15 @@ export async function readLinuxBatteryFacts(system: PowerSupplySystem, options: 
   // An enumerated host with no system supplies is mains-only. Unreadable
   // supplies cannot establish that absence.
   if (onlyPeripheralSupplies) return { present: false, onAC: true };
-  if (options.powerOnly) {
-    const status = batteryRoot ? await read(`${batteryRoot}/status`) : null;
-    const onAC = acOnline.length ? acOnline.some(Boolean) : status === 'Charging' ? true : status === 'Discharging' ? false : undefined;
-    return { present: Boolean(batteryRoot), ...(onAC !== undefined ? { onAC } : {}) };
-  }
-  if (!batteryRoot) return { present: false };
-  const [capacity, status] = await Promise.all([read(`${batteryRoot}/capacity`), read(`${batteryRoot}/status`)]);
-  if (capacity === null || !/^\d+(?:\.\d+)?$/u.test(capacity) || Number(capacity) > 100) return { present: true };
+  const status = batteryRoot ? await read(`${batteryRoot}/status`) : null;
+  const onAC = acOnline.length ? acOnline.some(Boolean) : status === 'Charging' ? true : status === 'Discharging' ? false : undefined;
+  const power = { present: Boolean(batteryRoot), ...(onAC !== undefined ? { onAC } : {}) };
+  if (options.powerOnly || !batteryRoot) return power;
+  const capacity = await read(`${batteryRoot}/capacity`);
+  if (capacity === null || !/^\d+(?:\.\d+)?$/u.test(capacity) || Number(capacity) > 100) return power;
   const state = status === 'Charging' ? 'charging' : status === 'Discharging' ? 'discharging' : status === 'Full' ? 'full' : null;
-  const onAC = acOnline.length ? acOnline.some(Boolean) : state === 'charging' ? true : state === 'discharging' ? false : null;
-  if (!state || onAC === null) return { present: true };
-  return { present: true, battery: { pct: Number(capacity), state, onAC } };
+  if (!state || onAC === undefined) return power;
+  return { ...power, battery: { pct: Number(capacity), state, onAC } };
 }
 
 export async function readWindowsBatteryPresence(system: ToolSystem): Promise<boolean> {
