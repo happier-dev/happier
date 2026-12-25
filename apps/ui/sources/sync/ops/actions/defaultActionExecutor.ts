@@ -131,7 +131,7 @@ import {
 } from '@/sync/ops/sessionUsageLimitRecovery';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { observeSentApprovalDecision } from './observeSentApprovalDecision';
-import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor, prepareVoiceNamedModelSpawn, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedParentV1, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionAutomationAdmissionUnavailableV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/sessionGoalExecutionCapabilities';
@@ -1336,6 +1336,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const executeMachineOwnedAction = async (args: Readonly<{
     actionId: string; input: unknown; context: UiActionExecutorContext; confirmInFlow?: boolean; reviewDigest?: string;
     reviewedDeploymentInput?: unknown;
+    requesterDisclosure?: ReturnType<typeof readConfirmedRequesterDisclosureV1>;
     deploymentReview?: Parameters<typeof executeOriginalAccountMachineAction>[0]['deploymentReview'];
     responseRecovery?: UiActionResponseRecovery;
     onDeploymentCandidateAuthorized?: (token: string) => void;
@@ -1360,7 +1361,8 @@ function deferActionPort<T>(create: () => T): () => T {
       const start = { actionId: args.actionId, input: WorkflowRunStartRequestV1Schema.parse(args.input), context: args.context,
         ...(args.context.signal ? { signal: args.context.signal } : {}) } as const;
       if (!args.confirmInFlow) return workflowAction(start);
-      if (!opts?.workflowAction && readOwnedWorkflowAction) return readOwnedWorkflowAction()(start, { reviewDigest: args.reviewDigest });
+      if (!opts?.workflowAction && readOwnedWorkflowAction) return readOwnedWorkflowAction()(start, { reviewDigest: args.reviewDigest,
+        requesterDisclosure: args.requesterDisclosure });
       return workflowAction({ ...start, context: bindPresentUserActionConfirmation(args.actionId, start.input, args.context, args.reviewDigest) });
     }
     const recovery = args.responseRecovery;
@@ -6720,6 +6722,20 @@ function deferActionPort<T>(create: () => T): () => T {
     return target && 'ok' in target ? target : target ? { ...context, externalActionTarget: target } : null;
   };
 
+  /** Shows the review a receiving executor carried back, and sends it the person's answer. */
+  const confirmCarriedReview = (actionId: ActionId, input: unknown, context: ActionExecutorContext, refused: ActionExecuteResult) =>
+    confirmOwnUiRefusal(actionId, input, context, refused, deps.presentUserActionConfirmation,
+      async (confirmedInput, reviewDigest, _reviewedDeploymentInput, preview) => {
+        if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !context.requesterReviewRequired) {
+          return executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, context), reviewDigest));
+        }
+        // This review belongs to the other person's Machine, which found something the first one here couldn't list.
+        const started = completeActionResult(await executeMachineOwnedAction({ actionId, input: confirmedInput,
+          context: confirmationRequest(actionId, context), confirmInFlow: true, reviewDigest,
+          requesterDisclosure: readConfirmedRequesterDisclosureV1(preview) }));
+        return started.ok ? settleActionOutput(actionId, started) : started;
+      }, deps.buildApprovalPreview);
+
   const executeAction = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext, confirmInFlow = false) => {
     input = normalizeTerminalHomeInput(actionId, input);
     let resolved = resolveContext(context, input, actionId);
@@ -6743,11 +6759,8 @@ function deferActionPort<T>(create: () => T): () => T {
     if (machineContext?.requesterReviewRequired) { resolved = machineContext; machineContext = null; }
     const result = machineContext
       ? await executeMachineAction(actionId, input, machineContext, confirmInFlow)
-      : await confirmOwnUiRefusal(actionId, input, resolved,
-        await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, resolved) : resolved),
-        deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
-          executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)),
-        deps.buildApprovalPreview);
+      : await confirmCarriedReview(actionId, input, resolved,
+        await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, resolved) : resolved));
     return projectVoiceApprovalGuidance(resolved, actionId, result);
   };
   const appExecutor: ReturnType<typeof buildDefaultActionExecutor> = {
@@ -6821,13 +6834,8 @@ function deferActionPort<T>(create: () => T): () => T {
       // A prepared run reaches the same receiving owner as execute, so its refusal gets the same confirmation.
       const prepared = await executor.prepare(actionId, input, resolved, options);
       if (prepared.kind === 'settled') return { ...prepared, result: project(prepared.result) };
-      return { ...prepared, invocation: { ...prepared.invocation, run: async () => {
-        const result = await confirmOwnUiRefusal(actionId, input, resolved, await prepared.invocation.run(),
-          deps.presentUserActionConfirmation, (confirmedInput, reviewDigest) =>
-            executor.execute(actionId, confirmedInput, bindPresentUserActionConfirmation(actionId, confirmedInput, confirmationRequest(actionId, resolved), reviewDigest)),
-          deps.buildApprovalPreview);
-        return project(result);
-      } } };
+      return { ...prepared, invocation: { ...prepared.invocation, run: async () =>
+        project(await confirmCarriedReview(actionId, input, resolved, await prepared.invocation.run())) } };
     },
     executeAdmittedClientAction: (actionId, input, context) => executor.executeAdmittedClientAction(actionId, input, context),
     execute: executeAction,

@@ -182,7 +182,11 @@ export function createUiTriggerSessionResolver(account: LazyActionAccountContext
     };
 }
 
-type WorkflowStartConfirmation = Readonly<{ reviewDigest?: string }>;
+type WorkflowStartConfirmation = Readonly<{
+    reviewDigest?: string;
+    /** On another person's Machine, what the person confirmed about their sign-in there. */
+    requesterDisclosure?: NonNullable<WorkflowActionExecuteArgs['context']['presentUserConfirmation']>['requesterDisclosure'];
+}>;
 
 /** Compose Account content owners and the existing exact-Machine effect relay. */
 export async function readUiWorkflowRoleSelection(
@@ -955,7 +959,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (startingRun) {
                 let startContext = await resolveStartContext(args);
                 if ('ok' in startContext) return startContext;
-                if (confirmation) startContext = bindPresentUserActionConfirmation(args.actionId, args.input, startContext, confirmation.reviewDigest);
+                if (confirmation) {
+                    startContext = bindPresentUserActionConfirmation(args.actionId, args.input, startContext, confirmation.reviewDigest);
+                    if (startContext.presentUserConfirmation && confirmation.requesterDisclosure) startContext = { ...startContext,
+                        presentUserConfirmation: { ...startContext.presentUserConfirmation, requesterDisclosure: confirmation.requesterDisclosure } };
+                }
                 if (startContext !== args.context) relayArgs = { ...args, context: startContext };
             }
             if (ordinaryAccountCredential && args.context.externalActionTarget === undefined && recoveryRunId !== undefined) {

@@ -1524,6 +1524,9 @@ requirement. A mounted presenter and a headless receiving Machine consume the sa
 prepared review; digest-bearing confirmations are checked against that review in
 both cases. Actual missing secret values, target choices and binding choices retain
 their existing input-acquisition flow: a Boolean confirmation cannot supply them.
+A Workflow start on another person's computer is confirmed in the App before anything is
+sent. That computer may then find something the App could not list, such as a step with a
+Team's sign-in. The App shows that carried review once and sends the answer to the computer.
 The originating UI renders carried reviews through the same family presenters as
 retained approvals, whether the review appears in a step or in a dialog. Host-specific
 annotations supplement those facts instead of replacing them with Action API hints.

@@ -862,7 +862,7 @@ function projectRequesterApprovalDecision(request: Pick<StoredApprovalRequestV2,
 }
 
 /** The requester disclosure the person just confirmed travels with the confirmation; nothing downstream recomputes it. */
-function readConfirmedRequesterDisclosureV1(preview: unknown) {
+export function readConfirmedRequesterDisclosureV1(preview: unknown) {
   const disclosure = readRecord(readRecord(preview).requesterCredentialDisclosure);
   const custodianAccountId = readNonEmptyString(readRecord(disclosure.custodian).accountId);
   const effectiveAccessClass = MachineAccessClassV1Schema.safeParse(disclosure.effectiveAccessClass);

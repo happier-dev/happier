@@ -449,8 +449,8 @@ describe('requester credential disclosure at the human Action front door', () =>
             ...(targetFrom === 'origin Session' ? { defaultSessionId: originSessionId }
                 : { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const }) });
         // The receiving daemon's acceptance of the bound confirmation belongs to MACHINE-CRED-GUARDS; this side
-        // owns one requester prompt, carrying the disclosure, before the first mint.
-        expect(prompts, JSON.stringify(prompts)).toHaveLength(1);
+        // owns one requester prompt, carrying the disclosure, before the first mint. A review the Machine itself carries back is shown once.
+        expect(prompts, JSON.stringify(prompts)).toHaveLength(daemonOutcome === 'receiver review' ? 2 : 1);
         expect(prompts[0]).toMatchObject({ mintsBefore: 0, preview: { requesterCredentialDisclosure: {
             disposition: 'ordinary_requester', accountId: 'bob', machineId: 'alice-machine',
         } } });
@@ -516,7 +516,10 @@ describe('requester credential disclosure at the human Action front door', () =>
 
     // The window here can't list the steps' Actions, only the receiving computer works them out. The computer runs the real
     // Action executor; its Run storage and the network are outside this process.
-    it('starts a confirmed Workflow with a message step on another person\'s Machine', async () => {
+    // What only that computer finds, such as a step with a Team's sign-in, is shown once more before the start.
+    it.each([
+        ['a message step', false, [true]], ['a Team\'s sign-in', true, [true, true]], ['a Team\'s sign-in, declined', true, [true, false]],
+    ] as const)('starts a confirmed Workflow on another person\'s Machine (%s)', async (_step, findsTeamSignIn, answers) => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
         const actionId = 'workflow.run.start';
@@ -526,10 +529,12 @@ describe('requester credential disclosure at the human Action front door', () =>
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const runId = '44444444-4444-4444-8444-444444444448';
         const started: unknown[] = [];
+        const teamCredentialSources = [{ teamId: 'team-a', resourceId: 'resource-a', teamName: 'Team A', accountName: 'Build account' }];
         const receiver = createActionExecutor({
             actionAutomations: createEmptyActionAutomationPortV1('bob'),
             prepareHostReviewedChildren: async () => ({ children: [
-                { action: 'session.message.send', role: 'tell', input: { sessionId: 'own-session', message: 'Done' } }] }),
+                { action: 'session.message.send', role: 'tell', input: { sessionId: 'own-session', message: 'Done' } }],
+                ...(findsTeamSignIn ? { approvalPreview: { teamCredentialSources } } : {}) }),
             workflowAction: async (args: { input: unknown }) => {
                 started.push(args.input);
                 return { admission: 'created', run: { sourceArtifactId: null, ownerAccountId: 'bob', visibleTeamId: null, id: runId,
@@ -561,14 +566,24 @@ describe('requester credential disclosure at the human Action front door', () =>
             } });
         }
         const prompts: unknown[] = [];
-        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => { prompts.push(preview); return true; } });
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => {
+            prompts.push(preview);
+            return answers[prompts.length - 1] ?? false;
+        } });
         const result = await createFrontDoorActionExecute(executor)(actionId, { runId, source: { kind: 'inline', definition: { version: 1, blocks: [
             { kind: 'action', id: 'tell', actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: 'own-session' },
                 message: { kind: 'literal', value: 'Done' } } }] } } },
         { surface: 'ui', serverId, actionRequestId: 'message-workflow-start', externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
-        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: runId } } });
-        expect(prompts).toHaveLength(1);
-        expect(started).toHaveLength(1);
+        expect(prompts, JSON.stringify(result)).toHaveLength(answers.length);
+        if (findsTeamSignIn) {
+            const { readApprovalPreviewSummary } = await import('@/components/approvals/actionApprovalPresentation');
+            expect(readApprovalPreviewSummary(prompts[1], { actionId, preview: prompts[1] })).toContain('Build account');
+            expect(prompts[1]).toMatchObject({ requesterCredentialDisclosure: { accountId: 'bob', machineId: 'alice-machine' } });
+        }
+        const confirmed = answers.every(Boolean);
+        expect(result, JSON.stringify(result)).toMatchObject(confirmed
+            ? { ok: true, result: { admission: 'created', run: { id: runId } } } : { ok: false, errorCode: 'approval_canceled' });
+        expect(started).toHaveLength(confirmed ? 1 : 0);
     });
 
     // GUARDS 16:04 / P03 16:04: the Home refuses a missing, replayed or stale requester confirmation before any effect.

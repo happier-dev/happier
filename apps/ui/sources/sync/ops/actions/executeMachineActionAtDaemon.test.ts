@@ -242,7 +242,7 @@ it('replays the receiving Machine’s prepared Open destination after confirmati
     expect(result).toMatchObject({ ok: true, result: { kind: 'opened' } });
     expect(confirm).toHaveBeenCalledExactlyOnceWith({ actionId, input: prepared, context,
         preview: { summary: 'Review the prepared effect' } });
-    expect(execute).toHaveBeenCalledExactlyOnceWith(prepared, reviewDigest);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(prepared, reviewDigest, undefined, { summary: 'Review the prepared effect' });
 });
 
 it('presents a value-free carried review while retaining private operands under the declared live custody', async () => {
@@ -254,7 +254,7 @@ it('presents a value-free carried review while retaining private operands under 
     expect(result).toMatchObject({ ok: true, result: { secretId: 'created-secret' } });
     expect(confirm).toHaveBeenCalledExactlyOnceWith({ actionId: 'secrets.create', input: review, context,
         preview: { summary: 'Review the prepared effect' } });
-    expect(execute).toHaveBeenCalledExactlyOnceWith(input, reviewDigest);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(input, reviewDigest, undefined, { summary: 'Review the prepared effect' });
 });
 
 it.each([false, true])('settles a carried review before dispatch when aborted=%s', async aborted => {

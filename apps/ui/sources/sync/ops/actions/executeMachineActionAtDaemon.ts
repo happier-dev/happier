@@ -86,8 +86,7 @@ function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>):
  * intent to its digest. Open replays the host-prepared destination. The receiving executor admits the confirmation
  * only while the reviewed consequences still hold. It never creates a self-approval request. A press that already carried a confirmation,
  * a refusal without a carried review, or any request that is not the person's own (Agent, Session, plugin, another
- * person) keeps the refusal and its own approval path. A Workflow Start routed through native requester review
- * has already used the App's confirmation owner before mint. Return the receiver's review unchanged.
+ * person) keeps the refusal and its own approval path. `executeConfirmed` also gets the preview the person said yes to.
  *
  * `buildPreview` completes the carried review with what only this device knows (the requester disclosure of a
  * Session or Workflow start on another person's Machine). The Action executor passes its own builder. Plugin Resource
@@ -96,11 +95,11 @@ function readCarriedReview(result: Extract<ActionExecuteResult, { ok: false }>):
  */
 export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, context: ActionExecutorContext,
     result: ActionExecuteResult, confirm: ConfirmPresentUserAction | undefined,
-    executeConfirmed: (confirmedInput: unknown, reviewDigest: string, reviewedDeploymentInput?: unknown) => Promise<ActionExecuteResult>,
+    executeConfirmed: (confirmedInput: unknown, reviewDigest: string, reviewedDeploymentInput: unknown, preview: unknown) => Promise<ActionExecuteResult>,
     buildPreview?: BuildCarriedPreview, decline?: DeclineCarriedReview): Promise<ActionExecuteResult> {
     if (result.ok || result.errorCode !== 'action_interactive_review_required' || !confirm || context.surface !== 'ui'
         || context.interactivePresentation === 'unavailable' || !isPresentUserHostInvocation(context)
-        || context.presentUserConfirmation || context.requesterReviewRequired) return result;
+        || context.presentUserConfirmation) return result;
     const review = readCarriedReview(result);
     if (!review) return result;
     const spec = getActionSpec(actionId);
@@ -117,8 +116,9 @@ export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, co
     // The receiving executor cannot know what only this device knows (who the requester is, whose sign-in the host will
     // use). The same builder that proposes an Approval Artifact completes the carried preview before the person decides.
     let confirmed = false;
+    let preview: unknown;
     try {
-        const preview = buildPreview
+        preview = buildPreview
             // The carried preview is wire data; its own fields win over these required defaults.
             ? await buildPreview({ actionId, input: confirmationInput, context,
                 defaultPreview: { actionId, actionArgs: confirmationInput, summary: '', ...readRecord(review.preview) } })
@@ -131,9 +131,7 @@ export async function confirmOwnUiRefusal(actionId: ActionId, input: unknown, co
     }
     if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled', effectAttempted: false };
     if (!confirmed) return { ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false };
-    const executed = compactCandidate
-        ? await executeConfirmed(parsed.data, review.reviewDigest, review.actionArgs)
-        : await executeConfirmed(parsed.data, review.reviewDigest);
+    const executed = await executeConfirmed(parsed.data, review.reviewDigest, compactCandidate ? review.actionArgs : undefined, preview);
     // A first confirmation may precede native destination preparation. Present a
     // changed destination through this same surface; an unchanged refusal stays refused.
     if (actionId === 'projects.open' && !executed.ok && executed.errorCode === 'action_interactive_review_required') {
