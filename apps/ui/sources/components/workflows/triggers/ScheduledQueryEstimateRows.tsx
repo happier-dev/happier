@@ -117,7 +117,7 @@ function ScheduledQueryEstimateRow(props: Readonly<{
                     value = t(result.cost.estimatedBytesAccuracy === 'upper_bound'
                         ? 'workflows.triggers.editor.queryEstimateUpperBound' : 'workflows.triggers.editor.queryEstimateAmount', { amount });
                 }
-            } else if (result.reason) value = result.reason;
+            } else if (typeof result.reason === 'string') value = result.reason;
             setStatus({ lifetime: accountLifetime, value });
         } catch (error) {
             if (!controller.signal.aborted) {

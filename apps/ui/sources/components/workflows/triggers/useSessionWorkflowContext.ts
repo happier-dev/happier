@@ -24,6 +24,8 @@ export type SessionWorkflowContextRead = Readonly<{
     sets: readonly WorkflowTriggerSetV1[];
     /** The Account census establishes destination coverage; either read's failure stays actionable. */
     status: 'loading' | 'ready' | 'failed';
+    /** Whichever of the two reads failed, as its owner reported it. */
+    failure: unknown;
     machineId: string | null;
     pullRequestLinks: SessionTriggerPullRequestLinksV1 | Readonly<{ status: 'loading' }>;
     observationFailure: Readonly<{ code: string; phase: 'observe'; retryable: boolean }> | null;

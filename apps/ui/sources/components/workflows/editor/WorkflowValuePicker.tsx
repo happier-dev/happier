@@ -82,6 +82,8 @@ export function WorkflowValuePicker(props: Readonly<{
     onChooseFixedValue?: () => void;
     /** Offers only the typed value: the consuming field's contract accepts nothing else. */
     fixedOnly?: boolean;
+    /** Offers only step results: the consuming field reads nothing else. */
+    resultOnly?: boolean;
     /** Replaces the token, for a quiet entry beside a typed value. */
     renderTrigger?: (control: Readonly<{ toggle: () => void }>) => React.ReactNode;
     testID: string;
@@ -92,9 +94,10 @@ export function WorkflowValuePicker(props: Readonly<{
     const triggerSetupNote = useWorkflowTriggerSetupNote();
     const [open, setOpen] = React.useState(false);
     const [pathOpen, setPathOpen] = React.useState(false);
-    const { draft, consumerBlockId, continuation, reference, fixedOnly } = props;
+    const { draft, consumerBlockId, continuation, reference, fixedOnly, resultOnly } = props;
     const options = React.useMemo(() => fixedOnly === true ? [] : listWorkflowConditionValueOptions(draft, consumerBlockId,
-        continuation === true ? { continuation: true } : undefined, valueContext), [consumerBlockId, continuation, draft, fixedOnly, valueContext]);
+        continuation === true ? { continuation: true } : undefined, valueContext)
+        .filter(option => resultOnly !== true || option.reference.kind === 'result'), [consumerBlockId, continuation, draft, fixedOnly, resultOnly, valueContext]);
     const fixed = reference?.kind === 'literal' && props.onChooseFixedValue !== undefined;
     const selectedId = reference === null ? null : fixed ? FIXED_VALUE : JSON.stringify(reference);
     const label = reference === null ? t('workflows.condition.chooseValue')

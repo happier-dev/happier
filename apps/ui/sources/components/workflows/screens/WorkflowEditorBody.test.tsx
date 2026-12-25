@@ -1881,7 +1881,7 @@ describe('workflow editor body', () => {
         // Input | Step | Settings | Output side by side at a wide window.
         expect(screen.findByTestId('workflow-editor-step-io-input-pane')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-step-io-output-pane')).not.toBeNull();
-        expect(screen.findByTestId('workflow-editor-step-io-tabs')).toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-io-tabs:settings')).toBeNull();
     });
 
     it('keeps one page tree across the phone breakpoint: the same scroll, list rows and open Step options', async () => {
@@ -2089,7 +2089,7 @@ describe('workflow editor body', () => {
         // One presentation owner: the Step I/O overlay, which a phone shows as one page with one level of tabs
         // (no centred card modal beside it); its Settings hold the Step options.
         expect(screen.visibleModals()).toEqual([]);
-        expect(screen.findByTestId('workflow-editor-step-io-tabs')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-step-io-tabs:settings')).not.toBeNull();
         expect(screen.findByTestId('workflow-editor-step-io-input-pane')).toBeNull();
         expect(screen.findByTestId('workflow-editor-inspector-options')).not.toBeNull();
         expect(changed).not.toHaveBeenCalled();
@@ -2295,7 +2295,7 @@ describe('workflow editor body', () => {
         await screen.pressByTestIdAsync('workflow-editor-flow-node-judge-step');
         // Editing a step on the Canvas opens its Step I/O overlay on the Step tab, not the List.
         expect(screen.findByTestId('workflow-editor-step-io')).not.toBeNull();
-        expect(screen.findByTestId('workflow-editor-step-io-centre-tabs')?.props.activeTabId ?? 'step').toBe('step');
+        expect(screen.findAll(node => node.props?.testIDPrefix === 'workflow-editor-step-io-centre-tabs')[0]?.props.activeTabId).toBe('step');
         expect(changeView).not.toHaveBeenCalledWith('steps');
     });
 
@@ -5224,7 +5224,7 @@ describe('Step I/O overlay (Plan D UD4)', () => {
                 && typeof node.props?.onChangeText === 'function')[0]!;
             await act(async () => { name().props.onChangeText('passed'); });
             await act(async () => { name().props.onBlur(); });
-            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(confirm).not.toHaveBeenCalled();
             expect(harness.findWorkflowBlock(latest, 'reopen')).toMatchObject({ input: [{ path: ['passed'] }] });
         } finally {
             confirm.mockRestore();

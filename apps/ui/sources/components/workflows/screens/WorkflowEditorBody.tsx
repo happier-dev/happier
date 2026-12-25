@@ -1888,7 +1888,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         ...(toolBand ? [
             ...navigation.placements.overflow.map(item => ({
                 id: `view:${item.id}`, title: item.title, disabled: Boolean(item.disabledReason),
-                checked: navigation.model.activeId === item.id, onSelect: () => selectNavigation(item.id),
+                checked: navigation.model.activeId === item.id, onSelect: async () => { await selectNavigation(item.id); },
             })),
             { id: 'customize-views', title: t('navigationPlacement.customizeTabs'),
                 onSelect: () => openWorkflowNavigationCustomizer(navigation.model) },

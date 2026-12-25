@@ -149,11 +149,14 @@ export const ActionSubjectSelect = React.memo(function ActionSubjectSelect(
     if (savedWorktree && savedWorktree.accountId === lifetime.scope.accountId
         && areServerProfileIdentifiersEquivalent(savedWorktree.workspace.serverId, lifetime.scope.serverId)) {
       const { source: _source, ...scope } = savedWorktree;
-      return { scope, machineId: 'controller' in scope.workspace ? scope.workspace.controller.machineId : scope.workspace.machineId };
+      return { scope, machineId: scope.workspace.kind === 'managed' ? scope.workspace.controller.machineId : scope.workspace.machineId };
     }
     if (checkout === null || checkoutMachineId === null || !installationId) return null;
+    const address = workspaceAddressFromRefV2(checkout);
     return { machineId: checkoutMachineId, scope: { kind: 'worktree', accountId: lifetime.scope.accountId,
-      projectKey: projectWorkspaceRefV1(checkout).projectKey, workspace: workspaceAddressFromRefV2(checkout), installationId } };
+      projectKey: projectWorkspaceRefV1(checkout).projectKey, installationId,
+      workspace: address.kind === 'managed' ? address
+        : { serverId: address.serverId, workspaceId: address.workspaceId, machineId: address.machineId, rootPath: address.rootPath } } };
   }, [savedWorktree, checkout, checkoutMachineId, installationId, lifetime]);
   const databaseLocation = database ? location === undefined && savedWorktree !== null ? worktreeLocation : location ?? null : null;
   const choosingDatabaseLocation = database && databaseLocation === null;

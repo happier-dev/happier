@@ -105,7 +105,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     );
 
     const bars = screen.findAllByType(SegmentedTabBar);
-    const modeBar = bars.find((bar) => bar.props.testID === 'wf-input-mode');
+    const modeBar = bars.find((bar) => bar.props.testIDPrefix === 'wf-input-mode');
     expect(modeBar).toBeDefined();
     expect(modeBar?.props.compact).toBe(true);
     expect(modeBar?.props.segmentSizing).toBe('content');
@@ -179,7 +179,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     );
 
     const bars = screen.findAllByType(SegmentedTabBar);
-    const centreBar = bars.find((bar) => bar.props.testID === 'wf-step-io-centre-tabs');
+    const centreBar = bars.find((bar) => bar.props.testIDPrefix === 'wf-step-io-centre-tabs');
     expect(centreBar).toBeDefined();
     expect(centreBar?.props.compact).toBe(true);
     expect(centreBar?.props.segmentSizing).toBe('content');

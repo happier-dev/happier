@@ -41,7 +41,7 @@ const subscribeInactive = (_listener: () => void) => () => {};
 
 function isCombinedSummaryValidationRefusal(error: unknown): boolean {
     return error instanceof WorkflowActionError
-        && (error.failure?.failureCause.httpStatus === 400 || error.rawCode === 'invalid_input');
+        && (error.failure?.failureCause?.httpStatus === 400 || error.rawCode === 'invalid_input');
 }
 
 /** One scoped request owner for library rows, Board cards and chrome. It holds summaries, never

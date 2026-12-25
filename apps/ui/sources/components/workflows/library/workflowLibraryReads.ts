@@ -1166,7 +1166,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
             reader.unsubscribe ??= subscribeVisibleWorkflowRunListInvalidation({
                 lifetime,
                 retainDemand: false,
-                ...((windowId.startsWith('trigger:')) ? { triggerId: buildWorkflowRunListFilter(windowId).triggerId } : {}),
+                ...(windowId !== 'automationAttention' && windowId !== 'automationLatest' && windowId.startsWith('trigger:') ? { triggerId: buildWorkflowRunListFilter(windowId).triggerId } : {}),
                 ...(windowId !== 'automationAttention' && windowId !== 'automationLatest' && windowId.startsWith('exact:') ? { runIds: buildWorkflowRunListFilter(windowId).runIds } : {}),
                 source: windowId === 'automationAttention' || windowId === 'automationLatest' ? 'automation' : 'workflow',
                 discoverSourceArtifacts: windowId !== 'automationAttention' && windowId !== 'automationLatest',

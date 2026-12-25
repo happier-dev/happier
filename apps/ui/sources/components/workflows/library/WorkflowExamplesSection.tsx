@@ -323,7 +323,7 @@ function findFirstStructureBlockInList(
         if (block.kind === 'group') {
             const nested = findFirstStructureBlockInList(block.body) ?? findFirstStructureBlockInList(block.always);
             if (nested) return nested;
-        } else {
+        } else if ('onFailure' in block) {
             const nested = findFirstStructureBlockInList(block.onFailure?.steps);
             if (nested) return nested;
         }

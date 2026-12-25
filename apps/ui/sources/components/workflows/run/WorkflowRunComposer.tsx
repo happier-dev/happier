@@ -1318,7 +1318,7 @@ export function WorkflowRunComposer(
             {retained !== null ? null : visibility.status !== 'ready' ? (
               <View style={styles.readiness}>
                 <Text
-                  accessibilityRole={
+                  role={
                     visibility.status === 'failed' ? visibilityProblem?.accessibilitySemantics ?? 'alert' : undefined
                   }
                   style={styles.visibilityStatus}

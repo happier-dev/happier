@@ -737,7 +737,7 @@ function WorkflowResultSchemaSheet({ schema, onApply, onClose, setChrome, testID
   }), [apply, onClose, testIDPrefix, title]));
   return (
     <FieldTextInput value={source} onChangeText={value => { setSource(value); setError(null); }} multiline monospace minLines={8}
-      accessibilityLabel={title} autoCapitalize="none" autoCorrect={false} testID={`${testIDPrefix}-schema-source`}
+      accessibilityLabel={title} autoCapitalize="none" testID={`${testIDPrefix}-schema-source`}
       error={error === null ? null : t('workflows.run.stepIo.invalidJsonSchema')} />
   );
 }

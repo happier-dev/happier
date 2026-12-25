@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ColorValue } from 'react-native';
 
 import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -28,7 +29,7 @@ export const WorkflowsEventDetail = React.memo(function WorkflowsEventDetail() {
     const params = useLocalSearchParams<{ eventKey?: string }>();
     const eventKey = typeof params.eventKey === 'string' && params.eventKey.length > 0 ? params.eventKey : null;
     const onBack = React.useCallback(() => safeRouterBack({ router, fallbackHref: '/workflows/events' }), [router]);
-    const headerLeft = React.useCallback(({ tintColor }: Readonly<{ tintColor?: string }>) => (
+    const headerLeft = React.useCallback(({ tintColor }: Readonly<{ tintColor?: ColorValue }>) => (
         <DefaultBackButton testID="workflow-event-back" tintColor={tintColor} onPress={onBack} />
     ), [onBack]);
     const hosted = useDestinationInstanceKey() !== null;

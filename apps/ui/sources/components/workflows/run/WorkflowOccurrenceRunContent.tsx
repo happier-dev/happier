@@ -119,10 +119,6 @@ export function formatRunTarget(target: AutomationRunDetailTarget): string {
                     ? target.spawn.directory.path
                     : t('session.folderless.privateToSession'),
             });
-        case 'executionRun':
-            return t('automations.detail.runDetail.executionRun', {
-                permissionMode: target.request.permissionMode,
-            });
     }
 }
 
@@ -168,8 +164,6 @@ function getRunTargetPrompt(target: AutomationRunDetailTarget): string {
             return target.prompt;
         case 'newSession':
             return target.spawn.initialInput?.text ?? t('common.unavailable');
-        case 'executionRun':
-            return target.request.instructions ?? t('common.unavailable');
     }
 }
 

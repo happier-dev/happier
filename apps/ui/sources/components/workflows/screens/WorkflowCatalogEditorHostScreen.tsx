@@ -241,7 +241,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
             onDuplicate={duplicate} onExportJson={() => { void exportSource(); }}
             menuActions={[{ id: 'export', title: t('workflows.exportJson'), onSelect: () => { void exportSource(); } }]}
             description={plugin.description}
-            headerMeta={[{ key: 'catalog', text: builtin === null ? [plugin.pluginId, readablePluginVersion(plugin.version)].filter(Boolean).join(' · ') : t('workflows.page.blocks.builtin') }]}
+            headerMeta={[{ key: 'catalog', text: 'workflow' in props.plugin ? [props.plugin.pluginId, readablePluginVersion(props.plugin.version)].filter(Boolean).join(' · ') : t('workflows.page.blocks.builtin') }]}
             authoringFacts={host.authoringFacts} composerScope={host.composerScope}
             triggersSummary={formatTriggerSetSentence(triggerRead.sets.flatMap(set => set.triggers))}
             triggersSection={<AccountTriggersReadContent first read={triggerRead} accountLifetime={accountLifetime} />}

@@ -16,6 +16,7 @@ import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/p
 import type { WorkflowActivityLiveFact } from '@/sync/domains/workflows/workflowActivityTypes';
 
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 import { t } from '@/text';
 
 import { buildTriggerDefinition, createDefaultWhen, isSessionLifecycleWhen, SESSION_LIFECYCLE_AUTHORING_KINDS, SESSION_TRIGGER_WHEN_KINDS, type TriggerWhenValue } from './sessionTriggerForm';
@@ -123,7 +124,7 @@ export function buildResourceWorkflowTriggerStartOptions(params: Readonly<{
         const eventSubject = backupCompletion ? params.contextSubjects?.find(candidate => candidate.kind === 'backup'
             && candidate.serverId === subject.serverId && candidate.environmentId === subject.environmentId) : subject;
         if (!eventSubject) continue;
-        const setupInput = eventSubject.kind === 'backup' && event.automation?.completesActionIds?.includes(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1)
+        const setupInput: NonNullable<PluginEventAutomationSetupSeed['setupInput']> = eventSubject.kind === 'backup' && event.automation?.completesActionIds?.includes(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1)
             ? { v: 1, serverId: eventSubject.serverId }
             : eventSubject.kind === 'healthCheck' && (
                 arePluginContributionIdentitiesEqual(event.eventRef, HEALTH_CHECK_EVENT_REFS_V1.failed)

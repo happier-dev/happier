@@ -200,7 +200,7 @@ const STEP_CARD_PROMPT_LINES = 2;
  */
 export function useWorkflowStepEngineSummary(params: Readonly<{
   step: WorkflowStep;
-  defaults: Parameters<typeof readWorkflowEngineChoiceV1>[0];
+  defaults: WorkflowEditorDraft['defaults'];
   workflowRoles: WorkflowEditorDraft['roles'] | undefined;
   authoringFacts?: SessionAuthoringControlFacts;
 }>): string {

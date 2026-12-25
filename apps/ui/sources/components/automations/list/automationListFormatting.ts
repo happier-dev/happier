@@ -39,6 +39,7 @@ export function formatAutomationTriggerLabel(trigger: AutomationTriggerListItem,
         case 'prComment':
         case 'ciFailed':
         case 'runLifecycle':
+        case 'action':
             return formatTriggerSummary(trigger);
         case 'schedule':
             return formatAutomationScheduleLabel({ schedule: trigger.schedule });

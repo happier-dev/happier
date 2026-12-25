@@ -105,7 +105,7 @@ type NativeSourceConfigured = Readonly<{
 }>;
 type NativeSourceCancelled = Readonly<{ kind: 'cancelled' }>;
 export type NewNativeSourceSetup = Readonly<{
-    seed: PluginUiOpenAutomationEventRequestV1;
+    seed: PluginEventAutomationSetupSeed;
     /** What the host calls this setup (Add check); the Event's trigger title otherwise. */
     heading?: SetupSurfaceHeading;
     /** Writes the configured source while its sheet stays open; a returned refusal goes back to the open draft. */
@@ -161,6 +161,8 @@ export type PluginEventAutomationComposerModel = Readonly<{
     sourceDisplayLabel: string | null;
     sourceInstanceId: string | null;
     configureSource: () => void;
+    /** The Event's setup form is open and says its own opening and saving. */
+    setupSheetOpen?: boolean;
     /**
      * The transports the selected Event declares. The composer offers a choice
      * only where the declaration does; it never invents an arm the Event's own

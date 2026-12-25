@@ -255,16 +255,15 @@ function WorkflowSentenceBuilderBody(
   const changeProject = useEventCallback((target: WorkflowAuthoringTarget) => {
     if (isWorkflowTriggerProject(target)) sentence.changeProject(target);
   });
-  const place = {
+  const stepPlace = {
     target: project,
     machineName,
-    onChange: changeProject,
     accountLifetime: lifetime,
     approvals,
   } satisfies NonNullable<React.ComponentProps<typeof WorkflowInspector>['place']>;
   const inspector = {
     presentation: 'pane' as const, onChange, documentEditable: true, validation,
-    authoringFacts: host.authoringFacts, place, testIDPrefix: `${TEST_ID}-inspector`,
+    authoringFacts: host.authoringFacts, place: stepPlace, testIDPrefix: `${TEST_ID}-inspector`,
     groupDisclosure: inspectorGroupDisclosure,
     onChangeGroupDisclosure: (groupId: string, expanded: boolean) => {
       setView(current => setWorkflowInspectorGroupExpanded(current, groupId, expanded));
@@ -336,7 +335,7 @@ function WorkflowSentenceBuilderBody(
             selectedBlockId={selectedBlockId}
             onSelectBlock={selectSentenceBlock}
             whenClause={whenClause}
-            place={place}
+            place={{ target: project, machineName, accountLifetime: lifetime, onChange: changeProject }}
             {...(project === null && props.intent.project === null ? { placeNote: t('workflows.sentence.remoteWorkspaceProject') } : {})}
             composerScope={host.composerScope}
             renderStepCard={(blockId) => (
@@ -380,7 +379,7 @@ function WorkflowSentenceBuilderBody(
               editable
               compact={props.sheet}
               anchorRef={stepOptions.anchorRef}
-              renderStepTab={({ onShowResult }) => <WorkflowStepIoStepTab
+              renderStepTab={() => <WorkflowStepIoStepTab
                 draftStore={draftStore}
                 blockId={stepOptions.blockId}
                 onChange={onChange}
@@ -390,7 +389,6 @@ function WorkflowSentenceBuilderBody(
                 composerScope={host.composerScope}
                 inspector={inspector}
                 editable
-                onShowResult={onShowResult}
                 testIDPrefix={`${TEST_ID}-step-io`}
               />}
               settings={({ onShowResult }) => <WorkflowInspector

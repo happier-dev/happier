@@ -129,14 +129,15 @@ export function useWorkflowFolderAssignments(lifetime: ServerAccountScopeLifetim
                 const changes = event.workflowSectionChanges;
                 const full = event.entityIds === undefined || event.source === 'connected' || event.source === 'snapshot'
                     || changes === 'all' || (changes === undefined && event.entityIds.includes('session-organization'));
-                if (!full && (!changes || changes === 'none')) return;
+                const changedIds = full || changes === 'none' ? undefined : changes;
+                if (!full && !changedIds) return;
                 if (tracker.readerCount > 0) {
-                    refresh(full ? undefined : changes);
-                } else if (full || tracker.stale === 'all') {
+                    refresh(changedIds);
+                } else if (!changedIds || tracker.stale === 'all') {
                     tracker.stale = 'all';
                 } else {
                     const nextStale = tracker.stale === false ? new Set<string>() : new Set(tracker.stale);
-                    for (const id of changes) nextStale.add(id);
+                    for (const id of changedIds) nextStale.add(id);
                     tracker.stale = nextStale;
                 }
             }, { serverIds: [activeServerId], reconnect: 'refresh', includeCatchUpPending: 'recovery' });

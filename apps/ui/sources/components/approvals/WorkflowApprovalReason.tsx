@@ -24,9 +24,11 @@ const CHANGE_LABELS = {
 
 export type WorkflowApprovalReasonHref = TriggerEditorHref | ReturnType<typeof createWorkflowDefinitionRoute>;
 
+type ReasonOrigin = Pick<ApprovalExecutionOriginV1, 'caller' | 'approvalProfileSource' | 'approvalProfileId'>;
+
 type WorkflowApprovalReasonProps = Readonly<{
     /** The open request's recorded origin; only a Run whose own profile made it ask has a reason to show. */
-    origin: ApprovalExecutionOriginV1 | null | undefined;
+    origin: ReasonOrigin | null | undefined;
     serverId: string | null | undefined;
     /** Opens the trigger or workflow the choice was made in. Omitted where the reader can't leave this surface. */
     onNavigate?: (href: WorkflowApprovalReasonHref) => void;
@@ -40,7 +42,7 @@ export function WorkflowApprovalReason(props: WorkflowApprovalReasonProps): Reac
         ? <RecordedReason {...props} origin={origin} runId={origin.caller.runId} /> : null;
 }
 
-function RecordedReason(props: WorkflowApprovalReasonProps & Readonly<{ origin: ApprovalExecutionOriginV1; runId: string }>): React.ReactElement | null {
+function RecordedReason(props: WorkflowApprovalReasonProps & Readonly<{ origin: ReasonOrigin; runId: string }>): React.ReactElement | null {
     const { origin, serverId, onNavigate } = props;
     const { approvalProfileSource, approvalProfileId } = origin;
     const accountId = useActiveServerAccountScope()?.accountId;

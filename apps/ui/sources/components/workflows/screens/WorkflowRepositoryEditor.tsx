@@ -411,7 +411,7 @@ function RepositoryWorkflowVisualEditor(props: Readonly<{
             return;
         }
         setComparison({ localDraft: draftStore.get(), localDescription: props.document.description,
-            currentDescription: current.document.description, currentRevision: null, savedBy: null,
+            currentDescription: current.document.description, currentRevision: null,
             currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: props.seed.workflow,
                 name: current.document.title ?? repositoryWorkflowTitle(props.baseline.path), definition: current.document.definition }) });
     });

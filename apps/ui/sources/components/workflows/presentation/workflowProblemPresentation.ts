@@ -431,7 +431,7 @@ function resolveWorkflowProblemCopy(
                 ...workflowProblemShape('target_unavailable'), messageKey: 'errors.agentIsolationUnavailable', repair: 'none',
             });
         }
-        return describeWorkflowTargetUnavailableProblem(failure.details);
+        return describeWorkflowTargetUnavailableProblem({ ...failure.details, reason: failure.details.reason });
     }
     if (failure?.errorCode === 'recipient_key_unavailable' && failure.details?.reason === 'plain_account') {
         return present(code, { ...workflowProblemShape('recipient_key_unavailable'), messageKey: 'workflows.problem.encryptedWorkflowPlainAccount' });
@@ -654,6 +654,9 @@ export function describeWorkflowReplyHandoffProblem(code: string | null): string
             return describeWorkflowOperationProblem(refusal.data).message;
         case 'actionUnavailable':
             return t('pluginRuntime.actionUnavailable');
+        case 'actionExecutionFailed':
+        case 'retryExhausted':
+            return t('pluginRuntime.actionFailed');
         case 'targetMismatch':
             return t('pluginRuntime.actionStale');
         case 'targetUnavailable':

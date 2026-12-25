@@ -377,7 +377,7 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? describeWorkflowWorkspaceProblem(params.progress.reason.code)?.message
             ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
                 || presentActionFailureOutcome({
-                    error: reportedMessage ?? undefined,
+                    error: reportedMessage ?? params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,
                     errorCode: params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,
                     failureCause: params.progress.reason.failureCause,
                     details: params.progress.reason.details,

@@ -180,7 +180,7 @@ export function InlinePluginEventEditor(props: Readonly<{
             <View style={styles.sectionContent}>
                 <PluginEventAutomationComposerContent model={model} folderSetup={props.folderSetup} />
                 {sampleTrigger && samplePayload !== null ? <TriggerEventDiagnostic testID="automation-plugin-event-test-sample"
-                    kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId} /> : null}
+                    kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId ?? null} /> : null}
             </View>
         </ListPresentationProvider>
     </ItemGroup></ListPresentationProvider>;

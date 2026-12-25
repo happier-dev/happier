@@ -600,7 +600,6 @@ export function WorkflowStepIoFrame(props: Readonly<{
         activeTabId={centreTab}
         onSelectTab={setSelectedTab}
         accessibilityLabel={label}
-        testID={`${id}-centre-tabs`}
         testIDPrefix={`${id}-centre-tabs`}
       />
     </View>
@@ -621,7 +620,6 @@ export function WorkflowStepIoFrame(props: Readonly<{
           activeTabId={compactTab}
           onSelectTab={setSelectedTab}
           accessibilityLabel={label}
-          testID={`${id}-tabs`}
           testIDPrefix={`${id}-tabs`}
         />
       </View>

@@ -568,7 +568,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         const homeId = getServerProfileById(chosen.serverId)?.serverIdentityId;
         if (!homeId) { Modal.alert(t('common.error'), t('machinePools.resolveFailed')); return; }
         // A folder or repository already chosen for a cloud computer or another Pool stays chosen.
-        onChangePool?.(workflowPoolProject({ homeId, poolId: chosen.poolId }, pool?.sessionPlacement ?? presetPlacement));
+        onChangePool?.(workflowPoolProject({ homeId, poolId: chosen.poolId }, pool?.sessionPlacement ?? presetPlacement ?? undefined));
     }, [onChangePool, pool, presetPlacement]);
     const latest = React.useRef({ target, pool, serverId, workspaceRefs, onChange, onChangePool });
     latest.current = { target, pool, serverId, workspaceRefs, onChange, onChangePool };

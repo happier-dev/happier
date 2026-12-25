@@ -66,6 +66,12 @@ describe('formatAutomationTriggerLabel', () => {
         expect(new Set(labels).size).toBe(labels.length);
     });
 
+    it('names an Action trigger', () => {
+        const trigger = AutomationTriggerListItemSchema.parse({ id: 'trigger-1', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+            kind: 'action', phase: 'after', actionIds: ['scm.commit.create'] });
+        expect(formatAutomationTriggerLabel(trigger)).toContain(resolveActionTitle('scm.commit.create', findActionSpec('scm.commit.create') ?? null));
+    });
+
     it('names an offline Plugin Event from its retained declaration without reading private source content', () => {
         const trigger = AutomationTriggerListItemSchema.parse({
             id: 'trigger-event-1',

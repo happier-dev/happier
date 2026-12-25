@@ -215,9 +215,6 @@ function recoveryRow(
     };
   const fact = deploymentHealthFact({
     status: service.state,
-    n: 1,
-    down: service.state === 'down' ? 1 : 0,
-    degraded: service.state === 'degraded' ? 1 : 0,
   });
   return {
     key: 'recovery',

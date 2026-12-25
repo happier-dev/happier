@@ -144,7 +144,7 @@ export function workflowHasCollectOutcomesPolicy(
   for (const current of definitions) {
     for (const block of walkWorkflowBlocks(current.blocks)) {
       if (block.kind === 'parallel' && block.failurePolicy === 'collect_outcomes') return true;
-      if (block.kind === 'loop' && block.repetition.failurePolicy === 'collect_outcomes') return true;
+      if (block.kind === 'loop' && block.repetition.kind === 'items' && block.repetition.failurePolicy === 'collect_outcomes') return true;
       if (block.kind === 'workflow' && frozenChildren?.[block.workflowRef] === undefined) return true;
     }
   }

@@ -360,7 +360,7 @@ function WorkflowSentenceRowsChip(
 }
 
 /** Canvas, Sentence and List show the same trigger editor and Input/Output owners. */
-export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless'> & Readonly<{
+export function WorkflowTriggerInspector(props: Pick<WorkflowTriggerSentenceLine, 'sentence' | 'renderRows' | 'readInputSchema' | 'renderOutput' | 'payloadless'> & Readonly<{
   testID: string;
   title: string;
   glyph: IconName;

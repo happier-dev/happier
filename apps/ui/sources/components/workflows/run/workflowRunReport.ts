@@ -1,5 +1,5 @@
 import { parseDecisionResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type {
@@ -79,7 +79,7 @@ export function resolveWorkflowRunReport(
     producer?.kind === 'code' ? producer.output
       : producer?.kind === 'step' || producer?.kind === 'wait' ? producer.result
         : undefined;
-  if (producer?.kind === 'action' && typeof input.result === 'object' && !Array.isArray(input.result)
+  if (producer?.kind === 'action' && isJsonObject(input.result)
     && typeof input.result.artifactId === 'string') {
     const { artifactId, ...value } = input.result;
     return { value, contract: undefined, savedArtifactId: artifactId };

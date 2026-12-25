@@ -352,7 +352,7 @@ export function useResourceAutomationsSection(props: ResourceSectionInput): Reso
 export function useResourceAutomationsSection(props: ResourceSectionInput): ResourceAutomationsSectionRead {
     const { setLinkOpen: _setLinkOpen, deferredLink, ...base } = useResourceAutomationsSectionDeferred(props);
     const { link, audience } = useResourceWorkflowLinkState(deferredLink);
-    return { ...base, audience, link };
+    return { ...base, project: base.project, audience, link };
 }
 
 /** Resource and Action hosts link through the same trigger writer and optional grant review. */

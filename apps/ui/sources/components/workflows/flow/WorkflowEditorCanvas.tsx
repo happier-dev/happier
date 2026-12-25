@@ -1002,7 +1002,6 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     position: 'relative',
     overflow: 'hidden',
-    backgroundColor: theme.colors.surface.canvas,
   },
   canvasScroll: {
     flex: 1,

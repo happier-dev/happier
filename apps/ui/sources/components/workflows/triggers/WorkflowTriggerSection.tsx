@@ -211,7 +211,7 @@ function rowWhen(row: WorkflowTriggerRowModel, set: WorkflowTriggerSetV1 | null,
         return when;
     }
     // A drafted session event or pull request trigger; schedules are read above.
-    if (input?.kind === 'sessionLifecycle' || input?.kind === 'prComment' || input?.kind === 'ciFailed') {
+    if (input?.kind === 'sessionLifecycle' || (input?.kind === 'prComment' || input?.kind === 'ciFailed') && 'pullRequest' in input) {
         return readTriggerWhen(input);
     }
     return savedRowWhen(row, set);
@@ -734,8 +734,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t('workflows.triggers.card.empty')}</Text>
             ) : null}
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
-            {inspector === null || inspected === undefined ? null : <WorkflowTriggerInspector key={inspected.key}
-                {...inspected} testID={`${props.testIDPrefix}-trigger:${inspected.key}-inspector`} title={inspected.startTitle}
+            {inspector === null || inspected === undefined ? null : <WorkflowTriggerInspector
+                {...inspected} key={inspected.key} testID={`${props.testIDPrefix}-trigger:${inspected.key}-inspector`} title={inspected.startTitle}
                 glyph={readWorkflowTriggerStartDetailGlyph(startOptions.find(option => option.id === inspected.startId)) ?? 'lightning'} compact={compact}
                 anchorRef={inspector.anchorRef} onClose={() => setInspector(null)} /> }
             {controllerField ?? (rows.length > 0 && runsOnDiffers ? (

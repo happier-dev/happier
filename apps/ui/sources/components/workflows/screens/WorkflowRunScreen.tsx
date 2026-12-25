@@ -8,7 +8,7 @@ import { useWaitingMachine } from '@/components/settings/machines/managed/useWai
 import { readWorkflowRunOwnComputerHours, useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
-import { View } from 'react-native';
+import { View, type ColorValue } from 'react-native';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useDestinationInstanceKey, useDestinationParams, useDestinationRouter, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { usePublishOpenWorkflowActivityRun } from '@/activity/source/openWorkflowActivityRuns';
@@ -403,7 +403,7 @@ export function WorkflowRunScreen(props: Readonly<{
         if (runId !== null && invocationId !== null) router.replace(createWorkflowRunRoute(runId, serverId) as never);
         else safeRouterBack({ router, fallbackHref: '/workflows' });
     }, [invocationId, router, runId, serverId]);
-    const headerLeft = React.useCallback(({ tintColor }: Readonly<{ tintColor?: string }>) => (
+    const headerLeft = React.useCallback(({ tintColor }: Readonly<{ tintColor?: ColorValue }>) => (
         <DefaultBackButton testID="workflow-run-back" tintColor={tintColor} onPress={onBack} />
     ), [onBack]);
     // A hosted destination has no Expo header: its Back belongs in the page header's own slot, on
@@ -2179,7 +2179,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
     }, [retrySelected]);
 
     const restoreSelectedWorkspace = React.useCallback(async () => {
-        if (runId === null || selectedInvocationId === null) return;
+        const machineId = summary?.machineId;
+        if (runId === null || selectedInvocationId === null || !machineId) return;
         await issueRunOperation('restore_workspace', (current) => workflowRunDetailActions.restoreWorkspace({
             mode: 'recover', runId, expectedRevision: current.revision,
             invocations: [{
@@ -2188,8 +2189,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 conversation: selectedProgress?.recovery?.conversation ?? 'fresh_agent',
                 input: selectedProgress?.recovery?.input ?? { kind: 'original' },
             }],
-        }, current.machineId), settleRun);
-    }, [issueRunOperation, runId, selectedInvocationId, selectedProgress, settleRun, workflowRunDetailActions]);
+        }, machineId), settleRun);
+    }, [issueRunOperation, runId, selectedInvocationId, selectedProgress, settleRun, summary?.machineId, workflowRunDetailActions]);
 
     const reattachSelected = React.useCallback(async () => {
         if (runId === null || selectedInvocationId === null) return;

@@ -1,6 +1,7 @@
 import { listWorkflowActionFieldReferencesV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
+import type { ComposerEditorReference } from '@/components/ui/forms/composerEditor/composerEditorTypes';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowIssuesForBlock, type WorkflowDraftValidation } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -43,7 +44,7 @@ export type WorkflowStepRowPresentation = Readonly<{
     conversationProducerLabel: string | null;
     workspaceProducerLabel: string | null;
     issues: readonly Readonly<{ key: string; text: string }>[];
-    referenceStates: readonly (readonly [string, 'removed' | 'unavailable'])[];
+    referenceStates: readonly (readonly [string, NonNullable<ComposerEditorReference['state']>])[];
     trailingReferenceLabels: readonly Readonly<{ index: number; label: string }>[];
     condition: WorkflowConditionProse | null;
     conditionReferenceLabels: readonly string[];

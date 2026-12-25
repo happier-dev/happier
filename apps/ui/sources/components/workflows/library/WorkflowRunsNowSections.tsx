@@ -193,6 +193,7 @@ function useWorkflowRunsBotPause(serverId: string | null): Readonly<{
           message: intent === 'pause'
             ? t('workflows.destination.now.botsPauseFailed')
             : t('workflows.destination.now.botsResumeFailed'),
+          severity: 'error',
         });
       }
     } finally {

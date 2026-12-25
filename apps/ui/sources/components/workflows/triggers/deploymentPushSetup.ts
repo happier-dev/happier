@@ -24,7 +24,7 @@ export type DeploymentPushSetupConfig = Readonly<{
 /** Use the existing Event setup for the Environment's forge. */
 export function buildDeploymentPushEventSeed(config: DeploymentPushSetupConfig): PluginEventAutomationSetupSeed {
   const heading = { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') };
-  const setupInput = config.repository ? { repository: config.repository } : {};
+  const setupInput: NonNullable<PluginEventAutomationSetupSeed['setupInput']> = config.repository ? { repository: config.repository } : {};
   if (config.provider?.kind === 'gitlab') {
     return {
       eventRef: GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1,

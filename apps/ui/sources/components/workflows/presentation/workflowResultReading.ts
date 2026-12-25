@@ -103,6 +103,7 @@ export function readWorkflowResultTechnicalLines(input: JsonValue): readonly Tec
       page.forEach((item, position) => walk(item, [...path, t('workflows.run.resultItem', { n: position + 1 })]));
       return;
     }
+    if (!isObject(page)) return;
     const entries = Object.entries(page);
     if (entries.length === 0) lines.push({ key: path.join('\u0000'), label: path.join(' · '), value: readWorkflowValueText(page) });
     for (const [name, field] of entries) walk(field, [...path, formatWorkflowFieldLabel(name)]);

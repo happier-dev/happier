@@ -24,6 +24,7 @@ vi.mock('@/text', async () => {
 });
 
 import {
+    describeWorkflowReplyHandoffProblem,
     describeWorkflowTargetUnavailableProblem,
     nameMissingAgentProblem,
     resolveWorkflowProblemPresentation,
@@ -181,6 +182,11 @@ describe('workflowProblemPresentation', () => {
         });
     });
 
+    it('says that posting the reply failed when the plugin Action failed for good', () => {
+        for (const code of ['actionExecutionFailed', 'retryExhausted']) {
+            expect(describeWorkflowReplyHandoffProblem(code)).toBe('pluginRuntime.actionFailed');
+        }
+    });
     it('keeps the typed Agent reply timeout on an interrupted Run', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'interrupted', errorCode: 'session_reply_timeout' })).toMatchObject({
             message: 'workflows.problem.sessionReplyTimedOut', repair: 'none', accessibilitySemantics: 'alert',

@@ -137,7 +137,7 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
             <FieldTextInput testID="workflow-repository-copy:path" accessibilityLabel={t('common.path')}
                 leading={<Text style={styles.directory}>{WORKFLOW_REPOSITORY_DIRECTORY_V1}/</Text>}
                 value={filename} onChangeText={value => { setFilename(value); setReplacement(null); setFailure(null); }}
-                autoCapitalize="none" autoCorrect={false} monospace editable={!pending} />
+                autoCapitalize="none" monospace editable={!pending} />
             <Text style={styles.yaml} selectable testID="workflow-repository-copy:yaml">{exported.yaml}</Text>
         </> : !failure ? <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} /> : null}
         {failure ? <SurfaceStateCard size="line" kind="error" title={failure.title} reason={failure.message}

@@ -14,7 +14,7 @@ import { formatTriggerSetSummary } from './formatTriggerSummary';
 import { describeTriggerTarget } from './sessionTriggerGroups';
 
 /** Mounted only while open: a host without its own Machine sets up on the person's preferred one, as the Agent list does. */
-function PlacedAutomationDraftPopover(props: React.ComponentProps<typeof SessionAutomationDraftPopover>
+function PlacedAutomationDraftPopover(props: Omit<React.ComponentProps<typeof SessionAutomationDraftPopover>, 'machineId'>
     & Readonly<{ hostMachineId: string | null | undefined }>) {
     const { hostMachineId, ...popover } = props;
     const { machineId } = usePreferredAuthoringPlacement({ scope: useActiveServerAccountScope(), machineId: hostMachineId });

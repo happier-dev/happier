@@ -44,8 +44,9 @@ export const WorkflowRunPublicationRequestRow = React.memo(
     );
     const router = useRouter();
     // A built-in and a plugin Action's request record the same origin.
-    const request = matchedBody?.request;
-    const origin = request?.status === 'open' && 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
+    const request = matchedBody?.family === 'target_action' ? matchedBody.request
+      : matchedBody?.request.v === 2 ? matchedBody.request : undefined;
+    const origin = request?.status === 'open' ? request.executionOriginV1 : undefined;
     const named = artifact !== null && title.title.trim().length > 0;
     return (
       <ActionApprovalPendingNotice

@@ -298,7 +298,6 @@ export function WorkflowStepIoInputPane(
             activeTabId={mode}
             onSelectTab={setMode}
             accessibilityLabel={t('workflows.run.stepIo.input')}
-            testID={`${testIDPrefix}-input-mode`}
             testIDPrefix={`${testIDPrefix}-input-mode`}
           />
         }

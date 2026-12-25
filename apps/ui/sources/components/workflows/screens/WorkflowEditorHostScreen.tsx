@@ -60,7 +60,7 @@ import type { ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/art
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { endsWorkflowWithoutFolder, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { endsWorkflowWithoutFolder, isWorkflowPoolProject, isWorkflowProjectTarget, readWorkflowAuthoringTarget, startsWorkflowWithoutFolder, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
 import {
@@ -145,7 +145,7 @@ import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEdito
 import { createWorkflowEditorReadable, useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import type { PendingWorkflowDefinitionUpdate } from '../editor/saveWorkflowEditorDefinition';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
-import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate } from '../editor/saveWorkflowEditorDefinition';
+import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate, type WorkflowEditorSavedRevision } from '../editor/saveWorkflowEditorDefinition';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
@@ -253,6 +253,13 @@ export type WorkflowEditorSource =
         /** Opaque handle to a failed Run's step opened with "Debug in editor" (`workflowDebugRunSeed`). */
         debugRunSeedId?: string;
     }>;
+
+/** A draft's definition as a Run start sends it. */
+function toRunDefinition({ onRunFailure, alwaysAtEnd, ...definition }: WorkflowDefinitionV1) {
+    return { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks],
+        ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
+        ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }) };
+}
 
 type SavedRevision = Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>, 'definitionId' | 'revision' | 'metadata' | 'definition'>;
 
@@ -956,7 +963,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // Triggers first saved from this page follow its Where; they never set it.
         const triggerPlace = offeredTriggerPlaceRef.current ? null : triggers.set?.project;
         offeredTriggerPlaceRef.current = true;
-        const contextual = triggerPlace ?? resolveContextualWorkflowProjectTarget({
+        // A Pool is only its triggers' own place; the Workflow itself runs on one computer.
+        const contextual = (triggerPlace && !isWorkflowPoolProject(triggerPlace) ? triggerPlace : null) ?? resolveContextualWorkflowProjectTarget({
             machines,
             scope: accountLifetime?.isCurrent() ? activeAccountScope : null,
             recentMachinePaths: recentMachinePaths ?? [],
@@ -1223,7 +1231,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             ...(saved?.definitionId ? { sourceArtifactId: saved.definitionId } : {}),
             // Test step uses this device’s mock outputs and runs privately.
             ...(visibleTeamId === undefined || testStep !== null ? {} : { visibleTeamId }),
-            definition: { ...normalizedDefinition, inputs: [...normalizedDefinition.inputs], blocks: [...normalizedDefinition.blocks] },
+            definition: toRunDefinition(normalizedDefinition),
             ...(testStep === null ? {} : { testStep: { fromOccurrencePath: testStep.fromOccurrencePath,
                 ...(testStep.seed === undefined ? {} : { seed: testStep.seed }),
                 ...(testStep.mockOutputs.length === 0 ? {} : { mockOutputs: [...testStep.mockOutputs] }) } }),
@@ -1587,7 +1595,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSavePending(true);
         setSaveFailure(undefined);
         return (async (): Promise<WorkflowDraftMutationResultV1 | ActionApprovalRequestCreatedResult> => {
-            let persisted = saved;
+            let persisted: WorkflowEditorSavedRevision | null = saved;
             let preparedDraft;
             let eventProjection = { triggerEvents: triggers.triggerEvents, intendedTriggers: triggers.intendedTriggers };
             try {
@@ -1652,7 +1660,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     return { status: 'refused', reason: 'invalid_workflow' };
                 }
                 const triggerDraft = preparedDraft ?? triggers.draft;
-                const authoredDefinition = definitionChanged ? validation.normalizedDefinition : persisted?.definition;
+                const authoredDefinition = definitionChanged ? validation.normalizedDefinition : saved?.definition;
                 if (!copying && authoredDefinition && projectWorkflowTriggerRows(triggers.set, triggerDraft).some(row =>
                     row.enabled && row.trigger.kind === 'pluginEvent' && isSuccessfulDeploymentReceiptEventV1(row.trigger))
                     && walkWorkflowBlocks(authoredDefinition.blocks).some(block =>
@@ -1692,9 +1700,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             }
                             savedDraftRef.current = adopted;
                             savedDescriptionRef.current = acceptedDescription;
-                            persisted = { definitionId: result.definitionId, revision: result.revision,
+                            const next = { definitionId: result.definitionId, revision: result.revision,
                                 metadata: result.metadata, definition: result.definition };
-                            setSaved(persisted);
+                            persisted = next;
+                            setSaved(next);
                             setDefinitionAccess(result.access);
                             setSavedAtMs(Date.now());
                             setSavedByAgent(false);
@@ -2258,7 +2267,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             const localDraft = draftStore.get();
             if (localDraft === null) return;
             setStoreCopyComparison({ localDraft, basis: 'storeCopy', bundle: upstream.comparison, localDescription: saved.metadata.description ?? '',
-                currentDescription: upstream.description, currentRevision: null, savedBy: null,
+                currentDescription: upstream.description, currentRevision: null,
                 currentDraft: buildWorkflowEditorDraftFromDefinition({ draftId: localDraft.draftId, name: upstream.title,
                     definition: upstream.definition }) });
         } catch (cause) {
@@ -2442,7 +2451,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const source = retainedSource ?? (definition === undefined ? undefined : {
             kind: 'inline' as const,
             sourceArtifactId: saved.definitionId,
-            definition: { ...definition, inputs: [...definition.inputs], blocks: [...definition.blocks] },
+            definition: toRunDefinition(definition),
             replay: { runId: debugRun.runId, intent: 'from_occurrence' as const,
                 fromOccurrencePath: debugRun.fromOccurrencePath, sourceAttemptId: debugRun.sourceAttemptId,
                 ...(routeDraftDirty ? {} : { targetRevision: saved.revision }) },
@@ -2454,7 +2463,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         try {
             admitted = await rerunFromHere.runNow({
                 runId: rerunFromHere.pendingRunId ?? randomUUID(),
-                executionTarget: debugRunSeed.executionTarget,
+                executionTarget: debugRunSeed.executionTarget ?? undefined,
                 project: debugRunSeed.project,
                 inputs: debugRunSeed.inputs,
                 source,
@@ -2856,7 +2865,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (saved !== null) {
             // Wide layouts carry Edit with an agent as the header's quiet action instead (07 §3).
             if (canEditDefinition && !detailsPaneAvailable) actions.push({ id: 'agent', title: t('workflows.authoring.edit'), testID: 'workflow-editor-menu-agent',
-                onSelect: editWithAgent });
+                onSelect: async () => { await editWithAgent(); } });
             actions.push({
                 id: 'share',
                 title: t('workflows.destination.rowMenu.share'),

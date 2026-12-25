@@ -55,6 +55,9 @@ describe('building a condition as one sentence', () => {
         await screen.pressByTestIdAsync('cond-add-anomaly');
         const series = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] };
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'cond-anomaly-series');
+        // Only step results have a history to compare; the Workflow's own input is not offered.
+        const offered = (menu!.props.items as ReadonlyArray<Readonly<{ id: string }>>).map(item => item.id);
+        expect(offered.some(id => id.includes('"kind":"input"'))).toBe(false);
         await act(async () => menu!.props.onSelect(JSON.stringify(series)));
         expect(changed).not.toHaveBeenCalled();
         expect(screen.getTextContent()).toContain('workflows.condition.anomalyScoreHint');

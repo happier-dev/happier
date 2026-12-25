@@ -72,6 +72,14 @@ describe('projectWorkflowInvocationStructure', () => {
             variant: 'warning', marker: { kind: 'icon', icon: 'warning-circle' },
         } });
     });
+    it('names the repair step of a failed code block', () => {
+        const definition = definitionOf([{ kind: 'code', id: 'script', code: 'return 1;', input: [],
+            onFailure: { then: 'stop', steps: [step('repair')] } }]);
+        const script = child({ id: 'script-row', parentRecordId: root.id, memberOrdinal: '0', sequence: '1' });
+        const repair = child({ id: 'repair-row', parentRecordId: script.id, memberOrdinal: '0', sequence: '2' });
+        const structure = projectWorkflowInvocationStructure({ definition, invocations: [root, script, repair] });
+        expect(structure.get(repair.id)).toMatchObject({ nodeId: 'repair', blockId: 'repair' });
+    });
     it('names a recorded Agent target on the Map through the catalog', () => {
         const agentTargetKey = 'agent:happier.agent.muse/muse';
         const definition = definitionOf([{ kind: 'loop', id: 'agents', repetition: { kind: 'items',

@@ -4,7 +4,7 @@ import type {
 } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowWaitMetadataV1, workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -149,6 +149,7 @@ function childContextForBlock(block: WorkflowBlock, scope: Scope, frozenChildren
     switch (block.kind) {
         case 'step':
         case 'action':
+        case 'code':
         case 'wait': return block.onFailure?.steps ? { kind: 'list', blocks: block.onFailure.steps, scope } : null;
         case 'workflow': {
             const child = frozenChildren[block.workflowRef];
@@ -159,6 +160,7 @@ function childContextForBlock(block: WorkflowBlock, scope: Scope, frozenChildren
         case 'loop': return { kind: 'memberFrames', block, scope };
         case 'if': return { kind: 'conditionalBlocks', block, scope };
         case 'group': return { kind: 'list', blocks: workflowGroupInvocationBlocksV1(block), scope };
+        case 'finish': return null;
     }
 }
 
@@ -454,7 +456,7 @@ export function projectUnconfirmedWorkflowWaitReview(params: Readonly<{
     return {
         kind: 'happier.workflow-progress.v1', blockKind: 'wait',
         logicalInvocationRecordId: invocation.id, attempt: invocation.attempt,
-        ...(wait ? { input: { document: block.document, input: [] }, wait } : {}),
+        ...(wait ? { input: projectNativeJsonValueForTransport({ document: block.document, input: [] }), wait } : {}),
         ...(block.result ? { resultContract: block.result } : {}),
         invocationPath: { blockId: block.id, scope: structure.occurrence.map(entry => entry.kind === 'item'
             ? { kind: 'iteration' as const, blockId: entry.blockId, index: entry.index } : entry) },

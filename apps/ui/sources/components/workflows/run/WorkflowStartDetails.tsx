@@ -3,6 +3,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { ScrollView, View, useWindowDimensions } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { BUILTIN_WORKFLOW_CATALOG_V1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { DetailsSurfaceRendererV1, DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
 import { DetailsSurfaceFallback } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceFallback';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -29,7 +30,7 @@ export { createWorkflowStartDetailsTab, isWorkflowStartResource,
 type StartParams = Parameters<typeof useWorkflowComposerStart>[0];
 
 /** Only the selected definition is demanded; list headers and admission retain their existing owners. */
-function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: StartParams['accountLifetime'], project: StartParams['project']) {
+function useSelectedDefinition(source: WorkflowStartSource, accountLifetime: StartParams['accountLifetime'], project: WorkflowProjectTargetV1 | undefined) {
     const plugin = useWorkflowPluginSource(source.kind === 'catalog' && !source.workflow.startsWith('builtin:') ? source.workflow : null,
         true, accountLifetime);
     const builtin = source.kind === 'catalog' ? BUILTIN_WORKFLOW_CATALOG_V1.find(entry => entry.id === source.workflow) : undefined;
@@ -103,7 +104,9 @@ function WorkflowStartDetailsBodyForAccount(props: StartParams & Readonly<{
     children?: React.ReactNode;
 }>) {
     const lifetime = props.accountLifetime ?? null;
-    const read = useSelectedDefinition(props.source, lifetime, props.source.kind === 'repo' ? props.project : undefined);
+    const read = useSelectedDefinition(props.source, lifetime,
+        // A Workflow in a repository is read where its folder is: on a computer.
+        props.source.kind === 'repo' && props.project?.machineId !== undefined ? props.project : undefined);
     const start = useWorkflowComposerStart(props);
     const startRef = React.useRef(start.start);
     startRef.current = start.start;

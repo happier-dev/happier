@@ -319,7 +319,7 @@ export function useWorkflowEventIntents(
     const startBlank = () => {
       const lifetime = readCurrentLifetime();
       if (lifetime === null) return;
-      const route = prepareWorkflowSentenceEditorEntry({}, lifetime);
+      const route = prepareWorkflowSentenceEditorEntry({ name: '' }, lifetime);
       if (route) router.push(route as never);
     };
     const retry = async () => {

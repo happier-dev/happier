@@ -126,11 +126,11 @@ it('returns a confirmed Home refusal to the open setup draft with its cause and 
             const failureCause = { phase: 'home.database.transaction', errorClass: 'HttpStatusError',
                 errorCode: 'database_transaction_timeout', httpStatus: 503 } as const;
             expect(settlement.hold.refuse({ reason: 'Home rolled back the write.', failure: {
-                status: 'error', errorCode: 'database_transaction_timeout', requestId: 'request-save', retryable: true,
+                ok: false, errorCode: 'database_transaction_timeout', error: 'Home rolled back the write.', requestId: 'request-save',
                 effectAttempted: false, failureCause, remediation: { kind: 'retry' },
             } })).toBe(true);
             await expect(reply).resolves.toMatchObject({
-                code: 'database_transaction_timeout', requestId: 'request-save', retryable: true,
+                code: 'database_transaction_timeout', requestId: 'request-save',
                 effectAttempted: false, failureCause, remediation: { kind: 'retry' },
             });
             expect(settlement.input).toEqual(input);

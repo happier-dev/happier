@@ -54,7 +54,7 @@ const styles = StyleSheet.create((theme) => ({
         backgroundColor: theme.colors.surface.base,
     },
     attentionChipSelected: {
-        borderColor: theme.colors.accent.primary,
+        borderColor: theme.colors.text.primary,
         backgroundColor: theme.colors.surface.selected,
     },
     attentionChipPressed: {

@@ -428,6 +428,7 @@ export async function presentPluginEphemeralInputSurface(params: EphemeralInputS
         let modalId = '';
         // open: the draft takes input; held: its Save waits on the write; done: the sheet is gone.
         let phase: 'open' | 'held' | 'done' = 'open';
+        const settled = () => phase === 'done';
         let waiter: ((settlement: PluginEventAutomationSetupSurfaceSettlement) => void) | null = resolve;
         let pending: PluginEventAutomationSetupSurfaceSettlement | null = null;
         let heldReply: ((reply: PluginUiJsonValueV1 | null) => void) | null = null;
@@ -490,7 +491,6 @@ export async function presentPluginEphemeralInputSurface(params: EphemeralInputS
                 replyToForm(createPluginSurfaceHostApiError(refusal.failure.errorCode, [], message, {
                     ...(details.success ? { details: details.data } : {}),
                     requestId: refusal.failure.requestId,
-                    retryable: refusal.failure.retryable,
                     failureCause: refusal.failure.failureCause,
                     remediation: refusal.failure.remediation,
                     effectAttempted: refusal.failure.effectAttempted,
@@ -536,7 +536,7 @@ export async function presentPluginEphemeralInputSurface(params: EphemeralInputS
                 onAbort();
             }
         });
-        if (phase === 'done') {
+        if (settled()) {
             releaseRetirement();
             releaseProjection();
             return;
