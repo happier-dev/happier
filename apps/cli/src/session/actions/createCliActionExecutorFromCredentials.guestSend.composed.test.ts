@@ -152,11 +152,16 @@ it.each(['plain', 'e2ee'] as const)(
         { sessionId, message: 'Question', reply: 'wait', localId, timeoutSeconds: 10 }, { surface: 'cli' });
       const read = await executor.execute('session.input.result.get', { sessionId, localId }, { surface: 'cli' });
       const goal = await executor.execute('session.goal.get', { sessionId }, { surface: 'cli' });
-      const seen = JSON.stringify({ sent, read, goal, signedActions, unexpected });
+      const goalCalls = routed.splice(0);
+      const forked = await executor.execute('session.fork', { sessionId, forkPoint: { type: 'latest' } }, { surface: 'cli', authority: 'present_user' });
+      const seen = JSON.stringify({ sent, read, goal, goalCalls, forked, signedActions, unexpected });
       expect.soft(sent, seen).toMatchObject({ ok: true, result: { status: 'replied', localId, outcome: { kind: 'answer', text: 'The answer' } } });
       expect.soft(read, seen).toMatchObject({ ok: true, result: { ok: true, sessionId, localId, result: { kind: 'final_text', text: 'The answer' } } });
+      // The goal is the running Session's own, so the Session itself is asked.
+      expect.soft(goalCalls, seen).toEqual([{ method: `${sessionId}:session.goal.get`, hostUp: true }]);
       // Work on that Machine itself stays refused.
-      expect.soft(goal, seen).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+      expect.soft(forked, seen).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
+      expect.soft(routed, seen).toEqual([]);
       // A person's own message is not automated input.
       expect.soft(waiting.map(entry => Reflect.get(Object(entry), 'automatedInput')), seen).toEqual([undefined]);
       // The Session stopped. A message starts it again, and so does Resume, which waits at the Home without one.
@@ -210,11 +215,13 @@ it.each(['plain', 'e2ee'] as const)(
       const afterCut = await executor.execute(...resumeRun, person);
       expect.soft(routed.filter(call => call.method === `${sessionId}:execution.run.ensure`), JSON.stringify(afterCut)).toEqual([
         { method: `${sessionId}:execution.run.ensure`, hostUp: true }]);
-      // Rewind is work on that Machine itself: it stays refused and starts nothing.
+      // Rewind starts the stopped Session the same way and is then asked of the Session.
       stopSession('starts');
       const rewound = await executor.execute('session.rollback', { sessionId, target: { type: 'before_user_message', userMessageSeq: 1 } }, person);
-      expect.soft(rewound).toMatchObject({ ok: false, failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } });
-      expect.soft([waiting, routed]).toEqual([[], []]);
+      expect.soft(waiting.map(readEntry), JSON.stringify(rewound)).toEqual([
+        expect.objectContaining({ resumeWhenAvailable: true, opened: SESSION_OPEN_REQUEST_V1 })]);
+      expect.soft(routed.filter(call => call.method === `${sessionId}:session.rollback`), JSON.stringify(rewound)).toEqual([
+        { method: `${sessionId}:session.rollback`, hostUp: true }]);
       // A refused start says so, and nothing is asked of a Session that isn't there.
       stopSession('refuses');
       const refused = await executor.execute(...resumeRun, person);

@@ -284,6 +284,8 @@ import { isModelRefGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ApiTokenDeploymentAuthoringHost } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { isSessionChannelActionV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import type { SessionRollbackRpcParams } from '@happier-dev/protocol/sessions/rollback';
 import { completeUiProjectOpenResult } from './projectOpenResult';
 import { ROLLBACK_RESPONSE_UNAVAILABLE } from './actionResult';
 import { executeOriginalAccountActionTransport, executeOriginalAccountMachineAction, projectPortableActionHomeInput, projectSessionSpawnHome,
@@ -4244,6 +4246,20 @@ function deferActionPort<T>(create: () => T): () => T {
         },
       }),
 
+    sessionRollback: async ({ sessionId, target, mode, signal }, context) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const { serverId, accountLifetime } = accountContext;
+      const stopped = await readAccountSessionControlTarget(accountContext, sessionId, signal);
+      if (stopped.session.active === false) {
+        // A person's Stop holds: only they continue it.
+        if (isSessionHeldByPersonStop(stopped.session)) return { ok: false, errorCode: 'held_by_person', error: 'held_by_person' };
+        const refused = await startStoppedSession(accountContext, stopped, { ...context, ...(signal ? { signal } : {}) });
+        if (refused) return refused;
+      }
+      return await actionSessionRpc<unknown, SessionRollbackRpcParams>({ sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_ROLLBACK,
+        payload: { v: 1, target: target ?? { type: 'latest_turn' }, ...(mode ? { mode } : {}) }, ...(signal ? { signal } : {}) },
+      accountLifetime.scope);
+    },
     checkpointCodeRollback: async ({ request, serverId, signal }) =>
       await withAccountLifetime(signal, ownedSignal => rollbackSessionCheckpointCodeOp({ request, serverId, signal: ownedSignal })),
 
@@ -6737,6 +6753,14 @@ function deferActionPort<T>(create: () => T): () => T {
         return started.ok ? settleActionOutput(actionId, started) : started;
       }, deps.buildApprovalPreview);
 
+  /** That Machine may run the Session without the person's sign-in. What the Session itself serves is then asked of the Session. */
+  const executeAtMachineOrSession = async (actionId: ActionId, input: unknown, machineContext: ActionExecutorContext,
+    context: ActionExecutorContext, confirmInFlow = false) => {
+    const result = await executeMachineAction(actionId, input, machineContext, confirmInFlow);
+    return isActionRefusedWithoutRequesterSignInV1(result) && isSessionChannelActionV1(actionId)
+      ? await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, context) : context) : result;
+  };
+
   const executeAction = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext, confirmInFlow = false) => {
     input = normalizeTerminalHomeInput(actionId, input);
     let resolved = resolveContext(context, input, actionId);
@@ -6759,7 +6783,7 @@ function deferActionPort<T>(create: () => T): () => T {
     if (machineContext && 'ok' in machineContext) return machineContext;
     if (machineContext?.requesterReviewRequired) { resolved = machineContext; machineContext = null; }
     const result = machineContext
-      ? await executeMachineAction(actionId, input, machineContext, confirmInFlow)
+      ? await executeAtMachineOrSession(actionId, input, machineContext, resolved, confirmInFlow)
       : await confirmCarriedReview(actionId, input, resolved,
         await executor.execute(actionId, input, confirmInFlow ? bindPresentUserActionConfirmation(actionId, input, resolved) : resolved));
     return projectVoiceApprovalGuidance(resolved, actionId, result);
@@ -6830,7 +6854,7 @@ function deferActionPort<T>(create: () => T): () => T {
         if (review?.kind === 'settled') return { ...review, result: project(review.result) };
         return { kind: 'ready',
           ...(review?.operation ? { operation: review.operation } : {}),
-          invocation: { run: async () => project(await executeMachineAction(actionId, input, machineContext)) } };
+          invocation: { run: async () => project(await executeAtMachineOrSession(actionId, input, machineContext, resolved)) } };
       }
       // A prepared run reaches the same receiving owner as execute, so its refusal gets the same confirmation.
       const prepared = await executor.prepare(actionId, input, resolved, options);

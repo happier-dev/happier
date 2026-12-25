@@ -602,6 +602,52 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(daemonOpenedRenewedSignIn, 'the daemon opens the same bearer from the requester box').toBe(true);
   });
 
+  it('asks a running Session itself for its goal and a rewind when the computer runs it without the person’s sign-in', async () => {
+    const sessionId = 'session-controls-without-sign-in';
+    const metadata = { path: '/repo', host: 'tester.local', machineId: 'machine-a', flavor: 'claude' } as const;
+    installSession(sessionId, metadata, serverId, 1);
+    await answerSessionSendInputSchema();
+    const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+      sessionStart: 'scoped' } as const;
+    await publishMachineInventoryForTest({ serverId, accountId: 'alice' }, [createHydratedPlainMachineFixture({ id: 'machine-a', accountId: 'bob',
+      machine: { activeAt: Date.now(), presenceProtocolVersion: 1, access } })]);
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'machine-a', status: 'found', machine: {
+      ...createPlainMachineRowFixture({ id: 'machine-a', accountId: 'bob' }), kind: 'persistent', active: true, accessClass: 'full',
+      installationId: 'bob-installation', installationPublicKey: encodeBase64(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey),
+      revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null, access } }] } });
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse() } });
+    const running = storage.getState().sessions[sessionId]!;
+    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: { ...running,
+      agentState: { ...running.agentState, capabilities: { sessionGoalSetSupported: true } } } } });
+    const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => true });
+    const answers = { [SESSION_RPC_METHODS.SESSION_GOAL_SET]: { ok: true }, [SESSION_RPC_METHODS.SESSION_ROLLBACK]: { ok: true, target: { type: 'latest_turn' } } };
+    const previousAnswer = daemonAnswer;
+    const asked: SocketRpcRequestPayload[] = [];
+    daemonAnswer = request => {
+      asked.push(request);
+      const answer = Object.entries(answers).find(([method]) => request.method === `${sessionId}:${method}`);
+      if (!answer) throw new Error(`Unexpected call: ${request.method}`);
+      return answer[1];
+    };
+    try {
+      const goal = await executor.execute('session.goal.set', { sessionId, objective: 'Finish the task' }, context());
+      const rewound = await executor.execute('session.rollback', { sessionId, target: { type: 'latest_turn' } }, context());
+      const seen = JSON.stringify({ goal, rewound, asked });
+      expect.soft(goal, seen).toMatchObject({ ok: true });
+      expect.soft(rewound, seen).toMatchObject({ ok: true });
+      expect.soft(asked.map(request => request.method), seen).toEqual([
+        `${sessionId}:${SESSION_RPC_METHODS.SESSION_GOAL_SET}`, `${sessionId}:${SESSION_RPC_METHODS.SESSION_ROLLBACK}`]);
+      // The person's sign-in never leaves for that computer.
+      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.goal.set'))).toEqual([]);
+      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.rollback'))).toEqual([]);
+      // A fork is work on that computer itself.
+      asked.length = 0;
+      expect.soft(await executor.execute('session.fork', { sessionId }, context())).toMatchObject({ ok: false });
+      expect.soft(asked).toEqual([]);
+    } finally { daemonAnswer = previousAnswer; }
+  });
+
   it.each(['text', 'text, Machine list not settled', 'text, managed folder', 'text while starting', 'text after Stop', 'composer Send after Stop', 'text after Stop, Machine list not settled', 'text after a crash', 'text queued after Stop', 'resume', 'resume, Machine list not settled', 'resume, managed folder', 'resume by an automation', 'resume, start refused', 'resume, computer goes away', 'resume, request cancelled', 'resume, taken before the Session shows', 'resume, access ends', 'reply', 'files', 'files in the composer', 'files gone', 'files after Stop', 'delete'] as const)('sends nothing to a Machine that runs the Session without the person\'s sign-in (%s)', async kind => {
     const sessionId = `session-without-sign-in-${kind.replaceAll(/[^a-z]+/g, '-')}`;
     const composer = kind === 'composer Send after Stop';

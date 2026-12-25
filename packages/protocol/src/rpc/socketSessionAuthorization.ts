@@ -374,6 +374,13 @@ export function readRetainedSessionActionRpcMethodV1(actionId: string): string |
   return rule?.signedSessionEffect === 'retained_custody' ? rule.method : undefined;
 }
 
+const sessionChannelMethods: ReadonlySet<string> = new Set(Object.values(SESSION_RPC_METHODS));
+
+/** Does the running Session itself serve this Action, over its own channel and with its own key? */
+export function isSessionChannelActionV1(actionId: string): boolean {
+  return sessionChannelMethods.has(actionId);
+}
+
 /** These read-only routes may prove Session ownership without acquiring new work authority. */
 export function isAttachedRunObservationSessionRpc(method: string): boolean {
   const unscoped = resolveUnscopedSocketRpcMethod(method);

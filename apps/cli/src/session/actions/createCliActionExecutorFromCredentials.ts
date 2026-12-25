@@ -11,7 +11,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { isSessionChannelActionV1, readSignedSessionActionRpcV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -2777,9 +2777,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const spec = isActionRefusedWithoutRequesterSignInV1(result) ? await loadActionSpec(ActionIdSchema.parse(actionId)) : null;
           const machineAdmission = spec?.originalExecution?.machineAdmission;
           // An input's result is a Home read; that Machine adds nothing to it. A Resume waits at the Home.
-          const servedByHome = spec?.id === SESSION_INPUT_RESULT_GET_ACTION_ID_V1 || spec?.id === SESSION_OPEN_ACTION_ID_V1;
-          if (spec?.executionPlacement !== 'session' || machineAdmission === 'requester_own_work' && !servedByHome
-            || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot) return result;
+          // What the running Session serves itself (a goal, a rewind and more) is asked of it. The Home decides each call by that method's own rule.
+          const servedWithoutMachine = spec !== null && (spec.id === SESSION_INPUT_RESULT_GET_ACTION_ID_V1
+            || spec.id === SESSION_OPEN_ACTION_ID_V1 || isSessionChannelActionV1(spec.id));
+          if (spec?.executionPlacement !== 'session' || !servedWithoutMachine && (machineAdmission === 'requester_own_work'
+            || machineAdmission === 'custodian_only' || spec.originalExecution?.accountRoot)) return result;
         }
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
         let sessionMemoryEnabled: boolean | undefined;

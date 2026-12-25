@@ -131,6 +131,16 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
             expect(buttons(present({ guest: { mayUseComputer: true, sessionActive: false } }))).toEqual([null]);
         });
 
+        it("offers its owner no wait on a computer that can't keep one, and still lets them go on after the reset", () => {
+            const there = { keepsNoWait: true, checkNowSupported: false, canConsumeResetCredit: false, recoveryState: null };
+            const presentation = present(there);
+            expect(buttons(presentation)).toEqual([null]);
+            expect(presentation?.banner.body).toBe('session.usageLimitRecovery.banner.ownerBody');
+            expect(buttons(present({ ...there, hasInterruptedWorkToResume: true, nowMs: usageLimitIssue.usageLimit.resetAtMs + 1 }))).toEqual(['resume_now']);
+            // Another account is chosen on the person's own device.
+            expect(buttons(present({ ...there, lastRuntimeIssue: switchAccountUsageLimitIssue }))).toEqual(['switch_account_now']);
+        });
+
         it('never offers to start a wait or to change the account', () => {
             for (const lastRuntimeIssue of [usageLimitIssue, switchAccountUsageLimitIssue]) {
                 const presentation = present({ lastRuntimeIssue, recoveryState: null, guest: { mayUseComputer: true, sessionActive: true } });

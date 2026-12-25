@@ -402,6 +402,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     canConsumeResetCredit?: boolean;
     /** Set for everybody but the Session's owner. */
     guest?: UsageLimitRecoveryGuest;
+    /** Its computer runs it without its person's sign-in, so nothing there can keep a wait. */
+    keepsNoWait?: boolean;
     recoveryCredits?: ConnectedServiceQuotaRecoveryCreditsV1 | null;
     runtimeWorking?: boolean;
     machineReachable?: boolean;
@@ -460,6 +462,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         waiting: isActiveRecoveryStatus(params.recoveryState?.status),
         checkNowSupported,
     });
+    const mayAct = mayViewerAct(params.guest, mode) && !(params.keepsNoWait && mode === 'enable');
     const poolRecovery = !ready && !waiting ? presentMultiProviderPoolRecovery(params.recoveryState?.multiProviderPoolRecoveryV1,
         params.recoveryState?.lastProbeError, params.nowMs ?? Date.now()) : null;
     const title = poolRecovery ? params.translate(poolRecovery.titleKey) : ready
@@ -472,7 +475,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
-        : params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.body'
+        : params.translate(mayAct ? 'session.usageLimitRecovery.banner.body'
             : 'session.usageLimitRecovery.banner.ownerBody'));
     const actionLabel = params.translate(actionLabelKeyForMode(mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
@@ -519,7 +522,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             // A pool says each provider's own time in its rows, and a limit that has lifted has nothing left to wait for.
             ...(resetAtMs === null && (poolRecovery || ready) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
-            ...(mayViewerAct(params.guest, mode) ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
+            ...(mayAct ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [
                 ...(waitLabel && mode !== 'enable' ? [{
                     kind: 'enable' as const, label: waitLabel, accessibilityLabel: waitLabel,
@@ -538,7 +541,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
                     accessibilityLabel: checkNowLabel,
                     testID: 'session-usageLimit-recovery-checkNow',
                 }] : []),
-                ...(params.guest ? [] : [{
+                ...(params.guest || params.keepsNoWait ? [] : [{
                     kind: rememberActionKind,
                     label: rememberLabel,
                     accessibilityLabel: rememberLabel,

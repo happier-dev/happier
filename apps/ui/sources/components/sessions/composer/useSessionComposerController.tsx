@@ -2189,7 +2189,9 @@ export function useSessionComposerController({
         currentAgentCapabilities: currentLifecycleAgentCapabilities,
     }), [currentLifecycleAgentCapabilities, lifecycleAgentId, session.active, session.lastRuntimeIssue?.agentId,
         session.lastRuntimeIssue?.usageLimit?.connectedService, usageLimitRecoveryMetadata]);
-    const canCheckUsageLimitNow = usageLimitRecoveryOperations.includes('checkNow');
+    // Without its person's sign-in the computer can't open the part of the Session a wait is kept in.
+    const keepsNoUsageLimitWait = !usageLimitRecoveryGuest && isMachineStartedByWaitingInput(sessionMachineRecord);
+    const canCheckUsageLimitNow = !keepsNoUsageLimitWait && usageLimitRecoveryOperations.includes('checkNow');
     const nativeResetCreditOperationSupported = usageLimitRecoveryOperations.includes('consumeResetCredit');
     const resetCreditMachineCustodianId = useServerScopedMachine(
         sessionRouteServerId,
@@ -2300,6 +2302,7 @@ export function useSessionComposerController({
         checkNowSupported: canCheckUsageLimitNow,
         canConsumeResetCredit: canConsumeSessionResetCredit,
         guest: usageLimitRecoveryGuest,
+        keepsNoWait: keepsNoUsageLimitWait,
         recoveryCredits: usageLimitRecoveryCredits,
         runtimeWorking: sessionStatus.state === 'thinking',
         hasActivityAfterRuntimeIssue: sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
@@ -2322,6 +2325,7 @@ export function useSessionComposerController({
         usageLimitRecoveryCredits,
         usageLimitRecoverySettings,
         usageLimitRecoveryGuest,
+        keepsNoUsageLimitWait,
         usageLimitRecoveryState,
     ]);
     const activeUsageLimitRecoveryOperationStatus = usageLimitRecoveryOperationStatus
@@ -2338,6 +2342,7 @@ export function useSessionComposerController({
         checkNowSupported: canCheckUsageLimitNow,
         canConsumeResetCredit: canConsumeSessionResetCredit,
         guest: usageLimitRecoveryGuest,
+        keepsNoWait: keepsNoUsageLimitWait,
         recoveryCredits: usageLimitRecoveryCredits,
         runtimeWorking: sessionStatus.state === 'thinking',
         hasActivityAfterRuntimeIssue: sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
@@ -2361,6 +2366,7 @@ export function useSessionComposerController({
         usageLimitRecoveryCredits,
         usageLimitRecoverySettings,
         usageLimitRecoveryGuest,
+        keepsNoUsageLimitWait,
         usageLimitRecoveryState,
     ]);
     const visibleUsageLimitRecoveryPresentation = usageLimitRecoveryBanner.collapsed
