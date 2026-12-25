@@ -76,7 +76,7 @@ const actions = {
         run: trackMachineHistoryAction((input: ReturnType<typeof labInput.parse>, context) => runLab(input, context, publish)) },
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
-    [ids.indexNowSubmit]: { ...global, surfaces: ['ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'externalSideEffect' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
+    [ids.indexNowSubmit]: { ...global, dangerLevel: 'externalSideEffect' as const, confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
         title: { key: 'bundledPlugins.seo.text.submitPublicUrlsToIndexnow', fallback: 'Submit public URLs to IndexNow' }, inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] },
         confirmation: { title: { key: 'bundledPlugins.seo.text.submitPublicUrls', fallback: 'Submit public URLs' }, body: { key: 'bundledPlugins.seo.text.notifyIndexnowAboutTheSelectedUrlsOr', fallback: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' } },
         hostAccess: ['indexnow-api'], run: trackHistoryAction(submitIndexNow) },
