@@ -104,6 +104,11 @@
       "types": "./dist/database/index.d.ts",
       "default": "./dist/database/index.js"
     },
+    "./database/value-draft": {
+      "happier-source": "./src/database/value-draft/index.ts",
+      "types": "./dist/database/value-draft/index.d.ts",
+      "default": "./dist/database/value-draft/index.js"
+    },
     "./deployment-targets": {
       "happier-source": "./src/deployment-targets/index.ts",
       "types": "./dist/deployment-targets/index.d.ts",

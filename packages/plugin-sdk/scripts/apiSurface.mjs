@@ -37,6 +37,7 @@ const SYMBOL_KINDS = new Set(['type', 'value']);
 const LEAF_ENTRY_BARRELS = new Map([
   ['./actions/external-action-limits', './actions'],
   ['./actions/input-hints', './actions'],
+  ['./database/value-draft', './database'],
   ['./ui/icon-tokens', './ui'],
   ['./ui/theme-surfaces', './ui'],
 ]);

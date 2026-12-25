@@ -1,4 +1,5 @@
-import { DatabaseValueV1Schema, type DatabaseValueV1 } from './projections.js';
+import type { DatabaseValueV1 } from './schemaTypes.js';
+import { DatabaseValueV1Schema } from './valueSchema.js';
 
 /** An editable value can contain an incomplete number or other unbound text. */
 export type DatabaseValueDraft = Readonly<{ type: DatabaseValueV1['type']; text: string; nativeType?: string }>;

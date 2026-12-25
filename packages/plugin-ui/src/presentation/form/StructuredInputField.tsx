@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View } from 'react-native';
 import {
   DatabaseValueV1Schema, readDatabaseValueDraft, toDatabaseValueDraft, type DatabaseValueDraft,
-} from '@happier-dev/plugin-sdk/database';
+} from '@happier-dev/plugin-sdk/database/value-draft';
 import { useOptionalHappierUiLocalization } from '../../environment/context.js';
 import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../environment/interactiveTarget.js';
 import type { HappierUiTheme } from '../../environment/types.js';

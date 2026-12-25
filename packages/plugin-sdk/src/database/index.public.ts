@@ -164,7 +164,7 @@ export { DatabaseTargetsListInputV1Schema } from './projections.js';
 export { DatabaseTargetsListResultV1Schema } from './projections.js';
 export { DatabaseTaskEvidenceV1Schema } from './projections.js';
 export { DatabaseValueRangeV1Schema } from './projections.js';
-export { DatabaseValueV1Schema } from './projections.js';
+export { DatabaseValueV1Schema } from './valueSchema.js';
 export { DatabaseWorktreeTargetV1Schema } from './projections.js';
 export { DatabaseWriteStatementInputV1Schema } from './projections.js';
 

@@ -111,6 +111,7 @@
               "@happier-dev/plugin-sdk",
               "@happier-dev/plugin-sdk/*",
               "!@happier-dev/plugin-sdk/actions/input-hints",
+              "!@happier-dev/plugin-sdk/database/value-draft",
               "!@happier-dev/plugin-sdk/ui/icon-tokens",
               "!@happier-dev/plugin-sdk/ui/theme-surfaces"
             ],

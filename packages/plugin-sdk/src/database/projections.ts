@@ -71,8 +71,7 @@ export const DatabaseCellV1Schema: ProtocolComposableSchema<unknown, DatabaseCel
     projectZodProtocolSchema(databaseValues.DatabaseCellV1Schema);
 export const DatabaseValueRangeV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseValueRangeV1'>> =
     projectZodProtocolSchema(databaseValues.DatabaseValueRangeV1Schema);
-export const DatabaseValueV1Schema: ProtocolComposableSchema<SchemaOutput<'databaseValueV1'>> =
-    projectZodProtocolSchema(databaseValues.DatabaseValueV1Schema);
+export { DatabaseValueV1Schema } from './valueSchema.js';
 export type {
     DatabaseFilterV1,
     DatabaseOrderV1,
