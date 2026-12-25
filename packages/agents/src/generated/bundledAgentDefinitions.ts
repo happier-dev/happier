@@ -3232,6 +3232,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "allowedModes": [
       "default"
     ],
+    "conversationStaysWithProvider": true,
     "defaultMode": "default",
     "dynamicProbe": "auto",
     "nonAcpApplyScope": "next_prompt",
