@@ -1113,8 +1113,7 @@ Home adds the optional `sentByEmbedVisitor` to the receipt of a message that arr
 child credential ([Embedded sessions](embed.md#credential-and-authority-ownership)). The receipt is
 closed, as with `followSetByAnotherPerson`: an unpublished 0.3 App or Session process without the field
 can't read such a message, so the process doesn't answer it until it is updated. No other message changes.
-An older Home omits the field. Its visitors' messages, and those it stored earlier, count as the Session
-owner's, as they did before; update the Home for the visitor's limits to apply. 0.2 has no Embeds. No
+An older Home omits the field. Update Home, App and computers together. 0.2 has no Embeds. No
 client may supply the field: Home builds every receipt itself.
 
 The stored receipt may also carry `embedVisitorMayStartComputer` (`own` or `any`). Home removes it from every
