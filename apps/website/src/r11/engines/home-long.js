@@ -1,6 +1,6 @@
-// The long home (the default): the room, the feature map, six chapters with the example day and its following line, the
+// The long home (the default): the room, the feature tree, six chapters with the example day and its following line, the
 // Bots, the same app on every screen, the toolbox, and the closing argument. It is the hub of the feature pages: every
-// chapter header, ledger row, card and map entry leads to its page (features-index.js names them, page-data.js says which).
+// chapter header, ledger row, card and tree entry leads to its page (features-index.js names them, page-data.js says which).
 // Rendered before home.js wires the parts it owns. /?short=1 shows the short home instead (home-short.js).
 import { isDark, reduced, onTheme, armReveals } from './lab-shim.js';
 import { paintDotIcon, DOT_ICONS } from './doticon.js';
@@ -12,6 +12,7 @@ import { paintFigs, armRise, armLook, resetLook, getCast } from './figures.js';
 import { computeTopologyHTML, mountComputeTopology } from './compute-topology.js';
 import { paintMarks } from './marks-r11.js';
 import { journeyFigHTML, armJourneyFigs } from './journey-figs.js';
+import { mountHomeTree } from './home-tree.js';
 
 export const LONG = document.documentElement.dataset.home !== 'short';
 // The exports other modules call; in the short home they do nothing.
@@ -222,19 +223,7 @@ CHAPTERS.forEach((ch, i) => {
 });
 const ctpRoot = $('#run-anywhere'); if (ctpRoot) mountComputeTopology(ctpRoot);
 armJourneyFigs($('#trail'));
-// ── The capability map: the feature groups (features-index.js GROUPS), each with its job and its lead pages, then the two
-// places Happier runs and one door to every feature. Everything is visible at once and nothing changes on arrival; phones
-// show the same groups as short rows. Each chapter below keeps its own way in through the pill. ─────────────────────────
-const leadHTML = (slug) => { const f = FEATURES[slug]; return `<li><a class="map__lead" href="${featureHref(slug)}">${icon(f.icon, 28)}<span><b>${esc(f.label)}</b><small>${esc(f.hint)}</small></span></a></li>`; };
-const RUNS_ON = [
-  { icon: 'server', title: 'On your own machines', say: 'Free, on hardware you control.', href: featureHref('self-hosting') },
-  { icon: 'cloud', title: 'On Happier Cloud', say: 'Happier runs the relay and your triggers, so nothing has to stay awake.', href: '/plans' },
-];
-$('#map').innerHTML = `<div class="map__groups">${GROUPS.map((g) => `<section class="map__col" aria-labelledby="map-${g.id}">
-  <h3 class="map__t" id="map-${g.id}">${esc(g.label)}</h3><p class="map__say">${esc(g.say)}</p>
-  <ul class="map__leads">${g.lead.map(leadHTML).join('')}</ul></section>`).join('')}</div>
-  <div class="map__foot">${RUNS_ON.map((r) => `<a class="map__run" href="${r.href}">${icon(r.icon, 28)}<span><b>${esc(r.title)}</b><small>${esc(r.say)}</small></span></a>`).join('')}
-  ${go('/features', 'Browse all features')}</div>`;
+mountHomeTree($('[data-tree]'));
 
 // ── The pill: which chapter, every chapter, how long you have ───────────────────────────────────────────────────────
 const pill = $('#pill'), pillBtn = $('#pillBtn'), sheet = $('#pillSheet');

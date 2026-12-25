@@ -14,7 +14,7 @@ export type FeatureItem = {
     href: string;
     icon: string;
     label: string;
-    /** One short line: the menu column, the home map and the /features list all show it. */
+    /** One short line: the menu column and the /features list show it. */
     hint: string;
     /**
      * `door`: the Features menu shows this page behind a right-column door that already links it instead of in its
@@ -27,10 +27,8 @@ export type FeatureGroup = {
     /** Also the group's anchor on /features (`/features#anywhere`) and in every feature page's crumb. */
     id: string;
     label: string;
-    /** The group's job, one sentence (home map, /features section head). */
+    /** The group's job, one sentence (/features section head, short home). */
     say: string;
-    /** The pages the home map names first for this group. */
-    lead: string[];
     items: FeatureItem[];
 };
 
@@ -99,7 +97,7 @@ export function featureHrefFor(slug: string): string {
 
 /**
  * The feature catalog: five groups, each feature in exactly one. This is the one owner of a feature's group, name, short
- * line and icon. The Features menu and phone menu (R11Nav), the /features hub, the home map (engines/home-long.js), the
+ * line and icon. The Features menu and phone menu (R11Nav), the /features hub, the home tree (featureTree.ts, which places every page under a verb), the
  * short home and every feature page's crumb (engines/features-index.js derives GROUPS and FEATURES from it) read it.
  */
 export const FEATURE_GROUPS: FeatureGroup[] = [
@@ -107,7 +105,6 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         id: 'build',
         label: 'Build with agents',
         say: 'Agents, Bots and Workflows that plan, build and review the work.',
-        lead: ['sessions', 'design'],
         items: [
             { slug: 'agents', href: '/features/agents', icon: 'agent', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
             { slug: 'agent-swarms', href: '/features/agent-swarms', icon: 'subagents', label: 'Agent swarms', hint: 'A lead, crews below it, one report back' },
@@ -125,7 +122,6 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         id: 'together',
         label: 'Work together',
         say: 'People, Bots and sessions in the same conversation, wherever it started.',
-        lead: ['boards', 'teams'],
         items: [
             { slug: 'discussions', href: '/features/discussions', icon: 'chat', label: 'Discussions', hint: 'People, Bots & agents in one room' },
             { slug: 'boards', href: '/features/boards', icon: 'apps', label: 'Boards & widgets', hint: 'Kanban, dashboards & custom HTML' },
@@ -139,7 +135,6 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         id: 'hands',
         label: 'Hands on',
         say: 'See what the agent sees, and take over whenever you want.',
-        lead: ['mobile', 'voice'],
         items: [
             { slug: 'computer-use', href: '/features/computer-use', icon: 'pointer', label: 'Computer use', hint: 'See and drive any real desktop' },
             { slug: 'desktop', href: '/features/desktop', icon: 'apps', label: 'Desktop notch & tray', hint: 'Notch HUD, menu bar & capture' },
@@ -155,7 +150,6 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         id: 'anywhere',
         label: 'Run anywhere',
         say: 'Your machines, your models and your keys, set up once.',
-        lead: ['always-on', 'machines'],
         items: [
             { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
             { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },
@@ -173,7 +167,6 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
         id: 'ship',
         label: 'Ship and operate',
         say: 'Deploy what you built, see how people use it, and fix it when it breaks.',
-        lead: ['deployments', 'insights'],
         items: [
             { slug: 'deployments', href: '/features/deployments', icon: 'rocket', label: 'Deployments', hint: 'Repo to production, with previews' },
             { slug: 'app-testing', href: '/features/app-testing', icon: 'check', label: 'App testing', hint: 'An agent tries it, then it’s a test' },

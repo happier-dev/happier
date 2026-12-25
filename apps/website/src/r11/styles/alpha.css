@@ -100,14 +100,14 @@ html.wl-lock { overflow: hidden; }
 .labmode__menu small { font-size: 12px; color: var(--fg-3); }
 @media (prefers-reduced-motion: reduce) { .wl-dialog, .labmode__menu { transition: none; animation: none; } }
 
-/* ── R11 Features mega-menu: the five catalog groups (navigation.ts FEATURE_GROUPS) as five columns, in the home map's
+/* ── R11 Features mega-menu: the five catalog groups (navigation.ts FEATURE_GROUPS) as five columns, in catalog
    order, and the doors in one row under them. Narrower desktops keep three columns, so Run and Ship start a second row. ── */
 .mega--r11 { max-height: calc(100vh - 82px); overflow-y: auto; }
 .mega__in--r11 { padding: 22px 20px 20px; gap: 18px; align-items: start; grid-template-columns: minmax(0, 1fr); }
 .mega__groups--r11 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 8px; row-gap: 18px; padding: 0; }
 .mega__groups--r11 .mega__g h2 { margin: 0 0 6px; padding-left: 6px; font-size: 12px; }
 .mega__groups--r11 .mega__g ul { gap: 1px; }
-/* A title-only index: each feature's short line is on /features and the home map; five columns have no room for it. */
+/* A title-only index: each feature's short line is on /features; five columns have no room for it. */
 .mega__groups--r11 .mega__i { padding: 6px 8px; gap: 10px; grid-template-columns: 20px minmax(0, 1fr); align-items: center; }
 .mega__groups--r11 .mega__i canvas { width: 20px; height: 20px; margin-top: 0; }
 .mega__groups--r11 .mega__i b { font-size: 13.5px; line-height: 1.25; }

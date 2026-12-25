@@ -12,7 +12,7 @@ import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
 /**
  * All Happier 0.3 features: the featured doors, then the five catalog groups (navigation.ts FEATURE_GROUPS, the same
- * groups as the Features menu and the home map), each drawn by the shared feature list (editorialRenderer `extrasListHTML`).
+ * groups as the Features menu), each drawn by the shared feature list (editorialRenderer `extrasListHTML`).
  * Each group's section id is its anchor (`/features#anywhere`).
  */
 export function FeaturesHubPage() {

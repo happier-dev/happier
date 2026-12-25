@@ -1,5 +1,5 @@
 // Every feature page's identity: its catalog entry (group, name, short line, icon) from navigation.ts FEATURE_GROUPS,
-// plus the page's art (palette, sky), its brief and its related doors. The home map, the short home and every feature page
+// plus the page's art (palette, sky), its brief and its related doors. The short home and every feature page
 // read this file. A page's body lives in data/<slug>.js; a slug without one renders a short page from this entry alone.
 //
 // palette: a bot colour from engines/face.js (daybreak lagoon orchid aurora indigo glacier moss sand), used for the
@@ -7,8 +7,8 @@
 import { FEATURE_GROUPS, featureHrefFor } from '../navigation';
 
 // The groups, their membership and each page's name, short line and icon come from the catalog owner, navigation.ts
-// FEATURE_GROUPS. GROUPS is its slug view: { id, label, say, lead, items: [slug] }.
-export const GROUPS = FEATURE_GROUPS.map(({ id, label, say, lead, items }) => ({ id, label, say, lead, items: items.map((item) => item.slug) }));
+// FEATURE_GROUPS. GROUPS is its slug view: { id, label, say, items: [slug] }.
+export const GROUPS = FEATURE_GROUPS.map(({ id, label, say, items }) => ({ id, label, say, items: items.map((item) => item.slug) }));
 const ITEM = Object.fromEntries(FEATURE_GROUPS.flatMap((g) => g.items.map(({ slug, label, hint, icon }) => [slug, { label, hint, icon }])));
 
 /** The two larger doors beside the groups. */

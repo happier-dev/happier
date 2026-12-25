@@ -44,7 +44,7 @@ it('puts every feature in the same one group on /features, in the Features menu 
   const hub = hubGroups(page);
   const menu = menuGroups(page);
 
-  // The hub's sections are the home map's groups, in its order, and each id is the group's anchor (/features#anywhere).
+  // The hub's sections are the catalog's groups, in its order, and each id is the group's anchor (/features#anywhere).
   expect(Object.keys(hub)).toEqual(GROUPS.map((g) => g.id));
   expect(Object.keys(menu)).toEqual(GROUPS.map((g) => g.label));
 
@@ -66,8 +66,6 @@ it('puts every feature in the same one group on /features, in the Features menu 
         `${slug} has no page identity`,
       ).toBeTruthy();
     }
-    // The home map's lead links come from the group they sit under.
-    for (const lead of g.lead) expect(g.items).toContain(lead);
   }
   // Every feature page is in the catalog (the two featured doors are not features).
   expect(

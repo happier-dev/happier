@@ -52,10 +52,7 @@ canvas { display: block; }
 .engines canvas { margin-bottom: 0 !important; }
 .aside { margin: 28px 0 0; color: var(--fg-3); font-size: 15px; }
 
-/* ── The map ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
-.index__head { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 4.4fr); gap: 24px clamp(32px, 6vw, 96px); align-items: end; margin-bottom: clamp(32px, 4vw, 56px); }
-.index .h2 { max-width: 16ch; }
-.index__side > p { margin: 0 0 20px; color: var(--fg-2); font-size: var(--fs-lede); line-height: 1.5; text-wrap: pretty; }
+/* ── How much of the page you want ────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 .depthbox { display: grid; grid-template-columns: auto minmax(200px, 1fr); gap: 10px 16px; align-items: center; }
 .depthbox__q { font-size: 14.5px; font-weight: 500; }
 .depthbox__says { grid-column: 1 / -1; margin: 0; min-height: 1.5em; font-size: 14px; color: var(--fg-3); }
@@ -66,41 +63,6 @@ canvas { display: block; }
 .seg label:hover span { color: var(--fg); }
 .seg input:checked + span { background: var(--fill-2); color: var(--fg); }
 .seg input:focus-visible + span { outline: 2px solid var(--azure); outline-offset: 2px; }
-.map { overflow: hidden; background: var(--sheet); border: 1px solid var(--sheet-edge); border-radius: var(--sheet-r); }
-.map__groups { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); row-gap: 0; }
-/* Each group spans three rows of the shared grid (title, job, leads), so every group's leads start on one line. */
-.map__col { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; min-width: 0; padding: 24px 20px 16px; border-right: 1px solid var(--line); }
-.map__col:last-child { border-right: 0; }
-.map .map__t { font-size: clamp(18px, 1.4vw, 21px); font-weight: 400; line-height: 1.2; letter-spacing: -0.02em; }
-.map__say { margin: 8px 0 18px; font-size: 14.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
-.map__leads { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-.map__lead, .map__run { display: flex; align-items: flex-start; gap: 12px; margin-inline: -10px; padding: 8px 10px; border-radius: var(--r-2); color: var(--fg); transition: background-color .12s; }
-.map__lead:hover, .map__lead:focus-visible, .map__run:hover, .map__run:focus-visible { background: var(--fill); }
-.map__lead canvas, .map__run canvas { flex: none; }
-.map__lead span, .map__run span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.map__lead b, .map__run b { font-size: 15px; font-weight: 500; line-height: 1.3; }
-.map__lead small, .map__run small { font-size: 13.5px; line-height: 1.4; color: var(--fg-3); text-wrap: pretty; }
-/* The footer sits on the groups' grid: each place spans two columns and starts on a column's text edge. */
-.map__foot { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); align-items: start; padding: 12px 0; border-top: 1px solid var(--line); }
-.map__run { grid-column: span 2; margin-inline: 10px; }
-.map__foot .go { justify-self: end; align-self: center; min-height: 44px; margin-right: 20px; }
-@media (max-width: 1100px) {
-  .map__lead small { display: none; }
-  .map__lead { align-items: center; }
-}
-@media (max-width: 899px) {
-  .map__groups { grid-template-columns: minmax(0, 1fr); }
-  .map__col { padding: 16px 16px 10px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .map__col:last-child { border-bottom: 0; }
-  .map .map__t { font-size: 17px; letter-spacing: -0.015em; }
-  .map__say { margin: 4px 0 4px; font-size: 14px; }
-  .map__leads { display: flex; flex-wrap: wrap; gap: 0 16px; }
-  .map__lead { min-height: 44px; padding-block: 6px; white-space: nowrap; }
-  .map__lead canvas { width: 24px !important; height: 24px !important; }
-  .map__foot { grid-template-columns: minmax(0, 1fr); padding: 8px 0 12px; }
-  .map__run { grid-column: auto; margin-inline: 6px; }
-  .map__foot .go { justify-self: start; margin: 4px 16px 0; }
-}
 
 /* ── A chapter: the steady part ─────────────────────────────────────────────────────────────────────────────────────── */
 .ch > .page::before { content: ""; position: absolute; left: -1px; top: -1px; width: 72px; height: 2px; background: var(--ch-hue); }
@@ -364,7 +326,7 @@ canvas { display: block; }
   .cds { grid-template-columns: repeat(min(var(--n, 3), 2), minmax(0, 1fr)); }
 }
 @media (max-width: 899px) {
-  .index__head, .ch__top { grid-template-columns: minmax(0, 1fr); }
+  .ch__top { grid-template-columns: minmax(0, 1fr); }
   .lg { display: block; }
   .lg__proof { display: none; }
   .lg__toggle { display: grid; place-items: center; position: absolute; right: 0; top: 18px; width: 28px; height: 28px; color: var(--fg-3); }
@@ -609,7 +571,6 @@ canvas { display: block; }
 #main .trail { --gap: clamp(64px, 6vw, 96px); }
 .ch__kick { margin-bottom: 12px; }
 .ch__top { align-items: start; margin-bottom: clamp(28px, 3vw, 44px); }
-.s.index > .page { padding-block: clamp(48px, 4.4vw, 68px); }
 #yours .lineup--us { margin-top: clamp(40px, 4.4vw, 64px); }
 .pl__in { padding: clamp(18px, 2.8vw, 40px); }
 /* The stop's main window only; an inset keeps its own width (.win--inset above). */

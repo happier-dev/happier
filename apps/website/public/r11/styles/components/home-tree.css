@@ -1,0 +1,80 @@
+/* The home tree (engines/home-tree-html.js, home-tree.js). The words carry the weight: names in full ink, colour in the icons,
+   structure as a hairline drawn on .tr__bg from where these boxes stand. Below 1160px the tree stands up: one stem, a branch
+   per verb, then what it works with. */
+.s.index > .page { padding-block: clamp(40px, 4vw, 64px); }
+.tr { position: relative; width: min(100%, 1240px); margin-inline: auto; }
+.tr, .tr * { --hc: var(--h, var(--fg-3)); }
+:root[data-theme="light"] .tr, :root[data-theme="light"] .tr * { --hc: var(--hl, var(--fg-3)); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .tr, :root:not([data-theme="dark"]) .tr * { --hc: var(--hl, var(--fg-3)); } }
+.tr__bg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.tr ul { list-style: none; margin: 0; padding: 0; }
+.tr h3 { margin: 0; font-family: var(--sans); }
+.tr a { color: inherit; text-decoration: none; }
+.tr a:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; border-radius: 8px; }
+.tr-line { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* What it works with */
+.tr__with > h3 { font-size: 14px; font-weight: 500; line-height: 1.4; letter-spacing: 0; color: var(--fg-2); }
+.tr-row { position: relative; display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; padding: 9px 0; }
+.tr-row__n { font-size: 13px; line-height: 17px; color: var(--fg-3); white-space: nowrap; transition: color .2s; }
+.tr-row__m { display: flex; flex-wrap: wrap; gap: 8px; color: var(--fg-2); transition: color .2s; }
+.tr-row:hover > *, .tr-row.is-lit > * { color: var(--fg); }
+.tr-mk, .tr-mk svg, .tr-mk i { display: block; width: 16px; height: 16px; }
+/* Some marks carry no fill of their own. */
+.tr-mk svg { fill: currentColor; }
+.tr-mk i { background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+
+/* What it does */
+.tr-verb h3 { font-size: 14px; font-weight: 500; letter-spacing: 0; color: var(--fg-3); transition: color .2s; }
+.tr-verb.is-lit h3 { color: var(--hc); }
+.tr-nd { position: relative; display: inline-flex; align-items: center; gap: 8px; height: 31px; white-space: nowrap; }
+.tr-nd canvas { flex: none; width: 23px; height: 23px; }
+.tr-nd__n { font-size: 15px; letter-spacing: -.01em; opacity: .84; transition: opacity .2s; }
+.tr-nd--lead .tr-nd__n { font-weight: 600; }
+.tr-nd--lead .tr-nd__n, .tr-verb.is-lit .tr-nd__n { opacity: 1; }
+.tr-nd:hover .tr-nd__n, .tr-nd:focus-visible .tr-nd__n { color: var(--hc); }
+
+/* The way on: every feature on one page, and how much of this one you want */
+.tr-foot { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 24px 48px; width: min(100%, 1240px); margin: clamp(32px, 3.4vw, 48px) auto 0; }
+.tr-foot p { margin: 0; }
+.tr-foot__say { max-width: 40ch; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.tr-foot .go { margin-top: 8px; }
+.tr-foot .depthbox { flex: 0 1 440px; }
+
+@media (min-width: 1160px) {
+  .tr { display: grid; grid-template-columns: 350px minmax(0, 1fr); align-items: center; min-height: 920px; }
+  /* The names need the room more than the page's gutter does. */
+  @media (max-width: 1439.98px) { .tr, .tr-foot { width: calc(100% + 2 * (var(--gut) - 16px)); margin-inline: calc(16px - var(--gut)); } }
+  .tr__say { grid-area: 1 / 1; }
+  .tr__say .h2 { max-width: 8em; font-size: clamp(34px, 2.95vw, 44px); margin-bottom: 28px; }
+  .tr__rd { height: 98px; max-width: 326px; }
+  .tr__k { display: flex; align-items: center; gap: 9px; margin: 0 0 6px; font-size: 18px; font-weight: 500; line-height: 1.25; letter-spacing: -.015em; }
+  .tr__k.has-hue::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--hc); }
+  .tr__l { margin: 0; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+  .tr__with { margin-top: 22px; }
+  .tr__with > h3 { margin-bottom: 8px; }
+  .tr__verbs { grid-area: 1 / 1 / 2 / 3; justify-self: end; display: grid; gap: 25px; width: 53%; }
+  .tr-verb { display: grid; grid-template-columns: 15.4% minmax(0, 1fr); transition: opacity .2s; }
+  .tr-verb h3 { padding-left: 8px; line-height: 31px; }
+  .tr-verb ul { display: grid; grid-template-columns: minmax(0, 1.08fr) repeat(2, minmax(0, 1fr)); }
+  .tr.is-looking .tr-verb:not(.is-lit) { opacity: .42; }
+}
+@media (max-width: 1159.98px) {
+  .tr { display: flex; flex-direction: column; }
+  .tr__say { display: contents; }
+  .tr__say .h2 { max-width: 8em; margin-bottom: 24px; }
+  .tr__rd { display: none; }
+  .tr__verbs { display: grid; gap: 16px; padding-top: 72px; }
+  .tr-verb { padding-left: 26px; }
+  .tr-verb h3 { line-height: 24px; }
+  .tr-verb ul { display: flex; flex-wrap: wrap; column-gap: 20px; margin-top: 2px; }
+  .tr-nd { height: 40px; }
+  .tr__with { order: 1; margin-top: 32px; padding-top: 24px; border-top: 1px solid var(--line); }
+  .tr__with > h3 { margin-bottom: 6px; font-size: 15px; color: var(--fg); }
+  .tr-row { grid-template-columns: 104px minmax(0, 1fr); padding: 12px 0; }
+  .tr-row__n { font-size: 14px; line-height: 18px; }
+  .tr-row__m { gap: 10px 11px; }
+  .tr-mk, .tr-mk svg, .tr-mk i { width: 18px; height: 18px; }
+}
+@media (max-width: 679.98px) { .tr-foot .depthbox { flex-basis: 100%; } }
+@media (prefers-reduced-motion: reduce) { .tr *, .tr { transition: none; } }

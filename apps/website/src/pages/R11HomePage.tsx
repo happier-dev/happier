@@ -13,6 +13,7 @@ export function R11HomePage() {
             <link rel="stylesheet" href="/r11/styles/r6.css" />
             <link rel="stylesheet" href="/r11/styles/intro.css" />
             <link rel="stylesheet" href="/r11/styles/day-strip.css" />
+            <link rel="stylesheet" href="/r11/styles/components/home-tree.css" />
             <link rel="stylesheet" href="/r11/styles/components/step-rail.css" />
             <link rel="stylesheet" href="/r11/styles/components/journey-figs.css" />
             {STYLE ? <style dangerouslySetInnerHTML={{ __html: STYLE }} /> : null}
