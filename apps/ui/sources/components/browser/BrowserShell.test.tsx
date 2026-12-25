@@ -2935,7 +2935,7 @@ describe('BrowserShell', () => {
     await screen.pressByTestIdAsync('browser-shell-viewport-phone');
     // Selection commits after the shared menu closes and restores focus.
     await vi.waitFor(() => expect(onCommand).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'setViewport',
-      browserSessionId: 'browser_session_1', viewId: 'view_1', emulation: { kind: 'preset', presetId: 'phone' } })));
+      browserSessionId: 'browser_session_1', viewId: 'view_1', viewerId: 'stream_1', emulation: { kind: 'preset', presetId: 'phone' } })));
     await vi.waitFor(() => expect(sendDaemonCommand).toHaveBeenLastCalledWith(expect.objectContaining({
       kind: 'setViewport', emulation: { kind: 'preset', presetId: 'phone' },
     })));

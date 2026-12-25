@@ -457,6 +457,11 @@ export function BrowserShell(props: Readonly<{
     });
     const showLaunchpad = !activeView;
     const streamedChrome = useBrowserStreamedChrome(props.streamedBrowserRuntime ?? null);
+    // Every command says which screen it comes from: whoever types an address or presses Back has the page.
+    const viewerId = streamedChrome?.viewerId;
+    const onShellCommand = props.onCommand;
+    const onCommand = React.useCallback((command: BrowserCommandV1) =>
+        onShellCommand(viewerId ? { ...command, viewerId } : command), [onShellCommand, viewerId]);
     const streamedFirstUse = streamedChrome?.firstUse;
     const firstUseConnecting = streamedFirstUse === 'preparing' || streamedFirstUse === 'opening' ? streamedFirstUse : null;
     const activeLocalPreviewMachineId = activeView?.target.kind === 'localServicePreview'
@@ -497,13 +502,13 @@ export function BrowserShell(props: Readonly<{
     const urlFieldRef = React.useRef<BrowserUrlFieldHandle | null>(null);
     const dispatchViewCommand = React.useCallback((kind: 'goBack' | 'goForward' | 'reload' | 'stop' | 'closeView') => {
         if (!activeView) return;
-        return props.onCommand({
+        return onCommand({
             kind,
             commandId: createCommandId(kind, activeView.viewId),
             browserSessionId: activeView.browserSessionId,
             viewId: activeView.viewId,
         });
-    }, [activeView?.browserSessionId, activeView?.viewId, props.onCommand]);
+    }, [activeView?.browserSessionId, activeView?.viewId, onCommand]);
 
     const dispatchNavigate = React.useCallback((url: string) => {
         if (!activeView) {
@@ -519,14 +524,14 @@ export function BrowserShell(props: Readonly<{
             onNavigateInPlace(target, { platform: props.platform });
             return;
         }
-        props.onCommand({
+        onCommand({
             kind: 'navigate',
             commandId: createCommandId('navigate', activeView.viewId),
             browserSessionId: activeView.browserSessionId,
             viewId: activeView.viewId,
             url,
         });
-    }, [activeView, props]);
+    }, [activeView, onCommand, props]);
 
     const desktopNativeDevtoolsAvailable = Boolean(props.onOpenDevtools)
         && canOpenDesktopBrowserDevtools(activeView, props.desktopWebViewAvailability);
@@ -683,14 +688,14 @@ export function BrowserShell(props: Readonly<{
     const viewportEmulation = streamedChrome?.viewport?.emulation ?? null;
     const selectViewport = React.useCallback((emulation: BrowserViewportEmulationV1) => {
         if (!viewportView) return;
-        props.onCommand({
+        onCommand({
             kind: 'setViewport',
             commandId: createCommandId('setViewport', viewportView.viewId),
             browserSessionId: viewportView.browserSessionId,
             viewId: viewportView.viewId,
             emulation,
         });
-    }, [props.onCommand, viewportView]);
+    }, [onCommand, viewportView]);
     // While the agent drives its own (daemon) browser the page is moving under it: the page tools
     // step out of the chrome until the person has the page (lab `browser` A/H). The controller is the
     // daemon's, already in the view state.
@@ -699,8 +704,8 @@ export function BrowserShell(props: Readonly<{
     const onAddressEdit = React.useCallback(() => {
         if (!toolbar.canNavigate || !agentDrivesPage || !activeView?.automationController) return;
         const { browserSessionId, viewId } = activeView;
-        props.onCommand({ kind: 'takeControl', commandId: createCommandId('takeControl', viewId), browserSessionId, viewId });
-    }, [activeView, agentDrivesPage, props.onCommand, toolbar.canNavigate]);
+        onCommand({ kind: 'takeControl', commandId: createCommandId('takeControl', viewId), browserSessionId, viewId });
+    }, [activeView, agentDrivesPage, onCommand, toolbar.canNavigate]);
     // The page tools act on the page in view. The launchpad has no page, so they are not offered there
     // (a disabled pair could only say the target cannot be opened, which is not what the launchpad is).
     const browserContextPresent = Boolean(props.browserContext) && Boolean(activeView) && !agentDrivesPage;
@@ -925,7 +930,7 @@ export function BrowserShell(props: Readonly<{
             size={controlMetrics.size}
             iconSize={controlMetrics.iconSize}
             spread={phone}
-            onSelect={(emulation) => props.onCommand({
+            onSelect={(emulation) => onCommand({
                 kind: 'setViewport',
                 commandId: createCommandId('setViewport', viewportView.viewId),
                 browserSessionId: viewportView.browserSessionId,
@@ -1073,13 +1078,12 @@ export function BrowserShell(props: Readonly<{
                             : null}
                         onCommand={isDaemonAuthoritativeBrowserView(activeView)
                             && !(props.daemonControlAvailable ?? Boolean(props.browserContext?.daemonControl?.sendCommand))
-                            || props.interactionEnabled === false ? undefined : props.onCommand}
+                            || props.interactionEnabled === false ? undefined : onCommand}
                         onCheckAgain={props.interactionEnabled === false ? undefined : props.onCheckAgain}
                         agent={props.agent ?? null}
                         ended={chromeTabEnd ?? undefined}
                         pageRect={streamedPageRect}
                         viewerControlling={props.interactionEnabled === false ? false : streamedChrome?.viewerControlling ?? null}
-                        viewerId={streamedChrome?.viewerId}
                         compact={chromeDensity.collapsed}
                         nowMs={props.browserAutomation?.nowMs ?? props.nowMs}
                     />

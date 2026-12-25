@@ -40,7 +40,7 @@ function view(controller: 'agent' | 'human', controlEpoch: number): BrowserContr
 }
 
 function Surface({ currentView, enabled = true, viewer }: Readonly<{ currentView: BrowserControlViewState; enabled?: boolean;
-    viewer?: Readonly<{ viewerControlling: boolean; viewerId: string }> }>) {
+    viewer?: Readonly<{ viewerControlling: boolean }> }>) {
     const sendDaemonCommand = useBrowserDaemonControlTransport({ machineId: 'machine_1', serverId: 'server_1' });
     const execute = createActionExecutor(createActionExecutorBoundaryFixture({
         isActionEnabled: () => enabled,
@@ -175,12 +175,12 @@ describe('BrowserShellPresence daemon takeover', () => {
         rpc.mockReset();
         rpc.mockResolvedValue({ v: 1, commandId: 'take', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] });
         const screen = await renderScreen(<Surface currentView={view('human', 5)}
-            viewer={{ viewerControlling: false, viewerId: 'this-screen' }} />);
+            viewer={{ viewerControlling: false }} />);
         expect(screen.getTextContent()).toContain('browserPresence.interaction.otherViewerTitle');
         expect(screen.findHostByTestId('p-hand-back')).toBeNull();
         await screen.pressByTestIdAsync('p-take-control');
-        expect(JSON.stringify(rpc.mock.calls)).toContain('"viewerId":"this-screen"');
-        await screen.update(<Surface currentView={view('human', 5)} viewer={{ viewerControlling: true, viewerId: 'this-screen' }} />);
+        expect(JSON.stringify(rpc.mock.calls)).toContain('takeControl');
+        await screen.update(<Surface currentView={view('human', 5)} viewer={{ viewerControlling: true }} />);
         expect(screen.getTextContent()).toContain('browserPresence.youHaveControl');
         expect(screen.findHostByTestId('p-hand-back')).toBeTruthy();
     });

@@ -117,8 +117,6 @@ export function BrowserShellPresence(props: Readonly<{
      * this stream; `false` while another viewer drives it. Null where no stream says.
      */
     viewerControlling?: boolean | null;
-    /** This viewer's live stream: Take control gives control to it. */
-    viewerId?: string;
     nowMs?: () => number;
     testID: string;
 }>): React.ReactElement | null {
@@ -166,8 +164,7 @@ export function BrowserShellPresence(props: Readonly<{
 
     const nowMs = props.nowMs;
     const takeControl = React.useCallback(async (): Promise<HappierPresenceTakeControlResult> => {
-        const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey,
-            ...(props.viewerId ? { viewerId: props.viewerId } : {}) });
+        const result = await props.onCommand?.({ kind: 'takeControl', commandId: `take-control:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
         if (!result) return { status: 'failed' };
         if (!result.ok) {
             const presentation = presentActionExecutionFailure(result, t('browserPresence.stopUnconfirmed'), { closedCodesOnly: true });
@@ -185,7 +182,7 @@ export function BrowserShellPresence(props: Readonly<{
         }
         const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(result.result);
         return { status: dispatched.success && dispatched.data.status === 'dispatched' ? 'accepted' : 'failed' };
-    }, [nowMs, props.onCommand, props.viewerId, view.viewId, viewKey]);
+    }, [nowMs, props.onCommand, view.viewId, viewKey]);
     const handBack = React.useCallback(() => {
         void props.onCommand?.({ kind: 'handBack', commandId: `hand-back:${view.viewId}:${nowMs?.() ?? Date.now()}`, ...viewKey });
     }, [nowMs, props.onCommand, view.viewId, viewKey]);

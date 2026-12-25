@@ -147,6 +147,20 @@ describe('browser automation daemon service', () => {
     } finally { service.dispose(); }
   });
 
+  it('gives control to the screen that types an address, also from the screen that had it', async () => {
+    const service = createBrowserAutomationDaemonService({ adapter: readOnlyAdapter() });
+    const [anna, ben] = [{ ...view, viewerId: 'anna' }, { ...view, viewerId: 'ben' }];
+    const dispatched = { v: 1, commandId: 'go', status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } as const;
+    try {
+      service.registerViewer(anna);
+      service.registerViewer(ben);
+      await service.recordHumanInput({ ...ben, authority: 'present_user' });
+      await service.executeControlCommand({ kind: 'navigate', commandId: 'go', url: 'https://example.test/', ...anna }, 'present_user', async () => dispatched);
+      expect(service.isViewerControlling(anna)).toBe(true);
+      expect(service.isViewerControlling(ben)).toBe(false);
+    } finally { service.dispose(); }
+  });
+
   it('retains human control when the physical pointer release is unknown so hand back can be retried', async () => {
     let releaseFails = true;
     const service = createBrowserAutomationDaemonService({ adapter: { ...readOnlyAdapter(), releaseInput: async () => {
