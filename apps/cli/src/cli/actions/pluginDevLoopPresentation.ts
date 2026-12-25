@@ -26,6 +26,10 @@ export const PLUGIN_DEV_LOOP_CLI_PRESENTATION: ActionCliPresentation = {
         details: change,
       };
     }
+    if (change?.kind === 'dataRemovalPartial') {
+      return { errorCode: 'plugin_data_removal_partial', errorMessage:
+        'Plugin data removal stopped after a partial daemon-owned change. Retrying the same confirmed command is safe.', details: change };
+    }
     if (change?.kind === 'outcomeUnknown') {
       return { errorCode: 'outcome_unknown', details: change };
     }
@@ -48,6 +52,9 @@ export const PLUGIN_DEV_LOOP_CLI_PRESENTATION: ActionCliPresentation = {
         packageName: details.packageName,
         registryProfileId: details.registryProfileId,
       };
+    }
+    if (failure.errorCode === 'plugin_data_removal_partial' && details) {
+      return { causeCode: details.causeCode, completed: details.completed, pending: details.pending };
     }
     if (failure.errorCode === 'failed' && details) {
       return {

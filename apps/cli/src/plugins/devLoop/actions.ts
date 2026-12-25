@@ -626,7 +626,7 @@ export async function executePluginDevLoopAction(
     return {
       ok: true,
       kind: 'plugins_install',
-      outcome: 'applied',
+      ...(readBoolean(input, 'dryRun') ? { dryRun: true } : { outcome: 'applied' }),
       alreadyInstalled: result.alreadyInstalled,
       plugin: summarizeCatalogEntry(result.entry),
       change: result.change,

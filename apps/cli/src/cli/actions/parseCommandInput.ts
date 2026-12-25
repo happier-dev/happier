@@ -357,6 +357,8 @@ export function composeActionCliInput(params: Readonly<{
     boundOverlay = candidate as Readonly<Record<string, unknown>>;
   } catch (error) {
     if (error instanceof z.core.$ZodError) return schemaFailure(error);
+    // A binder refuses what the caller typed with a plain Error; any other class is a fault.
+    if (error instanceof Error && error.constructor === Error) return failure(error.message);
     throw error;
   }
 
