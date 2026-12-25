@@ -40,6 +40,8 @@ describe('serverFetch endpoint supervision', () => {
                 : runtimeFetchWithServerReachability({ serverUrl: 'https://api.example.test', token, url: 'https://api.example.test/resource', init: {} });
             await vi.advanceTimersByTimeAsync(0);
             const previous = pool.peekServerReachabilityScope('https://api.example.test', token);
+            // The selected route goes away, then its replacement starts a new supervision.
+            await pool.withdrawServerReachabilityTransport('https://api.example.test', token);
             await pool.startServerReachabilitySupervisor({ serverUrl: 'https://api.example.test', token,
                 runtimeOrigin: 'https://replacement-transport.example.test' });
             expect(pool.peekServerReachabilityScope('https://api.example.test', token)?.generation).not.toBe(previous?.generation);
@@ -225,12 +227,14 @@ describe('serverFetch endpoint supervision', () => {
 
     it('reports failures to the endpoint supervisor when runtimeFetch throws during an online phase', async () => {
         vi.useFakeTimers();
+        let homeGone = false;
         const client = await import('./client');
         const runtimeFetchMock = vi.fn(async (input: RequestInfo | URL) => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : String(input);
-            if (url.includes('/health') || url.includes('/v1/auth/ping')) {
-                return new Response(null, { status: 200, headers: new Headers() });
-            }
+            const check = url.includes('/health') || url.includes('/v1/auth/ping');
+            if (check && !homeGone) return new Response(null, { status: 200, headers: new Headers() });
+            // One failed request asks the Home again; only a Home that doesn't answer that is offline.
+            homeGone = true;
             throw new Error(
                 'Request failed: https://user:pass@api.example.test/v1/sessions?access_token=secret Authorization: Bearer very-secret-token',
             );

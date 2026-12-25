@@ -17,6 +17,7 @@ import { AppState, Platform } from 'react-native';
 import { probeAuthenticatedServerAuthPingEndpoint, type AppliedAuthPingBearer } from '@/sync/api/capabilities/probeAuthenticatedServerAuthPingEndpoint';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
+import { sanitizeEndpointErrorMessage } from './sanitizeEndpointErrorMessage';
 import { ANOTHER_MACHINE_FAILURE, checkPlainHttpHome, readPlainHttpHomeIdentity } from './plainHttpHomeCheck';
 import { doesHomeUrlRequireSelectedTransport, resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -703,7 +704,9 @@ async function probeReachabilityEntry(entry: ReachabilitySupervisorEntry, token:
         signal: entry.probeLifetime.signal,
         ...(readToken ? { appliedBearer: { readToken, onProbedBearer: sent => { bearer = sent; } } } : {}),
     });
-    return { probe, bearer };
+    // A platform's network error can quote the whole address or a header; people and logs read this message.
+    return { probe: probe.status !== 'ready' && probe.errorMessage
+        ? { ...probe, errorMessage: sanitizeEndpointErrorMessage(probe.errorMessage) ?? undefined } : probe, bearer };
 }
 
 async function probeCurrentReachabilityEntry(entry: ReachabilitySupervisorEntry): Promise<ReadinessProbeResult> {
