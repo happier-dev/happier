@@ -81,7 +81,10 @@ export default defineConfig({
     },
     // Cross-owner DB contracts exercise the real CLI consumer against server
     // routes. Resolve each importer's own alias without scanning Expo projects.
-    resolve: { alias: [createWorkspaceHostSourceAlias(resolve(__dirname, '../..'), resolve(__dirname, './sources'))] },
+    resolve: { alias: [
+        // A journey may confirm through the App's own code; outside the App its Expo adapters have Node versions.
+        { find: '@/platform/randomUUID', replacement: resolve(__dirname, '../ui/sources/platform/randomUUID.node.ts') },
+        createWorkspaceHostSourceAlias(resolve(__dirname, '../..'), resolve(__dirname, './sources'))] },
     plugins: [generatedFilesPlugin, serverWorkspacePackageSourcesPlugin, cliWorkspacePackageSourcesPlugin, tsconfigPaths({ projects: [
         resolve(__dirname, "./tsconfig.vitest.json"), resolve(__dirname, "../cli/tsconfig.json"),
     ] })],

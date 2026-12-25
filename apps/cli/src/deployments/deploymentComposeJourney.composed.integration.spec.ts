@@ -872,6 +872,7 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
     type HomeHttpObservation = Readonly<{ method: string; path: string; status: number }>;
     let observeRootHttp: ((observation: HomeHttpObservation) => void) | undefined;
     let beforeHomeResponse: ((observation: HomeHttpObservation, payload: unknown) => Promise<void>) | undefined;
+    const homeEnv = createEnvKeyScope(['HAPPIER_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
     beforeAll(async () => {
         home = await createDeploymentSocketHome({ encryptionMode: 'e2ee', enrollPqAccount: true,
             prepareMachineContent: (encryptionKey, metadata) => createMachineContentCodec({ encryptionMode: 'e2ee',
@@ -894,8 +895,11 @@ describe.skipIf(process.platform !== 'linux')('personal Compose deployment conti
                         path: new URL(request.url, 'https://home.invalid').pathname, status: reply.statusCode });
                 });
             } });
+        // Plugin Actions reach the Home this process is configured for.
+        homeEnv.patch({ HAPPIER_SERVER_URL: home.baseUrl, HAPPIER_ACTIVE_SERVER_ID: home.serverId });
+        reloadConfiguration();
     });
-    afterAll(async () => { if (home) await home.close(); });
+    afterAll(async () => { homeEnv.restore(); reloadConfiguration(); if (home) await home.close(); });
     it.each(['stored', 'stored-no-health', 'repository', 'folder-git', 'folder-plain', 'stored-pulling', 'railpack', 'railpack-offline', 'railpack-committing', 'railpack-offline-committing'] as const)('prepares a native deployment through MCP from %s without caller Machine custody or managed enrollment', async sourceKind => {
         const cleanup: Array<() => Promise<void>> = [];
         try {
@@ -2364,7 +2368,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 firstTargetLink: { machines: [{ machineId: controllerMachineId, installationId: controllerInstallationId }],
                     ...await prepareContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) },
             });
-            expect(unmanagedCreated.ok).toBe(true);
+            expect(unmanagedCreated.ok, unmanagedCreated.ok ? undefined : unmanagedCreated.errorCode).toBe(true);
             expect(managedRetentionMutations - beforeUnmanagedMutations).toBe(0);
             expect(await readManagedAllocation()).toMatchObject({ id: beforeUnmanagedRetention.id,
                 intentRevision: beforeUnmanagedRetention.intentRevision, retention: beforeUnmanagedRetention.retention,
