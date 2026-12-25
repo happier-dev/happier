@@ -1022,8 +1022,11 @@ it.each([...requesterProviderActions.flatMap(action => (['before enabling', 'ena
   }
 });
 
-it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching off', 'binding status', 'model list'] as const)
-  .map(name => ({ mode, name }))))('runs $name from a $mode guest’s own terminal as that guest', async ({ mode, name }) => {
+it.each([...(['e2ee', 'plain'] as const).flatMap(mode => [
+  ...(['enabling', 'switching off', 'binding status', 'model list'] as const).map(name => ({ mode, name, signIn: 'account' as const, askFirst: false })),
+  { mode, name: 'switching off' as const, signIn: 'terminal' as const, askFirst: false },
+]), { mode: 'plain' as const, name: 'switching off' as const, signIn: 'terminal' as const, askFirst: true },
+])('runs $name from a $mode guest’s own terminal as that guest ($signIn sign-in, asks first: $askFirst)', async ({ mode, name, signIn, askFirst }) => {
   await withConfiguredDaemonTestHome({ prefix: 'guest-terminal-provider-' }, async () => {
     resetActiveAccountSettingsSnapshotForTests();
     resetInMemoryAccountSettingsContextForTests();
@@ -1049,7 +1052,13 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching of
       ...(name === 'switching off' ? { enabled: false } : {}) };
     const events: string[] = [];
     const writes: unknown[] = [];
-    const target = await home(mode, events, { originalOwnAction: actionId, switchedRequesterInput: input,
+    const approvals = fastify();
+    if (askFirst) {
+      registerPlainArtifactRoutes(approvals, 'bob');
+      await approvals.ready();
+    }
+    const target = await home(mode, events, { originalOwnAction: actionId, switchedRequesterInput: input, authenticationKind: signIn,
+      ...(askFirst ? { artifacts: approvals } : {}),
       requesterProviderCatalog: sealProviderConnectionsContentV1(mode === 'plain' ? { mode, catalog, material: null, writePolicy: admitAccountWritePolicy({ mode }) }
         : { mode, catalog, material: { type: 'contentRoot', contentRoot }, writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }) }),
       ...(mode === 'e2ee' ? { requesterAccountScopedWriteV2At: 1,
@@ -1060,12 +1069,17 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching of
     // As the `actions invoke` command with its `--machine-id`.
     const command = name === 'switching off';
     const executor = createCliActionExecutorFromCredentials({ serverId: 'home', ...(command ? { externalActionClient: true } : {}), serverApiUrl: target.url, serverIdentityId: homeIdentityId,
-      credentials: { token: token(), credentialProvenance: 'stored_session', encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null },
-      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+      credentials: { token: token(signIn), credentialProvenance: 'stored_session', encryption: mode === 'plain' ? null
+        : signIn === 'account' ? { type: 'legacy', secret }
+          : { type: 'dataKey', publicKey, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret), contentRoot } },
+      actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
+        ...(askFirst ? { actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } } : {}) }), getAccountSettings: () => accountSettingsParse({}) },
       resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
         features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
     });
-    const result = await executor.execute(actionId, input, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+    const result = await executor.execute(actionId, input, { surface: 'cli', actionCaller: { kind: 'host' },
+      // The command itself names no authority; the paired sign-in has to settle it.
+      ...(signIn === 'account' ? { authority: 'present_user' as const } : {}),
       ...(command ? { externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } as const } : {}),
       serverId: 'home', serverIdentityId: homeIdentityId, actionRequestId: 'request-1' });
     const savedCatalog = () => {
@@ -1073,6 +1087,13 @@ it.each((['e2ee', 'plain'] as const).flatMap(mode => (['enabling', 'switching of
       const { content } = ProviderConnectionsRowMutationV1Schema.parse(writes[0]);
       return openProviderConnectionsContentV1({ mode, content, material: mode === 'plain' ? null : { type: 'contentRoot', contentRoot } });
     };
+    if (askFirst) {
+      // The saved answer of the person wins over their typed command, and nothing changes before they decide.
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
+      expect(target.readReceived()).toBeUndefined();
+      expect(writes).toEqual([]);
+      return;
+    }
     if (name === 'switching off') {
       // The friend's computer holds neither the guest's Provider list nor their Settings, so it is not asked.
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'success', action: 'setEnabled' } });
@@ -1797,7 +1818,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       return respond({ resources: options.requesterSavedSecrets.resources.filter(({ resourceId }) => ids.includes(resourceId)) });
     }
     if (request.url === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && options.requesterProviderCatalog) {
-      const requester = request.headers.authorization === `Bearer ${token()}`;
+      // Home keeps the list for the Account behind the sign-in, a paired terminal's too.
+      const requester = request.headers.authorization === `Bearer ${token(options.authenticationKind)}`;
       options.onProviderRequest?.(request.method, requester);
       if (request.method === 'POST' && requester && options.onProviderCatalogWrite) {
         let raw = '';
