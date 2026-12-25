@@ -59,7 +59,7 @@ import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { AutomationRunCauseSchema } from '@happier-dev/protocol';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
-import { forgetStoppedScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { readKeptScopedSession, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
@@ -188,6 +188,8 @@ async function createFixture(homeNames: keyof typeof secrets,
       contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(32).fill(45)), ...homeProof }) };
     if (path.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
     const row = [...rows.values()].find(({ id }) => path === `/v2/sessions/${id}`);
+    // As the Home answers a computer about a Session that was moved away from it or deleted.
+    if (!row && /^\/v2\/sessions\/[^/]+$/u.test(path)) return { status: 404, data: { error: 'Session not found' } };
     if (!row) throw new Error(`Unexpected GET ${path}`);
     order.push('attach');
     // The computer's own sign-in gets the key sealed to the computer, never the guest's own copy.
@@ -657,9 +659,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
       f.home.keyCopy = encodeBase64((await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey: randomBytes(32), randomBytes,
         installation: { homeId, accountId: 'alice', machineId, installationId, installationXWingPk: f.home.installationXWingPk }, scope: { purpose: 'session', sessionId } }))!);
       expect(await due(named)).toEqual(refused('target_unavailable'));
-      // It runs on another computer now, or was deleted.
+      // It runs on another computer now, or was deleted: the Home has it here no more, so this computer keeps nothing of it either.
       await removeSessionMarker(trackingKey);
-      await forgetStoppedScopedSession(sessionId);
+      f.rows.clear();
+      expect(await due(named)).toEqual(refused('workflow_conversation_unavailable'));
+      expect(await readKeptScopedSession(sessionId)).toBeNull();
       expect(await due(named)).toEqual(refused('workflow_conversation_unavailable'));
     });
   });

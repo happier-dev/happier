@@ -50,6 +50,14 @@ export async function openKeptWorkflowSession(input: Readonly<{
   const signed = await readScopedSessionHomeAuthority(home, requester);
   const opened = signed && await openRestrictedDaemonSession({ sessionId, binding: requester.start.binding, authority: signed.authority,
     token: home.token, sessionKeyDigest: requester.sessionKeyDigest });
+  if (signed && !opened) {
+    // Moved to another computer or deleted, which no later start changes; or only out of reach for now.
+    const [{ readDetailProof, readScopedSessionHere }, { runWithServerHttpBaseUrl }] = await Promise.all([
+      import('../sessions/reopenScopedSession'), import('@/api/client/serverHttpBaseUrl')]);
+    const here = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () =>
+      readScopedSessionHere(home, kept, () => readDetailProof(signed.authority, sessionId))).catch(() => undefined);
+    if (here === null) return 'workflow_conversation_unavailable';
+  }
   if (opened?.material.mode !== 'e2ee') return 'target_unavailable';
   const { dataEncryptionKey } = opened.material;
   try { return { sessionId, dataKey: encodeBase64(dataEncryptionKey) }; } finally { dataEncryptionKey.fill(0); }

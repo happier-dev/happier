@@ -80,7 +80,7 @@ export async function reportScopedSessionGivenUp(host: ScopedSessionHost, sessio
 
 type ScopedSessionAuthority = NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>['authority'];
 
-const readDetailProof = (authority: ScopedSessionAuthority, sessionId: string) =>
+export const readDetailProof = (authority: ScopedSessionAuthority, sessionId: string) =>
   authority.authorizeRequest({ method: 'GET', path: `/v2/sessions/${encodeURIComponent(sessionId)}` });
 
 async function readAnsweredSinceMove(host: ScopedSessionHost, authority: ScopedSessionAuthority, sessionId: string, atSeq: number): Promise<boolean> {
@@ -99,21 +99,23 @@ async function reportFailedStart(host: ScopedSessionHost, authority: ScopedSessi
 }
 
 /**
- * Reads the request that waits at the Home. Without access nothing runs, but the owner can let the person in again, so
- * only a Session that is gone or moved to another computer is forgotten.
+ * Reads the Session from the Home as this Machine's own. Without access nothing runs, but the owner can let the person
+ * in again, so only a Session that is gone or moved to another computer is forgotten. Null for that one.
  */
-async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
-  const { sessionId } = stopped;
+export async function readScopedSessionHere(host: Pick<ScopedSessionHost, 'token'>, { sessionId }: Pick<StoppedScopedSession, 'sessionId'>, detailProof: DetailProof) {
   const detail = await fetchRestrictedSessionAttachDetail({ token: host.token, sessionId,
     reason: 'manual-recovery', resolveAuthorizationHeaders: detailProof }).catch((error: unknown) => {
     if (readHomeRefusalCode(error) === 'credential_scope_denied') return 'no_access' as const;
     throw error;
   });
-  if (detail === 'no_access') return null;
-  if (!detail) {
-    await forgetStoppedScopedSession(sessionId);
-    return null;
-  }
+  if (!detail) await forgetStoppedScopedSession(sessionId);
+  return detail;
+}
+
+/** Reads the request that waits at the Home. */
+async function readWaitingRequest(host: ScopedSessionHost, stopped: StoppedScopedSession, detailProof: DetailProof): Promise<ScopedReopenRequest | null> {
+  const detail = await readScopedSessionHere(host, stopped, detailProof);
+  if (!detail || detail === 'no_access') return null;
   const waiting = detail.session.pendingActivationAuthorization;
   const { machineId, installationId } = stopped.scopedSessionRequester.attribution;
   return waiting?.status === 'waiting' && waiting.admittedTarget?.machineId === machineId
