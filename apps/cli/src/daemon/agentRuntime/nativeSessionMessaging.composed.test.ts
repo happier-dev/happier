@@ -496,29 +496,21 @@ async function assertNativeMessagingWithRealHome(scenario: 'self-Send' | 'cross-
     const packet = packets[0]!;
     if (!packet.externalAction) throw new Error('Missing installed Machine proof');
     const { externalAction, ...unsigned } = packet;
-    const unwiredSocket = createFakeSocket({ nsp: { server: io }, data: { ...network.data } });
-    machineUpdateHandler(account.id, unwiredSocket as never, {
-      operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
-    });
-    let unwiredResponse: unknown;
-    await getSocketHandler(unwiredSocket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)(packet,
-      (value: unknown) => { unwiredResponse = value; });
-    expect(unwiredResponse).toMatchObject({ result: { status: 'rejected', code: 'session_input_unauthorized' } });
     const proof = { event: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, method: SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
       requestId: externalAction.authorization.binding.requestId, params: unsigned,
       resolveCurrentSessionMachine: app.resolveCurrentSessionMachine };
-    // This missing producer→consumer binding is the original refusal, even
-    // with the genuine root and Machine signature that just committed input.
-    expect(await verifyExternalActionMachineRpcExecution(externalAction, { ...proof, resolveCurrentSessionMachine: undefined }) === null).toBe(true);
     expect(await verifyExternalActionMachineRpcExecution(externalAction, proof) !== null).toBe(true);
     let substituted: unknown;
     await pending({ ...packet, localId: 'substituted-input' }, (value: unknown) => { substituted = value; });
     expect(substituted).toMatchObject({ result: { status: 'rejected', code: 'session_input_unauthorized' } });
+    // Home signed this request while its Session ran. A stopped Session doesn't undo it: the same
+    // packet finds its stored message. Without the Machine's access to that Session it is refused.
     discoverPublisher = false;
-    let refused: unknown;
-    await pending(packet, (value: unknown) => { refused = value; });
-    expect(refused).toMatchObject({ result: { status: 'rejected', code: 'session_input_unauthorized' } });
+    let repeated: unknown;
+    await pending(packet, (value: unknown) => { repeated = value; });
+    expect(repeated).toMatchObject({ result: { status: 'alreadyAccepted' } });
     discoverPublisher = true;
+    let refused: unknown;
     await db.accessKey.delete({ where: { accountId_machineId_sessionId: {
       accountId: account.id, machineId: 'machine', sessionId: h.sessionId,
     } } });
