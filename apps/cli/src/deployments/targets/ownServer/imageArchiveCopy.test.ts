@@ -2,7 +2,6 @@ import axios from 'axios';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import * as filesystem from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { create as createTar } from 'tar';
@@ -13,6 +12,7 @@ import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deploymen
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { createHappierTempDir } from '@happier-dev/cli-common/tempDirs';
 import * as persistence from '@/persistence';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { projectDeploymentException, projectDeploymentReceiptFailure } from '../../deploymentFailure';
@@ -31,6 +31,11 @@ afterEach(() => vi.restoreAllMocks());
 vi.mock('node:fs', async importOriginal => {
     const fs = await importOriginal<typeof import('node:fs')>();
     return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
+});
+
+vi.mock('@happier-dev/cli-common/tempDirs', async importOriginal => {
+    const directories = await importOriginal<typeof import('@happier-dev/cli-common/tempDirs')>();
+    return { ...directories, createHappierTempDir: vi.fn(directories.createHappierTempDir) };
 });
 
 describe('installed receipt image archive copy', () => {
@@ -140,12 +145,12 @@ describe('installed receipt image archive copy', () => {
                 const remoteDestination = resolveOwnServerImageArchivePathForHost({ deploymentRoot,
                     environmentInstanceId: resolveOwnServerDeploymentEnvironmentInstanceIdForHost('srv_archive_home', 'environment'),
                     deploymentId: job.deploymentId }, archive.sha256);
-                const allocateScratch = filesystem.mkdtemp;
                 const rejectedAllocation = vi.fn();
-                if (stagingFull) vi.spyOn(filesystem, 'mkdtemp').mockImplementation((path, options) => {
-                    if (path !== join(tmpdir(), 'happier-filesystem-entry-copy-')) return allocateScratch(path, options);
+                const allocateScratch = vi.mocked(createHappierTempDir).getMockImplementation();
+                if (stagingFull) vi.mocked(createHappierTempDir).mockImplementation((...args) => {
+                    if (args[0].purpose !== 'filesystem-entry-copy') return allocateScratch!(...args);
                     rejectedAllocation();
-                    return Promise.reject(Object.assign(new Error('Receiver staging exhausted'), { code: 'ENOSPC' }));
+                    throw Object.assign(new Error('Receiver staging exhausted'), { code: 'ENOSPC' });
                 });
                 const openRoot = vi.spyOn(externalActionEncryption, 'openExternalActionRequestV2');
                 const settled = await copy({ archive: remoteArchive, destination: remoteDestination, context,
