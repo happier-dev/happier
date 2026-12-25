@@ -90,7 +90,8 @@ export async function awaitAdmittedStartSignIn(params: Readonly<{
 /** A command-line invocation is itself an answering client; no App or daemon acquires its credential custody. */
 export function createCliManagedInstallationRespond(params: Readonly<{
     credentials: StoredCredentials; serverId: string; serverIdentityId?: string; serverUrl: string;
-    /** The acquire this daemon admitted: it may answer that operation's guest sign-in and nothing else. */
+    /** The acquire this daemon admitted: it may answer that operation's guest sign-in and nothing else.
+     * Only `answerAdmittedManagedAcquireSignIn` passes it. */
     admittedAcquire?: AdmittedManagedAcquire;
 }>): NonNullable<ActionExecutorDeps['machineManagedInstallationRespond']> {
     return async (input, context) => {
@@ -148,7 +149,7 @@ export function createCliManagedInstallationRespond(params: Readonly<{
                 try {
                     await approveTerminalAuthRequest({ publicKey: pairing.publicKey, pairing: pairing.pairing,
                         supportsTokenOnly: pairing.supportsTokenOnly, target, accountCredentials: params.credentials, signal,
-                        invocationAuthority: presentUser ? 'present_user' : 'account_automation',
+                        invocationAuthority: params.admittedAcquire ? 'admitted_acquire' : presentUser ? 'present_user' : 'account_automation',
                         ...(presentUser && !configuration.isDaemonProcess ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
                         ...(params.admittedAcquire ? { admittedManagedMachine: {
                             homeId: params.admittedAcquire.homeId, managedId: params.admittedAcquire.managedId } } : {}),

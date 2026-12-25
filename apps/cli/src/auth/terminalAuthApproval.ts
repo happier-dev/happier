@@ -268,8 +268,9 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   target?: ResolvedHomeTarget;
   /** Finite admitted Account custody, separate from the ambient terminal sign-in. */
   accountCredentials?: StoredCredentials;
-  /** Host-stamped authority when approval is called from an Action. */
-  invocationAuthority?: ActionRequiredAuthority;
+  /** Host-stamped authority when approval is called from an Action. `admitted_acquire` names the guest sign-in that an
+   * already admitted acquire covers: nobody is present, and Home decides by this computer's own sign-in alone. */
+  invocationAuthority?: ActionRequiredAuthority | 'admitted_acquire';
   /** Explicit operator consent to copy this credential's current qualifying evidence. */
   authorizeUnattendedTeamAccess?: boolean;
   /** The computer whose already admitted acquire this answers with nobody present: Home leaves it to a person who chose Restricted. */

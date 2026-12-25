@@ -1,6 +1,5 @@
 import axios from 'axios';
 import { randomBytes } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import nacl from 'tweetnacl';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -179,6 +178,21 @@ function readRequestAccount(config: unknown): string | null {
   catch { return null; }
 }
 
+interface TerminalPairingHome {
+  ask(publicKey: string): Promise<unknown>;
+  own(computer: Readonly<{ homeId: string; managedId: string }>): Promise<void>;
+  respond(body: unknown, headers: Record<string, string>): Promise<{ status: number; data: unknown }>;
+  close(): Promise<void>;
+}
+/** Home's real pairing routes, where a member's own computer answers a guest's sign-in. */
+async function openTerminalPairingHome(memberChoice: 'full' | 'restricted'): Promise<TerminalPairingHome> {
+  const modulePath = '../../../../../apps/server/sources/testkit/terminalPairingHome.testkit.ts';
+  const owner = await import(modulePath) as { createTerminalPairingHome(memberChoice: 'full' | 'restricted'): Promise<TerminalPairingHome> };
+  const home = await owner.createTerminalPairingHome(memberChoice);
+  onTestFinished(async () => { await home.close(); });
+  return home;
+}
+
 type AcquireCase = Readonly<{
   /** Where the Team preset's controller runs. */
   controller: 'member machine' | 'owner machine';
@@ -233,6 +247,8 @@ type AcquireCase = Readonly<{
 // daemon reaches the owner's real controller daemon through Home's Machine RPC relay.
 let delegatedGuests = 0;
 async function runMemberAcquire(acquire: AcquireCase) {
+  const pairingHome = acquire.automaticSignIn && !acquire.unansweredSignIn
+    ? await openTerminalPairingHome(acquire.memberChoseRestricted ? 'restricted' : 'full') : null;
   const managedId = `delegated-guest-${++delegatedGuests}`;
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -671,9 +687,11 @@ async function runMemberAcquire(acquire: AcquireCase) {
     }
     // Home's pairing response: the approving Account's own sign-in seals the guest's credential.
     if (path === '/v1/auth/response') {
-      const named = (args[1] as { admittedManagedMachine?: unknown }).admittedManagedMachine;
-      if (acquire.memberChoseRestricted && isDeepStrictEqual(named, { homeId, managedId }))
-        throw Object.assign(new Error('Request failed with status code 403'), { response: { status: 403, data: { error: 'present_user_required' } } });
+      const home = pairingHome!;
+      await home.own({ homeId, managedId });
+      await home.ask((args[1] as { publicKey: string }).publicKey);
+      const reply = await home.respond(args[1], args[2]?.headers as Record<string, string>);
+      if (reply.status >= 400) throw Object.assign(new Error(`Request failed with status code ${reply.status}`), { response: reply });
       pairingApprovals.push(String(account));
       return { status: 200, data: { success: true } };
     }
