@@ -44,7 +44,7 @@ export async function syncSessionSnapshotFromServer(
             snapshot: SessionMetadataSharedEditorSnapshot,
         ) => void;
         applyPendingQueueState: (state: KnownPendingQueueState) => void;
-        reconcilePendingExecutionRunTarget?: (runId: string) => Promise<void>;
+        reconcilePendingExecutionRunTarget?: (runId: string) => void;
         applyLatestTurnStatus: (status: LatestTurnStatusSnapshot, observedAt?: number) => void;
         reason: SessionSnapshotRefreshReason;
     }> & SessionStoredContentCryptoContext,
@@ -109,9 +109,7 @@ export async function syncSessionSnapshotFromServer(
         params.applyPendingQueueState(update.pendingQueueState);
     }
 
-    await Promise.all((update.pendingExecutionRunIds ?? []).map(async (runId) => {
-        await params.reconcilePendingExecutionRunTarget?.(runId);
-    }));
+    for (const runId of update.pendingExecutionRunIds ?? []) params.reconcilePendingExecutionRunTarget?.(runId);
 
     const latestTurnStatus = update.latestTurnStatus;
     if (latestTurnStatus !== undefined) {

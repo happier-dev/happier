@@ -84,19 +84,14 @@ describe('syncSessionSnapshotFromServer', () => {
         expect(setAgentStateSnapshot).not.toHaveBeenCalled();
     });
 
-    it('awaits exact Execution Run target reconciliation from the current Session snapshot', async () => {
-        let release!: () => void;
-        const blocked = new Promise<void>((resolve) => {
-            release = resolve;
-        });
+    it('names the Execution Runs with waiting messages without waiting for them', async () => {
         mocks.fetchSessionSnapshotUpdateFromServer.mockResolvedValueOnce({
             pendingExecutionRunIds: ['run-offline'],
         });
-        const reconcilePendingExecutionRunTarget = vi.fn(async () => {
-            await blocked;
-        });
+        // Reopening a Run needs the started Session, and that start waits for this snapshot.
+        const reconcilePendingExecutionRunTarget = vi.fn(() => new Promise<void>(() => {}));
 
-        const sync = syncSessionSnapshotFromServer({
+        await expect(syncSessionSnapshotFromServer({
             token: 'token',
             sessionId: 'session',
             accountEncryptionCurrentness: null,
@@ -116,17 +111,7 @@ describe('syncSessionSnapshotFromServer', () => {
             applyLatestTurnStatus: vi.fn(),
             reconcilePendingExecutionRunTarget,
             reason: 'reconnect',
-        });
-
-        await vi.waitFor(() => {
-            expect(reconcilePendingExecutionRunTarget).toHaveBeenCalledWith('run-offline');
-        });
-        let settled = false;
-        void sync.then(() => { settled = true; });
-        await Promise.resolve();
-        expect(settled).toBe(false);
-
-        release();
-        await expect(sync).resolves.toBe(true);
+        })).resolves.toBe(true);
+        expect(reconcilePendingExecutionRunTarget).toHaveBeenCalledWith('run-offline');
     });
 });

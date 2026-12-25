@@ -479,12 +479,8 @@ describe('runSessionChangesSyncOnConnect', () => {
     expect(changesCursor.writeChangesCursor).toHaveBeenCalledWith('account-1', 8);
   });
 
-  it('awaits reconciliation of every exact queued Execution Run target before acknowledging the change cursor', async () => {
+  it('names every Execution Run with waiting messages once, without waiting for them', async () => {
     const events: string[] = [];
-    let releaseRunA!: () => void;
-    const runABlocked = new Promise<void>((resolve) => {
-      releaseRunA = resolve;
-    });
     fetchChanges.mockResolvedValueOnce({
       status: 'ok',
       response: {
@@ -505,7 +501,7 @@ describe('runSessionChangesSyncOnConnect', () => {
       },
     });
 
-    const sync = runSessionChangesSyncOnConnect({
+    await runSessionChangesSyncOnConnect({
       reason: 'connect',
       token: 'token-1',
       sessionId: 's1',
@@ -516,34 +512,15 @@ describe('runSessionChangesSyncOnConnect', () => {
       catchUpSessionMessages: vi.fn(),
       syncSessionSnapshotFromServer: vi.fn(async () => true),
       applyPendingQueueState: () => { events.push('pending'); },
-      reconcilePendingExecutionRunTarget: async (runId) => {
-        events.push(`target:${runId}:start`);
-        if (runId === 'run-a') await runABlocked;
-        events.push(`target:${runId}:done`);
+      // Reopening a Run needs the started Session, which must not wait for that Run here.
+      reconcilePendingExecutionRunTarget: runId => {
+        events.push(`target:${runId}`);
+        return new Promise<void>(() => {});
       },
       onDebug: vi.fn(),
     });
 
-    await vi.waitFor(() => {
-      expect(events).toEqual([
-        'pending',
-        'target:run-a:start',
-        'target:run-b:start',
-        'target:run-b:done',
-      ]);
-    });
-    expect(events).not.toContain('cursor:8');
-
-    releaseRunA();
-    await sync;
-    expect(events).toEqual([
-      'pending',
-      'target:run-a:start',
-      'target:run-b:start',
-      'target:run-b:done',
-      'target:run-a:done',
-      'cursor:8',
-    ]);
+    expect(events).toEqual(['pending', 'target:run-a', 'target:run-b', 'cursor:8']);
   });
 
   it('recovers exact Pending targets when a later ordinary Session hint replaced the Pending counters', async () => {

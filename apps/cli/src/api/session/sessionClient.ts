@@ -1500,13 +1500,7 @@ export class ApiSessionClient extends EventEmitter {
                     void this.reconcilePendingProviderInputCustodyBeforeMaterialization({ pushedPendingVersion: state.pendingVersion });
                     return;
                 }
-                void this.notifyExecutionRunPendingTarget(recipient.runId).catch((error) => {
-                    logger.debug('[pendingQueue] execution-run target reconciliation failed closed', {
-                        sessionId: this.sessionId,
-                        runId: recipient.runId,
-                        error: serializeAxiosErrorForLog(error),
-                    });
-                });
+                this.notifyExecutionRunPendingTarget(recipient.runId);
             },
             onConnectedServiceTurnLifecycleEvent: (event) => {
                 void this.notifyDaemonConnectedServiceTurnLifecycle(event);
@@ -6217,27 +6211,32 @@ export class ApiSessionClient extends EventEmitter {
         };
     }
 
-    private async notifyExecutionRunPendingTarget(runId: string): Promise<void> {
+    /**
+     * Only tells the Run host that messages wait; nobody may wait for its work on them. Reopening a Run
+     * needs the started Session, while the Session's start and reconnect are what give this notice.
+     */
+    private notifyExecutionRunPendingTarget(runId: string): void {
         const binding = this.executionRunPendingBindings.get(runId);
         if (binding?.isCurrent()) binding.wake?.();
-        await Promise.all([...this.executionRunPendingTargetListeners].map(async (listener) => {
-            await listener(runId);
-        }));
+        for (const listener of this.executionRunPendingTargetListeners) this.tellExecutionRunPendingTarget(listener, runId);
+    }
+
+    private tellExecutionRunPendingTarget(listener: (runId: string) => void | Promise<void>, runId: string): void {
+        void Promise.resolve().then(() => listener(runId)).catch((error) => {
+            // The messages stay queued; the next notice or snapshot names this Run again.
+            logger.debug('[pendingQueue] execution-run target reconciliation failed closed', {
+                sessionId: this.sessionId,
+                runId,
+                error: serializeAxiosErrorForLog(error),
+            });
+        });
     }
 
     subscribeExecutionRunPendingTarget(
         listener: (runId: string) => void | Promise<void>,
     ): () => void {
         this.executionRunPendingTargetListeners.add(listener);
-        for (const runId of this.initialExecutionRunPendingTargetIds) {
-            void Promise.resolve().then(() => listener(runId)).catch((error) => {
-                logger.debug('[pendingQueue] initial execution-run target reconciliation failed closed', {
-                    sessionId: this.sessionId,
-                    runId,
-                    error: serializeAxiosErrorForLog(error),
-                });
-            });
-        }
+        for (const runId of this.initialExecutionRunPendingTargetIds) this.tellExecutionRunPendingTarget(listener, runId);
         return () => this.executionRunPendingTargetListeners.delete(listener);
     }
 

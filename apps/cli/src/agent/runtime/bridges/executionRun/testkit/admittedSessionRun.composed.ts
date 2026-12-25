@@ -102,7 +102,7 @@ import type { HostAgentNativeLaunchPreparation } from '@/plugins/runtime/invocat
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { createRetainedPendingHome } from './retainedPendingHome';
-import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputAdmissionReceiptV1Schema, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_HUMAN_PRESENCE_VISIBLE_REPLACE_EVENT, SessionHumanPresenceVisibleReplaceV1Schema } from '@happier-dev/protocol/sessions/presence/sessionHumanPresenceV1';
 import type { SessionMessageContent } from '@/api/types';
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -177,6 +177,11 @@ type AdmittedSessionRunOptions = Readonly<{
   skillRules?: readonly import('@happier-dev/protocol/reach/reachRuleV1').SkillRuleV1[];
   /** Consume ordinary host startup's captured Account reader and runtime controls. */
   parentRuntime?: boolean;
+  /** What an earlier host of this Session left behind; runs before `parentRuntime` starts the next host. */
+  beforeHostStart?(left: Readonly<{ directory: string; agentIdentity: Readonly<{ pluginId: string; localId: string }>;
+    nativeOpen: typeof nativeOpen;
+    /** Puts a person's message into Home's queue for a Run and names that Run in the Session row, as Home does. */
+    leaveMessage(runId: string, text: string): void }>): Promise<void>;
   /** Home reports the parent as hosted, so a Session-bound Start does not resume it. */
   parentActive?: boolean;
   verifiedRunPendingSender?: 'authenticatedAccount' | 'authenticatedMachine';
@@ -436,6 +441,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return message;
     },
   });
+  const leftRunIds = new Set<string>();
   const sessionMethodHosts = new Map<string, import('socket.io').Socket>();
   socketHome = new SocketIoServer(home.server, { path: '/v1/updates/' });
   socketHome.use((socket, next) => next(signInRefused
@@ -571,7 +577,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     });
     home.get('/v1/sessions/admitted-session/messages', async () => ({ messages: committedPendingInputs }));
     home.get('/v2/sessions/admitted-session', async (_request, reply) => parentSessionRow
-      ? { session: parentSessionRow } : reply.code(404).send({ error: 'session-not-found' }));
+      ? { session: { ...parentSessionRow, ...(leftRunIds.size ? { pendingExecutionRunIds: [...leftRunIds]
+        .filter(runId => pendingHome.readRows(runId).some(row => row.deliveryStatus.status === 'queued')) } : {}) } }
+      : reply.code(404).send({ error: 'session-not-found' }));
     home.patch('/v2/sessions/admitted-session', async (request, reply) => {
       if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
       const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
@@ -1211,6 +1219,12 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     if (options?.parentRuntime) {
       if (!session) throw new Error('Ordinary parent startup requires a real Session');
       phase = 'parent_startup';
+      await options.beforeHostStart?.({ directory, agentIdentity, nativeOpen, leaveMessage(leftRunId, text) {
+        leftRunIds.add(leftRunId);
+        pendingHome.enqueue(leftRunId, { v: 1, localId: text, targetMachineId: attribution.machineId,
+          requestedAction: { v: 1, kind: 'enqueue' }, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text },
+            meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } });
+      } });
       expect(configuration.apiServerUrl).toBe(origin);
       expect(session.getServerBinding().serverUrl).toBe(origin);
       const [{ ApiClient }, { startMcpRequesterParent }] = await Promise.all([

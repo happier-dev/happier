@@ -395,7 +395,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     catchUpSessionMessages: (request: SessionCatchUpRequest) => Promise<void>;
     syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<boolean>;
     applyPendingQueueState?: ((state: KnownPendingQueueState) => void) | null;
-    reconcilePendingExecutionRunTarget?: ((runId: string) => Promise<void>) | null;
+    reconcilePendingExecutionRunTarget?: ((runId: string) => void) | null;
     refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
     refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[]) => Promise<void>;
     onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
@@ -581,9 +581,7 @@ export async function runSessionChangesSyncOnConnect(params: {
         }
         shouldSyncSnapshotFallback = params.reason !== 'connect';
     }
-    await Promise.all([...pendingExecutionRunIds].map(async (runId) => {
-        await params.reconcilePendingExecutionRunTarget?.(runId);
-    }));
+    for (const runId of pendingExecutionRunIds) params.reconcilePendingExecutionRunTarget?.(runId);
     if (pageFull) {
         params.onSessionFollowInvalidated?.();
         // Slow-path: too many coalesced changes. Snapshot sync gets us back to a known-good state;

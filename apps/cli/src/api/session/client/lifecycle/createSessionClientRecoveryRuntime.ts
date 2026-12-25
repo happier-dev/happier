@@ -39,7 +39,7 @@ export function createSessionClientRecoveryRuntime(
         handleUpdate: (update: Update, opts: { source: 'session-scoped' | 'user-scoped' }) => void;
         syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<boolean>;
         applyPendingQueueState: (state: KnownPendingQueueState) => void;
-        reconcilePendingExecutionRunTarget?: (runId: string) => Promise<void>;
+        reconcilePendingExecutionRunTarget?: (runId: string) => void;
         refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
         refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[]) => Promise<void>;
         onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
