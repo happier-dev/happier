@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { configuration } from '@/configuration';
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -13,7 +14,7 @@ import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
-import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
+import { currentWorkspaceSource, runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 
 export type ArtifactSessionWorkspaceCaller = Readonly<{
   sessionId: string; machineId: string; directory: string; runId?: string; rootPath?: never;
@@ -22,27 +23,52 @@ export type ArtifactSessionWorkspaceCaller = Readonly<{
 export type ArtifactWorkspaceCaller = ArtifactSessionWorkspaceCaller
   | Readonly<{ rootPath: string; machineId: string; directory: string; sessionId?: never; runId?: never }>;
 
-/** Account bytes use the incumbent confined upload target and transfer finalizer. */
-export async function writeArtifactWorkspaceFile(params: Readonly<{
+type ArtifactWorkspaceDestination = Readonly<{
   caller: ArtifactSessionWorkspaceCaller;
   path: string;
   overwrite?: boolean;
-  bytes: Uint8Array;
-  sha256: string;
   signal?: AbortSignal;
-}>) {
+}>;
+
+function resolveArtifactWorkspaceDestination(params: ArtifactWorkspaceDestination & Readonly<{ sizeBytes: number }>) {
   params.signal?.throwIfAborted();
   if (!params.caller.sessionId || !params.caller.machineId || !isAbsolute(params.caller.directory)) {
     throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
   }
   const resolved = resolveWorkspaceFileUploadTarget({ workingDirectory: params.caller.directory,
-    path: params.path, sizeBytes: params.bytes.byteLength, overwrite: params.overwrite ?? false,
+    path: params.path, sizeBytes: params.sizeBytes, overwrite: params.overwrite ?? false,
     accessPolicy: { kind: 'restrictedRoots', roots: [params.caller.directory] } });
-  if (!resolved.success) throw Object.assign(new Error('artifact_destination_forbidden'), { code: 'artifact_destination_forbidden' });
+  if (!resolved.success) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_destination_forbidden', effectAttempted: false,
+      error: "The document can't be written there. The path must be inside the Session's folder, and the file within the upload size limit." });
+  }
+  return resolved.target;
+}
+
+/** The same destination, looked at before the person is asked; the write itself still refuses a file that appears later. */
+export async function checkArtifactWorkspaceDestination(params: ArtifactWorkspaceDestination & Readonly<{ sizeBytes: number }>) {
+  const target = resolveArtifactWorkspaceDestination(params);
+  if (params.overwrite) return;
+  const existing = await currentWorkspaceSource().lstat(target.destPath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (existing) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'EEXIST', effectAttempted: false,
+      error: `${params.path} already exists. Choose another path, or pass overwrite: true to replace it.` });
+  }
+}
+
+/** Account bytes use the incumbent confined upload target and transfer finalizer. */
+export async function writeArtifactWorkspaceFile(params: ArtifactWorkspaceDestination & Readonly<{
+  bytes: Uint8Array;
+  sha256: string;
+}>) {
+  const target = resolveArtifactWorkspaceDestination({ ...params, sizeBytes: params.bytes.byteLength });
   const transfers = new TransferSessionStore({ ttlMs: configuration.filesTransferSessionTtlMs });
   const lifecycle = createTransferSessionLifecycle({ store: transfers, chunkSizeBytes: configuration.filesTransferChunkBytes });
   try {
-    const session = await lifecycle.openUploadTransferSession({ target: resolved.target, sha256Expected: params.sha256 });
+    const session = await lifecycle.openUploadTransferSession({ target, sha256Expected: params.sha256 });
     for (let offset = 0, index = 0; offset < params.bytes.byteLength; offset += session.chunkSizeBytes, index += 1) {
       params.signal?.throwIfAborted();
       const chunk = await lifecycle.writeUploadTransferChunk({ uploadId: session.uploadId, index,
@@ -55,7 +81,7 @@ export async function writeArtifactWorkspaceFile(params: Readonly<{
       const code = result.errorCode ?? 'artifact_destination_transfer_failed';
       throw Object.assign(new Error(code), { code });
     }
-    return { path: relative(params.caller.directory, resolved.target.destPath).split(sep).join('/'), sizeBytes: params.bytes.byteLength };
+    return { path: relative(params.caller.directory, target.destPath).split(sep).join('/'), sizeBytes: params.bytes.byteLength };
   } finally { await transfers.dispose(); }
 }
 

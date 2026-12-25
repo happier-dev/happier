@@ -73,7 +73,7 @@ export function projectPublicLinkCreationObservation(value: unknown): unknown {
 export const ARTIFACT_ACTION_COPY = {
   'artifact.create': ['Create document', 'Save a new document to your account.', { titleKey: 'workflows.actionTitles.artifactCreate' }],
   'artifact.get': ['Read document', 'Open one document and read what is in it.', { titleKey: 'workflows.actionTitles.artifactGet' }],
-  'artifact.export': ['Export document file', 'Save a binary document into the invoking session’s workspace, or download a binary or Markdown document on the answering client. Prompt Library documents download as .md files. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.'],
+  'artifact.export': ['Export document file', 'Save a document into the invoking session’s workspace, or download it on the answering client. Text documents are written as Markdown, other files as they are. Portable Role and Profile documents save on the answering client. Existing workspace files are preserved unless overwrite is approved.'],
   'artifact.list': ['List documents', 'See the documents saved in your account.', { titleKey: 'workflows.actionTitles.artifactList' }],
   'artifact.update': ['Update document', 'Save a new version of a document. Earlier versions are kept.', { titleKey: 'workflows.actionTitles.artifactUpdate' }],
   'artifact.delete': ['Delete document', 'Remove a document from your account. People it was shared with lose it too.', { titleKey: 'workflows.actionTitles.artifactDelete' }],
@@ -204,11 +204,11 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
         description: 'Explicit {machineId, rootPath} source. Overrides an ambient Session; the host must support this Machine workspace or refuse the operation.' },
       { path: 'title', title: 'Document title', widget: 'text' },
     ] : id === 'artifact.export' ? [
-      { path: 'artifactId', title: 'Document', widget: 'text', description: 'Document to download on the answering client, or binary document to export to a workspace.' },
+      { path: 'artifactId', title: 'Document', widget: 'text', description: 'Document to download on the answering client, or to write into a workspace.' },
       { path: 'destination', title: 'Destination', widget: 'text', description: 'Use client to download on the answering client, retaining its platform file chooser.' },
       { path: 'fileName', title: 'Download name', widget: 'text', description: 'Optional answering-client file name; otherwise the current document title is used.' },
       { path: 'reference', title: 'File revision', widget: 'json', description: 'Optional exact binary reference from a document revision. Omit to download the current file.' },
-      { path: 'path', title: 'Workspace path', widget: 'text', description: 'Workspace-relative destination for the existing Session workspace export.' },
+      { path: 'path', title: 'Workspace path', widget: 'text', description: 'Workspace-relative destination of the file, name and extension included.' },
       { path: 'overwrite', title: 'Overwrite', widget: 'boolean', description: 'Allow replacing an existing workspace file.' },
       { path: 'portable', title: 'Portable document', widget: 'json', description: 'Role or Launch-profile document to save on the answering client.' },
     ] : id === 'artifact.public_link.update' ? [

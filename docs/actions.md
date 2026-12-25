@@ -6588,12 +6588,16 @@ only from the authenticated caller's own validated workspace through the file
 transfer owner, completes that transfer before creating content, and records
 host-derived Session, Run, machine, path and digest provenance in private revision metadata.
 Create/update can acquire binary bytes from that same proved workspace. The machine-placed
-`artifact.export` Action retrieves an ordinary binary document through the authenticated,
-mode- and integrity-checked `readBinary` owner and writes its exact bytes into the invoking
+`artifact.export` Action opens an ordinary document through the authenticated, mode- and
+integrity-checked Artifact store and writes it into the invoking
 Session's workspace through the existing confined upload target and transfer finalizer.
 It preserves existing files unless `overwrite` is explicitly approved, refuses escaping
 destinations and internal document kinds, and returns only an Artifact id, workspace-relative
-path and byte count. A document that a turn may not open with `artifact.get` can't be exported in it either. It does not expose raw bytes in the transcript or replace Account blob
+path and byte count. `readArtifactExportContentV1` owns what a saved copy contains, here and for the
+client download: text as UTF-8 Markdown, files as their exact bytes. When a person would be asked,
+the Session's host first makes the same call as a check only, so a document that is missing, internal
+or empty, a destination outside the folder and an existing file are refused in a sentence without a
+question. The write still decides on its own afterwards. A document that a turn may not open with `artifact.get` can't be exported in it either. It does not expose raw bytes in the transcript or replace Account blob
 access with workspace-path-only filesystem download. These are development-source contracts; Plain/E2EE
 composed live export remains part of the next owner-authorized QA pass.
 

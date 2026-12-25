@@ -1,5 +1,8 @@
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactQuotaExceededV1Schema, projectArtifactDocumentV1, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { artifactSavedByFromActionContextV1, artifactWriteAuthorityCeilingFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { createHash } from 'node:crypto';
+import { readArtifactExportContentV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
@@ -15,7 +18,7 @@ import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type Artif
 import { ArtifactEncryptionMaterialUnavailableError, type createAccountArtifactStore, type ArtifactRequestAuthorizationHeaders, type ArtifactWriteContent } from '@/api/artifacts/accountArtifactStore';
 import { getRandomBytes } from '@/api/encryption';
 import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
-import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
+import { checkArtifactWorkspaceDestination, publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
   type ArtifactWorkspaceCaller } from './publishArtifactFromWorkspaceFile';
 
 type WorkspaceSource = NonNullable<ArtifactActionInputV1<'artifact.publish_from_file'>['workspace']>;
@@ -195,20 +198,29 @@ export function createCliArtifactActions(params: Readonly<{
           if ('portable' in input || 'destination' in input) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:artifact.export' };
           const caller = await params.resolvePublishCaller(args.context);
           if (!caller?.sessionId) throw Object.assign(new Error('artifact_source_unavailable'), { code: 'artifact_source_unavailable' });
+          const checkOnly = 'readOnly' in args && args.readOnly === true;
           const opened = await params.store.readRevisionContent(input.artifactId, { signal,
+            ...(checkOnly ? { openBinary: false } : {}),
             admitBinary: artifact => {
               if (!getArtifactKindPolicyV1(artifact.header.kind).browserListed) {
-                throw Object.assign(new Error('artifact_kind_internal'), { code: 'artifact_kind_internal' });
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_kind_internal',
+                  error: "Happier keeps this kind of document for its own use, so it can't be saved as a file." });
               }
             } });
-          if (!opened) throw Object.assign(new Error('not_found'), { code: 'not_found' });
-          const { artifact, bytes } = opened;
-          if (!artifact.body || typeof artifact.body === 'string') {
-            throw Object.assign(new Error('artifact_not_binary'), { code: 'artifact_not_binary' });
+          if (!opened) return { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
+          const { artifact } = opened;
+          const content = await readArtifactExportContentV1({ ...artifact, id: input.artifactId }, signal);
+          if (!content.ok) return content;
+          const destination = { caller, path: input.path, overwrite: input.overwrite, signal };
+          if (checkOnly) {
+            await checkArtifactWorkspaceDestination({ ...destination,
+              sizeBytes: 'reference' in content ? content.reference.sizeBytes : content.bytes.byteLength });
+            return null;
           }
+          const bytes = 'reference' in content ? opened.bytes : content.bytes;
           if (!bytes) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-          return { artifactId: input.artifactId, ...await writeArtifactWorkspaceFile({ caller,
-            path: input.path, overwrite: input.overwrite, bytes, sha256: artifact.body.sha256, signal }) };
+          return { artifactId: input.artifactId, ...await writeArtifactWorkspaceFile({ ...destination, bytes,
+            sha256: 'reference' in content ? content.reference.sha256 : createHash('sha256').update(bytes).digest('hex') }) };
         }
         case 'artifact.list': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);

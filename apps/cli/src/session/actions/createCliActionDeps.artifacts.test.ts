@@ -2301,10 +2301,50 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     const exportReads = http.get.mock.calls.slice(readsBeforeExport).map(([url]) => new URL(url).pathname);
     expect(exportReads.filter(path => path === artifactPath)).toHaveLength(1);
     expect(exportReads.filter(path => path === `${artifactPath}/blobs/${body.blobId}`)).toHaveLength(1);
+    // What can't be written is refused in a sentence before anyone is asked.
+    const textId = '33333333-3333-4333-8333-333333333333';
+    const plainText = { ...artifact, id: textId, header: encodePlainArtifactStoredContent({ title: 'Plan' }),
+      body: encodePlainArtifactStoredContent({ body: '# Plan\n\ncaf\u00e9\n' }) };
+    rows.set(textId, plainText);
+    const rowsBefore = rows.size;
+    const blobReads = () => http.get.mock.calls.filter(([url]) => String(url).includes('/blobs/')).length;
+    const blobReadsBefore = blobReads();
+    const refusedBeforeAsking = async (exportInput: Readonly<Record<string, unknown>>, errorCode: string, sentence: RegExp) => {
+      const refused = await executor.execute('artifact.export', exportInput, { ...context, actionRequestId: `refused-${errorCode}` });
+      expect(refused).toMatchObject({ ok: false, errorCode, error: expect.stringMatching(sentence) });
+      expect(rows.size).toBe(rowsBefore);
+    };
+    await refusedBeforeAsking({ artifactId: '44444444-4444-4444-8444-444444444444', path: 'missing.md' }, 'not_found', /document/);
+    await refusedBeforeAsking({ artifactId, path: 'downloads/binary.pdf' }, 'EEXIST', /already exists/);
+    await refusedBeforeAsking({ artifactId, path: '../private.pdf' }, 'artifact_destination_forbidden', /Session's folder/);
+    rows.set(textId, { ...plainText, body: encodePlainArtifactStoredContent({ body: null }) });
+    await refusedBeforeAsking({ artifactId: textId, path: 'empty.md' }, 'artifact_not_binary', /no content/);
+    rows.set(textId, { ...plainText, header: encodePlainArtifactStoredContent({ kind: HOME_HUB_ARTIFACT_KIND_V1 }) });
+    await refusedBeforeAsking({ artifactId: textId, path: 'internal.md' }, 'artifact_kind_internal', /can't be saved as a file/);
+    rows.set(textId, plainText);
+    // A document that can be written is still asked for, and nothing is written or downloaded until the answer.
+    const replacing = await executor.execute('artifact.export', { artifactId, path: 'downloads/binary.pdf', overwrite: true },
+      { ...context, actionRequestId: 'export-replace-request' });
+    expect(replacing).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const asked = await executor.execute('artifact.export', { artifactId: textId, path: 'downloads/plan.md' },
+      { ...context, actionRequestId: 'export-text-request' });
+    expect(asked).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'artifact.export' } });
+    await expect(readFile(join(root, 'workspace/downloads/plan.md'))).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(blobReads()).toBe(blobReadsBefore);
     // Separate effect-level refusal cases keep their original approved host context.
     const effectExecutor = createActionExecutor(deps());
     const approvedContext = { ...context, actionCaller: { ...context.actionCaller, sessionId: 'session' },
       defaultSessionId: 'session', bypassApprovals: true };
+    const written = Buffer.from('# Plan\n\ncaf\u00e9\n', 'utf8');
+    await expect(effectExecutor.execute('artifact.export', { artifactId: textId, path: 'downloads/plan.md' }, approvedContext))
+      .resolves.toMatchObject({ ok: true, result: { artifactId: textId, path: 'downloads/plan.md', sizeBytes: written.length } });
+    expect(await readFile(join(root, 'workspace/downloads/plan.md'))).toEqual(written);
+    // A Prompt Library document is written as its Markdown, not as its stored envelope.
+    rows.set(textId, { ...plainText, header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Review' }),
+      body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: '# Review\n', createdAtMs: 1, updatedAtMs: 1 }) }) });
+    await expect(effectExecutor.execute('artifact.export', { artifactId: textId, path: 'downloads/review.md' }, approvedContext))
+      .resolves.toMatchObject({ ok: true });
+    expect(await readFile(join(root, 'workspace/downloads/review.md'), 'utf8')).toBe('# Review\n');
     rows.set(artifactId, { ...artifact, header: encodePlainArtifactStoredContent({ kind: HOME_HUB_ARTIFACT_KIND_V1 }) });
     const readsBeforeInternal = http.get.mock.calls.length;
     await expect(effectExecutor.execute('artifact.export', { artifactId, path: 'internal.pdf' }, approvedContext))

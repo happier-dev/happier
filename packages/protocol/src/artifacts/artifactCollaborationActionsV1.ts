@@ -242,6 +242,7 @@ export function readArtifactDeleteHeaderV1(artifactId: string, value: unknown) {
 export type ArtifactHostActionInvocationV1 = Readonly<{
   actionId: ArtifactActionIdV1;
   input: unknown;
+  /** `artifact.get` repairs no recipient keys. `artifact.export` only answers whether it could write: null, or its refusal. */
   readOnly?: true;
   /** Kind opened by the executor's Artifact deletion admission; null when the admitted document is untyped. */
   admittedDeleteKind?: string | null;
