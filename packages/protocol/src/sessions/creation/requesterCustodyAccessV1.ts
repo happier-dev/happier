@@ -3,6 +3,10 @@ import type { AccessibleMachineAccessV1 } from '../../machines/machineAccessV1.j
 import { RpcError } from '../../rpc/errorIdentity.js';
 import { createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from './sessionMachineEncryptionAdmission.js';
 
+/** Why a Restricted Machine refuses work that brings the person's sign-in. The App says the same through errors.restrictedMachineOperationUnsupported. */
+export const RESTRICTED_MACHINE_REASON = 'restricted_machine';
+export const RESTRICTED_MACHINE_MESSAGE = "Not available on this Machine. It's Restricted.";
+
 /** Decide before preparing or sealing Account sign-in material for a Machine.
  * Only explicitly Full persistent targets may hold requester custody, including
  * the requester's own Machine. Runners receive scoped Session material instead.
@@ -21,7 +25,10 @@ export async function requireMachineRequesterCustodyAccessV1(input: Readonly<{
 }>): Promise<'unavailable' | 'local' | 'deliver'> {
   if (!input.machine) return 'unavailable';
   if (input.machine.kind === 'ephemeral_session_runner' || input.machine.accessClass !== 'full') {
-    throw Object.assign(new RpcError('access_denied', 'access_denied'), { code: 'access_denied' as const });
+    const restricted = input.machine.kind !== 'ephemeral_session_runner' && input.machine.accessClass === 'restricted';
+    throw Object.assign(restricted ? new RpcError(RESTRICTED_MACHINE_MESSAGE, 'access_denied', { phase: 'execution_authorization',
+      errorClass: 'RpcError', errorCode: 'access_denied', nativeErrorReason: RESTRICTED_MACHINE_REASON, httpStatus: null })
+      : new RpcError('access_denied', 'access_denied'), { code: 'access_denied' as const });
   }
   if (input.machine.access?.custodian.accountId === input.requesterAccountId) return 'local';
   const mode = typeof input.accountEncryptionMode === 'function'

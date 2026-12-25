@@ -19,6 +19,7 @@ import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASO
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { RESTRICTED_MACHINE_REASON } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
 import { EXTERNAL_ACTION_ENVELOPE_ADMISSION_PHASE_V1, readExternalActionEnvelopeRefusalStepV1, type ExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
@@ -1073,7 +1074,7 @@ export type MachineUnsupportedOperationContext = Readonly<{
     displayName?: string | null;
 }>;
 
-/** Copy for a requester-material refusal whose cause is not the Machine's Restricted access. */
+/** Copy for a refusal to bring the requester's own material to a Machine. */
 export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
 ): string | null {
@@ -1090,6 +1091,7 @@ export function resolveRequesterAccountMaterialCauseCopy(
     // The recipient is waiting for the owner to share the Machine data key.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause) return null;
+    if (cause.nativeErrorReason === RESTRICTED_MACHINE_REASON) return t('errors.restrictedMachineOperationUnsupported');
     if (cause.nativeErrorReason === CLOUD_ACCOUNT_NOT_CONNECTED) return t('errors.presetCloudAccountMissing');
     if (cause.nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON) return t('errors.presetNeedsManagingComputer');
     if (cause.nativeErrorReason === 'preset_not_found' || cause.nativeErrorReason === 'preset_archived') return t('session.startFailure.cause.preset_unavailable');

@@ -23,6 +23,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { isWorkflowOperationErrorCode, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
+import { resolveRequesterAccountMaterialCauseCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/api';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
@@ -461,6 +462,10 @@ function resolveWorkflowProblemCopy(
         if (pool?.kind === 'unavailable' && pool.reason !== 'managed_preset_unavailable') {
             return { ...describeWorkflowOperationProblem(code), message: describeMachinePoolUnavailable({ reason: pool.reason, code: pool.code }) };
         }
+    }
+    if (code === 'access_denied' && error instanceof WorkflowActionError) {
+        const reason = resolveRequesterAccountMaterialCauseCopy(code, error.failureCause);
+        if (reason) return { ...describeWorkflowOperationProblem(code), message: reason };
     }
     if (code !== null) return describeWorkflowOperationProblem(code);
     // A cloud computer that couldn't be made for the Run keeps its own reason.

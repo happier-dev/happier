@@ -291,6 +291,8 @@ describe('requester credential disclosure at the human Action front door', () =>
         { actionId: 'workflow.trigger.update', lifetimeSession: false, accessClass: 'full' },
         { actionId: 'workflow.trigger.add', lifetimeSession: true, accessClass: 'full' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'restricted' },
+        { actionId: 'workflow.trigger.update', lifetimeSession: false, accessClass: 'restricted' },
+        { actionId: 'workflow.run.start', lifetimeSession: false, accessClass: 'restricted' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: undefined },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'refused' },
         { actionId: 'workflow.trigger.add', lifetimeSession: false, accessClass: 'http-refused' },
@@ -356,6 +358,7 @@ describe('requester credential disclosure at the human Action front door', () =>
                         : accessClass === 'unreachable' ? 'machine_access_request_failed'
                         : accessClass === 'machine-unavailable' ? 'target_unavailable'
                         : accessClass === 'refused' && actionId === 'workflow.run.start' ? 'permission_denied' : 'access_denied' });
+                if (accessClass === 'restricted') expect(result).toMatchObject({ failureCause: { nativeErrorReason: 'restricted_machine' } });
                 if (accessClass === 'refused' && actionId === 'workflow.trigger.add') {
                     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ errorCode: 'access_denied', effectAttempted: false,
                         failureCause: { errorCode: 'access_denied' } });

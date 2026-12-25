@@ -280,6 +280,13 @@ describe('workflowProblemPresentation', () => {
             code, message, repair: 'none', repairLabel: null, accessibilitySemantics: 'alert',
         });
     });
+    it('says that the chosen Machine is Restricted when that is why it was refused', () => {
+        const refused = new WorkflowActionError({ rawCode: 'access_denied', message: 'access_denied', actionFailure: {
+            ok: false, errorCode: 'access_denied', error: 'access_denied', failureCause: { phase: 'execution_authorization',
+                errorClass: 'RpcError', errorCode: 'access_denied', nativeErrorReason: 'restricted_machine', httpStatus: null } } });
+        expect(resolveWorkflowProblemPresentation(refused)).toMatchObject({ code: 'access_denied',
+            message: 'errors.restrictedMachineOperationUnsupported', repair: 'none', accessibilitySemantics: 'alert' });
+    });
     it('presents renewed approval as review rather than a storage retry', () => {
         const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(
             Object.assign(new Error('private approval context'), { code: 'approval_required' }),

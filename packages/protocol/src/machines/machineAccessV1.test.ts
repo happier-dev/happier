@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '../crypto/base64.js';
 import { MachineAccessGrantsListResponseV1Schema, AccessibleMachineAccessV1Schema, MachineAvailabilityDiagnosticV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantStoredReadV1Schema, MachineAccessLossCustodyRequestV1Schema, MachineAccessLossCustodyResponseV1Schema, MachineAdmissionVerifyResponseV1Schema } from './machineAccessV1.js';
-import { requireMachineRequesterCustodyAccessV1 } from '../sessions/creation/requesterCustodyAccessV1.js';
+import { normalizeWorkflowActionThrownError } from '../actions/executor/workflowAccountActions.js';
+import { requireMachineRequesterCustodyAccessV1, RESTRICTED_MACHINE_MESSAGE, RESTRICTED_MACHINE_REASON } from '../sessions/creation/requesterCustodyAccessV1.js';
 
 describe('Machine access V1 admission boundaries', () => {
   it('distinguishes the Machine class from a self-restricted viewer in the share projection', () => {
@@ -96,6 +97,13 @@ describe('Machine access V1 admission boundaries', () => {
 describe('requester custody admission', () => {
   it.each([null, undefined])('keeps an absent Machine unavailable (%s)', async machine => {
     await expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', accountEncryptionMode: 'plain', machine })).resolves.toBe('unavailable');
+  });
+  it('says that a Machine is Restricted, and says it for no other refusal', async () => {
+    const refuse = async (accessClass: unknown) => normalizeWorkflowActionThrownError(await requireMachineRequesterCustodyAccessV1({
+      requesterAccountId: 'requester', accountEncryptionMode: 'plain', machine: { accessClass } }).catch((error: unknown) => error));
+    expect(await refuse('restricted')).toMatchObject({ errorCode: 'access_denied', error: RESTRICTED_MACHINE_MESSAGE,
+      failureCause: { errorCode: 'access_denied', nativeErrorReason: RESTRICTED_MACHINE_REASON } });
+    expect((await refuse('unknown')).failureCause).not.toHaveProperty('nativeErrorReason');
   });
   it('refuses a present row without access facts', async () => {
     await expect(requireMachineRequesterCustodyAccessV1({ requesterAccountId: 'requester', accountEncryptionMode: 'plain', machine: {} }))
