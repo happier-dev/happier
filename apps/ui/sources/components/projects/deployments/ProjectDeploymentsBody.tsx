@@ -484,7 +484,7 @@ const ProjectDeploymentsPage = React.memo(
       [environmentId, setSelection],
     );
     const openDetailDatabase = React.useCallback(
-      (database: string) => setSelection({ environmentId, deploymentId: null, database }),
+      (database: string, databaseEnvironmentId = environmentId) => setSelection({ environmentId: databaseEnvironmentId, deploymentId: null, database }),
       [environmentId, setSelection],
     );
     const routeProposedServiceEdit = React.useMemo(

@@ -8,15 +8,18 @@ import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testki
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => router.module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { DeploymentDataCard } = await import('./DeploymentDataCard');
+const { ProjectDeploymentsView } = await import('./ProjectDeploymentsBody');
 const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
 const { Item } = await import('@/components/ui/lists/Item');
 const { t } = await import('@/text');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-afterEach(async () => { standardCleanup(); await homes.reset(); });
+afterEach(async () => { standardCleanup(); await homes.reset(); router.resetParams(); });
 
 /** The read projection the card receives: an opened detail without a linked runtime or retained receipts. */
 function readDetail(overrides: Parameters<typeof createDeploymentEnvironmentDetailV1>[0]) {
@@ -281,4 +284,86 @@ it('opens an existing native Database from Overview with a retained attempt and 
     controller.retire();
     account.dispose();
   }
+});
+
+it('lists each database used by saved references and opens its Environment and service', async () => {
+  const accountId = 'account-owner';
+  const serverIdentityId = `srv_${'a'.repeat(32)}`;
+  const serverId = await homes.addHome({ name: 'Connected databases', serverUrl: 'https://connected-databases.test',
+    serverIdentityId, accountId, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const { accountLifetime } = account;
+  const projectSourceId = 'source-app';
+  const environment = (id: string) => createDeploymentEnvironmentHeaderV1({
+    id, serverId: serverIdentityId, projectSourceId, contentArtifactId: `artifact-${id}`, owner: { kind: 'account', accountId },
+  });
+  const production = environment('production');
+  const data = environment('data');
+  const worker = environment('worker');
+  const base = createDeploymentEnvironmentDetailV1().content;
+  const serviceExport = (key: string, service: string) => ({
+    key, service, containerPort: 5432, scheme: 'postgres', exposure: 'privateNetwork', privateNetwork: 'shop-net',
+  });
+  const reference = (name: string, environmentId: string, exported: string) => ({
+    purpose: 'variable', name, phase: 'runtime', source: { kind: 'reference', environmentId, export: exported, via: 'auto' },
+  });
+  for (const [header, content] of [
+    [production, { ...base, name: 'Production', definition: { kind: 'repository', ref: 'main', railpack: {} }, bindings: [
+      reference('DATABASE_URL', data.id, 'pool'), reference('DIRECT_URL', data.id, 'direct'),
+      reference('DB_HOST', data.id, 'pool'), reference('REPORTING_URL', data.id, 'reporting'),
+      reference('WORKER_URL', worker.id, 'web'), reference('HIDDEN_URL', 'hidden', 'postgres'),
+    ] }],
+    [data, { ...nativeDatabaseContent(), name: 'Shop data', template: {
+      ...nativeDatabaseContent().template, services: ['postgres', 'reporting', 'unused'],
+      data: [{ engine: 'postgres', version: '17', service: 'postgres' },
+        { engine: 'postgres', version: '16', service: 'reporting' },
+        { engine: 'redis', service: 'unused' }],
+    }, ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, serviceExports: [
+      serviceExport('pool', 'postgres'), serviceExport('direct', 'postgres'), serviceExport('reporting', 'reporting'),
+    ] } }],
+    [worker, { ...base, name: 'Worker', ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true,
+      serviceExports: [{ ...serviceExport('web', 'web'), scheme: 'http', containerPort: 8080 }] } }],
+  ] as const) {
+    await account.createArtifactDocument({ artifactId: header.contentArtifactId,
+      header: { kind: 'deployment-environment.v1', title: content.name }, body: JSON.stringify(content) });
+    const path = `/v1/deployments/environments/${header.id}`;
+    homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment: header, targetLinks: [] } });
+    homes.answer(serverId, `GET ${path}/deployments`, { body: { ok: true, items: [], nextCursor: null } });
+    homes.answer(serverId, `GET ${path}/domains`, { body: { ok: true, environmentId: header.id,
+      revision: header.revision, domains: [], nextCursor: null } });
+  }
+  const environmentRequests: string[][] = [];
+  homes.answer(serverId, 'GET /v1/deployments/environments', { select: (_input, request) => {
+    const ids = new URL(request.url).searchParams.getAll('environmentIds');
+    environmentRequests.push(ids);
+    return { body: { ok: true, items: [production, data, worker].filter(item => ids.length === 0 || ids.includes(item.id)),
+      nextCursor: null, coverage: 'complete' } };
+  } });
+  homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: {
+    ok: true, canManage: true, source: { id: projectSourceId, name: 'Shop', revision: 1, createdByAccountId: accountId,
+      owner: { kind: 'account', accountId }, audience: [] },
+  } });
+  const controller = createDeploymentReadControllerV1({ scope: { ...accountLifetime.scope, projectSourceId },
+    transport: createDeploymentReadTransport(accountLifetime) });
+  router.module.router.setParams({ deploymentEnvironment: production.id });
+  const screen = await renderAccountScreen(<ProjectDeploymentsView controller={controller} sourceId={projectSourceId}
+    demand={{ mounted: true, visible: true, focused: true }} lifetime={accountLifetime} accountId={accountId} serverId={serverId} />);
+  const id = 'project-deployments.environment.data';
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId(id)).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}.add`)).not.toBeNull());
+    const rows = screen.findAllByType(Item).filter(row => row.props.testID?.startsWith(`${id}.database.`));
+    expect(rows.map(row => [row.props.title, row.props.subtitle])).toEqual([
+      ['PostgreSQL 17', 'Shop data'], ['PostgreSQL 16', 'Shop data'],
+    ]);
+    expect(screen.findByTestId(`${id}.empty`)).toBeNull();
+    expect(environmentRequests.filter(ids => ids.length > 0)).toEqual([[data.id, 'hidden', worker.id]]);
+    const targetDetails = [data.id, worker.id, 'hidden'].map(target => `/v1/deployments/environments/${target}`);
+    expect(homes.requests.filter(request => targetDetails.includes(new URL(request.path, request.serverUrl).pathname))).toEqual([]);
+    await screen.pressByTestIdAsync(rows[1]!.props.testID);
+    expect(router.spies.setParams).toHaveBeenLastCalledWith(expect.objectContaining({
+      deploymentEnvironment: data.id, deploymentService: 'reporting',
+    }));
+    await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.database.header')).not.toBeNull());
+  } finally { await screen.unmount(); controller.retire(); account.dispose(); }
 });

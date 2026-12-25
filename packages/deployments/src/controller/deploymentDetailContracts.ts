@@ -16,7 +16,8 @@ import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deploy
 import { projectDeploymentReceiptInvestigationV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 
-import { DeploymentPendingDeployIntentV1Schema, DeploymentTemplateRefV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { DeploymentTemplateDataV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
+import { DeploymentPendingDeployIntentV1Schema, DeploymentServiceExportV1Schema, DeploymentTemplateRefV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentPendingAdmissionV1Schema } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 
 const collectionCoverage = z.optional(z.enum(['complete', 'partial']));
@@ -37,6 +38,13 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
         previewTemplateConfigured: z.optional(z.boolean()),
         /** Its image is built by Railpack instead of Compose; omitted otherwise and while the content is unavailable. */
         railpack: z.optional(z.literal(true)),
+        /** Service exports backed by a database in the opened Environment. */
+        databaseExports: z.optional(z.array(z.strictObject({
+            key: DeploymentServiceExportV1Schema.shape.key,
+            service: DeploymentTemplateDataV1Schema.shape.service,
+            engine: DeploymentTemplateDataV1Schema.shape.engine,
+            version: DeploymentTemplateDataV1Schema.shape.version,
+        }))),
         /** The installed listing's pointer from private template provenance. Older readers omit the exact content reference. */
         catalogTemplate: z.optional(z.partial(DeploymentTemplateRefV1Schema, { ref: true })),
         /** Unknown unless the carried receipt is the runtime link's actual active deployment. */

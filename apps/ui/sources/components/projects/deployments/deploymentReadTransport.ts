@@ -115,6 +115,17 @@ function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectio
     return { opened, label, projectSourceName: sourceNames.get(environment.projectSourceId) ?? null };
 }
 
+function projectDatabaseExports(content: NonNullable<DeploymentEnvironmentDetailV1['content']>) {
+    const data = content.template?.data;
+    const serviceExports = content.ownServer?.serviceExports;
+    if (!data?.length || !serviceExports?.length) return undefined;
+    const databases = new Map(data.map(database => [database.service, database]));
+    return serviceExports.flatMap(({ key, service }) => {
+        const database = databases.get(service);
+        return database ? [{ key, service, engine: database.engine, version: database.version }] : [];
+    });
+}
+
 function projectCollectionReceipt(deployment: DeploymentReceiptHeaderV1,
     { title, steps }: Pick<DeploymentCollectionReceiptV1, 'title' | 'steps'>,
     content?: DeploymentReceiptDetailV1['content']): DeploymentCollectionReceiptV1 {
@@ -1249,7 +1260,9 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         databaseMoveCandidate = false;
                     }
                 }
+                const databaseExports = opened?.ok ? projectDatabaseExports(opened.content) : undefined;
                 items.push({ environment, title, projectSourceName,
+                    ...(databaseExports?.length ? { databaseExports } : {}),
                     ...(opened?.ok && !environment.runtimeTargetLinkId && !runtimeTargetLink && opened.content.intendedPlatform
                         ? { intendedPlatform: opened.content.intendedPlatform } : {}),
                     ...(opened?.ok ? { backupConfigured: opened.content.backup !== undefined

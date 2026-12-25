@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isCurrentManagedDataLinkV1, readPlatformResourceName, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import { isCurrentManagedDataLinkV1, readPlatformResourceName, type DeploymentDataServiceReadItemV1, type DeploymentEnvironmentReadDetailV1, type DeploymentReadControllerV1 } from '@happier-dev/deployments';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { Item } from '@/components/ui/lists/Item';
@@ -13,6 +13,7 @@ import type { DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contrac
 import { databaseEngineTitle, readImageDatabaseEngine } from './databasePresentation';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
+import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
 
 type DeployedImages = NonNullable<DeploymentReceiptDetailV1['content']>['images'];
 
@@ -45,11 +46,44 @@ function useComposeDatabases(content: DeploymentEnvironmentReadDetailV1['content
   }, [content, definition, document, images, read]);
 }
 
-/** One presentation of the template's data and linked data targets, without inventing connection or health facts. */
+/** Cross-Environment references name an export, which identifies the underlying service. */
+function useReferencedDatabases(detail: DeploymentEnvironmentReadDetailV1, controller: DeploymentReadControllerV1 | undefined, presented: boolean) {
+  const { id } = detail.environment;
+  const bindings = detail.content?.bindings;
+  const exportsByEnvironment = React.useMemo(() => {
+    const references = new Map<string, Set<string>>();
+    for (const binding of bindings ?? []) {
+      if (binding.purpose !== 'variable' || binding.source.kind !== 'reference' || binding.source.environmentId === id) continue;
+      const { environmentId, export: key } = binding.source;
+      const keys = references.get(environmentId);
+      if (keys) keys.add(key);
+      else references.set(environmentId, new Set([key]));
+    }
+    return references;
+  }, [bindings, id]);
+  const reader = exportsByEnvironment.size > 0 ? controller ?? null : null;
+  const { snapshot, refresh } = useDeploymentCollection(reader, {
+    mounted: true, visible: presented, focused: presented,
+  }, { environmentIds: [...exportsByEnvironment.keys()], allPages: true });
+  const environments = snapshot.value?.items;
+  const rows = React.useMemo(() => (environments ?? []).flatMap(({ environment, title, databaseExports }) => {
+    const keys = exportsByEnvironment.get(environment.id);
+    if (!keys || !databaseExports) return [];
+    const services = new Set<string>();
+    return databaseExports.flatMap(database => {
+      if (!keys.has(database.key) || services.has(database.service)) return [];
+      services.add(database.service);
+      return [{ ...database, environmentId: environment.id, environmentTitle: title }];
+    });
+  }), [environments, exportsByEnvironment]);
+  return reader ? projectDeploymentEnvironmentTabResult(snapshot, rows, refresh, snapshot.value?.coverage) : null;
+}
+
 export function DeploymentDataCard(props: Readonly<{
   scope: Readonly<{ serverId: string; accountId: string }>;
   detail: DeploymentEnvironmentReadDetailV1;
   lifetime?: ServerAccountScopeLifetime | null;
+  controller?: DeploymentReadControllerV1;
   presented?: boolean;
   onAdd?: () => void;
   onBackups?: () => void;
@@ -59,13 +93,14 @@ export function DeploymentDataCard(props: Readonly<{
   deployedServices?: readonly string[];
   /** What the serving deployment runs. Undefined means nothing is deployed yet, or it can't be read. */
   images?: DeployedImages;
-  /** Opens one database's page in place: the template's data service, or a linked data target's id. */
-  onOpen?: (database: string) => void;
+  /** Opens the service or data target in this Environment, or the referenced database's Environment. */
+  onOpen?: (database: string, environmentId?: string) => void;
   /** Custodian-discovered native data services when Environment content is redacted (Q020). */
   discoveredDatabases?: DeploymentDataServiceReadItemV1['databaseTargets'];
   discoveredState?: Readonly<{ kind: 'loading' } | { kind: 'failed'; code: string; onRetry: () => void }>;
 }>) {
   const databases = props.detail.content?.template?.data;
+  const referenced = useReferencedDatabases(props.detail, props.controller, props.presented !== false);
   const discovered = props.discoveredDatabases ?? [];
   const fromCompose = useComposeDatabases(props.detail.content, props.images);
   const composePending = fromCompose === null;
@@ -78,13 +113,15 @@ export function DeploymentDataCard(props: Readonly<{
   const shown = targets.filter(link => isCurrentManagedDataLinkV1(link.targetLink)
     || (openedById.get(link.targetLink.id)?.content ?? link.content)?.providerResourceOrigin !== undefined);
   const id = 'project-deployments.environment.data';
-  const discoveredLoading = props.discoveredState?.kind === 'loading';
+  const hasRows = hasData || shown.length > 0 || (referenced?.items.length ?? 0) > 0;
+  const loading = (targets.length > 0 && choices.kind === 'loading') || props.discoveredState?.kind === 'loading'
+    || referenced?.status === 'loading';
   const discoveredFailed = props.discoveredState?.kind === 'failed' ? props.discoveredState : null;
   return (
     <ItemGroup testID={id} title={t('projects.deployments.dataTitle')}
       description={t('projects.deployments.overviewStatus.dataDescription')}
       // An empty card's one next action is its empty state's; a filled card adds from the header.
-      action={props.onAdd && (hasData || shown.length > 0) ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
+      action={props.onAdd && hasRows ? <SectionActionButton testID={`${id}.add`} title={t('projects.deployments.dataAdd')}
         destination onPress={props.onAdd} /> : undefined}>
       {databases?.map(data => <Item key={data.service} title={databaseEngineTitle(data)}
         subtitle={[data.port === undefined ? data.service
@@ -104,6 +141,10 @@ export function DeploymentDataCard(props: Readonly<{
         return <Item key={serviceId} title={databaseEngineTitle({ engine })} subtitle={serviceId}
           {...(props.onOpen ? { testID: `${id}.database.${serviceId}`, onPress: () => props.onOpen?.(serviceId) } : { mode: 'info' as const })} />;
       })}
+      {referenced?.items.map(data => <Item key={JSON.stringify([data.environmentId, data.service])}
+        title={databaseEngineTitle(data)} subtitle={data.environmentTitle}
+        {...(props.onOpen ? { testID: `${id}.database.${data.environmentId}.${data.service}`,
+          onPress: () => props.onOpen?.(data.service, data.environmentId) } : { mode: 'info' as const })} />)}
       {shown.map(link => {
         const opened = openedById.get(link.targetLink.id);
         const data = opened?.content.data ?? link.content?.data;
@@ -117,7 +158,7 @@ export function DeploymentDataCard(props: Readonly<{
             onPress={() => requestOpenExternalUrl(providerConsole.url, { serverId: props.scope.serverId, expectedAccountId: props.scope.accountId })} /> : null}
         </React.Fragment>;
       })}
-      {(targets.length > 0 && choices.kind === 'loading') || discoveredLoading ? <SurfaceStateCard testID={`${id}.loading`} size="line" kind="loading"
+      {loading ? <SurfaceStateCard testID={`${id}.loading`} size="line" kind="loading"
         title={t('common.loading')} /> : null}
       {choices.kind === 'failed' ? <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
         title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={choices.code}
@@ -125,7 +166,11 @@ export function DeploymentDataCard(props: Readonly<{
       {discoveredFailed ? <SurfaceStateCard testID={`${id}.failed`} size="line" kind="error"
         title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={discoveredFailed.code}
         action={{ label: t('common.retry'), onPress: discoveredFailed.onRetry }} /> : null}
-      {!hasData && !(composePending && props.detail.content?.definition.kind === 'stored') && shown.length === 0 && (targets.length === 0 || choices.kind === 'ready') && !discoveredLoading && !discoveredFailed ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
+      {referenced?.status === 'unavailable' ? <SurfaceStateCard testID={`${id}.referenceFailed`} size="line" kind="error"
+        title={t('projects.deployments.environmentErrorTitle')} diagnosticCode={referenced.reason}
+        action={referenced.retryable ? { label: t('common.retry'), onPress: referenced.retry } : undefined} /> : null}
+      {!hasRows && !(composePending && props.detail.content?.definition.kind === 'stored') && (targets.length === 0 || choices.kind === 'ready')
+        && !loading && !discoveredFailed && referenced?.status !== 'unavailable' ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
         title={t(composePending ? 'projects.deployments.overviewStatus.dataComposePending' : 'projects.deployments.dataEmptyShort')}
         {...(props.onAdd ? { action: { label: t('projects.deployments.dataAdd'), onPress: props.onAdd } } : {})} /> : null}
       {hasData && props.detail.content?.backup && props.onBackups ? <Item testID={`${id}.backups`}

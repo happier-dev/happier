@@ -263,7 +263,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       phone: boolean;
       onOpenReceipt: (deploymentId: string) => void;
       /** Pushes one database's page in place (P9). */
-      onOpenDatabase?: (database: string) => void;
+      onOpenDatabase?: (database: string, environmentId?: string) => void;
       /** The Action owner's Deploy; absent while the Source's Account is not current. */
       deploy: ReturnType<typeof createDeploymentActions>['deploy'] | null;
       cancel?: ReturnType<typeof createDeploymentActions>['cancel'] | null;
@@ -1848,7 +1848,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 ? <DeploymentVersionComparison presentation="summary"
                 source={active.snapshot.value.content.sourceIntent} revision={liveSource} current={detail.content.definition}
                 workspaceRef={props.workspaceRef} serverId={props.serverId} accountId={props.accountId} demand={props.demand} /> : null}
-              <DeploymentDataCard scope={navigationScope} detail={detail} place={knownMachine(machineIds[0])}
+              <DeploymentDataCard scope={navigationScope} detail={detail} controller={props.controller} place={knownMachine(machineIds[0])}
                 images={activeReceipt?.content?.images} deployedServices={deployedServices} lifetime={props.lifetime} presented={props.demand.mounted && props.demand.visible && props.demand.focused}
                 onOpen={props.onOpenDatabase}
                 onBackups={() => openTab('settings', 'backups')}
