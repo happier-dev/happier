@@ -2131,15 +2131,34 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         if (resolved) cleared.push(resolved);
         continue;
       }
-      const succeeded = await this.#markSucceededByProviderOutcomeProof(intent, input);
+      const succeeded = await this.#markSucceededByProviderAnswer(intent,
+        (current) => isApplicableRuntimeAuthRecoveryProof(current, input));
       if (succeeded) cleared.push(succeeded);
     }
     return cleared;
   }
 
-  async #markSucceededByProviderOutcomeProof(
+  /**
+   * After a renewed or replaced sign-in, any answer of the provider shows that the Session works again.
+   * A usage limit is different: it needs to know which account answered.
+   */
+  async markSignInRecoveredByAnswer(
+    input: Readonly<{ sessionId: string; observedAtMs: number }>,
+  ): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
+    const answers = (intent: RuntimeAuthRecoveryIntent): boolean => intent.status === 'resumed_awaiting_proof'
+      && readRecoveryCause(intent.classification.kind) === 'sign_in_recovery'
+      && input.observedAtMs >= intent.armedAtMs;
+    const recovered: RuntimeAuthRecoveryIntent[] = [];
+    for (const intent of this.#readForSession(input.sessionId).filter(answers)) {
+      const succeeded = await this.#markSucceededByProviderAnswer(intent, answers);
+      if (succeeded) recovered.push(succeeded);
+    }
+    return recovered;
+  }
+
+  async #markSucceededByProviderAnswer(
     intent: RuntimeAuthRecoveryIntent,
-    proof: RuntimeAuthRecoveryProofByIdentityInput,
+    stillApplies: (current: RuntimeAuthRecoveryIntent) => boolean,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const key = this.#keyForIntent(intent);
     const recovered = await this.#scheduler.transact<RuntimeAuthRecoveryIntent | null>({
@@ -2151,7 +2170,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           || !isPendingRuntimeAuthRecoveryStatus(current.status)
           || current.attemptId !== intent.attemptId
           || current.armedAtMs !== intent.armedAtMs
-          || !isApplicableRuntimeAuthRecoveryProof(current, proof)
+          || !stillApplies(current)
         ) {
           return { intent: current, result: null };
         }

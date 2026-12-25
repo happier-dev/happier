@@ -9212,6 +9212,8 @@ export async function startDaemonSessionControlRuntime(
             input,
           );
         },
+        markSignInRecoveredByAnswer: async (input) =>
+          await runtimeAuthRecoveryScheduler.markSignInRecoveredByAnswer(input),
       },
       logDebug: (message, error) => logger.debug(message, error),
     });
@@ -17314,6 +17316,7 @@ export async function startDaemonSessionControlRuntime(
                 await recordConnectedServiceContinuationProviderActivity({
                   sessionId: input.sessionId,
                   observedAtMs: lifecycleObservedAtMs,
+                  ...(input.providerAnswered ? { providerAnswered: true } : {}),
                   ...(continuedOn ? { providerOutcomeTargets: [
                       ...(providerOutcome.status === 'verified' ? providerOutcome.targets : []), continuedOn] }
                     : providerOutcome.status === 'unsupported'

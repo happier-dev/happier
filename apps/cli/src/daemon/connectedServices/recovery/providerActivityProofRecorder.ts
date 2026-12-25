@@ -17,11 +17,14 @@ type RuntimeAuthRecoveryForProviderActivityProof = Readonly<{
         credentialRevision?: ConnectedServiceProviderOutcomeTarget['credentialRevision'] | null;
         observedAtMs?: number;
     }>): Promise<unknown>;
+    markSignInRecoveredByAnswer(input: Readonly<{ sessionId: string; observedAtMs: number }>): Promise<unknown>;
 }>;
 
 export type ConnectedServiceProviderActivityProofRecorder = (input: Readonly<{
     sessionId: string;
     observedAtMs?: number;
+    /** The provider returned output for the finished turn. */
+    providerAnswered?: boolean;
     providerOutcomeTargets?: readonly ConnectedServiceProviderOutcomeTarget[];
 }>) => Promise<void>;
 
@@ -36,6 +39,7 @@ export function isProviderActivityTurnLifecycleEvent(
  * Completed provider activity is proof only when its producer supplies the exact
  * post-boundary provider outcome target. Launch-time continuation identities and
  * identities inferred from durable recovery rows are intentionally not proof.
+ * A sign-in recovery only needs the Session to work again, so any answer closes it.
  */
 export function createConnectedServiceProviderActivityProofRecorder(params: Readonly<{
     runtimeAuthRecovery?: RuntimeAuthRecoveryForProviderActivityProof | null;
@@ -43,6 +47,14 @@ export function createConnectedServiceProviderActivityProofRecorder(params: Read
     logDebug?: (message: string, error: unknown) => void;
 }>): ConnectedServiceProviderActivityProofRecorder {
     return async (input) => {
+        if (input.providerAnswered) {
+            await params.runtimeAuthRecovery?.markSignInRecoveredByAnswer({
+                sessionId: input.sessionId,
+                observedAtMs: input.observedAtMs ?? params.nowMs?.() ?? Date.now(),
+            }).catch((error) => {
+                params.logDebug?.('[DAEMON RUN] Failed to close a sign-in recovery after the provider answered (non-fatal)', error);
+            });
+        }
         if (input.providerOutcomeTargets !== undefined) {
             for (const target of input.providerOutcomeTargets) {
                 if (target.groupId !== null && target.groupGeneration === null) continue;

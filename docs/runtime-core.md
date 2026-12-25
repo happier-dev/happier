@@ -4533,7 +4533,9 @@ Agent a finished turn settles the wait when the launch selected exactly one acco
 and the provider reported output tokens for that turn (`usage-observed` with scope
 `turn_delta`). A local command also finishes a turn, without asking the provider, so its
 end settles nothing. A pool or several selected accounts still need a quota reading,
-because the turn does not say which account served it. The process keeps reporting the
+because the turn does not say which account served it. That is about limits only: after a
+renewed or replaced sign-in, any finished turn the provider answered shows that the Session
+works again and settles that recovery, also in a pool. The process keeps reporting the
 accounts it was launched with. An in-place sign-in refresh moves only the credential
 revision, so that revision is not compared, and the proof carries the refreshed one.
 

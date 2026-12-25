@@ -359,7 +359,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
   // recovered service/group/profile identity must clear that recovery. This is the
   // deterministic fake-provider substitute for the live Claude group session that
   // refreshed/restarted and then idled without replaying the interrupted work.
-  it('creates durable Claude group 401 recovery before refresh, and continues the original work once', async () => {
+  it('creates durable Claude group 401 recovery before refresh, continues the original work once, and closes it with the answer', async () => {
     const groupId = `claude-po-${randomUUID()}`;
     const profileId = 'primary';
     const originalPrompt = `E2E_CLAUDE_GROUP_401_ORIGINAL_PROMPT_${randomUUID()}`;
@@ -440,6 +440,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     await waitFor(async () => (
       await fetchSessionV2(claudeFixture!.serverBaseUrl, claudeFixture!.auth.token, sessionId)
     ).latestTurnStatus === 'completed', { timeoutMs: 90_000, intervalMs: 1_000, context: 'the continued work is finished' });
+    const recovery = { fixture: claudeFixture, sessionId, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId, groupId };
+    await waitFor(async () => (await readRuntimeAuthRecoveryIntent(recovery))?.status === 'recovered',
+      { timeoutMs: 30_000, intervalMs: 1_000, context: 'the finished answer closes the recovery' });
     const events = await readFakeClaudeLogEvents(claudeFixture.fakeClaudeLogPath);
     expect(events.filter((event) => event.type === 'sdk_auth_refused')).toHaveLength(1);
     expect(events.filter((event) => event.type === 'sdk_auth_accepted')).toHaveLength(1);
