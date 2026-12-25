@@ -282,7 +282,7 @@ describe('createCliActionDeps plugin caller forwarding', () => {
     })).resolves.toMatchObject({ ok: true, kind: 'plugins.settings.list' });
 
     expect(settingsAdministration.execute).toHaveBeenCalledWith(expect.objectContaining({
-      actionCaller: caller,
+      context: expect.objectContaining({ actionCaller: caller }),
       signal,
     }));
   });
