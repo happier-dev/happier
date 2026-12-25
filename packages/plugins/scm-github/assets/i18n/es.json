@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub aceptó esta solicitud, pero la actualización de la rama aún no ha aparecido.",
   "plugins.github.ui.mutations.issueDescription": "Estas acciones cambian la incidencia en el propio GitHub. Cada una te pide confirmación antes de escribir nada.",
   "plugins.github.ui.mutations.closeIssue": "Cerrar incidencia",
-  "plugins.github.ui.mutations.reopenIssue": "Reabrir incidencia",
   "plugins.github.ui.mutations.closeReason": "Cerrar como",
   "plugins.github.ui.mutations.closeReason.completed": "Completada",
   "plugins.github.ui.mutations.closeReason.notPlanned": "No planificada",

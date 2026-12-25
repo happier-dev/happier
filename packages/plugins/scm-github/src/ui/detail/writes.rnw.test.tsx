@@ -1661,31 +1661,22 @@ describe('the mounted GitHub write controls', () => {
     await expect(detail.queryByText('Revert…')).resolves.toBeUndefined();
   });
 
-  it('offers reopen for a completed issue', async () => {
-    const detail = await mountDetail(
-      { presentation: 'resolved', nativeLabel: 'Closed as completed' },
-      'issue',
-    );
-
-    expect(actionHost(detail).presentation('Reopen issue')).toBeDefined();
-  });
-
   it('opens an open issue without a linked proposal on Notifications, not on a write that cannot run', async () => {
     const detail = await mountDetail({ presentation: 'active', nativeLabel: 'Open' }, 'issue');
 
-    // Nothing to publish and nothing to reopen: the issue's writes section is not drawn at all.
+    // Nothing to publish: the issue's writes section is not drawn at all.
     await vi.waitFor(() => expect(actionHost(detail).presentation('Post selected issue comment')).toBeUndefined());
     await expect(detail.queryByText('No proposed review comment is linked to this entry yet.')).resolves.toBeUndefined();
     await expect(detail.queryByText('Change this on GitHub')).resolves.toBeUndefined();
     await expect(detail.queryByText('Reading proposed review comments…')).resolves.toBeUndefined();
   });
 
-  it('keeps the issue writes section for Reopen alone when nothing is linked to publish', async () => {
+  it('leaves reopening a closed issue to the task Status menu, which asks its own question', async () => {
     const detail = await mountDetail({ presentation: 'resolved', nativeLabel: 'Closed as completed' }, 'issue');
 
-    await vi.waitFor(() => expect(actionHost(detail).presentation('Post selected issue comment')).toBeUndefined());
-    expect(actionHost(detail).presentation('Reopen issue')).toBeDefined();
-    await expect(detail.getByText('Change this on GitHub')).resolves.toBeDefined();
+    await expect(detail.getByText('Notifications')).resolves.toBeDefined();
+    expect(actionHost(detail).presentation('Reopen issue')).toBeUndefined();
+    await expect(detail.queryByText('Change this on GitHub')).resolves.toBeUndefined();
   });
 
   it.each([

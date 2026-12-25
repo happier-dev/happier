@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub 已接受此請求，但分支更新尚未出現。",
   "plugins.github.ui.mutations.issueDescription": "這些操作會直接變更 GitHub 上的議題。每一項在寫入前都會請你確認。",
   "plugins.github.ui.mutations.closeIssue": "關閉議題",
-  "plugins.github.ui.mutations.reopenIssue": "重新開啟議題",
   "plugins.github.ui.mutations.closeReason": "關閉為",
   "plugins.github.ui.mutations.closeReason.completed": "已完成",
   "plugins.github.ui.mutations.closeReason.notPlanned": "不予規劃",

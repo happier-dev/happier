@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub はこのリクエストを受け付けましたが、ブランチの更新はまだ反映されていません。",
   "plugins.github.ui.mutations.issueDescription": "これらの操作は GitHub 上のイシューそのものを変更します。書き込む前に必ず確認を求めます。",
   "plugins.github.ui.mutations.closeIssue": "イシューをクローズ",
-  "plugins.github.ui.mutations.reopenIssue": "イシューを再オープン",
   "plugins.github.ui.mutations.closeReason": "クローズの理由",
   "plugins.github.ui.mutations.closeReason.completed": "完了",
   "plugins.github.ui.mutations.closeReason.notPlanned": "予定なし",

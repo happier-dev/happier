@@ -983,11 +983,10 @@ function PullRequestReviewerWrites({
 
 /**
  * The writes an ISSUE offers, where github.com keeps them: its sidebar properties and relationships, the selected
- * proposal to publish, and administration last. Closing belongs to the task Status menu.
+ * proposal to publish, and administration last. Closing and reopening belong to the task Status menu.
  */
 function IssueWrites({
   input,
-  offered,
   overview,
   onObserved,
   publicationProposals,
@@ -995,48 +994,30 @@ function IssueWrites({
   refreshOverview,
 }: Readonly<{
   input: TriageDetailSurfaceInputV1;
-  offered: readonly string[];
   overview: GithubOverviewValueV1 | null;
   onObserved: GithubObservedEntryHandlerV1;
   publicationProposals: ReviewCommentProposalReadV1;
   capabilities: GithubReadStateV1<GithubRepositoryCapabilitiesV1>;
   refreshOverview: () => unknown;
 }>): React.ReactElement {
-  const reopen = React.useMemo(() => buildGithubIssueReopenInputV1(input), [input]);
-  // Each write appears only when it applies, as the pull request's Publish entry does; with neither, Notifications leads.
+  // Publishing appears only when it applies, as the pull request's Publish entry does; without it, Notifications leads.
   const publication = singleProposalPublicationApplies(publicationProposals);
-  const reopenOffered = offered.includes('reopen') && reopen !== null;
   return (
     <Stack gap="medium">
       {/* The issue's own writes lead, as the pull request's do; subscribing then leads the longer cards. */}
-      {publication || reopenOffered ? <ItemGroup
+      {publication ? <ItemGroup
         title="Change this on GitHub"
         titleKey="plugins.github.ui.mutations"
         description="These change the issue on GitHub itself. Each one asks you to confirm before anything is written."
         descriptionKey="plugins.github.ui.mutations.issueDescription"
         surface="none"
       >
-        <Stack gap="medium">
-          {publication ? <SingleProposalPublicationWrite
-            input={input}
-            publicationProposals={publicationProposals}
-            kind="issue-comment"
-            capabilities={capabilities}
-          /> : null}
-          {reopenOffered
-            ? (
-              <StateWrite
-                localId={GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueReopen}
-                payload={reopen}
-                title="Reopen issue"
-                titleKey="plugins.github.ui.mutations.reopenIssue"
-                onObserved={onObserved}
-                capabilities={capabilities}
-                operation="issueReopen"
-              />
-            )
-            : null}
-        </Stack>
+        <SingleProposalPublicationWrite
+          input={input}
+          publicationProposals={publicationProposals}
+          kind="issue-comment"
+          capabilities={capabilities}
+        />
       </ItemGroup> : null}
       <GithubIssueNotifications input={input} renderControls={(facts, update) => <Stack gap="small">
         <GithubNotificationToggle input={input} checked={facts.viewerSubscription === 'SUBSCRIBED'}
@@ -1757,7 +1738,6 @@ function WritesSection({
           ? (
             <IssueWrites
               input={input}
-              offered={offered}
               overview={overview}
               onObserved={onObserved}
               publicationProposals={publicationProposals}

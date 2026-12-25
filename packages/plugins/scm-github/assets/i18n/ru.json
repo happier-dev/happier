@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub принял этот запрос, но обновление ветки ещё не появилось.",
   "plugins.github.ui.mutations.issueDescription": "Эти действия изменяют задачу на самом GitHub. Каждое просит подтверждение, прежде чем что-либо будет записано.",
   "plugins.github.ui.mutations.closeIssue": "Закрыть задачу",
-  "plugins.github.ui.mutations.reopenIssue": "Снова открыть задачу",
   "plugins.github.ui.mutations.closeReason": "Закрыть как",
   "plugins.github.ui.mutations.closeReason.completed": "Выполнено",
   "plugins.github.ui.mutations.closeReason.notPlanned": "Не планируется",

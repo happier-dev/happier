@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub przyjął to żądanie, ale aktualizacja gałęzi jeszcze się nie pojawiła.",
   "plugins.github.ui.mutations.issueDescription": "Te działania zmieniają zgłoszenie w samym GitHubie. Każde prosi o potwierdzenie, zanim cokolwiek zostanie zapisane.",
   "plugins.github.ui.mutations.closeIssue": "Zamknij zgłoszenie",
-  "plugins.github.ui.mutations.reopenIssue": "Otwórz zgłoszenie ponownie",
   "plugins.github.ui.mutations.closeReason": "Zamknij jako",
   "plugins.github.ui.mutations.closeReason.completed": "Ukończone",
   "plugins.github.ui.mutations.closeReason.notPlanned": "Nieplanowane",

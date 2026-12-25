@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub a accepté cette demande, mais la mise à jour de la branche n’est pas encore apparue.",
   "plugins.github.ui.mutations.issueDescription": "Ces actions modifient le ticket sur GitHub même. Chacune demande une confirmation avant toute écriture.",
   "plugins.github.ui.mutations.closeIssue": "Fermer le ticket",
-  "plugins.github.ui.mutations.reopenIssue": "Rouvrir le ticket",
   "plugins.github.ui.mutations.closeReason": "Fermer comme",
   "plugins.github.ui.mutations.closeReason.completed": "Terminé",
   "plugins.github.ui.mutations.closeReason.notPlanned": "Non planifié",

@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub hat diese Anfrage angenommen, die Branch-Aktualisierung ist aber noch nicht sichtbar.",
   "plugins.github.ui.mutations.issueDescription": "Diese Aktionen ändern das Issue direkt auf GitHub. Vor jedem Schreibvorgang werden Sie um Bestätigung gebeten.",
   "plugins.github.ui.mutations.closeIssue": "Issue schließen",
-  "plugins.github.ui.mutations.reopenIssue": "Issue wieder öffnen",
   "plugins.github.ui.mutations.closeReason": "Schließen als",
   "plugins.github.ui.mutations.closeReason.completed": "Abgeschlossen",
   "plugins.github.ui.mutations.closeReason.notPlanned": "Nicht geplant",

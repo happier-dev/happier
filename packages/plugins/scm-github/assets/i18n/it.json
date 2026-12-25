@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub ha accettato questa richiesta, ma l’aggiornamento del ramo non è ancora apparso.",
   "plugins.github.ui.mutations.issueDescription": "Queste azioni modificano la issue su GitHub stesso. Ognuna chiede conferma prima di scrivere qualcosa.",
   "plugins.github.ui.mutations.closeIssue": "Chiudi la issue",
-  "plugins.github.ui.mutations.reopenIssue": "Riapri la issue",
   "plugins.github.ui.mutations.closeReason": "Chiudi come",
   "plugins.github.ui.mutations.closeReason.completed": "Completata",
   "plugins.github.ui.mutations.closeReason.notPlanned": "Non pianificata",

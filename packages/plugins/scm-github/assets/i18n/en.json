@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub accepted this request, but the branch update has not appeared yet.",
   "plugins.github.ui.mutations.issueDescription": "These change the issue on GitHub itself. Each one asks you to confirm before anything is written.",
   "plugins.github.ui.mutations.closeIssue": "Close issue",
-  "plugins.github.ui.mutations.reopenIssue": "Reopen issue",
   "plugins.github.ui.mutations.closeReason": "Close as",
   "plugins.github.ui.mutations.closeReason.completed": "Completed",
   "plugins.github.ui.mutations.closeReason.notPlanned": "Not planned",

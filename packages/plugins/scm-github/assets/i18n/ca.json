@@ -219,7 +219,6 @@
   "plugins.github.ui.mutations.pending.description": "GitHub ha acceptat aquesta sol·licitud, però l’actualització de la branca encara no ha aparegut.",
   "plugins.github.ui.mutations.issueDescription": "Aquestes accions canvien la incidència al mateix GitHub. Cadascuna et demana confirmació abans d'escriure res.",
   "plugins.github.ui.mutations.closeIssue": "Tanca la incidència",
-  "plugins.github.ui.mutations.reopenIssue": "Torna a obrir la incidència",
   "plugins.github.ui.mutations.closeReason": "Tanca com a",
   "plugins.github.ui.mutations.closeReason.completed": "Completada",
   "plugins.github.ui.mutations.closeReason.notPlanned": "No planificada",
