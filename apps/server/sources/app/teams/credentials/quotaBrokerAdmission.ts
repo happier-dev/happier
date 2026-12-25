@@ -178,28 +178,29 @@ async function readPlainContributions(
 ) {
     const refsByCustodian = new Map<string, QualifiedConnectedAccountRef[]>();
     const ranges = admitted.map(({ resource: { custodianAccountId }, source, current }) => {
-        const refs = source.kind === 'connected_account'
-            ? [source.target.account]
+        const accounts: readonly Readonly<{ account: QualifiedConnectedAccountRef; quotaExhaustedUntilMs?: number }>[] = source.kind === 'connected_account'
+            ? [source.target]
             : current.kind === 'connected_pool'
-                ? current.snapshot.members.flatMap(member => member.enabled && 'account' in member ? [member.account] : [])
+                ? current.snapshot.members.flatMap(member => member.enabled && 'account' in member ? [member] : [])
                 : [];
         const group = refsByCustodian.get(custodianAccountId) ?? [];
         const start = group.length;
-        for (const ref of refs) group.push(ref);
+        for (const { account } of accounts) group.push(account);
         refsByCustodian.set(custodianAccountId, group);
-        return { custodianAccountId, start, end: group.length };
+        return { custodianAccountId, start, end: group.length, accounts };
     });
     const byCustodian = new Map<string, Awaited<ReturnType<typeof readQualifiedConnectedAccountUsageRecordsWithSources>>>();
     for (const [accountId, refs] of refsByCustodian) {
         byCustodian.set(accountId, await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId, refs }, tx));
     }
-    return ranges.map(({ custodianAccountId, start, end }) => {
-        const snapshots = byCustodian.get(custodianAccountId)!.slice(start, end).flatMap(result => {
+    return ranges.map(({ custodianAccountId, start, end, accounts }) => {
+        const snapshots = byCustodian.get(custodianAccountId)!.slice(start, end).flatMap((result, index) => {
             if (result.status === 'rejected') throw result.reason;
             const stored = result.value;
             if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
             const snapshot = stored.record.snapshot;
-            return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection) }];
+            return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection),
+                quotaExhaustedUntilMs: accounts[index]!.quotaExhaustedUntilMs }];
         });
         return projectComparableQuotaContribution(snapshots, nowMs);
     });

@@ -298,19 +298,34 @@ export function mergeComparableQuotaWindows(
     }));
 }
 
+/**
+ * An account the vendor refused is not read again before its reset, so its reading still shows what was left before.
+ * The refusal names no window; it is the one that ends nearest to the reset.
+ */
+function applyRefusedUntil(readings: ComparableQuotaReading[], untilMs: number): ComparableQuotaReading[] {
+    const distance = (reading: ComparableQuotaReading) => reading.resetsAt === null ? Infinity : Math.abs(reading.resetsAt - untilMs);
+    const refused = readings.reduce<ComparableQuotaReading | undefined>((nearest, reading) =>
+        nearest && distance(nearest) <= distance(reading) ? nearest : reading, undefined);
+    return readings.map(reading => reading === refused ? { ...reading, remainingPct: 0, resetsAt: untilMs, exhausted: true } : reading);
+}
+
 export function projectComparableQuotaContribution(
     sources: readonly Readonly<{
         snapshot: Pick<ProviderAccountUsageSnapshotV1, 'state' | 'fetchedAtMs' | 'staleAfterMs'>;
         meters: readonly ConnectedServiceQuotaMeterV1[];
+        /** Until when the vendor refuses this account of a pool, from the pool's own state. */
+        quotaExhaustedUntilMs?: number | null;
     }>[],
     nowMs: number,
 ): Readonly<{ windows: ComparableQuotaContribution[]; freshness?: ComparableQuotaFreshness }> {
-    const readings = sources.map(({ snapshot, meters }) => {
+    const readings = sources.map(({ snapshot, meters, quotaExhaustedUntilMs }) => {
+        const windows = readComparableQuota(meters, nowMs);
         const { state, fetchedAtMs, staleAfterMs } = snapshot;
         const freshness = state === 'loaded_data' && hasConnectedServiceQuotaObservationTime(fetchedAtMs)
             && resolveConnectedServiceQuotaFreshUntilMs(fetchedAtMs, staleAfterMs) !== null
             ? { capturedAtMs: fetchedAtMs, staleAfterMs } : undefined;
-        return { windows: readComparableQuota(meters, nowMs), freshness };
+        return { windows: quotaExhaustedUntilMs && quotaExhaustedUntilMs > nowMs
+            ? applyRefusedUntil(windows, quotaExhaustedUntilMs) : windows, freshness };
     });
     const windows = mergeComparableQuotaWindows(readings.flatMap(reading => reading.windows))
         .map(({ key: _key, estimated: _estimated, ...window }) => window);

@@ -448,6 +448,8 @@ type QualifiedConnectedAccountGroupSourceMember = Readonly<{
         directExportContract: ConnectedAccountDirectExportContractV1 | null;
         directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
         contributionContractVersion: string | null;
+        /** Until when the vendor refuses this account. */
+        quotaExhaustedUntilMs?: number;
     }
 )>;
 
@@ -482,6 +484,7 @@ function projectQualifiedConnectedAccountGroupSourceSnapshot(
                 directExportContract: sourceMetadata.directExportContract,
                 ...(sourceMetadata.directExportFailure ? { directExportFailure: sourceMetadata.directExportFailure } : {}),
                 contributionContractVersion: sourceMetadata.contributionContractVersion,
+                ...(member.state.quotaExhaustedUntilMs ? { quotaExhaustedUntilMs: member.state.quotaExhaustedUntilMs } : {}),
                 priority,
                 enabled,
             });

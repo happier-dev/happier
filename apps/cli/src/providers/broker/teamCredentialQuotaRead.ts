@@ -57,18 +57,20 @@ export function createTeamCredentialQuotaContributionReader(input: Readonly<{
                     }) : null;
                 if (source.kind === 'connected_pool' && (!group || group.incarnation !== source.poolIncarnation)) return [];
                 const usageSources = source.kind === 'connected_account'
-                    ? [{ ref: source.target.account, bindingKind: 'account' as const }]
+                    ? [{ ref: source.target.account }]
                     : (group?.members ?? []).flatMap(member => member.enabled && 'connectedAccountId' in member
                         ? [{ ref: { service: source.target.service, accountId: member.connectedAccountId },
-                            bindingKind: 'group_member' as const, groupId: source.target.groupId }] : []);
-                return await Promise.all(usageSources.filter(({ ref }) => share.names(ref)).map(async usageSource => {
-                    const result = await readProviderAccountUsageQuotaV4({ source: usageSource }, {
+                            quotaExhaustedUntilMs: member.state.quotaExhaustedUntilMs }] : []);
+                return await Promise.all(usageSources.filter(({ ref }) => share.names(ref)).map(async ({ ref, ...refusal }) => {
+                    // An account's usage is published for the account, whichever pools it is in.
+                    const result = await readProviderAccountUsageQuotaV4({ source: { ref, bindingKind: 'account' } }, {
                         credentials: input.credentials, accountMode: storage.mode, material: storage.material,
                         recoveryReader, signal, nowMs, includePendingWork: false,
                         ...(source.kind === 'connected_account' ? { expectedCredentialIncarnation: source.credentialIncarnation } : {}),
                     });
                     return result.current ? [{
                         snapshot: result.current,
+                        ...refusal,
                         meters: selectConnectedServiceQuotaMetersForLimitSelection(result.current.meters, quotaLimitSelection),
                     }] : [];
                 }));

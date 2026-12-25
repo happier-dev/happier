@@ -740,6 +740,26 @@ describe('Team credential Provider broker admission', () => {
                     ] });
                     await db.teamCredentialResource.update({ where: { id: secondResourceId! }, data: { quotaVisible: false } });
                     expect((await open()).json()).toEqual({ ok: false, reasonCode: 'quota_hidden' });
+
+                    // The owner's own accounts, both refused by the vendor after their last reading.
+                    const groupId = 'used-up-pool';
+                    const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+                        qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
+                    const group = await db.connectedServiceAuthGroup.create({ data: { accountId: fixture.custodian.id, ...digests,
+                        servicePluginId: service.pluginId, serviceLocalId: service.localId, groupId, policyJson: '{}' } });
+                    const untilMs = Date.now() + 60_000;
+                    const credentials = await db.serviceAccountToken.findMany({ orderBy: { connectedAccountId: 'asc' },
+                        where: { accountId: fixture.custodian.id, qualifiedServiceDigest: digests.qualifiedServiceDigest } });
+                    await db.connectedServiceAuthGroupMember.createMany({ data: credentials.map(({ id, qualifiedIdentityDigest, profileId }, index) => ({
+                        accountId: fixture.custodian.id, ...digests, groupDbId: group.id, credentialId: id, qualifiedIdentityDigest, profileId,
+                        stateJson: JSON.stringify({ quotaExhaustedUntilMs: untilMs + index * 60_000, lastFailureKind: 'usage_limit' }),
+                    })) });
+                    const pool = await fixture.createResource(groupId);
+                    resource = await db.teamCredentialResource.update({ where: { id: pool.id }, data: { sourceBindingJson: JSON.stringify({
+                        v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId }, poolIncarnation: group.id }) } });
+                    expect((await open()).json()).toEqual({ ok: true, routes: [], plainWindows: [
+                        expect.objectContaining({ meterId: 'weekly', remainingPct: 0, resetsAt: untilMs, observations: 1 }),
+                    ] });
                 }
             } else {
                 expect(response.headers['x-happier-quota-freshness']).toBeUndefined();
