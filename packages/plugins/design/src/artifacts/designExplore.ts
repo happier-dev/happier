@@ -47,7 +47,7 @@ const EXPLORE_REQUEST = `The person wants new designs side by side. Start a Desi
     + 'Pass this mode, previous and, if present, keep, this sessionId, and their exact message as note. Leave project files as they are.';
 
 /** New Session opens with this line below the brief, so its Agent leaves the drawing to the panel and the brief names the Session. */
-const NEW_SESSION_PANEL_LINE = 'The Design panel draws designs for this brief on the Board. Wait until I choose one.';
+const NEW_SESSION_PANEL_LINE = 'A Design panel is already drawing this brief on the Board. Don’t start another one or draw it yourself; wait until I choose a design.';
 
 export function designPanelNewSessionPrompt(brief: string) {
     return `${brief}\n\n${NEW_SESSION_PANEL_LINE}`;
