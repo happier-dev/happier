@@ -78,12 +78,18 @@ it.each(['asleep', 'running', 'manual', 'local', 'passive', 'waived', 'profile-a
         retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         observation: { availability: 'present', power: mode === 'running' || mode === 'profile-alias' ? 'running' : 'stopped', storage: 'retained', observedAt: 1 },
     });
-    const queries: unknown[] = [];
+    const reads: unknown[] = [];
     // Account HTTP, approval persistence and filesystem execution are system boundaries.
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        reads.push(new URL(url).pathname);
+        return { status: 200, data: { machine: { id: 'guest', kind: 'persistent', active: mode === 'running' || mode === 'profile-alias',
+            revokedAt: null, replacedByMachineId: null,
+            managedMachineRef: mode === 'manual' ? null : { homeId: machine.homeId, managedId: machine.id } } } };
+    });
     vi.spyOn(axios, 'request').mockImplementation(async request => {
-        expect(request.url).toBe('https://wake-admission.test/v1/machines/managed/actions/list');
-        queries.push(request.data);
-        return { status: 200, data: { machines: mode === 'manual' ? [] : [machine] } };
+        expect(request.url).toBe('https://wake-admission.test/v1/machines/managed/actions/get');
+        reads.push(request.data);
+        return { status: 200, data: machine };
     });
     let reviews = 0;
     let effects = 0;
@@ -106,7 +112,8 @@ it.each(['asleep', 'running', 'manual', 'local', 'passive', 'waived', 'profile-a
     });
     expect(prepared, JSON.stringify(prepared)).toMatchObject(mode === 'asleep' ? { kind: 'settled', result: { ok: true,
         result: { kind: 'approval_request_created', artifactId: 'original-read-approval' } } } : { kind: 'ready' });
-    expect(queries).toEqual(mode === 'passive' || mode === 'local' ? [] : [{ homeId: 'srv_wake_admission', enrolledMachineId: 'guest' }]);
+    expect(reads).toEqual(mode === 'passive' || mode === 'local' ? [] : ['/v1/machines/guest',
+        ...(mode === 'manual' ? [] : [{ homeId: 'srv_wake_admission', managedId: 'managed-guest' }])]);
     expect(reviews).toBe(mode === 'asleep' ? 1 : 0);
     expect(effects).toBe(0);
 });
