@@ -27,12 +27,13 @@ function normalizeJsonValue(value: unknown): unknown {
  * `null` is not an export of this conversation.
  *
  * Only messages decide sameness. OpenCode gives an imported conversation the
- * project, folder and time of its new computer.
+ * project, folder and time of its new computer. `directory` is the folder an
+ * OpenCode 2 conversation works in; OpenCode 1 is told its folder with every request.
  */
 export function readOpenCodeSessionExport(
   text: string,
   expectedSessionId: string,
-): Readonly<{ dialect: OpenCodeServerDialect; messages: readonly string[] }> | null {
+): Readonly<{ dialect: OpenCodeServerDialect; messages: readonly string[]; directory: string | null }> | null {
   let parsed: Record<string, unknown> | null;
   try {
     parsed = asRecord(JSON.parse(text) as unknown);
@@ -48,10 +49,15 @@ export function readOpenCodeSessionExport(
   });
   const isV2 = messages.every((message) => typeof asRecord(message)?.type === 'string');
   // An empty conversation carries no messages to tell by; V2 alone nests its folder.
+  const location = asRecord(asRecord(parsed?.info)?.location);
   const dialect = messages.length === 0
-    ? asRecord(asRecord(parsed?.info)?.location) ? 'v2' : 'v1'
+    ? location ? 'v2' : 'v1'
     : isV1 ? 'v1' : isV2 ? 'v2' : null;
-  return dialect && { dialect, messages: messages.map(message => JSON.stringify(normalizeJsonValue(message))) };
+  return dialect && {
+    dialect,
+    messages: messages.map(message => JSON.stringify(normalizeJsonValue(message))),
+    directory: typeof location?.directory === 'string' ? location.directory : null,
+  };
 }
 
 export function parseOpenCodeSessionExportRecords(text: string): readonly unknown[] {

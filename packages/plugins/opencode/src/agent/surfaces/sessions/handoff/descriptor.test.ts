@@ -76,9 +76,14 @@ function createComputer(params: Readonly<{
   externalServer?: Readonly<{ baseUrl: string; session?: VendorSession }>;
   /** Clean-up fails on this computer: nothing can be removed and the server won't stop. */
   cleanUpFails?: boolean;
+  /** The conversation here started others of its own, which OpenCode deletes with it. */
+  hasChildren?: boolean;
+  /** How many of the next imports fail. */
+  failingImports?: number;
 }>) {
   const v2 = params.version.startsWith('2.');
   let stored = params.session;
+  let failingImports = params.failingImports ?? 0;
   const commands: string[][] = [];
   const liveServers = new Set<ManagedServiceSpec>();
   const importedFiles: string[] = [];
@@ -101,12 +106,17 @@ function createComputer(params: Readonly<{
         // The 1.x command exits before a pipe has taken more than its buffer.
         return processResult(0, v2 ? output : output.slice(0, 65_536));
       }
+      if (v2 && operation === 'delete' && args.at(-1) === SESSION_ID && stored) {
+        stored = undefined;
+        return processResult(0, `Session ${SESSION_ID} deleted`);
+      }
       if (operation !== 'import') return processResult(1, '', 'Unexpected positional argument');
       importedFiles.push(args.at(-1)!);
       if (params.cleanUpFails) await chmod(dirname(args.at(-1)!), 0o500);
       const incoming = JSON.parse(await readFile(args.at(-1)!, 'utf8')) as VendorSession;
       const incomingIsV2 = incoming.messages.every(message => typeof message.type === 'string');
       if (incomingIsV2 !== v2) return processResult(1, '', v2 ? 'Error: Failed to import session: Bad Request' : 'Missing key');
+      if (failingImports-- > 0) return processResult(1, '', 'Error: Failed to import session: disk full');
       if (v2 && stored) return processResult(0, 'Session already exists');
       stored = { ...incoming, info: { ...incoming.info, projectID: 'target-project',
         ...(v2 ? { location: { directory: '/target' }, time: { created: 1, updated: 9 } } : { directory: '/target' }) } };
@@ -134,6 +144,9 @@ function createComputer(params: Readonly<{
           }
           const missing = respond(404, { message: `Session not found: ${SESSION_ID}` });
           if (v2 && path === `/api/experimental/session/${SESSION_ID}/export`) return session ? respond(200, { data: session }) : missing;
+          if (v2 && path === '/api/session' && new URLSearchParams(pathAndQuery.split('?')[1]).get('parentID') === SESSION_ID) {
+            return respond(200, { data: params.hasChildren ? [{ id: 'ses_child' }] : [], cursor: {} });
+          }
           if (!v2 && path === `/session/${SESSION_ID}`) return session ? respond(200, session.info) : missing;
           if (!v2 && path === `/session/${SESSION_ID}/message`) return session ? respond(200, session.messages) : missing;
           return respond(404, {});
@@ -256,17 +269,39 @@ describe('openCodeHandoffSurface', () => {
     expect(ahead.commands).toEqual([]);
   });
 
-  it('says that OpenCode 2 cannot add messages to a conversation it already has', async () => {
-    const [first] = v2Session().messages;
-    const present = { ...v2Session(), messages: [first!] };
+  // OpenCode 2 works in the folder it saved with the conversation, and an import never changes one it has.
+  const earlier = { ...v2Session({ directory: '/target' }), messages: v2Session().messages.slice(0, 1) };
+  it.each([
+    ['newer messages', earlier],
+    ['another folder', v2Session({ directory: '/an-earlier-folder' })],
+  ] as const)('continues an OpenCode 2 conversation in the chosen folder when this computer has it with %s', async (_, present) => {
     const target = createComputer({ version: '2.6.7', session: present });
+
+    await expect(move(createComputer({ version: '2.6.7', session: v2Session() }), target)).resolves.toMatchObject({
+      ok: true, value: { launch: { directory: '/target' } } });
+
+    expect(target.readStored()).toMatchObject({ info: { location: { directory: '/target' } }, messages: v2Session().messages });
+  });
+
+  it('keeps an earlier OpenCode 2 conversation that others belong to', async () => {
+    const target = createComputer({ version: '2.6.7', session: earlier, hasChildren: true });
 
     await expect(move(createComputer({ version: '2.6.7', session: v2Session() }), target)).resolves.toMatchObject({
       ok: false, code: 'target_identity_conflict', message: expect.stringContaining('OpenCode 2'),
     });
 
-    expect(target.readStored()).toEqual(present);
+    expect(target.readStored()).toEqual(earlier);
     expect(target.commands).toEqual([]);
+  });
+
+  it('puts the earlier OpenCode 2 conversation back when the newer one cannot be imported', async () => {
+    const target = createComputer({ version: '2.6.7', session: earlier, failingImports: 1 });
+
+    await expect(move(createComputer({ version: '2.6.7', session: v2Session() }), target)).resolves.toMatchObject({
+      ok: false, code: 'target_import_failed', message: expect.stringContaining('disk full'),
+    });
+
+    expect(target.readStored()?.messages).toEqual(earlier.messages);
   });
 
   it.each([

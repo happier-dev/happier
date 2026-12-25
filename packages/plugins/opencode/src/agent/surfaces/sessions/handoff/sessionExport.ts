@@ -2,7 +2,7 @@ import { projectPluginFailureText, type PluginInvocationContext } from '@happier
 import { toManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 
 import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
-import { readOpenCodeV2Data } from '../../../runtime/server/openCodeV2Wire.js';
+import { readOpenCodeV2Data, readOpenCodeV2SessionListPage } from '../../../runtime/server/openCodeV2Wire.js';
 import { OPEN_CODE_MANAGED_SERVER_STARTUP_TIMEOUT_MS } from '../../../runtime/server/timeoutPolicy.js';
 import type { OpenCodeExternalSessionSource } from '../external/client.js';
 import {
@@ -24,7 +24,8 @@ export async function cleanUpAfterHandoff(
 
 /**
  * One whole conversation as OpenCode's own export document, plus the generation
- * that answered. `exportJson` is `null` when OpenCode does not have it.
+ * that answered. `exportJson` is `null` when OpenCode does not have it. `hasChildren`:
+ * OpenCode 2 deletes the conversations its Agents started here together with it.
  *
  * It is read from the server, not from the export command: OpenCode 1.x exits
  * before a pipe has taken more than its buffer and reports success for the cut
@@ -34,7 +35,7 @@ export async function readOpenCodeSessionFromServer(params: Readonly<{
   context: PluginInvocationContext;
   source: OpenCodeExternalSessionSource;
   sessionId: string;
-}>): Promise<Readonly<{ dialect: OpenCodeServerDialect; exportJson: string | null }>> {
+}>): Promise<Readonly<{ dialect: OpenCodeServerDialect; exportJson: string | null; hasChildren?: boolean }>> {
   const { exec, managedServices } = params.context.services;
   const { signal } = params.context;
   const spec = await resolveOpenCodeExternalSessionsManagedService({ source: params.source, exec, signal });
@@ -57,7 +58,9 @@ export async function readOpenCodeSessionFromServer(params: Readonly<{
     const id = encodeURIComponent(params.sessionId);
     if (dialect === 'v2') {
       const response = await read(`/api/experimental/session/${id}/export`);
-      return { dialect, exportJson: response === null ? null : JSON.stringify(readOpenCodeV2Data(response)) };
+      if (response === null) return { dialect, exportJson: null };
+      const children = readOpenCodeV2SessionListPage(await read(`/api/session?parentID=${id}`));
+      return { dialect, exportJson: JSON.stringify(readOpenCodeV2Data(response)), hasChildren: children.sessions.length > 0 };
     }
     const info = await read(`/session/${id}`);
     const messages = info === null ? null : await read(`/session/${id}/message`);

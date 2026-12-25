@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { realpath, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
@@ -99,37 +99,71 @@ function importedSessionResult(params: Readonly<{
   } as const;
 }
 
-/** OpenCode imports from a file only. Its data stays where the started server reads it. */
-async function importOpenCodeSession(params: Readonly<{
+type OpenCodeCommandContext = Readonly<{
   context: PluginInvocationContext;
   dialect: OpenCodeServerDialect;
-  exportJson: string;
   /** Its folder comes with the environment of this call. */
   ownHome: boolean;
-}>): Promise<void> {
+}>;
+
+/** One command on the data that the started server reads, in the folder the conversation moves to. */
+async function runOpenCodeSessionCommand(
+  params: OpenCodeCommandContext,
+  operation: 'import' | 'delete',
+  operand: string,
+): Promise<void> {
   const { exec } = params.context.services;
+  const { executable } = await exec.systemTools.resolve({
+    toolId: OPEN_CODE_SYSTEM_TOOL_ID,
+    purpose: 'Import an OpenCode conversation from another computer',
+  });
+  const result = await exec.run({
+    executable,
+    args: [...(params.dialect === 'v2' ? ['session', operation] : [operation]), ...openCodeOneOffCommandArgs(params.dialect), operand],
+    cwd: { root: 'workspace', relativePath: '' },
+    ...(operation === 'import' ? { requiredFiles: [operand] } : {}),
+    unsetEnvKeys: params.ownHome ? ['OPENCODE_DB'] : ['XDG_DATA_HOME', 'OPENCODE_DB'],
+  }, { signal: params.context.signal });
+  const { observed } = result.termination;
+  if (observed.kind !== 'exit' || observed.exitCode !== 0) {
+    throw new Error(Buffer.from(result.stderr).toString('utf8').trim() || 'OpenCode could not import the conversation');
+  }
+}
+
+/** OpenCode imports from a file only. Its data stays where the started server reads it. */
+async function importOpenCodeSession(params: OpenCodeCommandContext, exportJson: string): Promise<void> {
   const folder = createSecureTempDirectorySync({ prefix: 'opencode-handoff' });
   try {
     const file = join(folder.path, 'session.json');
-    await writeFile(file, params.exportJson, { mode: 0o600 });
-    const { executable } = await exec.systemTools.resolve({
-      toolId: OPEN_CODE_SYSTEM_TOOL_ID,
-      purpose: 'Import an OpenCode conversation from another computer',
-    });
-    const result = await exec.run({
-      executable,
-      args: [...(params.dialect === 'v2' ? ['session', 'import'] : ['import']), ...openCodeOneOffCommandArgs(params.dialect), file],
-      cwd: { root: 'workspace', relativePath: '' },
-      requiredFiles: [file],
-      unsetEnvKeys: params.ownHome ? ['OPENCODE_DB'] : ['XDG_DATA_HOME', 'OPENCODE_DB'],
-    }, { signal: params.context.signal });
-    const { observed } = result.termination;
-    if (observed.kind !== 'exit' || observed.exitCode !== 0) {
-      throw new Error(Buffer.from(result.stderr).toString('utf8').trim() || 'OpenCode could not import the conversation');
-    }
+    await writeFile(file, exportJson, { mode: 0o600 });
+    await runOpenCodeSessionCommand(params, 'import', file);
   } finally {
     await cleanUpAfterHandoff(params.context, folder.cleanup);
   }
+}
+
+/** OpenCode 2 neither adds messages to a conversation it has nor changes its folder on import. */
+async function replaceOpenCodeSession(
+  params: OpenCodeCommandContext,
+  sessionId: string,
+  earlierExportJson: string,
+  exportJson: string,
+): Promise<void> {
+  try {
+    await runOpenCodeSessionCommand(params, 'delete', sessionId);
+    await importOpenCodeSession(params, exportJson);
+  } catch (error) {
+    // Also when the person stopped the move: its signal must not stop the way back.
+    const context = { ...params.context, signal: new AbortController().signal };
+    await cleanUpAfterHandoff(context, async () => await importOpenCodeSession({ ...params, context }, earlierExportJson));
+    throw error;
+  }
+}
+
+async function isSameFolder(left: string | null, right: string): Promise<boolean> {
+  if (left === null) return false;
+  const [a, b] = await Promise.all([left, right].map(async path => await realpath(path).catch(() => path)));
+  return a === b;
 }
 
 /** `null` when the installed OpenCode doesn't say what it is: the move itself then decides. */
@@ -255,16 +289,18 @@ export const openCodeHandoffSurface = {
             error instanceof Error ? error.message : 'no answer'}`, { cause: error });
         });
         if (target.exportJson !== null) {
-          const present = readOpenCodeSessionExport(target.exportJson, bundle.remoteSessionId)?.messages;
-          const isBeginning = present?.every((message, index) => message === incoming.messages[index]) ?? false;
-          if (isBeginning && present?.length === incoming.messages.length) return imported;
-          // OpenCode 1 adds the messages it doesn't have yet. OpenCode 2 changes nothing and still reports success.
-          if (!isBeginning || target.dialect === 'v2') {
+          const present = readOpenCodeSessionExport(target.exportJson, bundle.remoteSessionId);
+          const isBeginning = present?.messages.every((message, index) => message === incoming.messages[index]) ?? false;
+          const isComplete = isBeginning && present?.messages.length === incoming.messages.length;
+          // A server the person runs works in its own computer's folders.
+          if (isComplete && (target.dialect === 'v1' || source.baseUrl
+            || await isSameFolder(present?.directory ?? null, params.targetDirectory))) return imported;
+          if (!isBeginning || (target.dialect === 'v2' && (source.baseUrl || target.hasChildren))) {
             return {
               ok: false,
               code: 'target_identity_conflict',
               message: isBeginning
-                ? 'This computer has an earlier copy of this conversation, and OpenCode 2 can\'t add the newer messages to it'
+                ? 'This computer has an earlier copy of this conversation, and OpenCode 2 can\'t continue it here with what changed'
                 : `This computer already has the OpenCode conversation ${bundle.remoteSessionId} with other messages`,
             };
           }
@@ -283,7 +319,13 @@ export const openCodeHandoffSurface = {
             message: describeGenerationMismatch(incoming.dialect, target.dialect),
           };
         }
-        await importOpenCodeSession({ context, dialect: target.dialect, exportJson, ownHome });
+        const command = { context, dialect: target.dialect, ownHome };
+        // OpenCode 1 adds the messages it doesn't have yet.
+        if (target.dialect === 'v2' && target.exportJson !== null) {
+          await replaceOpenCodeSession(command, bundle.remoteSessionId, target.exportJson, exportJson);
+        } else {
+          await importOpenCodeSession(command, exportJson);
+        }
         return imported;
       } catch (error) {
         return {
