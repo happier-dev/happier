@@ -18438,7 +18438,6 @@ const translated = Shared_sessionHomeFreshnessTranslations.translated;
 const sessionHomeFreshnessTranslations = { ru: translated({
         offline: 'Не в сети',
         stale: 'Не удалось обновить',
-        lastUpdated: ({ ago }) => `Обновлено ${ago} назад`,
     }) };
 
 return { sessionHomeFreshnessTranslations };

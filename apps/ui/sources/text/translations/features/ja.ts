@@ -18346,7 +18346,6 @@ const translated = Shared_sessionHomeFreshnessTranslations.translated;
 const sessionHomeFreshnessTranslations = { ja: translated({
         offline: 'オフライン',
         stale: '更新できませんでした',
-        lastUpdated: ({ ago }) => `${ago}前に更新`,
     }) };
 
 return { sessionHomeFreshnessTranslations };

@@ -18286,7 +18286,6 @@ const translated = Shared_sessionHomeFreshnessTranslations.translated;
 const sessionHomeFreshnessTranslations = { 'zh-Hans': translated({
         offline: '离线',
         stale: '无法刷新',
-        lastUpdated: ({ ago }) => `${ago}前更新`,
     }) };
 
 return { sessionHomeFreshnessTranslations };

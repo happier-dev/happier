@@ -17,7 +17,7 @@ import type {
     SessionListHomeObservationByServerId,
 } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { formatSessionPath } from '@/utils/sessions/formatPathRelativeToHome';
-import { formatShortRelativeTimeAt, readShortRelativeTimeRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
+import { formatRelativeTimeShort, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 import { t } from '@/text';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 
@@ -333,7 +333,7 @@ export function readSessionHomeLastUpdatedLabelRefreshAtMs(
     nowMs: number,
 ): number | null {
     const atMs = readSessionHomeLastUpdatedAt(freshness);
-    return atMs === null ? null : readShortRelativeTimeRefreshAtMs(atMs, nowMs);
+    return atMs === null ? null : readRelativeTimeShortRefreshAtMs(atMs, nowMs);
 }
 
 export function resolveSessionHomeLastUpdatedLabel(
@@ -343,8 +343,7 @@ export function resolveSessionHomeLastUpdatedLabel(
     const atMs = readSessionHomeLastUpdatedAt(freshness);
     if (atMs === null) return null;
     if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) return null;
-    const ago = formatShortRelativeTimeAt(atMs, nowMs);
-    return ago ? t('session.homeFreshness.lastUpdated', { ago }) : null;
+    return t('homeGovernance.lastUpdated', { time: formatRelativeTimeShort(atMs, nowMs) });
 }
 
 export function projectSessionContextPresentation(

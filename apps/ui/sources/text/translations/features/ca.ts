@@ -18397,7 +18397,6 @@ const translated = Shared_sessionHomeFreshnessTranslations.translated;
 const sessionHomeFreshnessTranslations = { ca: translated({
         offline: 'Sense connexió',
         stale: 'No s’ha pogut actualitzar',
-        lastUpdated: ({ ago }) => `Actualitzat fa ${ago}`,
     }) };
 
 return { sessionHomeFreshnessTranslations };

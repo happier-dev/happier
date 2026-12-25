@@ -93,7 +93,8 @@ describe('sessionContextPresentation', () => {
             [{ phase: 'error', lastSuccessAt: 1_000 }, 180_000],
             [{ phase: 'ready', lastSuccessAt: 1_000 }, null],
             [{ phase: 'offline', lastSuccessAt: null }, null],
-            [{ phase: 'offline', lastSuccessAt: 92_000 }, 92_000],
+            // A Home whose clock is ahead reads as now.
+            [{ phase: 'offline', lastSuccessAt: 92_000 }, 180_000],
         ] as const) {
             const facts = buildSessionContextFacts({ address: { serverId: 'home', sessionId: 'session' }, homeObservation });
             expect(readSessionHomeLastUpdatedLabelRefreshAtMs(facts.freshness, 91_000)).toBe(boundary);
@@ -345,6 +346,7 @@ describe('sessionContextPresentation', () => {
             { kind: 'freshness', label: 'Offline' },
             { kind: 'freshness', label: 'Last updated 18m ago' },
         ]);
+        expect(build({ phase: 'offline', lastSuccessAt: 1_000 }, 2_000).freshness.lastUpdatedLabel).toBe('Last updated now');
 
         // A failed refresh is stale, not offline and not authoritative emptiness. A caller with no
         // render clock still gets the state; only the "how long ago" words need one.

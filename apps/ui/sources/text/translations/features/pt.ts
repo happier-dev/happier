@@ -18391,7 +18391,6 @@ const translated = Shared_sessionHomeFreshnessTranslations.translated;
 const sessionHomeFreshnessTranslations = { pt: translated({
         offline: 'Sem ligação',
         stale: 'Não foi possível atualizar',
-        lastUpdated: ({ ago }) => `Atualizado há ${ago}`,
     }) };
 
 return { sessionHomeFreshnessTranslations };

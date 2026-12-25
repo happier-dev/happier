@@ -18398,7 +18398,6 @@ const translated = Shared_sessionHomeFreshnessTranslations.translated;
 const sessionHomeFreshnessTranslations = { de: translated({
         offline: 'Offline',
         stale: 'Aktualisierung fehlgeschlagen',
-        lastUpdated: ({ ago }) => `Zuletzt aktualisiert vor ${ago}`,
     }) };
 
 return { sessionHomeFreshnessTranslations };

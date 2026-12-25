@@ -7,9 +7,9 @@ import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/a
 
 installSessionSubagentCommonModuleMocks({ text: async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, values) => key === 'session.homeFreshness.lastUpdated'
-        ? `Last updated ${values?.ago}` : key === 'time.compactAge.minutes' ? `${values?.count}m`
-        : key === 'time.compactAge.hours' ? `${values?.count}h` : key });
+    return createTextModuleMock({ translate: (key, values) => key === 'homeGovernance.lastUpdated'
+        ? `Last updated ${values?.time}` : key === 'time.minutesAgoShort' ? `${values?.count}m`
+        : key === 'time.hoursAgoShort' ? `${values?.count}h` : key });
 } });
 // Navigation is the native SDK boundary; context facts and formatting remain real.
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
