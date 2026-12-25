@@ -28,10 +28,13 @@ const account = createMachineProvisionerApiKeyAccount({
         code: 'fly_invalid_configuration', severity: 'error', message: 'Choose the Fly organization to connect.' } };
       return { url: 'https://api.machines.dev/v1/apps?' + new URLSearchParams({ org_slug: organizationSlug }), method: 'GET' };
     },
-    read(value) {
+    read(value, context) {
       const parsed = FlyAppsResponseSchema.safeParse(value);
       if (!parsed.success) return undefined;
-      return { status: 'connected', displayName: 'Fly', scopes: [] };
+      // Reconnect refuses another identity. A token of another organization would not find the Machines this
+      // connection made, and "not found" reads as deleted while they still run and cost.
+      return { status: 'connected', displayName: 'Fly', scopes: [],
+        providerIdentity: { accountId: String(context.configuration.values.organizationSlug) } };
     },
   },
 });

@@ -2295,7 +2295,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 ? { account: target.account, displayName: 'Company cloud account' } : null,
             materializeAccount: async ({ account, expectedConfigurationRevision }) => {
                 expect(account).toEqual(selectedCredential.account);
-                expect(expectedConfigurationRevision).toBe(selectedCredential.configurationRevision);
                 providerCredentialReads.push({ accountId: account.accountId, expectedConfigurationRevision });
                 return { kind: 'environment', env: { TOKEN: 'alice-provider-only-token' } };
             },
@@ -2853,11 +2852,13 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(observed).toMatchObject({ ok: true, result: { kind: 'found', operation: { state: freshAcquisition ? 'failed' : 'succeeded' } } });
             if (freshAcquisition) {
                 expect(observed).toMatchObject({ ok: true, result: { kind: 'found', operation: {
-                    error: { errorCode: 'action_failed', error: 'native_acquisition_unconfirmed' },
+                    error: { errorCode: 'native_acquisition_unconfirmed', error: 'native_acquisition_unconfirmed' },
                 } } });
                 expect(nativeEffects).toEqual(['acquire']);
-                expect(providerCredentialReads).toEqual([{ accountId: selectedCredential.account.accountId,
-                    expectedConfigurationRevision: selectedCredential.configurationRevision }]);
+                // Only a creation from a kept image pins the connection's configuration; this one uses the current one.
+                // After the one acquire, the provider's check and options record what was bought, on the same account.
+                const currentConfiguration = { accountId: selectedCredential.account.accountId, expectedConfigurationRevision: undefined };
+                expect(providerCredentialReads).toEqual([currentConfiguration, currentConfiguration, currentConfiguration]);
                 expect(providerConsumedTokens).toEqual(['alice-provider-only-token']);
                 expect(requesterBearerTransports).toEqual([]);
                 expect(currentMachine.nativeOperationRef?.value).toEqual({ requestId: 'paid-provider-request' });
