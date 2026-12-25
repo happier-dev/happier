@@ -1152,6 +1152,13 @@ pub(crate) fn apply_window_creation_chrome<'a, R: Runtime, M: Manager<R>>(
     let builder = crate::web_resource_response::configure(builder);
     let policy = resolve_window_chrome_policy(app, chrome_policy_label(label, full_chrome));
     let builder = builder.decorations(policy.use_window_decorations);
+    // WebKitGTK refuses every request nobody answers and asks nobody. Voice starts from a press in the
+    // App; embedded pages stay refused by WebKit itself, which grants the microphone to our origin only.
+    #[cfg(target_os = "linux")]
+    let builder = builder.on_permission_request(|_, kind| match kind {
+        tauri::webview::PermissionKind::Microphone => tauri::webview::PermissionResponse::Allow,
+        _ => tauri::webview::PermissionResponse::Default,
+    });
     #[cfg(target_os = "macos")]
     let builder = match native_traffic_light_inset(policy) {
         Some((x, y)) => builder.traffic_light_position(tauri::LogicalPosition::new(x, y)),
