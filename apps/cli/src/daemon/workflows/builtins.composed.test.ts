@@ -2124,6 +2124,25 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.aggregateReads).toEqual(['review']);
     expect(h.events).not.toContain('check');
   });
+  it('ends Fix without a question when nobody accepted a finding', async () => {
+    const comment = ReviewCommentV1Schema.parse({ v: 1, id: 'nit', accountId: 'account', reviewId: 'review',
+      findingIdentity: 'a'.repeat(64),
+      workspace: { machineId: 'machine', path: '/repo' }, body: 'Rename the helper', bodyVersion: 1,
+      edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'a.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'builtin-run' }, state: 'open',
+      serverRevision: 3, createdAt: 1, updatedAt: 1 });
+    const asked: string[] = [];
+    const h = harness({ reviewCounts: { total: 1, needsDecision: 1 }, comments: () => [comment],
+      approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'fix-approval' }; } });
+    const reviewInput = ReviewStartInputSchema.parse({ reviewers: [{ kind: 'engine', engineId: engine }],
+      sessionId: 'origin', instructions: 'Review once', then: 'fix' });
+    const composed = reviewComposition.buildReviewStepsWorkflowV1(reviewInput, await h.admitReview(reviewInput));
+    const run = await h.run(composed.definition, composed.inputs);
+    expect(asked).toEqual([]);
+    expect(run).toMatchObject({ state: 'succeeded' });
+    expect(h.sentMessages).toEqual([]);
+  });
   it('runs admitted Review on its Machine and verifies in the selected reviewSession', async () => {
     const h = harness({ checks: [{ verdict: 'continue' }, { verdict: 'converged' }], session: (id) => {
       expect(id).toBe('verify'); return 'verified';

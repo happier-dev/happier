@@ -5678,6 +5678,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       });
       if (failure) return failure;
     }
+    // Nothing accepted, nothing to ask about: the prompt form reads the same selection and sends nothing.
+    // An unreadable Review keeps the ordinary question, whose replay reports the reason.
+    if (actionId === 'review.apply' && approvalRouting.required
+      && options?.approvalReplay !== true && !ctx.approvedActionReplay) {
+      const { sessionId: _sessionId, ...apply } = readRecord(parsed.data);
+      if (typeof apply.reviewId === 'string') {
+        const input = { ...apply, destination: 'prompt' };
+        const prepared = await dispatchReviewDispatch1({ actionId, deps, ctx, parsed: { ...parsed, data: input }, data: input, executeHostChild,
+          workflowSessionScope: workflowSessionScope ?? null }).catch(() => null);
+        ctx.signal?.throwIfAborted();
+        if (prepared?.ok && readRecord(prepared.result).status === 'unchanged') return prepared;
+      }
+    }
     // The one approval builder: an approval request, the native confirmation, and a review this host carries back.
     const prepareCurrentApproval = (forCarriedReview = false) => prepareApprovalRequest({
       deps,

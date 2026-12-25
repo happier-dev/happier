@@ -525,6 +525,36 @@ describe('createActionExecutor (review comments)', () => {
     })]);
   });
 
+  it('asks about applying a Review only when it holds an accepted finding', async () => {
+    let comment = ReviewCommentV1Schema.parse({
+      v: 1, id: 'nit', accountId: 'account', reviewId: 'review', workspace: { machineId: 'machine', path: '/repo' },
+      runId: 'review-run', findingId: 'finding', findingIdentity: 'a'.repeat(64),
+      body: 'Rename the helper', bodyVersion: 1, edits: [], flags: {}, dispositions: {}, threadId: 'nit', transitions: [],
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'workflow', runId: 'run' }, state: 'open', serverRevision: 1, createdAt: 1, updatedAt: 1,
+    });
+    const asked: string[] = [];
+    const executor = createActionExecutor(createDeps({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'review.apply': { approvalRequiredSurfaces: ['cli'] } } }),
+      resolveSessionReference: async ({ sessionId }) => ({ kind: 'unique', address: { serverId: 'home', sessionId: sessionId! } }),
+      approvalsCreate: async ({ request }) => { asked.push(request.actionId); return { artifactId: 'apply-approval' }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      reviewCommentAction: async () => ({ items: [comment], cursor: null }),
+      sessionSendMessage: async () => { throw new Error('nothing may be sent before the answer'); },
+    }));
+    const apply = () => executor.execute('review.apply', { sessionId: 'origin', reviewId: 'review' }, {
+      surface: 'cli', authority: 'present_user', serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'account',
+      actionRequestId: 'apply-request', actionCaller: { kind: 'host' } });
+
+    expect(await apply()).toMatchObject({ ok: true, result: { status: 'unchanged', commentIds: [] } });
+    expect(asked).toEqual([]);
+
+    comment = { ...comment, reviewTriageStatus: 'accept', serverRevision: 2 };
+    expect(await apply()).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    expect(asked).toEqual(['review.apply']);
+  });
+
   it('returns claimed correlations to the awaiting plugin after human approval', async () => {
     const actionId = 'reviews.comments.claimPublicationDispatch';
     const controller = new AbortController();

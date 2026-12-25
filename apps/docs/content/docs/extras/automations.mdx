@@ -1864,7 +1864,8 @@ with their findings. A cancelled Review round skips the Fix step in new Review
 workflows.
 
 Choose **Fix** explicitly to send accepted findings to a Session for one
-verification-and-fix pass. It does not automatically run another review. Start
+verification-and-fix pass. When nobody has accepted a finding yet, the step ends
+without asking. It does not automatically run another review. Start
 another round when you want fresh review coverage over the current changes.
 
 Existing saved and accepted Workflows keep their authored behavior, including
