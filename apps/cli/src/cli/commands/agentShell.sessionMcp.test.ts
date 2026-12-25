@@ -21,6 +21,7 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { handleActionsCommand } from './actions';
 import { handleAuthCommand } from './auth';
 import { executeProvidersCommand } from './providers/index';
 import { routeProviderCliActions } from './providers/actionDependencies';
@@ -130,6 +131,20 @@ describe.skipIf(!supportsSessionMcpLocalTransport())("a `happier` command in an 
     const shell = await openAgentShell();
     const printed = await runJson(() => handleAuthCommand(['api-tokens', 'revoke', TOKEN_ID, '--yes', '--json']));
     expect(shell.asked, JSON.stringify(printed)).toMatchObject([{ actionId: 'account.apiTokens.revoke', actionArgs: { tokenId: TOKEN_ID } }]);
+    expect(sentAsPerson).toEqual([]);
+  }, 60_000);
+
+  it('keeps `actions invoke` the Agent\'s own request when it names another Session', async () => {
+    const sentAsPerson = await signInPerson();
+    const received = await recordAgentCalls();
+    const invoke = (...args: string[]) => handleActionsCommand(['invoke', ...args, '--json']);
+    // The Agent's Session can't be swapped for another one; without a field in the Action nothing is sent.
+    const refused = await runJson(() => invoke('artifact.publish_from_file', '--path', 'notes.md', '--session-id', OTHER_SESSION_ID));
+    expect(refused).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
+    expect(received).toEqual([]);
+    // As the Action's own subject it travels in the input, through the Agent's Session.
+    await runJson(() => invoke('session.stop', '--input-json', JSON.stringify({ sessionId: OTHER_SESSION_ID })));
+    expect(received).toMatchObject([{ actionId: 'session.stop', input: { sessionId: OTHER_SESSION_ID } }]);
     expect(sentAsPerson).toEqual([]);
   }, 60_000);
 
