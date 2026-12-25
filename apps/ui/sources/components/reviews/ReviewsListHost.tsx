@@ -175,7 +175,8 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             return computed;
         };
         const titleOf = (item: ReviewRow) => titles.get(item.reviewId) || reviewLabel;
-        const ageOf = (item: ReviewRow) => formatShortRelativeTimeAt(item.createdAt, Date.now());
+        // The list is ordered by the last change, so the row says that time; its start is on the Review's own page.
+        const ageOf = (item: ReviewRow) => formatShortRelativeTimeAt(item.updatedAt, Date.now());
         const roundOf = (item: ReviewRow) => item.currentRoundOrdinal > 1
             ? t('reviewWalkthrough.detail.round', { round: item.currentRoundOrdinal }) : undefined;
         // No fact, no lead: an empty lead would still draw its separator.

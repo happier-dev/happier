@@ -644,11 +644,12 @@ describe('/reviews live host', () => {
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         storage.setState({ profileScope: { serverId, accountId: 'alice' } });
         let reads = 0;
+        const changedAt = Date.now() - 2 * 60 * 60_000;
         homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
             reads++;
             return { body: { items: [{ reviewId: 'review-live', projectSourceId: null, workflowId: null,
                 subjectKind: 'repository', sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1,
-                startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 1 },
+                startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: changedAt, counts: { total: 3, needsDecision: 1 },
                 needsYou: { reviewId: 'review-live', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
                 { reviewId: 'review-running', projectSourceId: null, workflowId: null, workflowRunId: 'run-waiting', subjectKind: 'repository', sourceKind: 'direct',
@@ -699,8 +700,9 @@ describe('/reviews live host', () => {
             expect(screen.getTextContent()).toContain(pendingLabel);
             expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingsCount', { count: 3 }));
             const byline = `${t('reviewWalkthrough.collection.subjectRepository')} · ${t('reviewWalkthrough.collection.stateCompleted')}`;
+            // The list is ordered by the last change, so that is the time each row says.
             expect(screen.findHostByTestId('reviews:row:review-live')?.props.accessibilityLabel)
-                .toBe(`${t('detailsSurface.review.title')} · ${pendingLabel} · ${byline} · ${formatShortRelativeTimeAt(1, Date.now())}`);
+                .toBe(`${t('detailsSurface.review.title')} · ${pendingLabel} · ${byline} · ${formatShortRelativeTimeAt(changedAt, Date.now())}`);
             // A loaded page with more behind it is never stated as the count: the phone sheet's way back is a plain Done.
             expect(readMountedCollectionFilter(screen.root, 'reviews-space-filter-open').doneLabel).toBe(t('sessionsList.filtersDone'));
             await screen.pressByTestIdAsync('reviews:row:review-live');
