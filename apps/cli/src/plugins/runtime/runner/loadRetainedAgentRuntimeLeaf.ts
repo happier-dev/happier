@@ -29,7 +29,8 @@ import {
 import { loadVerifiedPluginModule, resolvePluginModuleLoadMode, type PluginModuleNamespace } from '../loadPluginModule';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import { projectManifestAgentContribution } from '../../projection/registry/projectManifestAgentContribution';
-import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
+import { projectAgentConnectedAccountLaunchCatalogEntry, projectAgentExperimentalVendorResumeSupportCatalogEntry, projectAgentProviderCliAttachCatalogEntry, projectAgentRuntimeInputCapacityCatalogEntry } from '../../projection/registry/agentCatalogEntryHooks';
+import { resolveAgentPluginSettingsFromService } from '../agentPluginSettings';
 import { activateContributionModule } from '../lifecycle/activation/activateContributionModule';
 import { resolvePluginAuthorStagingModule } from '../../authoring/sourceModule';
 import {
@@ -117,7 +118,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         params,
     );
     const bindingProofMs = checkpoint();
-    const declaredEntry = projectManifestAgentContribution({
+    const declaredContribution = projectManifestAgentContribution({
         definition: attested.declaredAgent,
         provenance: attested.manifestAuthority === 'bundled_first_party' ? 'first_party' : 'external',
         source: { kind: attested.manifestAuthority === 'bundled_first_party' ? 'bundled' : 'package' },
@@ -125,7 +126,9 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         admittedAgentId: attested.binding.agentId,
         systemTools: attested.manifest.contributes.systemTools,
         hostAccess: attested.manifest.hostAccess,
-    }).catalogEntry ?? null;
+    });
+    const declaredEntry = declaredContribution.catalogEntry ?? null;
+    const { runtimeSpec } = declaredContribution;
     const manifestProjectionMs = checkpoint();
     if (attested.bindingKind === 'host_declarative_acp_v1') {
         const factory = createHostDeclarativeAcpAgentRuntimeFactory(
@@ -161,7 +164,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
     if (attested.bindingKind === 'activated_execution_run_factory_v1') {
         let disposed = false;
         const catalog = await acquireRetainedAgentCatalogEntry({
-            attested, declaredEntry, loadModule, isCurrent: () => !disposed,
+            attested, declaredEntry, runtimeSpec, loadModule, isCurrent: () => !disposed,
         });
         const factory = catalog.factory!;
         return Object.freeze({
@@ -202,7 +205,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
         externalSessions = companion as AgentExternalSessionsContribution;
     }
     const catalog = await projectRetainedAgentCatalogEntry({
-        attested, declaredEntry, loadModule,
+        attested, declaredEntry, runtimeSpec, loadModule,
     });
     const catalogProjectionMs = checkpoint();
     params.onPreparationComplete?.({
@@ -227,6 +230,7 @@ export async function loadRetainedAgentRuntimeLeaf(params: Readonly<{
 async function projectRetainedAgentCatalogEntry(input: Readonly<{
     attested: Awaited<ReturnType<typeof verifyRunnerAgentBindingAgainstGeneration>>;
     declaredEntry: AgentCatalogEntry | null;
+    runtimeSpec: ReturnType<typeof projectManifestAgentContribution>['runtimeSpec'];
     loadModule(entryPath: string, loadMode?: Parameters<typeof loadVerifiedPluginModule>[0]['loadMode']): Promise<PluginModuleNamespace>;
 }>): Promise<Pick<RetainedAgentRuntimeLeaf, 'catalogEntry' | 'resolveConnectedAccountLaunchCatalogEntry' | 'dispose'>> {
     const { attested, declaredEntry } = input;
@@ -266,6 +270,10 @@ async function projectRetainedAgentCatalogEntry(input: Readonly<{
                 const descriptor = await catalog?.catalogEntry?.getConnectedServiceStateSharingDescriptor?.();
                 return disposed ? null : descriptor ?? null;
             },
+            resolveHostAgentRuntimeSurfaces: async (input: Parameters<NonNullable<AgentCatalogEntry['resolveHostAgentRuntimeSurfaces']>>[0]) => {
+                const catalog = await acquire();
+                return await catalog?.catalogEntry?.resolveHostAgentRuntimeSurfaces?.(input) ?? {};
+            },
             resolveRuntimeMaxInputUnicodeCharacters: async (input: Parameters<NonNullable<AgentCatalogEntry['resolveRuntimeMaxInputUnicodeCharacters']>>[0]) => {
                 const catalog = await acquire();
                 const limit = await catalog?.catalogEntry?.resolveRuntimeMaxInputUnicodeCharacters?.(input);
@@ -284,6 +292,7 @@ async function projectRetainedAgentCatalogEntry(input: Readonly<{
 async function acquireRetainedAgentCatalogEntry(input: Readonly<{
     attested: Awaited<ReturnType<typeof verifyRunnerAgentBindingAgainstGeneration>>;
     declaredEntry: AgentCatalogEntry | null;
+    runtimeSpec: ReturnType<typeof projectManifestAgentContribution>['runtimeSpec'];
     loadModule(entryPath: string, loadMode?: Parameters<typeof loadVerifiedPluginModule>[0]['loadMode']): Promise<PluginModuleNamespace>;
     isCurrent(): boolean;
 }>): Promise<Pick<RetainedAgentRuntimeLeaf, 'catalogEntry' | 'dispose'> & Readonly<{ factory?: AgentRuntimeFactory }>> {
@@ -345,11 +354,32 @@ async function acquireRetainedAgentCatalogEntry(input: Readonly<{
             connectedAccountLaunch: launch, hostAccess: attested.manifest.hostAccess, isCurrent: () => true,
         }) : null;
         const cli = attested.declaredAgent.cli;
+        const providerCliAttach = registration.value.providerCliAttach;
         return Object.freeze({
             ...(registration.value.factory ? { factory: registration.value.factory } : {}),
             catalogEntry: Object.freeze({ ...declaredEntry,
                 ...(cli ? { getCliAuthSpec: async () => createNativeAgentCliAuthSpec(cli,
                     projected?.connectedAccountNativeHome) } : {}),
+                ...(providerCliAttach ? {
+                    resolveHostAgentRuntimeSurfaces: async (surfaces: Parameters<NonNullable<AgentCatalogEntry['resolveHostAgentRuntimeSurfaces']>>[0]) =>
+                        await projectAgentProviderCliAttachCatalogEntry({
+                            agentId: declaredEntry.id,
+                            pluginId: attested.binding.pluginId,
+                            localAgentId: attested.binding.localAgentId,
+                            providerCliAttach,
+                            runtimeSpec: input.runtimeSpec,
+                            systemTools: attested.manifest.contributes.systemTools,
+                            agentCliSystemTool: declaredEntry.agentCliSystemTool,
+                            resolvePluginSettings: async () => await resolveAgentPluginSettingsFromService({
+                                pluginId: attested.binding.pluginId,
+                                localAgentId: attested.binding.localAgentId,
+                                declarations: attested.manifest.contributes.settings.map(definition => ({
+                                    pluginId: attested.binding.pluginId, definition,
+                                })),
+                                resolveSettingsService: () => surfaces?.settings ?? null,
+                            }),
+                        }).resolveHostAgentRuntimeSurfaces!(),
+                } : {}),
                 ...(registration.value.vendorResumeSupport
                     ? projectAgentExperimentalVendorResumeSupportCatalogEntry({
                         vendorResumeSupport: registration.value.vendorResumeSupport,

@@ -788,7 +788,7 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
                 sessionId: string;
                 sourceCustody: PluginSourceCustodyV1;
             }>;
-            targetBaseUrl: string;
+            targetBaseUrl?: string;
             environmentKey: string;
             signal?: AbortSignal;
         }>) {
@@ -796,7 +796,8 @@ export function createRunnerManagedServiceEndpointProjectionBinding(
             const access = resolveExactEndpointAccess(readInput.identity);
             if (!access || !options.materializeProjectedManagedServiceClientEnvironment) return null;
             const projection = access.projection;
-            if (new URL(projection.endpoint.baseUrl).toString() !== new URL(readInput.targetBaseUrl).toString()) return null;
+            if (readInput.targetBaseUrl !== undefined
+                && new URL(projection.endpoint.baseUrl).toString() !== new URL(readInput.targetBaseUrl).toString()) return null;
             const signal = readInput.signal
                 ? AbortSignal.any([readInput.signal, access.lifetime.signal])
                 : access.lifetime.signal;

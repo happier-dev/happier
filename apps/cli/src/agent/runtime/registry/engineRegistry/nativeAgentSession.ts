@@ -168,6 +168,7 @@ import type { PluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/pl
 import type { HostSessionRuntimePlan } from '@/agent/runtime/session/loop/plan';
 import type { DaemonOpenIdentityPublication } from '@/agent/runtime/session/loop/factoryResult';
 import { normalizeStartingMode } from '@/agent/runtime/session/loop/resolveStartingMode';
+import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import { isHostProviderCliAttachSurface, type HostProviderCliAttachRequest } from '@/session/attach/providerCliAttach';
 import { createNativeAgentProviderAttachModeBinding } from '@/agent/runtime/session/terminal/providerCliAttachMode';
 import type {
@@ -2057,6 +2058,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         ?? (params.sessionInput.bootstrap.source === 'terminal' ? 'terminal' : 'remote');
     let currentTerminalTranscriptFollowService: HostTerminalTranscriptFollowService | null = null;
     let runtimeExecutionSurfaces = params.executionSurfaces;
+    let openedSettings: SettingsService | undefined;
     let startupPresentation: ReturnType<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>> | undefined;
     const resolveStartupPresentation = (selection: Parameters<NonNullable<BackendExecutionSurfaces['resolveTerminalPresentation']>>[0]) => {
         startupPresentation ??= params.executionSurfaces?.resolveTerminalPresentation?.(selection)
@@ -3536,6 +3538,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 declaredSurfaceFamilies,
                             diagnostics,
                         });
+                    openedSettings = context.services.settings;
                     runtimeExecutionSurfaces = {
                         ...params.executionSurfaces,
                         terminalRuntime:
@@ -4374,19 +4377,20 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 const terminalRuntime =
                     runtimeExecutionSurfaces?.terminalRuntime;
                 if (!terminalRuntime?.launch) {
-                    const attach = runtimeExecutionSurfaces?.attach;
                     const localControl =
                         created.runtimeCapabilities?.localControl
                         ?? getAgentLocalControlCapability(identity.agentId);
                     if (
-                        !attach
-                        || !isHostProviderCliAttachSurface(attach)
-                        || typeof runtime.prepareTerminalPresentation !== 'function'
+                        typeof runtime.prepareTerminalPresentation !== 'function'
                         || localControl?.supported !== true
                         || localControl.attachStrategy !== 'provider_attach'
                     ) {
                         return created;
                     }
+                    // The daemon's runtime lease brings this surface along; a Session's own process asks its retained Agent.
+                    const attach = runtimeExecutionSurfaces?.attach
+                        ?? (await params.agent.catalogEntry?.resolveHostAgentRuntimeSurfaces?.({ settings: openedSettings }))?.attach;
+                    if (!isHostProviderCliAttachSurface(attach)) return created;
                     const terminalRequest = params.sessionInput.runtimePreferences.terminal;
                     const preference = terminalRequest?.requested ?? terminalRequest?.mode;
                     const currentTerminal = runtimeParams.currentTerminalMetadata?.terminal;

@@ -1,6 +1,7 @@
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { CommandHandler } from '@/cli/commandRegistry';
 import type { AgentSessionStartupContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
 import type {
   BackendTargetRefV1,
@@ -331,7 +332,10 @@ export type AgentCatalogEntry = Readonly<{
    * not a parallel catalog execution-surface projection. It exists for leaves
    * such as attach that require host-owned executable resolution.
    */
-  resolveHostAgentRuntimeSurfaces?: () => Promise<AgentRuntimeSurfaces>;
+  resolveHostAgentRuntimeSurfaces?: (input?: Readonly<{
+    /** The Session's own Settings: a Session process has no plugin registry to read them from. */
+    settings?: SettingsService;
+  }>) => Promise<AgentRuntimeSurfaces>;
   /**
    * Optional provider-owned terminal-runtime adapter surface.
    *

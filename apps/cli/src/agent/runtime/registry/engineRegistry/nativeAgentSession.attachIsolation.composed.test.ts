@@ -79,7 +79,9 @@ const attachAgent = {
       runtimeCapabilities: { localControl: { supported: true, topology: 'shared', attachStrategy: 'provider_attach', remoteWritable: true } },
     }; } } }; }`,
     'daemon.mjs': `import { factory } from './agent.mjs'; export function activate(api) {
-      api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
+      api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 },
+        providerCliAttach: { resolveTarget: () => ({ ok: true, value: { baseUrl: 'http://127.0.0.1:43130' } }), createArgs: () => [],
+          resolveReachability: () => null } });
     }`,
   },
 };
@@ -150,6 +152,7 @@ function createProtectedBorrowedClientHome() {
 
 it.skipIf(process.platform === 'win32').for([
   { shape: 'owner-off', hosted: false },
+  { shape: 'agent-declared', hosted: false },
   { shape: 'owner-off', hosted: true },
   { shape: 'member-off', hosted: false },
   { shape: 'unknown', hosted: true },
@@ -326,7 +329,8 @@ it.skipIf(process.platform === 'win32').for([
       createInvocationServices: input => source.createInvocationServices({ ...input, pluginId: source.identity.pluginId,
         pluginVersion: source.identity.pluginVersion, agentId: source.identity.agentId, occurrenceId: source.identity.occurrenceId,
         processOwner: { kind: 'session', sessionId: h.sessionId }, isOccurrenceCurrent: source.identity.isCurrent }),
-      executionSurfaces: { attach }, createSessionHostServiceOwners, generationSignal: lifetime.signal,
+      // Without a surface from the test, the retained Agent's own declaration has to supply it, as in a real Session process.
+      ...(shape === 'agent-declared' ? {} : { executionSurfaces: { attach } }), createSessionHostServiceOwners, generationSignal: lifetime.signal,
       reportSessionMetadataToDaemon: async () => {},
       resolveProviderCliAttachManagedServiceAccess: source.resolveProviderCliAttachManagedServiceAccess,
       ...(protectedHome ? { attestSessionOpen: source.attestSessionOpen } : {}),
@@ -354,6 +358,7 @@ it.skipIf(process.platform === 'win32').for([
     }).toEqual({ localControl: { supported: true, topology: 'shared', attachStrategy: 'provider_attach', remoteWritable: true },
       preparePresentation: 'function', mode: true });
     if (!created.terminalRemoteModeLoop) throw new Error('Missing canonical provider attach mode');
+    if (shape === 'agent-declared') return;
     stopEvents = created.operations.subscribeRuntimeEvents(() => {});
     if (adoption) expect(created.operations.readSessionIdentity().sessionId).toBe('native-attach-session');
     modeLoop = runTerminalRemoteSessionModeLoop(created.terminalRemoteModeLoop);

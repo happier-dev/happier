@@ -26,6 +26,8 @@ import {
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { publishNativeAgentTerminalHostBinding } from './terminalHostBinding';
 import { closeAgentTerminalPresentation, findAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
+import { projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 export function waitForNativeAgentTerminalRemoteDisposition(params: Readonly<{
     signal: AbortSignal;
@@ -464,6 +466,7 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
                 // must leave the same remote Session usable, including initial presentation.
                 logger.infoFile('[native-agent] Managed terminal restoration failed; retaining remote Session', {
                     error: 'managed_provider_attach_startup_failed', sessionId: params.session.sessionId,
+                    reason: projectNativeStartupFailureMessage(redactTranscriptSecrets(error instanceof Error ? error.message : '')),
                 });
                 return { type: 'switch' as const };
             } finally {

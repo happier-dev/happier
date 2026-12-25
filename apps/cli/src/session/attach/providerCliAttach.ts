@@ -71,7 +71,8 @@ export type HostProviderCliAttachRequest = Parameters<AttachSurface['attach']>[0
     }>;
     resolveManagedServiceAccess?(input: Readonly<{
         sessionId: string;
-        targetBaseUrl: string;
+        /** Absent: the one server this Session owns, whose address no Session metadata names. */
+        targetBaseUrl?: string;
         environmentKey: string;
         signal?: AbortSignal;
     }>): Promise<ProviderCliAttachManagedServiceAccess | null>;
@@ -430,11 +431,16 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
             const { metadata, sessionId, signal } = request;
             signal?.throwIfAborted();
             await request.nativeLaunchAuthority?.admit(signal);
+            const environmentKey = params.managedServiceCredentialEnvironmentKey;
             const target = await resolveTargetWithFallback({
                 metadata,
                 sessionId,
                 resolver: params.resolveTarget,
-                readFallbackServerBaseUrl: params.readFallbackServerBaseUrl,
+                readFallbackServerBaseUrl: request.resolveManagedServiceAccess && environmentKey
+                    ? async () => (await request.resolveManagedServiceAccess!({
+                        sessionId, environmentKey, ...(signal ? { signal } : {}),
+                    }))?.baseUrl ?? null
+                    : params.readFallbackServerBaseUrl,
             });
             if (!target.ok) {
                 return {

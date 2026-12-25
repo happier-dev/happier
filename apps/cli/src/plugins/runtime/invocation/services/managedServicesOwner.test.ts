@@ -3217,10 +3217,11 @@ describe('managed-services SVC09 owner', () => {
             });
             const attachRequest = {
                 sessionId: identity.sessionId,
+                // An open Session names no address for a server Happier started: its own service owner knows it.
                 metadata: { path: '/repo', runtimeDescriptorV1: { v: 1 as const, agentId: 'opencode',
-                    agent: { backendMode: 'server', providerSessionId: 'native-one', serverBaseUrl: localRequest.targetBaseUrl, serverBaseUrlExplicit: true } } },
+                    agent: { backendMode: 'server', providerSessionId: 'native-one' } } },
                 onAttached: async () => { attached = true; },
-                resolveManagedServiceAccess: async (input: Readonly<{ sessionId: string; targetBaseUrl: string; environmentKey: string; signal?: AbortSignal }>) =>
+                resolveManagedServiceAccess: async (input: Readonly<{ sessionId: string; targetBaseUrl?: string; environmentKey: string; signal?: AbortSignal }>) =>
                     binding.resolveLocalClientAccess({ ...input, identity: localRequest.identity }),
             };
             const attachedResult = await surface.attachManaged(attachRequest);
