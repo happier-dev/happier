@@ -65,7 +65,10 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
 import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRequesterRoleOverridesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
 import type { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
@@ -1220,9 +1223,13 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       // Root starts have no lead snapshot. Bind the selected Account role at
       // the native spawn owner before the launch contract drops Action roleId.
       if (roleId && initialSessionRolesV1 === undefined) {
-        await prepareAccountRoleOverrides(signal);
-        const inventory = await readRoleSources(signal);
-        const overrides = readAccountRoleOverrides();
+        // A start that brings its person's Roles uses only those: this computer can't open their Account.
+        const brought = startAuthorization && readRestrictedSessionBirthCarrier(startAuthorization)?.startValues?.roles;
+        const leftOut = brought?.leftOut.find(entry => entry.roleId === roleId);
+        if (leftOut) return createRoleLeftOutFailureV1(leftOut);
+        if (!brought) await prepareAccountRoleOverrides(signal);
+        const inventory = brought ? readRequesterRoleSourcesV1(brought) : await readRoleSources(signal);
+        const overrides = brought ? readRequesterRoleOverridesV1(brought) : readAccountRoleOverrides();
         if (overrides.status !== 'ready') return { ok: false, errorCode: 'account_role_overrides_unavailable', error: 'account_role_overrides_unavailable' };
         if (inventory.status !== 'ready') return { ok: false, errorCode: 'role_source_incomplete', error: 'role_source_incomplete' };
         const roles = resolveRolesSnapshotV1({ roleSourceInventory: inventory, settingsOverrides: overrides.overrides,

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { accountSettingsParse, deriveSessionCreationTagV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectRequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 
@@ -87,5 +89,61 @@ describe("another person's Restricted start on this Machine", () => {
 
     expect(currentnessReads, JSON.stringify(settled)).toEqual([]);
     expect(admissionModes, JSON.stringify(settled)).toEqual([mode]);
+  });
+
+  it.each([
+    { label: 'starts with the Role they brought', brings: true },
+    { label: 'refuses a Role that stayed with them, by its name', brings: false },
+  ])("$label on another person's computer, never with a Role of its owner", async ({ brings }) => {
+    httpGet.mockImplementation(async () => ({ status: 404 }));
+    httpPost.mockImplementation(async () => ({ status: 404 }));
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.signature`;
+    const spawn = vi.fn(async (_options: unknown) => ({ type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Fixture launch refused' }));
+    const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId: '', serverId: homeId,
+      serverIdentityId: homeId, mode: 'plain', ctx: null, serverHttpBaseUrl: 'https://restricted-account-mode.test',
+      externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
+      sessionSpawnDirectTargetTransport: { machineId,
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+        prepare: async () => ({ ok: true, directory: '/guest/project', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+        spawnedSession: { spawn, resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) },
+      },
+    });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+      actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+      accountId: 'guest', custodianAccountId: 'machine-owner', serverIdentityId: homeId, machineId, installationId,
+      requestId: 'guest-role-start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+      restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+    }, requesterAccountContext: { kind: 'installation_sealed_v1', installationId, ciphertext: 'sealed-start' } });
+    const role = { name: 'Shop helper', runsAs: { kind: 'session' as const }, workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true,
+      instructions: [brings ? { kind: 'inline' as const, id: 'intro', scope: 'session' as const, text: 'Help in the shop.' }
+        : { kind: 'reference' as const, id: 'intro', scope: 'user_prompt' as const, enabled: true, ref: { kind: 'doc' as const, artifactId: 'guest-document' } }] };
+    retainRestrictedSessionBirthCarrier(authorization, {
+      birth: { sessionId: 'guest-session', ownerMetadata: { t: 'encrypted', c: 'sealed' }, dataEncryptionKey: 'wrapped', sessionDataKey: 'key' },
+      startValues: { roles: projectRequesterRolesV1({ overrides: { status: 'ready', overrides: {} }, inventory: { status: 'ready', diagnostics: [],
+        entries: [{ roleId: 'guest-role', role, shared: false, viewOnly: false, migratedFromV0_2: false }] } }) },
+    });
+    const creationKey = `guest-role-${brings}`;
+    const input = SessionSpawnNewInputV2Schema.parse({ creationKey, executionTarget: { serverId: homeId, machineId }, roleId: 'guest-role',
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      connectedServices: { v: 2, bindingsByServiceId: {} } });
+
+    const settled = await deps.sessionSpawnNew!({ ...input, creationKey, actionCaller: { kind: 'host' }, callerSurface: 'ui',
+      invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [], unavailable: [
+        { agentId: 'claude', reason: 'probe_failed', errorCode: 'unknown-capability' }] } }),
+      sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+      context: { surface: 'ui', authority: 'present_user', externalActionExecutionAuthorization: authorization,
+        externalActionTarget: { kind: 'machine', machineId } },
+    }).catch((error: unknown) => error);
+
+    if (brings) {
+      expect(spawn, JSON.stringify(settled)).toHaveBeenCalledTimes(1);
+      expect(spawn.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId: 'guest-role',
+        sessionRoles: { 'guest-role': { name: 'Shop helper' } } } });
+    } else {
+      expect(spawn).not.toHaveBeenCalled();
+      expect(settled).toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+        details: { roleLeftOut: { roleId: 'guest-role', name: 'Shop helper', reason: 'library_document' } } });
+    }
   });
 });
