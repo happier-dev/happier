@@ -35,7 +35,18 @@ const executable = Object.freeze({ kind: 'systemTool', id: 'fixture-node' } as c
 // cwd and received frame; this does not simulate cross-UID filesystem access.
 vi.mock('node:child_process', async importOriginal => {
     const actual = await importOriginal<typeof import('node:child_process')>();
-    return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    // The member's cwd is resolved through the same RunAs command before the launch.
+    return { ...actual, execFile: (...args: unknown[]) => Reflect.apply(actual.execFile, undefined,
+        args[0] !== 'sudo' || !Array.isArray(args[1]) || !args[1].includes('/fixture/happier-private-cwd') ? args
+            : [process.execPath, ['-e', `
+                const input = [];
+                process.stdin.on('data', chunk => input.push(chunk));
+                process.stdin.on('end', () => {
+                    const { cwd, workspaceRoots } = JSON.parse(Buffer.concat(input).subarray(12));
+                    process.stdout.write(JSON.stringify({ status: 'resolved', cwd, workspaceRoots }));
+                });
+            `], ...args.slice(2)]),
+    spawn: (...args: Parameters<typeof actual.spawn>) => {
         if (args[0] !== 'sudo' || !args[1]?.includes('/fixture/happier-private-cwd')) return actual.spawn(...args);
         return actual.spawn(process.execPath, ['-e', `
             const input = [];

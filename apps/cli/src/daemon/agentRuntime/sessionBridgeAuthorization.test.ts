@@ -41,9 +41,15 @@ import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/claude/src/mani
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 
 const processIdentityMock = vi.hoisted(() => vi.fn());
-vi.mock('@/daemon/processIdentity', () => ({
-  readProcessIdentityByPid: processIdentityMock,
-}));
+vi.mock('@/daemon/processIdentity', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/daemon/processIdentity')>();
+  return {
+    ...actual,
+    readProcessIdentityByPid: processIdentityMock,
+    verifyProcessLiveness: (params: Parameters<typeof actual.verifyProcessLiveness>[0]) =>
+      actual.verifyProcessLiveness({ ...params, readProcessIdentityByPidFn: processIdentityMock }),
+  };
+});
 
 const roots: string[] = [];
 

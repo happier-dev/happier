@@ -110,7 +110,7 @@ it('cancels a pending native preparation with the containing start and refuses r
     expect(nativeSignal?.aborted).toBe(true);
     expect(await observed).toBe(reason);
     await owner.disposeNativeOperation().catch(() => undefined);
-    expect(() => owner.prepareNativeOperation('/member/workspace', new AbortController().signal, 'late')).toThrow();
+    await expect(owner.prepareNativeOperation('/member/workspace', new AbortController().signal, 'late')).rejects.toBe(reason);
 });
 
 it("refuses an unrestricted requester's Run in another person's member folder before any native preparation", async () => {

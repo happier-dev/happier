@@ -1064,6 +1064,7 @@ describe('runner daemon PluginServices host', () => {
                 code: 'runner_plugin_services_unavailable',
                 message: `Runner PluginServices operation failed (dispatch: ${causeCode})`,
                 cause: { code: causeCode, stage: 'dispatch' },
+                failureCause: expect.objectContaining({ phase: 'dispatch' }),
             } });
             expect(JSON.stringify(response)).not.toContain(privateText);
         }
@@ -1491,6 +1492,7 @@ describe('runner daemon PluginServices host', () => {
         expect(disposals[0]).toHaveBeenCalledOnce();
         expect(createInvocation).toHaveBeenNthCalledWith(1, {
             ...direct,
+            correlationId: prepare.invocationId,
             invocationId: prepare.invocationId,
             witness: undefined,
             signal: expect.any(AbortSignal),
@@ -1499,6 +1501,7 @@ describe('runner daemon PluginServices host', () => {
             sessionId,
             runner: replacementRunner,
             retainedAgent: binding,
+            correlationId: prepare.invocationId,
             invocationId: prepare.invocationId,
             witness: undefined,
             signal: expect.any(AbortSignal),
@@ -2928,6 +2931,7 @@ describe('runner daemon PluginServices host', () => {
             async createInvocation(params) {
                 expect(params).toEqual({
                     ...direct,
+                    correlationId: 'invocation-1',
                     invocationId: 'invocation-1',
                     witness,
                     signal: expect.any(AbortSignal),

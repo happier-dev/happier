@@ -203,8 +203,7 @@ describe('hard-revoked Runner Agent authority', () => {
                 sessionId: 'session-race',
                 tracked,
                 resolveCurrentRetainedAgent,
-                persistRunnerAgentSourceCustody: async () => true,
-                persistRunnerManagedDependencyRetention: async () => true,
+                persistRunnerAgentCustody: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => 0,
                 readPluginImmutableGenerationIntegrityCurrentness:
@@ -224,8 +223,7 @@ describe('hard-revoked Runner Agent authority', () => {
                         'Reattach must not resolve current retained authority',
                     );
                 },
-                persistRunnerAgentSourceCustody: async () => true,
-                persistRunnerManagedDependencyRetention: async () => true,
+                persistRunnerAgentCustody: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => {
                     reattachRevisionReads += 1;
@@ -305,8 +303,7 @@ describe('hard-revoked Runner Agent authority', () => {
                 sessionId: 'session-integrity',
                 tracked,
                 resolveCurrentRetainedAgent,
-                persistRunnerAgentSourceCustody: async () => true,
-                persistRunnerManagedDependencyRetention: async () => true,
+                persistRunnerAgentCustody: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => 0,
                 readPluginImmutableGenerationIntegrityCurrentness:
@@ -335,8 +332,7 @@ describe('hard-revoked Runner Agent authority', () => {
                 tracked,
                 resolveCurrentRetainedAgent:
                     resolveReattachedRetainedAgent,
-                persistRunnerAgentSourceCustody: async () => true,
-                persistRunnerManagedDependencyRetention: async () => true,
+                persistRunnerAgentCustody: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => 0,
                 readPluginImmutableGenerationIntegrityCurrentness:
@@ -407,8 +403,7 @@ describe('hard-revoked Runner Agent authority', () => {
                 sessionId: 'session-a',
                 tracked,
                 resolveCurrentRetainedAgent,
-                persistRunnerAgentSourceCustody: async () => true,
-                persistRunnerManagedDependencyRetention: async () => true,
+                persistRunnerAgentCustody: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => 0,
                 readPluginImmutableGenerationIntegrityCurrentness:
@@ -461,9 +456,8 @@ describe('hard-revoked Runner Agent authority', () => {
                 tracked,
                 resolveCurrentRetainedAgent:
                     resolveRestoredCurrentRetainedAgent,
-                persistRunnerAgentSourceCustody:
+                persistRunnerAgentCustody:
                     persistRestoredImmutableGeneration,
-                persistRunnerManagedDependencyRetention: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => 1,
                 readPluginImmutableGenerationIntegrityCurrentness:
@@ -527,8 +521,7 @@ describe('hard-revoked Runner Agent authority', () => {
                 sessionId: 'session-provider-p',
                 tracked: daemonATracked,
                 resolveCurrentRetainedAgent,
-                persistRunnerAgentSourceCustody: async () => true,
-                persistRunnerManagedDependencyRetention: async () => true,
+                persistRunnerAgentCustody: async () => true,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async () => 0,
                 readPluginImmutableGenerationIntegrityCurrentness:
@@ -576,10 +569,7 @@ describe('hard-revoked Runner Agent authority', () => {
                     );
                 },
             );
-            const persistRunnerAgentSourceCustody =
-                vi.fn(async () => true);
-            const persistRunnerManagedDependencyRetention =
-                vi.fn(async () => true);
+            const persistRunnerAgentCustody = vi.fn(async () => true);
 
             await expect(refreshWithHardRevocationCurrentness({
                 happyHomeDir,
@@ -589,8 +579,7 @@ describe('hard-revoked Runner Agent authority', () => {
                 tracked: daemonBTracked,
                 resolveCurrentRetainedAgent:
                     resolveReattachedRetainedAgent,
-                persistRunnerAgentSourceCustody,
-                persistRunnerManagedDependencyRetention,
+                persistRunnerAgentCustody,
                 readProcessIdentityByPidFn,
                 readPluginHardRevocationRevision: async (pluginId) =>
                     pluginId === 'acme.provider.gateway' ? 7 : 0,
@@ -602,10 +591,7 @@ describe('hard-revoked Runner Agent authority', () => {
                     ),
             })).rejects.toThrow(/Provider.*hard-revoked/i);
             expect(resolveReattachedRetainedAgent).not.toHaveBeenCalled();
-            expect(persistRunnerAgentSourceCustody)
-                .not.toHaveBeenCalled();
-            expect(persistRunnerManagedDependencyRetention)
-                .not.toHaveBeenCalled();
+            expect(persistRunnerAgentCustody).not.toHaveBeenCalled();
             expect(daemonBTracked.agentRuntimeDaemonServiceCapabilityHash)
                 .toBeUndefined();
         } finally {
