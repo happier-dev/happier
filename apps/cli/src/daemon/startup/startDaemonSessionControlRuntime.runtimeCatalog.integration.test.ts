@@ -3287,6 +3287,8 @@ describe('startDaemonSessionControlRuntime', () => {
         const artifacts = new Map<string, Record<string, unknown>>();
         let exposePolicy = policy !== 'event-driven-policy';
         let policyCensusReads = 0;
+        // Home names the Delete it admitted, so a census before the native submission keeps it.
+        let admittedRetention: { managedId: string; requestId: string } | undefined;
         const cleanupAdmissions: unknown[] = [];
         const observedTransport: Array<Readonly<{ method: 'GET' | 'POST'; path: string }>> = [];
         const activationFailures: unknown[] = [];
@@ -3391,7 +3393,8 @@ describe('startDaemonSessionControlRuntime', () => {
                     installationId: installation.installationId, accountId: machine.custodianAccountId, managedPolicyCensus: { homeId } },
                     proof: census.proof, publicKey: installation.publicKey })).toBe(true);
                 policyCensusReads += 1;
-                return { status: 200, data: { machines: exposePolicy ? [projectPolicyMachine(), ...cleanupPeers] : [], targets: [] } };
+                return { status: 200, data: { machines: exposePolicy ? [projectPolicyMachine(), ...cleanupPeers] : [], targets: [],
+                    retentionContinuations: admittedRetention?.managedId === machine.id ? [admittedRetention] : [] } };
             }
             if (opaqueCleanup && path.endsWith('/context')) {
                 const proof = decodeManagedPolicyProofV1(String(options?.headers?.[MANAGED_POLICY_PROOF_HEADER]));
@@ -3399,6 +3402,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { machine: projectPolicyMachine(), requestId: 'canceled-creation', ...opaqueCarrier() } };
             }
             if (path.endsWith('/admit-policy')) {
+                const { managedId, requestId, purpose } = ManagedPolicyAdmissionInputV1Schema.parse(body);
+                if (purpose.kind === 'retention') admittedRetention = { managedId, requestId };
                 if (acceptedWake) machine = ManagedMachineV1Schema.parse({ ...machine, desired: 'start', intentRevision: 2 });
                 if (!acceptedWake && policy !== 'creation-cleanup') machine = ManagedMachineV1Schema.parse({ ...machine,
                     desired: 'delete', intentRevision: machine.intentRevision + 1 });
