@@ -1,4 +1,4 @@
-import { readFile, readdir, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type {
@@ -33,6 +33,15 @@ async function realpathIfPresent(path: string): Promise<string | null> {
     return await realpath(path);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function isLinkIfPresent(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isSymbolicLink();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw error;
   }
 }
@@ -176,11 +185,15 @@ export async function verifyDeclaredResumeReachability(input: DeclaredResumeReac
       for (const entry of stateEntries) {
         if (!isSafeConnectedServiceStateSharingEntry(entry.path)) continue;
         const entryPath = resolve(targetMaterializedRoot, entry.path);
-        // A directory promised by materialization must be reachable to prove a miss.
-        const declaredRoot = entry.createIfMissing === 'directory'
-          ? await realpath(entryPath)
-          : await realpathIfPresent(entryPath);
-        if (!declaredRoot) continue;
+        const declaredRoot = await realpathIfPresent(entryPath);
+        if (!declaredRoot) {
+          // A home without its own history folder holds no conversation. A link to a shared folder that is gone,
+          // or a home that is gone itself, proves nothing.
+          if (entry.createIfMissing === 'directory' && (await isLinkIfPresent(entryPath) || !await realpathIfPresent(targetMaterializedRoot))) {
+            throw new Error('Declared conversation folder is unavailable');
+          }
+          continue;
+        }
         if (hintedPath && isWithinRoot(declaredRoot, hintedPath)) {
           const hintedStat = await stat(hintedPath);
           if (hintedStat.isFile() && request.matchesCandidate(await readCandidate(hintedPath, declaredRoot, entry.path, includeNativeSessionId))) {

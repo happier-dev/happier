@@ -66,6 +66,21 @@ describe('verifyDeclaredResumeFileReachability', () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
+  it.skipIf(process.platform === 'win32')('takes a home without a history folder for a lost conversation, but not a shared folder or home that is gone', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-resume-claude-no-history-'));
+    const verify = (home: string) => verifyDeclaredResumeFileReachability({
+      targetMaterializedRoot: home, stateSharingDescriptor: { ...descriptor, state: { ...descriptor.state,
+        entries: [{ path: 'sessions', mode: 'linked', createIfMissing: 'directory' }] } },
+      vendorResumeId: 'selected-claude-session', verifyResumeReachable: verifyResumeReachableClaude,
+    });
+    try {
+      await expect(verify(root)).resolves.toEqual({ ok: false, reason: 'codex_continuation_unreachable', proof: 'conversation_gone' });
+      await symlink(join(root, 'shared-sessions'), join(root, 'sessions'));
+      await expect(verify(root)).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
+      await expect(verify(join(root, 'home-that-is-gone'))).resolves.toEqual({ ok: false, reason: 'resume_reachability_check_failed' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('preserves a failed Claude transcript header read and can recover on a later lookup', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-resume-claude-header-'));
     const candidate = join(root, 'sessions', 'transcript.jsonl');
