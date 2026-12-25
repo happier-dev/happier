@@ -255,7 +255,9 @@ export function materializeCaddyDomainRemovalV1(input: CaddyDomainRouteRemovalIn
     if (local && dials.some(dial => !dial.endsWith(suffix) || dial.length === suffix.length)) return;
     const peerOrigins = installed.fallbackRoute === undefined ? [] : dialList(at(installed.fallbackRoute, ['handle', 0, 'upstreams']));
     if (peerOrigins === undefined) return;
-    const ranges = at(routes, [0, 'match', 0, 'not', 0, 'remote_ip', 'ranges']);
+    // The sources stand in the sign-in exemption, or without a sign-in only in the private health marker.
+    const ranges = at(routes, [0, 'match', 0, 'not', 0, 'remote_ip', 'ranges'])
+        ?? (Array.isArray(routes) ? routes.map(route => at(route, ['match', 0, 'remote_ip', 'ranges'])).find(value => value !== undefined) : undefined);
     if (ranges !== undefined && (!Array.isArray(ranges) || !ranges.every(range => typeof range === 'string'))) return;
     const privateSourceRanges = Array.isArray(ranges) ? ranges as string[] : [];
     const observedRoute: CaddyDomainObservedMaterial['observedRoute'] = {
