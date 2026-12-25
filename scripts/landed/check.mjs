@@ -37,7 +37,10 @@ const FREE_DISK = (process.env.LANDED_DISK || 9) * 2 ** 30;
 const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-const LARGE = ['apps/cli', 'apps/server', 'apps/ui', 'packages/tests']; // the launcher gives these types a large place each, in this order; all others share a small one
+// The launcher gives these types a large place each, all others share a small one. The apps take turns in this order, and
+// before the runs of others (--queue-first): everybody needs their lists, and reads them here instead of making them again.
+const APPS = ['apps/server', 'apps/ui', 'apps/cli'];
+export const LARGE = [APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_PER_ROUND = 300; // the others are only counted
@@ -183,9 +186,10 @@ export function packagesToCheck(packages, changed, importers = new Map()) {
   return new Set(packages.map(({ folder }) => folder).filter(folder => found.has(folder) || whole.has(folder)));
 }
 
-/** Reads the types of the large packages (`single`), each as an ordinary run on whichever worker has room, or of all others in
+/** Reads the types of one group of large packages (`large`), each as a run on whichever worker has room, or of all others in
  *  one run. The launcher brings the packages and the database clients. */
-export async function types({ entry, sha, tell, single }) {
+export async function types({ entry, sha, tell, large }) {
+  const { source } = entry; // another loop may set it meanwhile
   const files = lines(git('ls-tree', '-r', '--name-only', sha, 'apps', 'packages'));
   const sources = files.filter(path => SOURCE.test(path));
   const text = importLines(sha);
@@ -214,16 +218,16 @@ export async function types({ entry, sha, tell, single }) {
   let due = [];
   // Of those never read, the ones somebody works on come first.
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
-  for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => LARGE.includes(folder) === single)) {
+  for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => large ? large.includes(folder) : !LARGE.flat().includes(folder))) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
-    else if (single && one.sha && !one.reason && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
+    else if (large && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
   // The large ones take turns. Of the small ones, what may end the run again comes last, and
   // first those with a change of their own, then those never read.
   const last = folder => entry.packages[folder];
-  due = due.sort((a, b) => single ? LARGE.indexOf(a.folder) - LARGE.indexOf(b.folder)
+  due = due.sort((a, b) => large ? large.indexOf(a.folder) - large.indexOf(b.folder)
     : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha)).map(({ folder }) => folder);
   const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
@@ -241,13 +245,15 @@ export async function types({ entry, sha, tell, single }) {
     entry.packages[folder] = { began: started, change, tried: sha, sha: complete ? sha : from, reason: complete ? undefined : broken ?? run.reason, worker: run.worker, seconds: Math.round((Date.now() - started) / 1000),
       projects: [...run.output.matchAll(/^\[typescript\] \{"project":"([^"]+)".*"maxRssKiB":(\d+).*"elapsedMs":(\d+)/gmu)]
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
-    tell({ events, now: [] });
+    const own = Object.values(entry.failures).filter(({ file }) => packageOf(file) === folder);
+    const tests = own.filter(inTests).length;
+    tell({ events, now: [], notes: complete && APPS.includes(folder) ? { [folder]: `${own.length - tests} different errors in product code, ${tests} in tests at ${sha.slice(0, 11)}${source ? ` (v0.3 up to ${source})` : ''}. List: LANDED-types.txt beside this file, the lines that start with ${folder}/` } : {} });
   };
-  if (single) {
+  if (large) {
     for (const folder of due) {
       tell({ now: [folder] });
       const started = Date.now();
-      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: MEASURED }));
+      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: `${APPS.includes(folder) ? '--queue-first ' : ''}${MEASURED}` }));
     }
     return;
   }
@@ -676,7 +682,8 @@ async function follow(folder) {
     write('LANDED-tests-not-run.txt', Object.entries(state.tests?.open ?? {}).map(([file, { reason }]) => `${file}${MARK}${reason}\n`).join(''));
     write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
-  const heard = (name, { now, events }) => {
+  const heard = (name, { now, events, notes = {} }) => {
+    for (const [app, text] of Object.entries(notes)) writeOwnLine(join(folder, 'NOW.md'), `LANDED (writes this line itself): types of ${app}:`, text);
     if (now) running[name].now = new Map(now.map(one => [one, running[name].now?.get(one) ?? Date.now()]));
     if (events?.length) appendFileSync(join(folder, 'LANDED.log'), events.map(event => `${clock(Date.now())} ${event}\n`).join(''));
     publish();
@@ -733,12 +740,12 @@ async function follow(folder) {
     }
   };
   const loops = { generated: () => remote('generated'), tests: () => local('tests', tests, () => git('rev-parse', NEWEST).trim()),
-    // The large packages wait long for a place, so the small ones have a loop of their own.
-    types: () => Promise.all([true, false].map(single => local('types', options => types({ ...options, single }), () => {
+    // One group that waits long for a place holds up no other.
+    types: () => Promise.all([...LARGE, undefined].map(large => local('types', options => types({ ...options, large }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }, single ? 'types' : 'types (small packages)'))) };
+    }, large === APPS ? 'types' : large ? `types (${large})` : 'types (small packages)'))) };
   await Promise.all(steps.map(name => loops[name]()));
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;

@@ -25,12 +25,12 @@ function repository(t) {
   write('package.json', JSON.stringify({ private: true }));
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
   write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
-  write('.gitignore', 'node_modules\nstarted\n');
+  write('.gitignore', 'node_modules\nstarted\nasked\n');
   // In place of a worker the launcher uses a copy of the revision.
   write('apps/stack/bin/hstack-exec', `#!/bin/sh
 echo '[hstack-exec] every worker is full; waiting' >&2
 echo '[hstack-exec] running on right' >&2
-echo run >>started
+echo run >>started; echo "$*" >>asked
 base=\${1#--base=} cwd=\${2#--cwd=}; while [ "$1" != -- ]; do shift; done; shift
 copy=$(mktemp -d); copy=$copy/run/runs/large-1; mkdir -p "$copy"; trap 'rm -rf "\${copy%/run/runs/*}"' EXIT
 git archive "$base" | tar -x -C "$copy"
@@ -51,11 +51,13 @@ cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
   const types = async () => {
     const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
     const [events, checked] = [[], []];
-    for (const single of [true, false]) await check.types({ entry, single, sha: git('rev-parse', 'HEAD').trim(), tell: message => {
+    const notes = {};
+    for (const large of [...check.LARGE, undefined]) await check.types({ entry, large, sha: git('rev-parse', 'HEAD').trim(), tell: message => {
       events.push(...message.events ?? []);
+      Object.assign(notes, message.notes);
       if (message.now?.length) checked.push(...message.now);
     } });
-    return { ...structuredClone(entry), events, checked };
+    return { ...structuredClone(entry), events, checked, notes };
   };
   return { repo, write, commit, start, types };
 }
@@ -70,7 +72,7 @@ test('reads the small packages in one run, and one that ends early loses only wh
   // The connection ends while b is read.
   writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `${launcher.trimEnd()} | sed '/^{"start":1}/q'\n`);
   const cut = await types();
-  assert.deepEqual([runs(), cut.checked], [3, ['apps/cli', 'apps/server', 'packages/a', 'packages/b']]);
+  assert.deepEqual([runs(), cut.checked], [3, ['apps/server', 'apps/cli', 'packages/a', 'packages/b']]);
   assert.deepEqual(['a', 'b', 'c'].map(name => [Boolean(cut.packages[`packages/${name}`].sha), Boolean(cut.packages[`packages/${name}`].tried)]), [[true, true], [false, true], [false, false]]);
   assert.equal(Object.keys(cut.failures).length, 3);
   writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
@@ -132,21 +134,26 @@ test('names new type errors with the commit that made them, and never calls an u
 
 });
 
-test('reads the apps every two hours in turn, the others whenever they change', async t => {
-  const { write, commit, start, types } = repository(t);
-  for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) {
+test('reads the apps every two hours in turn and before other runs, the others whenever they change', async t => {
+  const { repo, write, commit, start, types } = repository(t);
+  for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
     write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 1;\n");
   }
   write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'echo "src/own.ts(1,1): error TS1: One"; exit 1' } }));
+  write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'echo no memory; exit 3' } }));
   start();
   const first = await types();
-  assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/cli', 'apps/ui', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
+  assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
+  const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
+  assert.deepEqual(asked.map(line => line.includes('--queue-first ')), [true, true, false, false]);
+  assert.deepEqual(Object.keys(first.notes), ['apps/ui'], 'what did not get to its end has no counts');
+  assert.match(first.notes['apps/ui'], new RegExp(`^1 different errors in product code, 0 in tests at ${first.sha.slice(0, 11)}.*LANDED-types\\.txt.*apps/ui/`, 'u'));
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
   commit('feat: change both', 'ONE');
   const second = await types();
-  assert.deepEqual(second.checked, ['packages/a']);
-  assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/cli \|.*next reading after/u);
+  assert.deepEqual([second.checked, second.notes], [['packages/a'], {}], 'nor does an app that failed go before others again at once');
+  assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/ui \|.*next reading after/u);
 });
 
 test('reads first what was never read and changed lately', async t => {
