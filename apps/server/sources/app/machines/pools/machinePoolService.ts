@@ -791,11 +791,11 @@ export async function resolveMachinePool(params: Readonly<{
     let locality = params.input.localRepositoryMachineIds;
     if (locality === undefined && params.input.repository) {
         const serverId = await initializeServerIdentityCache();
-        const observation = await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, {
+        const observation = serverId === null ? null : await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, {
             accountId: params.accountId, serverId, kinds: ['workspace-ref'],
         }));
         // Home can consume plain requester rows only. E2EE locality is carried by the Account host.
-        if (observation.status === 'listed' && !observation.rows.some(row => row.content?.t === 'encrypted')) {
+        if (observation?.status === 'listed' && !observation.rows.some(row => row.content?.t === 'encrypted')) {
             locality = deriveLocalRepositoryMachineIdsForRepositoryV1(observation.rows.flatMap(row =>
                 row.content?.t === 'plain' && 'rootPath' in row.content.v.value ? [row.content.v.value] : []), params.input.repository);
         }
