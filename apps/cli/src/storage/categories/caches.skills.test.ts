@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it } from 'vitest';
 import { createStorageCategoryCatalog } from '../categoryCatalog';
+import { retainProviderNativeHome } from '@/providers/spawn/nativeHomeLifetime';
 import { createSkillStore } from '@/prompts/skills/store/skillStore';
 
 const roots: string[] = [];
@@ -29,4 +30,17 @@ it('projects each skill cache entry from session manifest roots and fails closed
     await writeFile(manifestPath, '{invalid');
     const uncertain = await catalog.discover();
     expect(uncertain.find(item => item.path === unusedPath)).toMatchObject({ verdict: 'check', collectable: false });
+});
+
+it("keeps the folder that holds a closed Session's conversation out of the safe items", async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-storage-provider-home-')); roots.push(happyHomeDir);
+    const materializationBaseDir = join(happyHomeDir, 'providers', 'materialized');
+    const [launch, settings] = ['launch-one', 'launch-two'].map(name => join(materializationBaseDir, name));
+    await Promise.all([launch!, settings!].map(path => mkdir(path, { recursive: true })));
+    const home = retainProviderNativeHome({ generationRoot: launch!, materializationBaseDir, sessionId: 'session-one', agentId: 'agent', configPaths: [] });
+    const catalog = createStorageCategoryCatalog({ happyHomeDir, activeServerDir: join(happyHomeDir, 'servers', 'active'),
+        readInUsePaths: () => ({ reliable: true, paths: [] }) });
+    const items = await catalog.discover();
+    expect(items.find(item => item.path === home)).toMatchObject({ verdict: 'keep', reason: { code: 'agent_home' }, collectable: true, loses: [{ code: 'agent_home' }] });
+    expect(items.find(item => item.path === settings)).toMatchObject({ verdict: 'safe' });
 });

@@ -6,6 +6,7 @@ import type { StorageReasonV1 } from '@happier-dev/protocol/storage/storageV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { listManagedAcpInstalls, removeManagedAcpInstall, type ManagedAcpInstall } from '@/agent/acp/catalog/registry/managedAgentInstalls';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { isProviderNativeHome } from '@/providers/spawn/nativeHomeLifetime';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { check, entries, inUse, isInUse, item, mapBounded, safe, STORAGE_FS_WALK_CONCURRENCY, contains, unavailableDirectory, opaqueItemTitle } from './filesystem';
 import type { StorageCategoryDefinition, StorageCategoryContext, StorageCategoryVerdict, StorageCategoryCatalogDeps, StorageCategoryAdapter } from './types';
@@ -64,6 +65,7 @@ const roots = (context: StorageCategoryContext) => cacheRoots(context).map(root 
 export function cacheCanGo(path: string, context: StorageCategoryContext, requiresLiveFacts = false): StorageCategoryVerdict {
     if (isInUse(path, context)) return inUse;
     if (requiresLiveFacts && !context.inUse.reliable) return check;
+    if (isProviderNativeHome(path)) return { verdict: 'keep', reason: { code: 'agent_home' }, collectable: true, loses: [{ code: 'agent_home' }] };
     return safe;
 }
 export const caches: StorageCategoryDefinition = {

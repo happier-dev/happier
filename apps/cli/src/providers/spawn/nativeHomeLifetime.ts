@@ -5,6 +5,11 @@ import { basename, dirname, join } from 'node:path';
 const retainedHomePrefix = 'provider-native-home-';
 const ownershipFile = '.happier-provider-config.json';
 
+/** Such a folder holds the Session's conversation and can't be rebuilt. */
+export function isProviderNativeHome(path: string): boolean {
+  return basename(path).startsWith(retainedHomePrefix);
+}
+
 type ProviderConfigOwnership = Readonly<{ agentId: string; generationRoot: string; configPaths: readonly string[] }>;
 
 function retainedHomePath(materializationBaseDir: string, agentId: string, sessionId: string): string {
