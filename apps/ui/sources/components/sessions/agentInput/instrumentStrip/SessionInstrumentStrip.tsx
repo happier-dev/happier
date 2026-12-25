@@ -40,6 +40,8 @@ import { HappierPressable, resolveHappierRowTextGrowth, useHappierHostFontScale 
 const COMPACT_WIDTH = 360;
 /** Below this available width, the cluster collapses behind a "•••" popover. */
 const COLLAPSE_WIDTH = 300;
+/** About four letters and an ellipsis: with less, the status says nothing and takes the strip's first row instead. */
+const READABLE_STATUS_WIDTH = 48;
 
 /**
  * One item of the collapsible cluster. A narrow strip takes its width back from the items that
@@ -254,6 +256,18 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
     const badges = allBadges.filter((badge) => !standsWithStatus(badge));
     const workBadges = allBadges.filter(standsWithStatus);
 
+    // Badges that stay whole can leave the sentence no room at all. Measured once per content and width, so the row
+    // the sentence then gets for itself does not send it back.
+    const rowContent = JSON.stringify([availableWidth, props.connectionStatus?.text, props.connectionStatus?.action?.label,
+        allBadges.map((badge) => badge.label)]);
+    const [crowdedRowContent, setCrowdedRowContent] = React.useState<string | null>(null);
+    const statusTakesRow = lineStacks || crowdedRowContent === rowContent;
+    // A word of up to eight letters ("Ready") is narrower than that by itself.
+    const onStatusTextLayout = (event: LayoutChangeEvent) => {
+        if (availableWidth !== null && event.nativeEvent.layout.width < READABLE_STATUS_WIDTH
+            && (props.connectionStatus?.text.length ?? 0) > 8) setCrowdedRowContent(rowContent);
+    };
+
     const entranceEnabled = motion.entrance.kind === 'travel' && !motion.reduceMotion;
 
     // The collapsible instruments (context/quota/git/badges). Permission never
@@ -389,7 +403,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
             style={[instrumentStripStyles.root, contentInsetStyle, props.collapseWhenEmpty && !hasStatus ? instrumentStripStyles.rootCollapsed : null]}>
             {props.connectionStatus ? (
                 <Animated.View key={lineKey} testID="agent-input-connection-line"
-                    style={[instrumentStripStyles.connectionGroup, lineStacks ? instrumentStripStyles.connectionGroupStacked : null,
+                    style={[instrumentStripStyles.connectionGroup, statusTakesRow ? instrumentStripStyles.connectionGroupStacked : null,
                         wrapsAction ? instrumentStripStyles.connectionGroupWrapping : null]}
                     entering={lineChanged.current && !reducedMotion ? FadeIn.duration(motionTokens.guardMoment.lineCrossFadeMs) : undefined}>
                     <StatusDot
@@ -401,6 +415,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                     {wrapConnectionDetail(
                         <Text
                             testID="agent-input-connection-status-text"
+                            onLayout={onStatusTextLayout}
                             style={[
                                 instrumentStripStyles.connectionText,
                                 props.connectionStatus.action?.truncates ? instrumentStripStyles.connectionTextKept : null,

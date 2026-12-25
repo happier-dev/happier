@@ -342,6 +342,44 @@ describe('an unreachable Home beside the note that the draft is kept', () => {
     expect(layout.rect('session-draft-sync-status-badge:label').clipped).toBe(width < 560);
     expect(layout.rect('frame').height).toBeLessThanOrEqual(40);
   });
+
+  it.each([328, 358])('takes the first row when a badge that stays whole would leave the sentence no room (%i px)', async (width) => {
+    await preloadTranslations('de');
+    await setPreferredLanguageFromSettings('de');
+    const sentence = t('sidebarFooter.homeUnreachableLine', { home: 'werkstatt.example.test' });
+    const update = 'CLI-Update erforderlich';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width }}>
+          <SessionInstrumentStrip
+            contentInsetX={12}
+            connectionStatus={{ text: sentence, color: '#b60', dotColor: '#b60', action: { label: t('common.retry'), onPress: () => {} } }}
+            statusBadges={[
+              buildSessionDraftSyncStatusBadge('offline')!,
+              { key: 'cli', label: update, tone: 'warning', emphasis: 'prominent', testID: 'cli', icon: () => <View style={{ width: 14, height: 14 }} />, onPress: () => {} },
+            ]}
+          />
+        </View>,
+      );
+    });
+    const layout = await measureWebLayout(host, {
+      viewport: { width: 400, height: 300 },
+      texts: [sentence, t('common.retry'), update],
+      settle: (replay) => act(replay),
+    });
+    const words = layout.rect('agent-input-connection-status-text');
+    const retry = layout.rect('agent-input-connection-recovery');
+    const cli = layout.rect('cli');
+    expect(words.width).toBeGreaterThan(100);
+    expect(words.right).toBeLessThanOrEqual(retry.left + 0.5);
+    expect(retry.right).toBeLessThanOrEqual(layout.rect('session-draft-sync-status-badge').left + 0.5);
+    expect(cli.top).toBeGreaterThanOrEqual(words.bottom - 0.5);
+    expect(cli.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
+    expect(layout.rect('cli:label').clipped).toBe(false);
+  });
 });
 
 describe('the status line band (owner 2026-11-11)', () => {
