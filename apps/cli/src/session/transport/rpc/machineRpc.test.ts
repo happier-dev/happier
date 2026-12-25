@@ -525,7 +525,7 @@ describe('callMachineRpc', () => {
       id: `work-machine-${index}`, active: index < online, activeAt: Date.now(),
       presenceProtocolVersion: 1, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
     }));
-    const targets = new Map(machines.flatMap(machine => Array.from({ length: machine.active ? onlineSessions : offlineSessions },
+    const targets = new Map<string, (typeof machines)[number]>(machines.flatMap(machine => Array.from({ length: machine.active ? onlineSessions : offlineSessions },
       (_, index) => [`${machine.id}-session-${index}`, machine] as const)));
     const credentials = { token: 'work-presence-fixture', encryption: null };
     const issued: { online: boolean; sessions: number }[] = [];

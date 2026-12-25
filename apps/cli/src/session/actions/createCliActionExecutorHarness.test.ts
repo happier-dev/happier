@@ -589,7 +589,7 @@ describe('createCliActionExecutorHarness', () => {
     const artifacts = registerPlainArtifactRoutes(app, 'actor');
     const availableProfileId = 'profile-readable';
     const unavailableProfileId = 'profile-missing';
-    const artifactContent = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: 'Readable check' } };
+    const artifactContent: Parameters<typeof buildApprovalProfileArtifactHeaderV1>[0] = { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, profile: { name: 'Readable check' } };
     artifacts.seed(
       availableProfileId,
       encodePlainArtifactStoredContent(buildApprovalProfileArtifactHeaderV1(artifactContent)),
@@ -1506,7 +1506,7 @@ describe('createCliActionExecutorHarness', () => {
         const continuation = await store.approvalsReadContinuation({
           accountId, actionId, occurrence, context: { surface: 'cli' },
         });
-        if (!('sourceId' in continuation)) throw new Error('Expected a readable approval continuation');
+        if (!continuation || !('sourceId' in continuation)) throw new Error('Expected a readable approval continuation');
         const { sourceId } = continuation;
         return await store.approvalsCreate({ continuationSourceId: sourceId,
           request: ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,

@@ -222,13 +222,15 @@ describe('Saved Secret credential rotation W23-2 batched read and storage-contex
   it('rejects recipient-only resources with not_found before resolving storage context', async () => {
     const fixture = createRotationFixture();
     const recipientRow = fixture.resources[2]!;
-    if ('resourceId' in recipientRow) {
-      recipientRow.entry = {
+    if (!('resourceId' in recipientRow)) throw new Error('Expected a saved secret');
+    fixture.resources[2] = {
+      ...recipientRow,
+      entry: {
         ...recipientRow.entry,
         ownerAccountId: 'other-account',
         relationship: 'recipient',
-      };
-    }
+      },
+    };
 
     await expect(
       prepareOwnedSavedSecretCredentialRotationsForOperation({

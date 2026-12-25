@@ -313,7 +313,9 @@ async function createApprovedWorkflowApproval(
   if (open.v !== 2) throw new Error('Workflow approval must retain its V2 origin');
   const decision = { kind: 'approve' as const, authority: 'present_user' as const,
     decidingAccountId: ACCOUNT_ID, decidedAtMs: open.updatedAtMs + 1 };
-  const request = open.automaticChecks ? await createAutomaticApprovalContinuation({}).admit(artifactId, {
+  const request = open.automaticChecks ? await createAutomaticApprovalContinuation({}, async () => {
+    throw new Error('The fixture writes the admitted decision separately');
+  }).admit(artifactId, {
     ...open, updatedAtMs: decision.decidedAtMs,
     automaticChecks: { ...open.automaticChecks, humanDecision: decision },
   }, { authority: 'present_user', runtimeAccountId: ACCOUNT_ID }) : {
