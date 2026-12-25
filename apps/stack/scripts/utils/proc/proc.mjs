@@ -400,7 +400,9 @@ export function spawnProc(label, cmd, args, env, options = {}) {
       writePersistedLogLines(teeStream, teePrefix, outLines, { timestamps: teeTimestamps });
       writePersistedLogLines(teeStream, teePrefix, errLines, { timestamps: teeTimestamps });
     }
-    if (code !== 0) {
+    if (spawnError) {
+      if (!silent) process.stderr.write(`[${label}] did not start: ${spawnError.message}\n`);
+    } else if (code !== 0) {
       const streamLine = formatSpawnedProcessExitLine(`[${label}]`, code, signal, child);
       if (!silent) {
         process.stderr.write(streamLine);
