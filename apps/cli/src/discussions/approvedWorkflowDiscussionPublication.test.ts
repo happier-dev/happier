@@ -1,6 +1,7 @@
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createServer } from 'node:http';
+import { Server as SocketIoServer } from 'socket.io';
 import { randomUUID } from 'node:crypto';
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -12,7 +13,7 @@ import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protoc
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { createEncryptedWorkflowRunKeyCensusFixture, createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
 import { getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { openSessionStoredContent, sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
@@ -20,7 +21,12 @@ import { accountSettingsParse, API_TOKEN_FULL_GRANT_V1, createWorkflowAccountRun
   materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, resolveApprovalExecutor, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { decodeExternalActionHttpBodyV1, EXTERNAL_ACTION_HTTP_BODY_HEADER_V1,
+  EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { WorkflowInvocationGetRequestV1Schema, WorkflowInvocationGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -32,6 +38,7 @@ import { DurableWorkflowCoordinatorStore, createProductionWorkflowRunCoordinator
 import { createWorkflowCoordinator, workflowInvocationKey } from '@/daemon/workflows/coordinator';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -51,6 +58,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createEnrolledAccountFixture } from '@/testkit/auth/enrolledAccount';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 it.each([undefined, {}])('refuses Workflow publication without a persisted approval Artifact (%j)', async approvedActionReplay => {
@@ -64,7 +72,7 @@ it.each([undefined, {}])('refuses Workflow publication without a persisted appro
 });
 
 const readerDenials = [
-  ['adapter_context', 'discussion_action_session_missing'],
+  ['adapter_context', 'approval_stale'],
   ['approval_invalid', 'approval_invalid'],
   ['approval_version', 'discussion_replay_approval_version_unsupported'],
   ['approval_status', 'discussion_replay_approval_not_executing'],
@@ -75,7 +83,7 @@ const readerDenials = [
   ['approval_server', 'discussion_replay_server_mismatch'],
   ['approval_machine', 'discussion_replay_machine_mismatch'],
   ['approval_account', 'discussion_replay_account_mismatch'],
-  ['approval_input', 'discussion_replay_approved_input_invalid'],
+  ['approval_input', 'approval_stale'],
   ['caller', 'present_user_required'],
   ['currentness', 'approval_stale'],
   ['source_read', 'run_not_found'],
@@ -122,6 +130,19 @@ it.each(daemonDenials)('records daemon %s as %s in the Artifact', (...denial: Da
 it.each(transportDenials)('records the Machine/custody transport code %s in the Artifact', code =>
   runPublicationCase('starter', undefined, undefined, code));
 
+/** The record a person's yes leaves when no Automation check is waiting. */
+function approveByPerson(request: ApprovalRequestV2): ApprovalRequestV2 {
+  const decision = { kind: 'approve' as const, authority: 'present_user' as const, decidedAtMs: request.updatedAtMs + 1 };
+  return ApprovalRequestV2Schema.parse({ ...request, status: 'approved', updatedAtMs: decision.decidedAtMs, decision,
+    ...(request.automaticChecks ? { automaticChecks: { ...request.automaticChecks, phase: 'passed', humanDecision: decision } } : {}) });
+}
+
+/** An earlier record kept no signed start, so the later checks are the ones that refuse it. */
+function withoutSignedStart(request: ApprovalRequestV2): ApprovalRequestV2 {
+  const { caller, ...origin } = request.executionOriginV1;
+  return { ...request, requestedSurface: undefined, executionOriginV1: { ...origin, externalActionExecutionAuthorization: undefined, externalActionInputSignature: undefined,
+    caller: caller.kind === 'workflowRun' ? { ...caller, authorization: { ...caller.authorization, externalActionExecutionAuthorization: undefined } } : caller } };
+}
 async function runPublicationCase(mode: typeof publicationModes[number] | 'starter', denial?: ReaderDenial, daemonDenial?: DaemonDenial,
   transportDenial?: typeof transportDenials[number]) {
   const settlement = mode.startsWith('settlement');
@@ -156,20 +177,28 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   const encrypted = mode === 'settlement_restart_e2ee';
   const secret = new Uint8Array(32).fill(7);
   const credentials: StoredCredentials = { token, encryption: encrypted ? { type: 'legacy', secret } : null };
-  const material = encrypted ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } }) : null;
+  const material = encrypted ? createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) } }) : null;
   const accountEncryption: AvailableAutomationAccountEncryptionV1 = material
     ? { kind: 'available', material, witness: { mode: 'e2ee', version: 1,
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) } }
     : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
   const { witness } = accountEncryption;
-  const runKeys = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, randomBytes: getRandomBytes });
+  const ownerCensus = material ? await createEncryptedWorkflowRunKeyCensusFixture({ accountId, runId: 'run', witness, recoverySecret: secret, randomBytes: getRandomBytes })
+    : createPlainWorkflowRunKeyCensusFixture({ accountId, runId: 'run' });
+  const runKeys = await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption, ...(material ? { census: ownerCensus } : {}), randomBytes: getRandomBytes });
   const sealMode = runKeys.runCrypto.mode === 'plain' ? { mode: 'plain' as const }
     : { mode: 'e2ee' as const, runDataKey: runKeys.runCrypto.runDataKey, randomBytes: getRandomBytes };
   const resourceKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: witness.mode });
   const resourceCrypto = resourceKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
     : { mode: 'e2ee' as const, ctx: { encryptionKey: resourceKey.dataKey, encryptionVariant: 'dataKey' as const } };
   const workflow = { runId: 'run', invocationRecordId: 'leaf', invocationAttempt: '0' };
-  const authorization = { principal: { kind: 'api' as const, accountId, principalId: accountId, credentialId: tokenId }, admittedPermissionCeiling: 'default' as const };
+  const installation = await readOrCreateInstallationIdentity();
+  const enrolled = encrypted ? await createEnrolledAccountFixture({ homeId: serverIdentityId, accountId, recoverySecret: secret }) : null;
+  const authorization = { principal: { kind: 'api' as const, accountId, principalId: accountId, credentialId: tokenId }, admittedPermissionCeiling: 'default' as const,
+    // A Run that an API token started keeps that signed start.
+    externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-run-start', binding: { serverIdentityId, accountId,
+      principalId: accountId, credentialId: tokenId, grant: API_TOKEN_FULL_GRANT_V1, custodianAccountId: accountId, machineId, installationId: installation.installationId, accountEncryptionMode: witness.mode,
+      actionId: 'workflow.run.start', requestId: workflow.runId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId } } }) };
   const origin = { discussion: { serverId, discussionId: 'discussion' }, messageId: 'question', throughSeq: 1 };
   const delivery = { ...origin, discussion: { ...origin.discussion, serverId: mode === 'stable_delivery' ? serverIdentityId
     : mode === 'foreign_delivery' ? 'srv_foreign_home' : mode === 'unknown_delivery' ? 'unknown-profile' : serverId } };
@@ -193,7 +222,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   if (!producer) throw new Error('Missing real execution producer');
   if (!content) throw new Error('Expected completed Workflow content');
   const artifacts = new Map<string, Record<string, unknown>>();
-  const approvalChangeWaiters = new Set<() => void>();
+  let activeApprovalObservations = 0;
   let approvalObservationStarted = () => {};
   let observingApproval = new Promise<void>(resolve => { approvalObservationStarted = resolve; });
   const observedArtifacts = new Set<string>();
@@ -211,8 +240,19 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     response.setHeader('content-type', 'application/json'); response.setHeader('connection', 'close');
     const path = request.url?.split('?')[0] ?? '';
     const reply = (data: unknown, status = 200) => { response.statusCode = status; response.end(JSON.stringify(data)); };
+    // The Home opens a signed request before its routes read the method and body.
+    const marker = request.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1];
+    let signedBody: unknown;
+    if (marker !== undefined) {
+      let bytes = ''; for await (const chunk of request) bytes += chunk.toString();
+      const decoded = decodeExternalActionHttpBodyV1(JSON.parse(bytes));
+      if (!decoded) return reply({ error: 'invalid_request' }, 400);
+      if (marker === EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1) request.method = 'GET';
+      signedBody = decoded.body;
+    }
     homeReads.push(`${request.method} ${path}`);
     if (path === '/v2/sessions/session') return reply({ session: sessionRecord });
+    if (path === '/v2/sessions/lookup-by-tags') return reply({ sessions: [sessionRecord] });
     if (path === '/v2/sessions') return reply({ sessions: [sessionRecord], hasNext: false, nextCursor: null });
     if (path === '/v1/discussions/discussion/participants') return reply(DiscussionParticipantsListResponseV1Schema.parse({
       discussionId: origin.discussion.discussionId, ownerAccountId: accountId, access: 'owner', grants: [],
@@ -251,14 +291,16 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       }
       return reply(stored);
     }
-    if (path === '/v1/features') return reply({ features: { automations: { enabled: true }, workflows: { enabled: true }, sessions: { enabled: true, conversations: { enabled: true } },
+    if (path === '/v1/features' || path === '/v1/features/authenticated') return reply({ features: { automations: { enabled: true }, workflows: { enabled: true }, sessions: { enabled: true, conversations: { enabled: true } },
       sharing: { enabled: true, session: { enabled: true } } },
       capabilities: { serverIdentity: { serverIdentityId } } });
     if (path === '/v1/account/profile') return reply({ id: accountId });
+    if (path === '/v1/automations/actions/index') return reply({ v: 1, rows: [] });
     if (path === '/v1/account/encryption') return reply({ mode: witness.mode, updatedAt: 1 });
     if (path === '/v1/account/encryption/currentness') return reply({ ...witness, signingKeyFingerprint: encrypted ? 'a'.repeat(64) : null, updatedAt: 1,
-      ...(encrypted ? { recipientEnvelopeReadiness: { status: 'available' } } : {}) });
-    if (path.includes('api-tokens')) return reply({ tokens: tokenCurrent ? [{ tokenId, label: 'Workflow', displayPrefix: 'hap_v1_8f250f0e',
+      ...(enrolled ? { recipientEnvelopeReadiness: { status: 'available' }, recipientEd25519Pk: enrolled.recipient.recipientEd25519Pk,
+        signedXWingRecipient: enrolled.recipient.signedXWingRecipient } : {}) });
+    if (path.includes('api-tokens')) return reply({ tokens: tokenCurrent ? [{ tokenId, label: { content: { t: 'plain', v: 'Workflow' }, recipientEnvelope: null }, displayPrefix: 'hap_v1_8f250f0e',
       createdAt: '2026-01-01T00:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: encrypted,
       hasUnattendedTeamAccess: false, grant: API_TOKEN_FULL_GRANT_V1, parentTokenId: null, activeChildCount: 0, embedConfig: null }] : [] });
     if (path === '/v2/account/settings') return reply({ version: 1, content: { t: 'plain', v: {} } });
@@ -279,7 +321,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
         encryptionMode: witness.mode, access: 'owner', dataEncryptionKey: row?.dataEncryptionKey, callerDataEncryptionKey: row?.dataEncryptionKey, recipients: [] }); }
       if (request.method === 'GET') return artifacts.has(id) ? reply(artifacts.get(id)) : reply({ error: 'not_found' }, 404);
       let bytes = ''; for await (const chunk of request) bytes += chunk.toString();
-      const body: Record<string, unknown> = JSON.parse(bytes);
+      const body: Record<string, unknown> = marker === undefined ? JSON.parse(bytes) : signedBody;
       if (path === '/v1/artifacts' && typeof body.id === 'string') {
         if (artifacts.has(body.id)) return reply({ error: 'conflict' }, 409);
         artifacts.set(body.id, { ...body, ownerAccountId: accountId, access: 'owner', encryptionMode: witness.mode,
@@ -291,14 +333,16 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       if (row.headerVersion !== body.expectedHeaderVersion || row.bodyVersion !== body.expectedBodyVersion) return reply({ success: false, error: 'version-mismatch' });
       Object.assign(row, { header: body.header, body: body.body, headerVersion: Number(row.headerVersion) + 1,
         bodyVersion: Number(row.bodyVersion) + 1, seq: Number(row.seq) + 1, updatedAt: Number(row.updatedAt) + 1 });
-      for (const wake of approvalChangeWaiters) wake();
+      changeFeed.emit('update', { id: 'artifact-changed', seq: Number(row.seq), createdAt: 1, body: { t: 'account-change', entityIds: [id] } });
       return reply({ success: true, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion });
     }
     if (request.method !== 'GET' && path.startsWith('/v1/discussions')) resourceWrites++;
     return reply({ error: 'not_found' }, 404);
   });
+  // The Account change feed wakes the real observer; it carries no approval content.
+  const changeFeed = new SocketIoServer(home, { path: '/v1/updates/' });
   await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
-  onTestFinished(() => new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve())));
+  onTestFinished(() => changeFeed.close());
   const address = home.address(); if (!address || typeof address === 'string') throw new Error('Missing Home address');
   const serverUrl = `http://127.0.0.1:${address.port}`;
   const serverFeaturesSnapshot = await fetchServerFeaturesSnapshot({ serverUrl, token });
@@ -348,7 +392,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...sealMode,
     binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: workflow.runId },
     acceptedSnapshot: (({ resultDelivery: _resultDelivery, ...snapshot }) => snapshot)(materialized.snapshot) }));
-  const keyCensus = { ...createPlainWorkflowRunKeyCensusFixture({ accountId, runId: workflow.runId }),
+  const keyCensus = { ...ownerCensus,
     ownerAccountCurrentness: witness, encryptionMode: witness.mode,
     dataEncryptionKey: runKeys.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null,
     callerDataEncryptionKey: runKeys.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null };
@@ -443,6 +487,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     catch (error) { verificationFailure = error; throw error; }
   };
   const publisher = createDiscussionReplyReturnPublisher({ credentials, machineId, serverId, serverHttpBaseUrl: serverUrl,
+    installationIdentity: installation,
     signal: new AbortController().signal, workflowActionContext: buildWorkflowActionContext({ ...materialized.snapshot,
       runId: mode === 'wrong_run' ? workflow.invocationRecordId : workflow.runId }), isCurrent: () => acceptedCurrent({ authorization }),
     actionsSettingsProvider: { getAccountSettings: () => accountSettingsParse({}), getActionsSettings: () => normalizeActionsSettingsV1({ v: 1,
@@ -491,8 +536,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   expect(captured.executionOriginV1.actionRequestAttributionV1).toEqual(mode === 'causal' ? causal : undefined);
   expect(captured.executionOriginV1).toMatchObject({ accountId, machineId, serverIdentityId,
     caller: { kind: 'workflowRun', runId: workflow.runId, authorization } });
-  const approved = ApprovalRequestV2Schema.parse({ ...captured, status: 'approved', updatedAtMs: captured.updatedAtMs + 1,
-    decision: { kind: 'approve', authority: 'present_user', decidedAtMs: captured.updatedAtMs + 1 } });
+  const approved = approveByPerson(captured);
   if (!settlement) {
     expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId, request: approved }))).toEqual({ ok: true });
   }
@@ -511,6 +555,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
         seq: 2, authorAccountId: accountId, accountActor: { v: 1, accountId, profile: null }, producerV1: null,
         content: request.request.content, mentionedAccountIds: [], replyTarget: request.request.replyTarget, createdAt: 2 } } };
     },
+    externalActionMachineInstallationId: installation.installationId, externalActionMachineRequestPrivateKey: installation.privateKey,
     serverId, serverIdentityId, serverHttpBaseUrl: serverUrl, postWorkflowDiscussionMessage: async (request, options) => {
       try {
       const replayArtifactId = options.context.approvedActionReplay?.artifactId;
@@ -593,10 +638,13 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       // Immutable subject changes cannot be created through an approval transition;
       // use its real envelope/header producers and restore before settlement.
       const retainedArtifactRow = structuredClone(artifacts.get(artifactId)!);
-      if (denial?.[0].startsWith('approval_')) {
+      if (denial?.[0].startsWith('approval_') || denial?.[0] === 'currentness') {
         const [branch] = denial;
-        const executing = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl,
+        const signed = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl,
           () => store.approvalsGet({ artifactId })));
+        // The signature itself refuses a changed input.
+        const executing = branch === 'approval_input' ? signed : withoutSignedStart(signed);
+        const otherMachineId = randomUUID();
         const approvedInput = typeof executing.actionArgs === 'object' && executing.actionArgs !== null ? executing.actionArgs : {};
         const expectedAccount = randomUUID();
         const modified = ApprovalRequestV2Schema.parse({ ...executing,
@@ -610,7 +658,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
             ...(branch === 'approval_session_marker' ? { caller: { kind: 'host' }, sessionId: 'session',
               discussionReplyReturn: { serverId: serverIdentityId, requestLocalId: randomUUID() } } : {}),
             ...(branch === 'approval_server' ? { serverId: 'other-profile' } : {}),
-            ...(branch === 'approval_machine' ? { machineId: randomUUID() } : {}),
+            ...(branch === 'approval_machine' ? { machineId: otherMachineId, target: { kind: 'machine', machineId: otherMachineId } } : {}),
             ...(branch === 'approval_account' ? { accountId: expectedAccount,
               caller: { ...executing.executionOriginV1.caller, authenticatedStarterV1: { ...starter,
                 requester: { serverId: serverIdentityId, accountId: expectedAccount } } } } : {}),
@@ -662,7 +710,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
         discussionKeyReady = true;
         sourceDeliveryMissing = false;
         if (sourceFault) Object.assign(sourceRow, retainedSourceRow);
-        if (denial?.[0].startsWith('approval_')) artifacts.set(artifactId, retainedArtifactRow);
+        if (denial?.[0].startsWith('approval_') || denial?.[0] === 'currentness') artifacts.set(artifactId, retainedArtifactRow);
       }
       } catch (error) {
         verificationFailure = error && typeof error === 'object' ? {
@@ -673,26 +721,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       }
     } }, { isApprovalExecutionOriginCurrent: currentness,
       // The remote notification delivery adapter is the tail's effect boundary.
-      notificationsNotifyMe: async () => { tailDeliveries++; return { attemptedChannels: 1, deliveredChannels: 1 }; },
-      // Replace the Account change-feed transport only. Artifact CAS, the
-      // execution observer's durable reads and approval replay remain real.
-      approvalsWaitForDecision: async ({ signal, artifactId }) => {
-        await new Promise<void>((resolve, reject) => {
-          const release = () => { approvalChangeWaiters.delete(wake); signal?.removeEventListener('abort', abort); };
-          const wake = () => { release(); resolve(); };
-          const abort = () => { release(); reject(signal?.reason); };
-          if (signal?.aborted) { reject(signal.reason); return; }
-          approvalChangeWaiters.add(wake);
-          signal?.addEventListener('abort', abort, { once: true });
-          observedArtifacts.add(artifactId);
-          if (observedArtifacts.size === 2) approvalsObserved();
-          approvalObservationStarted();
-        });
-        const changed = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId })));
-        if (changed.status === 'rejected') return { decision: 'reject', request: changed };
-        if (changed.status === 'canceled') return { decision: 'canceled', request: changed };
-        return { decision: 'approve', request: changed };
-      } });
+      notificationsNotifyMe: async () => { tailDeliveries++; return { attemptedChannels: 1, deliveredChannels: 1 }; } });
   const coordinateSettlement = async (signal = coordinationController.signal) => {
     const coordinate = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage,
       resolveAccountEncryption: async () => accountEncryption,
@@ -700,7 +729,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'present_user', callerPermissionMode: 'default' }),
       prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: materialized.snapshot.workspaceTarget }),
       onCommittedTransition: () => {}, onReviewEntered: () => {},
-      execution: { credentials, serverId, serverIdentityId,
+      execution: { credentials, serverId, serverIdentityId, installationIdentity: installation,
         machineAdmissionTransport: async () => { throw new Error('completed_effect_must_not_repeat'); },
         resolveExistingSessionConversation: async () => { throw new Error('completed_effect_must_not_repeat'); },
         detachedRun: { actionExecutor: executor, buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) },
@@ -713,8 +742,14 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
             expect({ actionId: origin.actionId, requestId: origin.requestId, accountId: origin.accountId,
               serverIdentityId: origin.serverIdentityId, machineId: origin.machineId }).toEqual(expectedOrigin);
             expect(await acceptedCurrent({ authorization, signal })).toBe(true);
-            return await observeRecordedApprovalExecution({ artifactId, signal, expectedOrigin,
-              isCurrent: () => acceptedCurrent({ authorization, signal }) });
+            activeApprovalObservations++;
+            observedArtifacts.add(artifactId);
+            if (observedArtifacts.size === 2) approvalsObserved();
+            approvalObservationStarted();
+            try {
+              return await observeRecordedApprovalExecution({ artifactId, signal, expectedOrigin,
+                isCurrent: () => acceptedCurrent({ authorization, signal }) });
+            } finally { activeApprovalObservations--; }
           },
           observeRun: async () => { throw new Error('completed_effect_must_not_repeat'); } },
         postWorkflowMessage: async request => {
@@ -773,7 +808,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     expect(observedArtifacts.has(artifactId)).toBe(true);
     coordinationController.abort();
     await expect(coordination).rejects.toBeDefined();
-    expect(approvalChangeWaiters.size).toBe(0);
+    expect(activeApprovalObservations).toBe(0);
     expect(sent).toHaveLength(0);
     resetActiveAccountSettingsSnapshotForTests();
     observedArtifacts.clear();
@@ -808,7 +843,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
       expect(decidedRequest.status, JSON.stringify({ status: decidedRequest.status,
         code: decidedRequest.execution?.errorCode })).toBe('executed');
       expect(sent).toHaveLength(1);
-      expect(approvalChangeWaiters.size).toBe(0);
+      expect(activeApprovalObservations).toBe(0);
       expect(terminalSettlements).toBe(0);
       if (mode === 'settlement_restart_paused') {
         expect(storage.run()).toMatchObject({ state: 'paused', workflowCustodyState: 'pending' });
@@ -877,7 +912,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
         expect(sent).toHaveLength(1);
       }
       expect(artifacts.size).toBe(2);
-      expect(approvalChangeWaiters.size).toBe(0);
+      expect(activeApprovalObservations).toBe(0);
       expect(resourceWrites).toBe(0);
       return;
     }
@@ -890,7 +925,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
           originalDecisionWrites, invalidOriginalMutations, originalMutationCodes })).toMatchObject({ ok: true });
       } else {
         const decidedAtMs = captured.updatedAtMs + 1;
-        const refused = ApprovalRequestV2Schema.parse({ ...captured,
+        const refused = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(captured),
           status: rejected ? 'rejected' : 'canceled', updatedAtMs: decidedAtMs,
           ...(rejected ? { decision: { kind: 'reject', authority: 'present_user', decidedAtMs } } : {}) });
         expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId, request: refused }))).toEqual({ ok: true });
@@ -921,7 +956,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   if (retainedSession || restart) loadDefaultAccountSettings();
   if (denial?.[0] === 'adapter_context') {
     // Retained, valid approval whose host return marker was lost before replay.
-    // Exercise the actual Action context reconstruction, not the later publisher port.
+    // It names no step either, so the replay refuses it before the publisher.
     const retained = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl,
       () => store.approvalsGet({ artifactId })));
     const withoutReturn = ApprovalRequestV2Schema.parse({ ...retained,
@@ -933,12 +968,17 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
   const replay = () => runWithServerHttpBaseUrl(serverUrl, () => executor.replayApprovedApprovalRequest({ artifactId, callerAuthority: 'present_user',
     currentAccount: { accountId, serverId, serverIdentityId } }));
   const replayed = await replay();
+  if (denial?.[0] === 'adapter_context') {
+    expect(replayed).toMatchObject({ ok: false, errorCode: denial[1] });
+    expect(sent).toHaveLength(0);
+    return;
+  }
   if (denial || daemonDenial || transportDenial) {
     const expectedCode = denial?.[1] ?? daemonDenial?.[1] ?? transportDenial!;
     expect(replayed, JSON.stringify(verificationFailure)).toMatchObject({ ok: true, result: { status: 'failed', execution: { errorCode: expectedCode } } });
     if (coordination) expect(await coordination).toMatchObject({ state: 'failed', reason: expectedCode });
     expect(sent).toHaveLength(0);
-    expect(approvalChangeWaiters.size).toBe(0);
+    expect(activeApprovalObservations).toBe(0);
     return;
   }
   if (mode === 'settlement_restart_deleted') {
@@ -949,7 +989,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     expect(terminalSettlements).toBe(1);
     expect(sent).toHaveLength(0);
     expect(artifacts.size).toBe(1);
-    expect(approvalChangeWaiters.size).toBe(0);
+    expect(activeApprovalObservations).toBe(0);
     return;
   }
   if (retainedSession) {
@@ -969,7 +1009,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     expect(sessionAppends).toBe(1);
     expect(directTailAppends).toBe(1);
     expect(artifacts.size).toBe(1);
-    expect(approvalChangeWaiters.size).toBe(0);
+    expect(activeApprovalObservations).toBe(0);
     expect(tailDeliveries).toBe(1);
     return;
   }
@@ -986,9 +1026,7 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     expect(storage.run().workflowCustodyState).toBe('pending');
     expect(sent).toHaveLength(1);
     const second = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId: secondArtifactId! })));
-    expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId: secondArtifactId!, request: ApprovalRequestV2Schema.parse({ ...second,
-      status: 'approved', updatedAtMs: second.updatedAtMs + 1,
-      decision: { kind: 'approve', authority: 'present_user', decidedAtMs: second.updatedAtMs + 1 } }) }))).toEqual({ ok: true });
+    expect(await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsUpdate({ artifactId: secondArtifactId!, request: approveByPerson(second) }))).toEqual({ ok: true });
     const replaySecond = () => runWithServerHttpBaseUrl(serverUrl, () => executor.replayApprovedApprovalRequest({ artifactId: secondArtifactId!, callerAuthority: 'present_user',
       currentAccount: { accountId, serverId, serverIdentityId } }));
     expect(await replaySecond()).toMatchObject({ ok: true, result: { status: 'executed' } });
@@ -999,15 +1037,13 @@ async function runPublicationCase(mode: typeof publicationModes[number] | 'start
     expect(sent).toHaveLength(2);
     expect(new Set(sent.map(value => value.request.localId)).size).toBe(2);
     expect(artifacts.size).toBe(2);
-    expect(approvalChangeWaiters.size).toBe(0);
+    expect(activeApprovalObservations).toBe(0);
     return;
   }
   if (mode === 'revoked') {
-    expect(replayed).toMatchObject({ ok: false, errorCode: 'approval_stale' });
-    const retained = await runWithServerHttpBaseUrl(serverUrl, () => store.approvalsGet({ artifactId }));
-    expect(retained).toMatchObject({ status: 'approved' });
-    expect(retained).not.toHaveProperty('execution');
-    expect(sent).toEqual([]);
+    // The Run was admitted before its token was revoked, so its approved answer still goes out once.
+    expect(replayed).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(sent).toHaveLength(1);
   } else if (mode === 'foreign_delivery' || mode === 'unknown_delivery') {
     expect(replayed).toMatchObject({ ok: true, result: { status: 'failed' } });
     expect(rejectedVariants).toHaveLength(3);

@@ -17,6 +17,7 @@ import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/action
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { DiscussionAgentPostPublicationV1, DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import type { ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -32,6 +33,8 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
   isCurrent(): Promise<boolean>;
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   workflowActionContext?: ActionExecutorContext;
+  /** This computer's installed signer. A Run with a signed start needs it to save an Ask for its answer. */
+  installationIdentity?: Readonly<{ installationId: string; privateKey: ExternalActionMachineRequestSigningKey }>;
   postWorkflowMessage?: (publication: DiscussionWorkflowPostPublicationV1 | DiscussionAgentPostPublicationV1,
     options?: Readonly<{ signal?: AbortSignal }>) => Promise<DiscussionAgentPostResponseV1>;
 }>): DiscussionReplyReturnPublisher {
@@ -39,6 +42,9 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     resolveCurrentMachineId: () => params.machineId });
   const isCapturedHome = (serverId: string, identity: string) => areServerProfileIdentifiersEquivalent(serverId, params.serverId,
     id => id === params.serverId || id === identity ? identity : null);
+  const installedSigner = params.installationIdentity ? {
+    externalActionMachineInstallationId: params.installationIdentity.installationId,
+    externalActionMachineRequestPrivateKey: params.installationIdentity.privateKey } : {};
   return async (original, options) => {
     const denied = (): DiscussionAgentPostResponseV1 => ({ v: 1, ok: false, error: 'discussion_post_denied' });
     const unavailable = (): DiscussionAgentPostResponseV1 => ({ v: 1, ok: false, error: 'discussions_unavailable' });
@@ -93,7 +99,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
       const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
       const executor = createCliActionExecutor({ token: params.credentials.token, credentials: params.credentials,
         sessionId: '', mode: 'plain', ctx: null, serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl,
-        serverIdentityId: origin.serverIdentityId, isCredentialCurrent: current,
+        serverIdentityId: origin.serverIdentityId, isCredentialCurrent: current, ...installedSigner,
         ...(params.actionsSettingsProvider ? { actionsSettingsProvider: params.actionsSettingsProvider } : {}),
         postWorkflowDiscussionMessage: async request => {
           if (!await current() || request.discussionId !== original.discussion.discussion.discussionId
@@ -167,7 +173,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
     const executor = createCliActionExecutor({ token: params.credentials.token, credentials: params.credentials,
       sessionId: verifiedPersonDiscussionAnswer ? original.requestSessionId : '', mode: 'plain', ctx: null,
       serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl, serverIdentityId: origin.serverIdentityId,
-      isCredentialCurrent: current, ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
+      isCredentialCurrent: current, ...installedSigner, ...(actionsSettingsProvider ? { actionsSettingsProvider } : {}),
       postAgentDiscussionMessage: async request => {
         phase = 'publisher_request';
         const parsed = DiscussionAgentPostRequestV1Schema.safeParse(request);

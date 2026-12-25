@@ -5197,7 +5197,9 @@ export async function startDaemon(
                   serverId: requesterRuntimeServerId,
                 } : undefined);
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
+                const installation = readInstallationIdentityIfExistsSync();
                 return runtime.createRecoveryForMachine({ ...input,
+                  ...(installation ? { installationIdentity: installation } : {}),
                   ...(workflowServerIdentityId ? { serverIdentityId: workflowServerIdentityId } : {}),
                   postWorkflowMessage });
               },

@@ -2096,6 +2096,7 @@ export type WorkflowProductionExecutionDeps = Readonly<{
   /** Canonical Session I/O boundary adapter; production uses the incumbent default owner. */
   sessionInput?: Parameters<typeof createProductionWorkflowSessionStepExecutor>[0]['sessionInput'];
   postWorkflowMessage?: Parameters<typeof createDiscussionReplyReturnPublisher>[0]['postWorkflowMessage'];
+  installationIdentity?: Parameters<typeof createDiscussionReplyReturnPublisher>[0]['installationIdentity'];
   originSessionInput?: Parameters<typeof createWorkflowSessionStepExecutor>[0]['originSessionInput'];
   detachedRun: Omit<WorkflowDetachedExecutionRunStepExecutorDeps, 'resolveSharedRunConversation' | 'resolveProducerConversation' | 'workDepth' | 'resolveRoleInstructions'> & Readonly<{
     actionExecutor: WorkflowDetachedExecutionRunStepExecutorDeps['actionExecutor'] & Readonly<{
@@ -3609,6 +3610,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           workflowActionContext: buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1),
           serverHttpBaseUrl: resolveServerHttpBaseUrl(), signal: claim.signal ?? new AbortController().signal,
           ...(params.execution.postWorkflowMessage ? { postWorkflowMessage: params.execution.postWorkflowMessage } : {}),
+          ...(params.execution.installationIdentity ? { installationIdentity: params.execution.installationIdentity } : {}),
           isCurrent: isPublicationEncryptionCurrent }),
         ...(claim.signal ? { signal: claim.signal } : {}),
       }) : null;

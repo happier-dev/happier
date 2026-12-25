@@ -326,7 +326,9 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
     }
     const initiatingCaller = readInitiatingActionCallerV1(context.actionCaller);
-    const agentOrigin = !workflowCanvas && (context.surface === 'agent' || initiatingCaller?.kind === 'session');
+    // A returned answer is the Agent's, also when an API token started its Run and the saved request names the API.
+    const agentOrigin = !workflowCanvas && (context.surface === 'agent' || initiatingCaller?.kind === 'session'
+      || context.discussionReplyReturn !== undefined);
     const workflowReturn = context.discussionReplyReturn && 'kind' in context.discussionReplyReturn
       ? context.discussionReplyReturn : undefined;
     const admittedSessionId = initiatingCaller?.kind === 'session' ? initiatingCaller.sessionId : context.defaultSessionId;

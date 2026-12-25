@@ -383,7 +383,10 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
           const retainedCaller = retainedWorkflow && origin.caller.kind === 'workflowRun' ? origin.caller : undefined;
           const runId = retainedCaller?.runId
             ?? (workflow && !workflow.sessionLeaf && !workflow.sessionAuthority ? workflow.runId : undefined);
-          if (runId) {
+          // A Run's returned answer belongs to no step. Its publisher reads the finished step and compares the content.
+          const returnsRunAnswer = retainedCaller !== undefined && origin.actionId === 'discussion.reply'
+            && origin.discussionReplyReturn !== undefined;
+          if (runId && !returnsRunAnswer) {
             if (!input.readWorkflowActionAdmission) return stale('workflow_authorization_unavailable');
             const approved = await readApprovedWorkflowInvocation(runId, {
               externalActionExecutionAuthorization: externalAuthorization,

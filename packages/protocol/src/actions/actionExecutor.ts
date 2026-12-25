@@ -3177,7 +3177,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // The retired Agent's signed HTTP carrier cannot perform fresh reads;
       // its immutable provenance stays on the Artifact and Session context.
       // Publication still requires the host to reopen that exact approved body.
-      const { externalActionExecutionAuthorization: _originalHttpCarrier, ...reviewedContext } = executionContext;
+      const { externalActionExecutionAuthorization: _originalHttpCarrier, externalActionCredential: _originalToken,
+        ...reviewedContext } = executionContext;
       executionContext = reviewedContext;
     }
     // The verified origin binds its creator-local profile to this Home even

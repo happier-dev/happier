@@ -167,7 +167,8 @@ async function requestServerFeaturesSnapshot(
       }
       const conditionalEtag = projection === 'public' ? conditionalPublic?.retained?.etag : undefined;
       const baseHeaders: Record<string, string> | undefined = authorizationHeaders
-        ? { ...authorizationHeaders }
+        // Signed headers carry a host-local Symbol beside their names; fetch refuses it.
+        ? Object.fromEntries(Object.entries(authorizationHeaders))
         : token ? { Authorization: `Bearer ${await sessionSignInToken(token, () => `${observedServerUrl}${requestPath}`)}` } : undefined;
       const requestHeaders = conditionalEtag
         ? { ...(baseHeaders ?? {}), 'If-None-Match': conditionalEtag }

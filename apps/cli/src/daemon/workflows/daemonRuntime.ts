@@ -706,6 +706,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           secretSources: params.secretSources,
           serverId,
           ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}),
+          ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
           ...(input.serverIdentityId ? { serverIdentityId: input.serverIdentityId } : {}),
           ...(input.sessionStartup ? { sessionStartup: input.sessionStartup } : {}),
           machineAdmissionTransport: input.machineAdmissionTransport,
@@ -735,6 +736,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       postWorkflowMessage?: import('./production').WorkflowProductionExecutionDeps['postWorkflowMessage'];
       machineAdmissionTransport: MachineAdmissionTransport;
       machineActionDirectTargetTransport: import('@/session/actions/createCliActionDeps').MachineActionDirectTargetTransport;
+      installationIdentity?: import('./production').WorkflowProductionExecutionDeps['installationIdentity'];
       /** Home identity for recorded-approval observation; absent fails that observation closed. */
       serverIdentityId?: string;
     }>) {
@@ -809,6 +811,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               machineId: input.machineId, serverId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
               workflowActionContext: buildWorkflowActionContext({ ...accepted, runId: run.id }),
               signal: signal ?? new AbortController().signal, isCurrent: current,
+              ...(input.installationIdentity ? { installationIdentity: input.installationIdentity } : {}),
               ...(input.postWorkflowMessage ? { postWorkflowMessage: input.postWorkflowMessage } : {}) }),
           });
           await publish({ runId: run.id, invocation,
