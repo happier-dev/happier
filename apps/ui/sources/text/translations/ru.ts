@@ -5797,7 +5797,6 @@ export const ru: TranslationStructure = {
       configurationUpdatedTitle: 'Настройки учетной записи обновлены',
       configurationInvalid: 'Настройки учетной записи недействительны. Проверьте каждое поле и укажите точный HTTPS-источник без учетных данных там, где это требуется.',
       configurationRefreshApplied: 'Новые настройки сохранены, подключенная учетная запись обновлена.',
-      configurationReconnectApplied: 'Новые настройки сохранены, подключенная учетная запись переподключена.',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `Использовано ${used}/${limit}`,
       activeMemberA11y: 'Активный аккаунт',
       setActiveA11y: 'Сделать аккаунт активным',

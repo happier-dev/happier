@@ -5588,8 +5588,6 @@ const enConnectedServices = {
       'The account settings are invalid. Check every field and use an exact credential-free HTTPS origin where required.',
     configurationRefreshApplied:
       'The new settings were saved and the connected account was refreshed.',
-    configurationReconnectApplied:
-      'The new settings were saved and the connected account was reconnected.',
     usedDetail: ({ used, limit }: { used: string; limit: string }) =>
       `${used}/${limit} used`,
     activeMemberA11y: 'Active account',

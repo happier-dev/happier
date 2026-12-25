@@ -6412,7 +6412,6 @@ localTailscale: {
       configurationUpdatedTitle: 'アカウント設定を更新しました',
       configurationInvalid: 'アカウント設定が無効です。各フィールドを確認し、必要な箇所には認証情報を含まない正確な HTTPS オリジンを指定してください。',
       configurationRefreshApplied: '新しい設定を保存し、接続済みアカウントを更新しました。',
-      configurationReconnectApplied: '新しい設定を保存し、接続済みアカウントを再接続しました。',
       usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} 使用済み`,
       activeMemberA11y: 'アクティブなアカウント',
       setActiveA11y: 'アクティブなアカウントに設定',

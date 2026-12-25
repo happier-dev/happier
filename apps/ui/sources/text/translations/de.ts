@@ -5693,8 +5693,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 'Die Kontoeinstellungen sind ungültig. Prüfe jedes Feld und nutze dort, wo nötig, einen exakten HTTPS-Origin ohne Zugangsdaten.',
             configurationRefreshApplied:
                 'Die neuen Einstellungen wurden gespeichert und das verbundene Konto aktualisiert.',
-            configurationReconnectApplied:
-                'Die neuen Einstellungen wurden gespeichert und das verbundene Konto neu verbunden.',
             usedDetail: ({ used, limit }: { used: string; limit: string }) => `${used}/${limit} genutzt`,
             activeMemberA11y: 'Aktives Konto',
             setActiveA11y: 'Aktives Konto setzen',

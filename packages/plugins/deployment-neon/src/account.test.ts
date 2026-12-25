@@ -19,7 +19,7 @@ it('declares browser verification unreachable for the existing authentication pl
   ]) } });
 });
 
-it.each(['daemon', 'account'] as const)('verifies the exact organization and materializes only management authorization through %s activation', async target => {
+it.each(['daemon', 'account'] as const)('rejects deleted access and reconnects only to the verified organization through %s activation', async target => {
   let accountRuntime: ConnectedAccountPortableRuntime | undefined;
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: { ...entry,
     activateAccount(api, account) {
@@ -39,11 +39,13 @@ it.each(['daemon', 'account'] as const)('verifies the exact organization and mat
       async get(id) { return stored.get(id) ?? null; }, async set(id, value) { stored.set(id, value); }, async delete(id) { stored.delete(id); },
     };
     let wrongOrganization = true;
+    let status = 200;
     const urls: string[] = [];
     const http = createPluginHttpFixture({ async request(request) {
       urls.push(request.url);
       expect(request.headers).toEqual({ authorization: `Bearer ${token}` });
-      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      if (status !== 200) return { status, headers: {}, body: new Uint8Array() };
+      return { status, headers: {}, body: new TextEncoder().encode(JSON.stringify({
         id: wrongOrganization ? 'foreign-org' : 'org-example', name: 'Example', plan: 'launch', handle: 'example', managed_by: 'console',
         created_at: '2026-10-30T00:00:00Z', updated_at: '2026-10-30T00:00:00Z',
       })) };
@@ -58,18 +60,25 @@ it.each(['daemon', 'account'] as const)('verifies the exact organization and mat
       invokedAtMs: 1, services, signal: new AbortController().signal };
     const configuration = { target: { kind: 'attempt' as const, attemptId: 'attempt', service, modeId: 'token' },
       values: { organizationId: 'org-example' }, revision: '1', async getSecret() { return null; } };
-    const authentication = { ...common, service, attempt: { kind: 'connect' as const, attemptId: 'attempt' },
+    const account = { service, accountId: 'connected-neon' };
+    const authentication = { ...common, service, attempt: { kind: 'reconnect' as const, attemptId: 'attempt', account },
       configuration, attemptCredentials: credentials } satisfies ConnectedAccountAuthenticationContext;
     const mode = runtime.authentication.modes.token;
     if (mode?.kind !== 'manual') throw new Error('Missing manual token mode');
+    for (const [responseStatus, code] of [[401, 'neon_invalid_token'], [404, 'neon_scope_unavailable']] as const) {
+      status = responseStatus;
+      expect(await mode.complete({ fields: { token } }, authentication))
+        .toMatchObject({ status: 'rejected', diagnostic: { code } });
+      expect(stored.size).toBe(0);
+    }
+    status = 200;
     expect(await mode.complete({ fields: { token } }, authentication)).toMatchObject({ status: 'rejected' });
     expect(stored.size).toBe(0);
     wrongOrganization = false;
     expect(await mode.complete({ fields: { token } }, authentication)).toMatchObject({ status: 'connected',
       providerIdentity: { organizationId: 'org-example' } });
     expect(stored.get('token')).toBe(token);
-    expect(urls).toEqual(Array(2).fill('https://console.neon.tech/api/v2/organizations/org-example'));
-    const account = { service, accountId: 'connected-neon' };
+    expect(urls).toEqual(Array(4).fill('https://console.neon.tech/api/v2/organizations/org-example'));
     const read = { ...common, account, credentials, configuration: { ...configuration,
       target: { kind: 'account' as const, account, modeId: 'token' } } } satisfies ConnectedAccountReadContext;
     if (!runtime.materialize) throw new Error('Missing Neon materialization runtime');

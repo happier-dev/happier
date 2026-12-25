@@ -3928,6 +3928,34 @@ describe('ConnectedAccountSetupController real ownership', () => {
         else expect(onConnected).not.toHaveBeenCalled();
     });
 
+    it.each(['connected', 'needs_reauth'] as const)('reports a settings save without claiming a reconnect (%s)', async status => {
+        waiveConfigurationConfirmation();
+        const ref = { service, accountId: 'account-1' };
+        const target = { kind: 'account' as const, account: ref, modeId: configuredMode.id };
+        const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref, status, authenticationModeId: configuredMode.id,
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: 'config-1' });
+        installDescription({ ...described, accounts: [profile],
+            descriptor: { ...described.descriptor, authentication: { defaultModeId: configuredMode.id, modes: [configuredMode] } },
+        });
+        const reply = { ...configurationReply, target, configuration: { ...configurationReply.configuration, status: 'ready' as const } };
+        handleControl = command => command.operation === 'listPendingAttempts' ? { status: 'pendingAttempts', attempts: [] }
+            : command.operation === 'readConfiguration' ? reply
+                : command.operation === 'replaceConfiguration'
+                    ? { ...reply, status: 'configurationCommitted', configuration: { ...reply.configuration, revision: 'config-2' } }
+                    : description;
+        const screen = await focusedScreen(false, true);
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-configuration:endpoint')).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('connected-account-configuration:endpoint', 'https://new.example'));
+            await screen.pressByTestIdAsync('connected-account-configuration:save');
+            const title = t('connectedServices.account.configurationUpdatedTitle');
+            await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.filter(([heading]) => heading === title)).toHaveLength(1));
+            const [, message] = vi.mocked(Modal.alert).mock.calls.find(([heading]) => heading === title)!;
+            expect(message).toBeUndefined();
+            expect(authenticationCommands).toEqual([]);
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['none', 'missing', 'reading', 'saving'] as const)('clears a service Saved Secret reference through Account CAS without opening its value (Machine: %s)', async selectedMachine => {
         const mode: PluginConnectedAccountAuthenticationModeV2 = { ...configuredMode,
             configuration: { scope: 'service', changeBehavior: 'refresh', fields: [configuredMode.configuration!.fields[0]!, { id: 'secret', title: 'Secret', schema: { type: 'string' }, secret: true }] } };

@@ -1433,7 +1433,7 @@ const ConnectedAccountServiceController = React.memo(
                         t('connectedServices.account.configurationUpdatedTitle'),
                         changeBehavior === 'refresh'
                             ? t('connectedServices.account.configurationRefreshApplied')
-                            : t('connectedServices.account.configurationReconnectApplied'),
+                            : undefined,
                     );
                 }
             }
