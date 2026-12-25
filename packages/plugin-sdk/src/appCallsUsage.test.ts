@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { projectAppCallsUsageV1 as project, projectAppCallsUsageSourcesV1 as projectSources, projectAppCallsCostMetricSeriesV1 as toSeries,
 } from './appCallsUsage.js';
 import type { AppCallsUsageWindowV1 } from './appCallsUsage.js';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { createDeploymentEnvironmentHeaderV1 } from '../../protocol/src/testing/deploymentHeaderFixturesV1.js';
+import { readUsageCoverageTotalBound, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { readAppCallsOperandsV1, readUsageAppCallsAccounting } from './appCallsUsageRead.js';
@@ -43,6 +44,34 @@ describe('App calls Usage projection', () => {
         await expect(readAppCallsOperandsV1(async () => refusal, 'collector', {
             source: { kind: 'environment', serverId: 'home', environmentId: 'production' }, since: 0, until: 1,
         })).rejects.toMatchObject(refusal);
+    });
+
+    it('keeps App calls from an available collector as a lower bound until the other collector recovers', async () => {
+        let refusing = true;
+        const request = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1000, endMs: 3_600_000 }, granularity: 'hour' });
+        const read = () => readUsageAppCallsAccounting({
+            execute: async (action, _input, options) => {
+                if (action === 'deployments.environments.list') return { ok: true, nextCursor: null,
+                    items: ['production', 'staging'].map(id => createDeploymentEnvironmentHeaderV1({ id, telemetryMachineId: id })) };
+                const environmentId = options?.externalActionTarget?.machineId;
+                if (environmentId === 'staging' && refusing) return { ok: false, status: 'failed',
+                    code: 'telemetry_collector_unavailable', reason: 'installation_missing' };
+                return { ok: true, source: { kind: 'environment', serverId: 'home', environmentId }, ...raw };
+            },
+            serverId: 'home', request, environmentIds: ['production', 'staging'],
+            readCatalog: async () => catalog, readOverrides: () => ({}),
+        });
+
+        const partial = UsageAnalyticsQueryResponseSchema.parse(await read());
+        expect(partial.totals.eventCount).toBe(2);
+        expect(partial.coverage).toMatchObject({ status: 'partial', range: { complete: false },
+            sources: [{ source: 'app_calls:production', status: 'available' }, { source: 'app_calls:staging', status: 'error' }] });
+        expect(readUsageCoverageTotalBound(partial.coverage, 'cost')).toBe('at_least');
+
+        refusing = false;
+        const recovered = await read();
+        expect(recovered.totals.eventCount).toBe(4);
+        expect(readUsageCoverageTotalBound(recovered.coverage, 'cost')).toBe('exact');
     });
 
     it('exposes viewer-priced cost in the shared Metric interval shape and leaves unpriced values absent', () => {

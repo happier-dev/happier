@@ -251,11 +251,14 @@ function grantCollectionRef() {
   );
 }
 
+type EnvironmentCollectorAddress = Readonly<{ serverId: string; environmentId: string; collector: string }>;
+
 async function readFixVerification(
   record: EnvironmentIssueRecord,
   shared: boolean,
   issueId: string,
   { accountScope, invokedAtMs, services: { actions }, signal }: IssueDetailContext,
+  collectorAddress?: EnvironmentCollectorAddress,
 ): Promise<Pick<ExceptionDetailDataV1, 'fixVerification' | 'fixVerificationCoverage'>> {
   const resolution = record.resolution;
   if (!resolution) return {};
@@ -264,17 +267,21 @@ async function readFixVerification(
   if (!resolution.version) return {};
   const unavailable = { fixVerification: { status: 'inconclusive', reason: 'history_unavailable' } } as const;
   // Sharing the Account issue does not authorize a collector read.
-  if (shared || !accountScope) return unavailable;
-  const address = { serverId: accountScope.serverId, environmentId: record.environmentId };
+  if (!accountScope || (shared && !collectorAddress)) return unavailable;
   try {
-    const loaded = await actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, address, { signal });
-    if (!('ok' in loaded) || !loaded.ok || !loaded.environment.telemetryMachineId) return unavailable;
+    if (!collectorAddress) {
+      const loaded = await actions.execute(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1,
+        { serverId: accountScope.serverId, environmentId: record.environmentId }, { signal });
+      if (!('ok' in loaded) || !loaded.ok || !loaded.environment.telemetryMachineId) return unavailable;
+      collectorAddress = { serverId: accountScope.serverId, environmentId: record.environmentId, collector: loaded.environment.telemetryMachineId };
+    }
+    const { collector, ...address } = collectorAddress;
     const read = await actions.execute({
       pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
       localId: databaseActionLocalIdV1(TELEMETRY_EXCEPTION_OCCURRENCES_READ_ACTION_ID_V1),
     }, {
       ...address, issueId, verifyUntil: invokedAtMs,
-    }, { machineId: loaded.environment.telemetryMachineId, signal, machineAvailability: 'current' });
+    }, { machineId: collector, signal, machineAvailability: 'current' });
     const parsed = exceptionOccurrencesReadResultSchema.safeParse(read);
     if (!parsed.success || parsed.data.status !== 'verification') return unavailable;
     const { status: _status, ...details } = parsed.data;
@@ -285,8 +292,9 @@ async function readFixVerification(
   }
 }
 
-async function exactReadProjection(record: Parameters<typeof detailData>[0], issueId: string, shared: boolean, revision: number, context: IssueDetailContext) {
-  const verification = await readFixVerification(record, shared, issueId, context);
+async function exactReadProjection(record: Parameters<typeof detailData>[0], issueId: string, shared: boolean, revision: number,
+  context: IssueDetailContext, collectorAddress?: EnvironmentCollectorAddress) {
+  const verification = await readFixVerification(record, shared, issueId, context, collectorAddress);
   return {
     detailData: { ...detailData(record, shared, revision), ...verification },
     ...(record.applicationOrigin === 'browser'
@@ -333,9 +341,7 @@ type ScanPosition = Readonly<{
 const environmentIssuesAction = { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
   localId: databaseActionLocalIdV1(TELEMETRY_ENVIRONMENT_ISSUES_READ_ACTION_ID_V1) } as const;
 
-export async function readEnvironmentIssues(context: IssueReadContext, environment: Readonly<{
-  serverId: string; environmentId: string; collector: string;
-}>, selection: Readonly<{ selection: 'exact'; issueId: string }
+export async function readEnvironmentIssues(context: IssueReadContext, environment: EnvironmentCollectorAddress, selection: Readonly<{ selection: 'exact'; issueId: string }
   | { selection: 'page'; limit: number; cursor?: string }>) {
   const { serverId, environmentId, collector } = environment;
   const result = await context.services.actions.execute(environmentIssuesAction,
@@ -393,7 +399,7 @@ export async function scanTelemetryExceptions(
     kind: 'complete',
     observations: items.map(item => observation(item, context.accountScope?.accountId)),
     evidence: sharedUnavailable
-      ? { kind: 'partial', reason: 'sharedIssuesUnavailable' }
+      ? { kind: 'partial', reason: 'sharedIssuesUnavailable', failure: UNAVAILABLE }
       : moving ? { kind: 'moving', reason: 'rowOrderChanged' } : { kind: 'walkFinished' },
   });
   const cancellation = { signal: context.signal };
@@ -521,12 +527,12 @@ async function readMemberIssue(input: TriageGetInputV1, environmentId: string, c
   if (!('ok' in loaded)) return unresolved(UNAVAILABLE.code);
   if (!loaded.ok) return unresolved(loaded.error);
   if (!loaded.environment.telemetryMachineId) return unresolved('deployment_target_role_unavailable');
-  const result = await readEnvironmentIssues(context, { serverId: loaded.environment.serverId, environmentId,
-    collector: loaded.environment.telemetryMachineId }, { selection: 'exact', issueId: localRef.entryId });
+  const collectorAddress = { serverId: loaded.environment.serverId, environmentId, collector: loaded.environment.telemetryMachineId };
+  const result = await readEnvironmentIssues(context, collectorAddress, { selection: 'exact', issueId: localRef.entryId });
   if (result.kind === 'absent') return { kind: 'absent', localRef };
   if (result.kind !== 'present' || result.item.id !== localRef.entryId || result.item.environmentId !== environmentId) return unresolved(UNAVAILABLE.code);
   return { ...observation({ rowId: result.item.id, value: result.item, environmentMember: true }, context.accountScope.accountId),
-    localRef, ...await exactReadProjection(result.item, result.item.id, true, 0, context) };
+    localRef, ...await exactReadProjection(result.item, result.item.id, true, 0, context, collectorAddress) };
 }
 
 export async function getTelemetryException(

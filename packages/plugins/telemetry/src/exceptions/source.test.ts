@@ -160,6 +160,59 @@ describe('built-in Happier exceptions Triage source', () => {
     ]);
   });
 
+  it('keeps healthy exception rows and gives an admitted member verification after a collector recovers', async () => {
+    const { fingerprint: _fingerprint, ...resolved } = record('fixed', 'resolved', 40);
+    const issue = { ...resolved, resolution: { ...resolved.resolution!, version: 'build-2' } };
+    const account = context();
+    const environments = [
+      { id: 'production', serverId: 'home', telemetryMachineId: 'healthy' },
+      { id: 'staging', serverId: 'home', telemetryMachineId: 'recovering' },
+    ];
+    let recovered = false;
+    const invocation = {
+      ...account,
+      invokedAtMs: 60,
+      accountScope: { serverId: 'home', accountId: 'distinct-member' },
+      services: { ...account.services, actions: {
+        async execute(action: string | { localId: string }, input: { environmentId?: string; selection?: string; verifyUntil?: number }) {
+          if (action === 'deployments.environments.list') return { ok: true, items: environments, nextCursor: null };
+          if (action === 'deployments.environments.get') return { ok: true, environment: environments[0] };
+          if (input.verifyUntil !== undefined) {
+            if (!recovered) throw new PluginError({ code: 'telemetry_collector_unavailable' });
+            return { status: 'verification', fixVerification: { status: 'verified', requestCount: 6, window: { since: 40, until: 60 } } };
+          }
+          if (input.environmentId === 'staging') {
+            if (!recovered) throw new PluginError({ code: 'telemetry_collector_unavailable' });
+            return { kind: 'page', items: [{ ...issue, id: 'staging-issue', environmentId: 'staging' }], changeCursor: 3 };
+          }
+          return input.selection === 'exact' ? { kind: 'present', item: issue } : { kind: 'page', items: [issue], changeCursor: 3 };
+        },
+      } },
+    } as unknown as PluginInvocationContext;
+    const scan = () => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 15 } }, invocation);
+    const partial = await scan();
+    expect(partial).toMatchObject({ kind: 'complete', evidence: {
+      kind: 'partial', reason: 'sharedIssuesUnavailable',
+      failure: { class: 'transient', code: 'exceptionIssuesUnavailable' },
+    },
+      observations: expect.arrayContaining([expect.objectContaining({ localRef: expect.objectContaining({ entryId: issue.id }) })]) });
+    const entry = partial.kind === 'complete' ? partial.observations.find(row => row.localRef.entryId === issue.id) : undefined;
+    if (!entry) throw new Error('Expected the healthy collector issue');
+    const exact = () => getTelemetryException({ v: 1, instance, localRef: entry.localRef }, invocation);
+    await expect(exact()).resolves.toMatchObject({ kind: 'present', detailData: {
+      fixVerification: { status: 'inconclusive', reason: 'history_unavailable' },
+    } });
+
+    recovered = true;
+    const detail = await exact();
+    expect(detail).toMatchObject({ kind: 'present', detailData: { fixVerification: { status: 'verified', requestCount: 6 } } });
+    if (detail.kind !== 'present') throw new Error('Expected the reopened issue');
+    expect(detail.detailData).not.toHaveProperty('fingerprint');
+    expect(await scan()).toMatchObject({ kind: 'complete', observations: expect.arrayContaining([
+      expect.objectContaining({ localRef: expect.objectContaining({ entryId: 'staging-issue' }) }),
+    ]) });
+  });
+
   it('can adopt the widened issue manifest while retaining existing version-1 rows', () => {
     const pluginId = TELEMETRY_EXCEPTION_SOURCE_V1.pluginId;
     const definition = TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1;

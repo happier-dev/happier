@@ -88,7 +88,7 @@ export function projectAppCallsUsageV1(read: AppCallsUsageWindowV1, catalog: Usa
 /** Several source windows as one App calls population. */
 export function projectAppCallsUsageSourcesV1(parts: readonly AppCallsUsagePartV1[], catalog: UsageModelPriceCatalog,
     viewerOverrides: UsageModelPriceOverridesV1,
-    options: Readonly<{ granularity?: 'hour' | 'day'; costMode?: UsageCostMode }>): AppCallsUsageV1 {
+    options: Readonly<{ granularity?: 'hour' | 'day'; costMode?: UsageCostMode; unavailableSources?: readonly string[] }>): AppCallsUsageV1 {
     const since = Math.min(...parts.map(part => part.read.since));
     const until = Math.max(...parts.map(part => part.read.until));
     const rows = parts.flatMap(part => part.read.items.map(item => ({ item, source: part.source })));
@@ -124,18 +124,21 @@ export function projectAppCallsUsageSourcesV1(parts: readonly AppCallsUsagePartV
         reason: sum.reason ?? read.coverage.reason,
     }), { callCount: 0, tokenCategoryCallCount: 0, reportedCostCallCount: 0, lostObservations: 0, reason: null as string | null });
     const partComplete = (read: AppCallsUsageWindowV1) => read.coverage.lostObservations === 0 && read.coverage.reason === null;
-    const historyComplete = parts.every(part => partComplete(part.read));
+    const unavailableSources = options.unavailableSources ?? [];
+    const historyComplete = unavailableSources.length === 0 && parts.every(part => partComplete(part.read));
     const categoriesComplete = coverage.tokenCategoryCallCount === coverage.callCount;
     const complete = historyComplete && categoriesComplete;
     const raw: UsageAnalyticsQueryResponse = { v: 1, totals: totals(contributions), series, contributions,
         coverage: { status: complete ? 'complete' : 'partial',
             reasons: [...(historyComplete ? [] : ['incomplete_history' as const]),
                 ...(categoriesComplete ? [] : ['unknown_token_categories' as const])],
-            sources: parts.map(({ source, read }) => {
+            sources: [...parts.map(({ source, read }) => {
                 const available = partComplete(read) && read.coverage.tokenCategoryCallCount === read.coverage.callCount;
                 return { source, path: 'runtime' as const, status: available ? 'available' as const : 'partial' as const,
                     asOfMs: read.until, eventCount: read.coverage.callCount, historyComplete: partComplete(read) };
-            }),
+            }), ...unavailableSources.map(source => ({
+                source, path: 'runtime' as const, status: 'error' as const, eventCount: 0, historyComplete: false,
+            }))],
             missingDimensions: [], range: { startMs: since, endMs: until, complete: historyComplete },
             ranked: [] },
     };

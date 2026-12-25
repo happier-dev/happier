@@ -123,7 +123,7 @@ export async function readUsageAppCallsAccounting(
       )
     ).map((environment) => [environment.environmentId, environment]),
   );
-  const parts = await Promise.all(input.environmentIds.map(async environmentId => {
+  const reads = await Promise.allSettled(input.environmentIds.map(async environmentId => {
     const environment = listed.get(environmentId);
     if (!environment) throw failure('telemetry_collector_unavailable');
     const read = await readAppCallsOperandsV1(input.execute, environment.collectorMachineId, {
@@ -131,11 +131,17 @@ export async function readUsageAppCallsAccounting(
     }, input.signal);
     return { source: usageAppCallsSourceId(environmentId), label: environment.name, read };
   }));
+  input.signal?.throwIfAborted();
+  const parts = reads.flatMap(read => read.status === 'fulfilled' ? [read.value] : []);
+  const firstRefusal = reads.find(read => read.status === 'rejected');
+  if (parts.length === 0 && firstRefusal) throw firstRefusal.reason;
+  const unavailableSources = reads.flatMap((read, index) => read.status === 'rejected'
+    ? [usageAppCallsSourceId(input.environmentIds[index]!)] : []);
   const pricing = await readAppCallsPricingV1({
     modelIds: appCallsPricingModelIds(parts.map(part => part.read)),
     readOverrides: input.readOverrides,
     readCatalog: modelIds => input.readCatalog(modelIds, input.signal),
   });
   return projectAppCallsUsageSourcesV1(parts, pricing.catalog, pricing.viewerOverrides,
-    { granularity, costMode: input.request.costMode }).accounting;
+    { granularity, costMode: input.request.costMode, unavailableSources }).accounting;
 }
