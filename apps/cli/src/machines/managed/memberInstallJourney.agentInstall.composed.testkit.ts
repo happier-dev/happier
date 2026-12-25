@@ -40,9 +40,9 @@ export async function createMemberInstallJourney(input: Readonly<{ home: Guest; 
     const native = { home: identity.home, workspace: identity.workspaceRoot, backing, uid: 2401 };
     const workerErrors: string[] = [];
     // Entry specs provide writable OS wrappers before loading production modules.
-    const actualFilesystem = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    const actualLstat = actualFilesystem.lstat;
-    const actualRealpath = actualFilesystem.realpath;
+    // Paths outside the member's home keep the entry spec's answers.
+    const actualLstat = vi.mocked(filesystemBoundary.lstat).getMockImplementation()!;
+    const actualRealpath = vi.mocked(filesystemBoundary.realpath).getMockImplementation()!;
     const actualExec = processBoundary.execFileWithDeadline;
     const lstatBoundary = vi.mocked(filesystemBoundary.lstat).mockImplementation(async path => String(path) === native.home
         ? Object.assign(await actualLstat(native.backing), { uid: native.uid, gid: native.uid, mode: 0o40700 }) : actualLstat(path));

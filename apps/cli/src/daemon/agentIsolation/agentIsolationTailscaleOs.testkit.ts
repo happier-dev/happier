@@ -28,15 +28,16 @@ vi.mock('@/processes/census/processCensus', async importOriginal => {
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual,
-    realpath: async (...args: Parameters<typeof actual.realpath>) =>
-      tailscaleOs.virtualPaths ? args[0] : Reflect.apply(actual.realpath, undefined, args),
+    // Writable, so a journey can add its own native answers on top.
+    realpath: vi.fn(async (...args: Parameters<typeof actual.realpath>) =>
+      tailscaleOs.virtualPaths ? args[0] : Reflect.apply(actual.realpath, undefined, args)),
     access: async (...args: Parameters<typeof actual.access>) => {
       if (typeof args[0] === 'string' && ['tailscale', 'Tailscale'].includes(basename(args[0]))) {
         throw Object.assign(new Error('Tailscale CLI not installed'), { code: 'ENOENT' });
       }
       return Reflect.apply(actual.access, undefined, args);
     },
-    lstat: async (...args: Parameters<typeof actual.lstat>) => {
+    lstat: vi.fn(async (...args: Parameters<typeof actual.lstat>) => {
       if (args[0] !== '/run/tailscale/tailscaled.sock') {
         return tailscaleOs.virtualPaths && typeof args[0] === 'string'
           ? Object.assign(await actual.lstat('.'), { mode: 0o040000 | tailscaleOs.virtualPaths(args[0]) })
@@ -46,6 +47,6 @@ vi.mock('node:fs/promises', async importOriginal => {
         throw Object.assign(new Error('Tailscale socket lookup failed'), { code: tailscaleOs.mode ?? 'ENOENT' });
       }
       return { isSocket: () => tailscaleOs.mode !== 'notSocket' };
-    },
+    }),
   };
 });
