@@ -328,7 +328,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
                 : acknowledgements(event, payload));
         });
         const serverId = getActiveServerSnapshot().serverId!;
-        const row = encrypted?.row ?? createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 1 });
+        const plainRow = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 1 });
+        const row = encrypted ? { ...plainRow, ...encrypted.row } : plainRow;
         const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
         requestMock.mockImplementation(async (path: string) => {
             if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json({ session: row });

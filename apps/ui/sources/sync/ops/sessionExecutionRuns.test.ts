@@ -13,7 +13,8 @@ const sessionState = vi.hoisted(() => ({
     sessions: {} as Record<string, any>,
     settings: {},
 }));
-const readSessionStateMock = vi.hoisted(() => vi.fn(() => sessionState));
+// The store hands out a new snapshot after a change, never the same one with other content.
+const readSessionStateMock = vi.hoisted(() => vi.fn(() => ({ ...sessionState })));
 
 vi.mock('../api/session/apiSocket', () => ({
     apiSocket: {

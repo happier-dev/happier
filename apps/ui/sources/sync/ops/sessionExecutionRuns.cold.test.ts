@@ -4,7 +4,6 @@ import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessi
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 
 const rpc = vi.hoisted(() => vi.fn());
 // Only the Session RPC network boundary is substituted; target and snapshot readers stay real.
@@ -40,10 +39,8 @@ it.each([
         intent: 'delegate', backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         instructions: 'Inspect', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     }, { serverId, expectedMachineId });
-    if (!active) {
-        expect(result).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
-        expect(rpc).not.toHaveBeenCalled();
-    } else if (expectedMachineId === 'machine-1') {
+    // The Session's own host answers, also for a stopped one: its last read state doesn't decide.
+    if (expectedMachineId === 'machine-1') {
         expect(result).toMatchObject({ ok: true, runId: 'run-1' });
         expect(rpc).toHaveBeenCalledOnce();
     } else {
