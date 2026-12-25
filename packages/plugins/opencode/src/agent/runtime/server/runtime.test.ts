@@ -736,6 +736,37 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { await runtime.dispose(); }
   });
 
+  it('reports what a finite Run used before it ends', async () => {
+    const client = createClientFixture();
+    let parentID = '';
+    client.sessionPromptImplementation.mockImplementation(async input => { parentID = input.messageId ?? ''; });
+    const operations = await createStartedRuntime({ client, executionRunId: 'paid-run' });
+    const conversation = createOpenCodeExecutionRunConversation({
+      operations, executionRunId: 'paid-run', disposeOperations: () => operations.resetOrDisposeRuntime(),
+    });
+    const events: AgentExecutionRunEvent[] = [];
+    const runtime = await openFiniteConversationFixture({
+      request: { kind: 'create', runId: 'paid-run', cwd: '/repo',
+        profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' }, input: { text: 'hello' } },
+      open: async () => conversation,
+    });
+    runtime.watch((event: AgentExecutionRunEvent) => events.push(event));
+    try {
+      await vi.waitFor(() => expect(parentID).not.toBe(''));
+      client.setMessages([
+        { info: { id: parentID, role: 'user', sessionID: 'ses-1', time: { created: Date.now() } }, parts: [{ type: 'text', text: 'hello' }] },
+        { info: { id: 'paid-answer', role: 'assistant', sessionID: 'ses-1', parentID, finish: 'stop',
+          time: { created: Date.now() + 1, completed: Date.now() + 2 },
+          tokens: { input: 100, output: 10, reasoning: 4, cache: { read: 50, write: 5 } } }, parts: [{ type: 'text', text: 'done' }] },
+      ]);
+      await operations.handleProviderEvent({ type: 'session.idle', properties: { sessionID: 'ses-1' } });
+      await vi.waitFor(() => expect(events.some(event => event.kind === 'run-complete'), JSON.stringify(events)).toBe(true));
+      const usage = events.findIndex(event => event.kind === 'usage-observed');
+      expect(events[usage]).toMatchObject({ runId: 'paid-run', scope: 'turn_delta', tokens: { input: 100, output: 10 } });
+      expect(usage).toBeLessThan(events.findIndex(event => event.kind === 'run-complete'));
+    } finally { await runtime.dispose(); }
+  });
+
   it('preserves a finite output-limit failure across a busy provider response and later idle', async () => {
     const client = createClientFixture();
     const operations = await createStartedRuntime({ client, executionRunId: 'delayed-output-limit' });

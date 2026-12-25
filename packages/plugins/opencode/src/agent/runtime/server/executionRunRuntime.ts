@@ -85,6 +85,11 @@ export function createOpenCodeExecutionRunConversation(params: Readonly<{
         ...(event.retry ? { retry: event.retry } : {}) });
       return;
     }
+    if (event.kind === 'usage-observed') {
+      const { executionRunId: _executionRunId, ...usage } = event;
+      publishTurnEvent(usage);
+      return;
+    }
     if (event.kind === 'transcript-agent-message-committed') {
       const body = asRecord(event.body);
       const text = typeof body?.message === 'string' ? body.message : '';

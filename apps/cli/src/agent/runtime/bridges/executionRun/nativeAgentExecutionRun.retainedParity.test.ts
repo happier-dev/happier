@@ -662,7 +662,7 @@ describe('native Session Run parity', () => {
                 observation: expect.objectContaining({ promptCache: { lastUseAtMs: 10 } }),
             }));
             expect(observeWorkflowUsage).toHaveBeenCalledWith({
-                turnId: 'run-usage-turn-1', observation: expect.objectContaining({
+                turnId: 'run-usage-turn-1', observationId: 'usage-attached-1', observation: expect.objectContaining({
                     provider: 'acme.finite/default', scope: 'turn_delta',
                     tokens: expect.objectContaining({ input: 8, output: 4 }),
                     availability: { inputTokens: true, outputTokens: true, reportedCostUsd: false },

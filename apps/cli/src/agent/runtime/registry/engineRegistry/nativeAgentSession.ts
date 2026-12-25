@@ -1386,7 +1386,7 @@ export type NativeAgentSessionUsagePublisher = Readonly<{
     boundNativeSessionId?: string;
     resolveAccountingWitness?: (nativeSessionId: string) => Promise<NativeAgentSessionUsagePublisher['accountingWitness']>;
     captureRequestAttribution?: (turnId: string) => UsageRequestAttribution | undefined;
-    onObservation?: (input: { turnId: string | null; observation: UsageObservation }) => void;
+    onObservation?: (input: { turnId: string | null; observationId: string; observation: UsageObservation }) => void;
     publish(input: Readonly<{
         observedAt: number;
         observation: UsageObservation;
@@ -1409,7 +1409,7 @@ export function createNativeAgentSessionUsageObserver(
         attribution?: UsageRequestAttribution): void => {
         if (!isCurrent()) return;
         const observation = toNativeAgentUsageObservation(event, usagePublisher.provider);
-        usagePublisher.onObservation?.({ turnId: event.turnId ?? null, observation });
+        usagePublisher.onObservation?.({ turnId: event.turnId ?? null, observationId: event.observationId, observation });
         if (isNativeContextOnlyUsageObservation(event)) return;
         const publishUsage = (witness: NativeAgentSessionUsagePublisher['accountingWitness']): void => {
             if (!isCurrent()) return;

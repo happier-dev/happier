@@ -1075,9 +1075,9 @@ async function startAdmittedExecutionRunInWorkspace(
             ? { profileSourceCustody: startProfileSourceCustody }
             : {}),
           ...(workflowObservation ? { workflowUsageBound: true as const } : {}),
-          observeWorkflowUsage: ({ turnId, observation }) => {
+          observeWorkflowUsage: ({ turnId, observationId, observation }) => {
             const current = ctrl;
-            args.runs.get(runId)?.workflowUsage?.observe(observation);
+            args.runs.get(runId)?.workflowUsage?.observe(observation, observationId);
             if (sideQuestion && observation.modelId && observation.source !== 'derived_estimate') {
               const run = args.runs.get(runId);
               const meta = run?.structuredMeta;
@@ -1094,7 +1094,7 @@ async function startAdmittedExecutionRunInWorkspace(
             if (!current || !binding || !inputTurn) return;
             if (!inputTurn.inputIds.includes(binding.localInputId)) return;
             if (turnId !== null && turnId !== inputTurn.turnId) return;
-            binding.usage.observe(observation);
+            binding.usage.observe(observation, observationId);
             const usage = binding.usage.current();
             if (!usage) return;
             current.pendingHostBarrier = appendExecutionRunControllerHostBarrier(

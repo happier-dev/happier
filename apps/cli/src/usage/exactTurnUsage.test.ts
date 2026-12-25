@@ -48,6 +48,19 @@ describe('exact-turn usage accumulation', () => {
     expect(accumulator.current()).toEqual({ inputTokens: 9, outputTokens: 4, costUsd: 0.03 });
   });
 
+  it('counts a corrected reading of the same model call once', () => {
+    const accumulator = createExactTurnUsageAccumulator();
+    const reading = (input: number, output: number) => observation({
+      tokens: { input, output, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: input + output },
+      availability: { inputTokens: true, outputTokens: true, reportedCostUsd: false },
+    });
+    accumulator.observe(reading(7, 3), 'call-1');
+    accumulator.observe(reading(20, 5), 'call-2');
+    accumulator.observe(reading(7, 4), 'call-1');
+
+    expect(accumulator.current()).toEqual({ inputTokens: 27, outputTokens: 9 });
+  });
+
   it('keeps a dimension unavailable after non-exact or unsafe evidence', () => {
     const accumulator = createExactTurnUsageAccumulator();
     accumulator.observe(observation({

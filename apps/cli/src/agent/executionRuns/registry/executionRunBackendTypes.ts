@@ -50,6 +50,7 @@ export type ExecutionRunBackendStartContext = Readonly<{
    */
   observeWorkflowUsage?: (input: Readonly<{
     turnId: string | null;
+    observationId: string;
     observation: import('@/usage/usageObservation').UsageObservation;
   }>) => void;
 }>;
