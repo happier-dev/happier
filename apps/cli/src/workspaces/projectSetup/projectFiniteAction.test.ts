@@ -39,7 +39,7 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { ProjectWorkerStatusInputV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type WorkspaceRefV1,
+import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type MachineWorkspaceRefV1,
     type WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { createWorkspaceSyncWorkerPreparation, resolveWorkspaceSyncWorkerTarget, prepareWorkspaceSyncBetween } from '@/workspaces/sync/workspaceSyncPreparation';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -170,7 +170,7 @@ describe('authenticated finite Project Action owner', () => {
         await writeFile(join(root, 'Makefile'), 'check:\n\techo checked\n');
         const workspace = { id: 'accepted', serverId: homeId, machineId: sourceMachineId, rootPath: root, createdAtMs: 1, projectKey: 'project' };
         const address = { serverId: homeId, machineId: sourceMachineId, rootPath: root, workspaceId: 'accepted' };
-        const workspaceRefs: WorkspaceRefV1[] = [workspace];
+        const workspaceRefs: MachineWorkspaceRefV1[] = [workspace];
         const relationships: WorkspaceSyncRelationshipV1[] = [];
         const organizationRows: unknown[] = [];
         const organizationHttp = createProjectAccountRowsHttpBoundary(organizationRows);
@@ -2023,9 +2023,9 @@ describe('authenticated finite Project Action owner', () => {
     it.each(['workspace_sync_paused', 'workspace_sync_conflicted'] as const)('wraps %s worker target refusal in structured ProjectWorkerNoAcceptanceFailureDetailsV1 without workerCopy', async code => {
         const h = await harness({ version: 1, scripts: { checked: { execution: 'portable', source: { kind: 'command', command: 'echo checked' } } } }, 1, 'source-machine');
         await h.addWorkerTarget();
-        h.runtime.resolveWorkerTarget = async () => {
+        vi.spyOn(h.runtime, 'resolveWorkerTarget').mockImplementation(async () => {
             throw Object.assign(new Error(code), { code });
-        };
+        });
         const result = await h.rpcInvoke('projects.script.run', { workspace: h.address, selection: { kind: 'named', name: 'checked' },
             choice: { kind: 'workers', destination: { kind: 'machine', machineId: 'machine' } } });
         expect(result).toEqual({
@@ -2708,9 +2708,7 @@ describe('authenticated finite Project Action owner', () => {
                 try {
                     await authority.removeCommittedCopyHere({ actionReceiptId: 'retire-copy', actionInput }, {
                         ...h.context, signal: operation.signal,
-                        localActionContext: { ...targetOperation, surface: 'rpc', authority: 'present_user',
-                            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {},
-                                approvalWaivedSurfaces: { 'projects.prepare': ['rpc'] } }) } });
+                        localActionContext: { ...targetOperation, surface: 'rpc', authority: 'present_user' } });
                 } finally {
                     if ('flushOperationUpdates' in targetOperation) await targetOperation.flushOperationUpdates();
                     source.dispose?.();
@@ -3959,12 +3957,12 @@ describe('authenticated finite Project Action owner', () => {
         let sourceInspectCount = 0;
         let policyReadCount = 0;
         const baseInspect = h.runtime.inspectSourceProjectManifest!;
-        h.runtime.inspectSourceProjectManifest = async input => {
+        vi.spyOn(h.runtime, 'inspectSourceProjectManifest').mockImplementation(async input => {
             sourceInspectCount++;
             return await baseInspect(input);
-        };
+        });
         const baseResolveConfig = h.runtime.resolveWorkspaceExecutionConfig;
-        h.runtime.resolveWorkspaceExecutionConfig = async (context, ingress, actionId) => {
+        vi.spyOn(h.runtime, 'resolveWorkspaceExecutionConfig').mockImplementation(async (context, ingress, actionId) => {
             const client = await baseResolveConfig(context, ingress, actionId);
             if (!client) return null;
             return {
@@ -3974,7 +3972,7 @@ describe('authenticated finite Project Action owner', () => {
                     return await client.get(input);
                 },
             };
-        };
+        });
         const projectRowReadCount = () => h.post.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/project-rows/read')).length;
         const startRowReads = projectRowReadCount();
         const input = {
