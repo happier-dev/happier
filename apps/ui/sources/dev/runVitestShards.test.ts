@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     classifyVitestShardTermination,
@@ -70,8 +70,8 @@ describe('apps/ui runVitestShards', () => {
             startShard,
         });
 
-        // Starts up to concurrency first.
-        expect(starts).toEqual(['1/3', '2/3']);
+        // Starts up to concurrency first, once the run has handed its setup turn back.
+        await vi.waitFor(() => expect(starts).toEqual(['1/3', '2/3']));
 
         // Completing shard 1 should allow shard 3 to start.
         deferred[0]!.resolve({ ok: true, code: 0, signal: null });
@@ -111,6 +111,7 @@ describe('apps/ui runVitestShards', () => {
         };
 
         const runPromise = runVitestShardRunPlan({ plan, concurrency: 2, startShard });
+        await vi.waitFor(() => expect(deferred).toHaveLength(2));
         deferred[0]!.resolve({ ok: true, code: null, signal: 'SIGINT' });
         deferred[1]!.resolve({ ok: true, code: 0, signal: null });
 

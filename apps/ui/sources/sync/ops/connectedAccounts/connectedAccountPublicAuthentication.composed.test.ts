@@ -7,6 +7,9 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
 import type { ConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { buildDeferredDaemonProjectionSections, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
 const packaged = vi.hoisted(() => ({
     artifacts: [] as unknown[], declarations: [] as unknown[],
@@ -185,7 +188,7 @@ const manualProviderFixtures = {
         probe: { origin: 'https://api.anthropic.com', path: '/v1/models', method: 'GET', body: { data: [] } },
     },
     OpenRouter: {
-        directory: 'openrouter', id: 'openrouter-api-key', entry: 'auth/account', modeId: 'token', custody: 'connection',
+        directory: 'openrouter', id: 'openrouter-api-key', entry: 'auth/account', modeId: 'token',
         load: () => import('../../../../../../packages/plugins/openrouter/src/manifest'),
         probe: { origin: 'https://openrouter.ai', path: '/api/v1/key', method: 'GET', body: { data: { usage: 0 } } },
     },
@@ -242,11 +245,11 @@ it.each([
     { relayFailure: false, mountedCaller: true },
 ])('places a browser Cloudflare Account Action on an own Machine relay (failure=$relayFailure, mounted=$mountedCaller)', async ({ relayFailure, mountedCaller }) => {
     nativeHttpHost.available = false;
-    const [{ answerExternalActionAccountForHome }, { createMachineFixture }, { storage },
+    const [{ answerExternalActionAccountForHome }, { createAnsweredMachineFixture }, { publishMachineInventoryForTest },
         { captureActiveServerAccountScopeLifetime }, { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability },
         { createPluginUiCommonJsLoaderBackend }, { dispatchAppPageAction: dispatchPluginSurfaceAction }] = await Promise.all([
         import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
-        import('@/dev/testkit/fixtures/machineFixtures'), import('@/sync/domains/state/storage'),
+        import('@/dev/testkit/fixtures/machineFixtures'), import('@/dev/testkit/harness/machinePresence'),
         import('@/sync/domains/scope/activeServerAccountScope'), import('@/sync/domains/plugins/availability/projection'),
         import('@/components/plugins/reactNative/commonJsLoaderBackend'),
         import('@/dev/testkit/harness/appPluginPage'),
@@ -265,8 +268,22 @@ it.each([
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     let browserCredentialReads = 0;
     let browserVendorRequests = 0;
+    let describeRelayActions: ReturnType<typeof buildDeferredDaemonProjectionSections> | undefined;
     connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
-        configureSocket: configureConnectedServerSocketBoundary,
+        configureSocket: socket => {
+            configureConnectedServerSocketBoundary(socket);
+            vi.spyOn(socket, 'timeout').mockReturnValue(socket);
+            // The relay computer answers which Actions it offers; every other question it does not know.
+            vi.spyOn(socket, 'emitWithAck').mockImplementation(async (event: string, packet?: { method?: string; params?: unknown }) => {
+                if (event !== SOCKET_RPC_EVENTS.CALL) return { ok: true };
+                if (!describeRelayActions || !packet?.method?.endsWith(`:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`)) {
+                    return { ok: false, error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE };
+                }
+                const read = (packet.params as { sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }).sectionRead;
+                return { ok: true, result: read
+                    ? describeRelayActions.read(read.digest, read.offset, read.includeDigests) : describeRelayActions.manifest };
+            });
+        },
         request: async (input, init) => {
             const url = new URL(String(input));
             if (url.origin !== serverUrl) {
@@ -285,19 +302,18 @@ it.each([
     const failureCause = { phase: 'plugin.http.execute', errorClass: 'TypeError', errorCode: null, httpStatus: null };
     const relayRefusal = { errorCode: 'plugin_fetch_adapter_unavailable', error: 'plugin_fetch_adapter_unavailable', failureCause };
     let received: unknown;
-    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'browser-action-machine',
-        actionId: 'action.invoke', tokenEpoch: 0,
+    const relay = await answerExternalActionAccountForHome(homes, serverId, { machineId: 'browser-action-machine',
+        installationId: 'browser-action-installation', actionId: 'action.invoke', tokenEpoch: 0,
         // The HTTP boundary owns the execution envelope. Returning another
         // envelope here would conceal placement decoding a bare plugin result.
         execute: (value) => { received = value; return relayFailure ? relayRefusal : result; },
         failure: value => value === relayRefusal ? relayRefusal : null });
-    const machine = createMachineFixture({ id: 'browser-action-machine', activeAt: Date.now(),
+    const machine = createAnsweredMachineFixture({ id: 'browser-action-machine', activeAt: Date.now(),
+        installationId: relay.machineProjection.installationId, installationPublicKey: relay.machineProjection.installationPublicKey,
         access: { custodian: { accountId, displayName: 'Test Account' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
-    storage.setState({ machines: { [machine.id]: machine },
-        machineListByServerId: { [serverId]: [machine] },
-        machineListStatusByServerId: { [serverId]: 'idle' } });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Missing browser Account lifetime');
+    await publishMachineInventoryForTest(lifetime.scope, [machine]);
     replacePluginAccountAvailabilityProjection({ scope: lifetime.scope,
         snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
     const reader = readPluginAccountAvailability(lifetime.scope);
@@ -305,6 +321,12 @@ it.each([
     expect(selected.kind).toBe('available');
     const projection = reader.readAccountUiProjection();
     if (!projection) throw new Error('Missing browser Account projection');
+    describeRelayActions = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection: {
+        v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [],
+        actionsById: Object.fromEntries(Object.entries(projection.actionsById).map(([id, declared]) => [id,
+            PluginProjectedActionV2Schema.parse(Object.fromEntries(Object.entries(declared)
+                .filter(([key]) => Object.hasOwn(PluginProjectedActionV2Schema.shape, key))))])),
+    } });
     await reconcileProjectedPluginUiClientExecutables({ actionProjection: { projection }, platform: 'web', reader,
         accountLifetime: lifetime, loaderBackend: createPluginUiCommonJsLoaderBackend() });
     const callerAction = projection.actionsById[`${action.pluginId}/${action.localId}`];
@@ -849,8 +871,11 @@ it.each([
         request: async (input, init) => {
             const request = new URL(String(input));
             if (request.pathname.startsWith('/v1/machines')) {
-                machineReads += 1;
-                machineReadOrigins.push(new Error('Machine read origin').stack ?? 'unknown');
+                // Sharing owed Machine preset keys is the Home's own background work, not part of this Action.
+                if (!request.pathname.startsWith('/v1/machines/presets/')) {
+                    machineReads += 1;
+                    machineReadOrigins.push(new Error('Machine read origin').stack ?? 'unknown');
+                }
                 bootstrapMachineRead.resolve();
                 return Response.json([]);
             }
@@ -922,9 +947,9 @@ it.each([
                 credentialBinding: { kind: 'connectedAccountPurpose', purpose: 'provision', origin: url,
                     method: 'GET', headerNames: ['authorization'] } });
             expect(JSON.parse(new TextDecoder().decode(response.body))).toEqual({ echoed: '[REDACTED]' });
-            // The established owner reads the admitted snapshot and qualifies
-            // it again at credential publication; provider demand adds no read.
-            expect(credentialReads).toBe(2);
+            // The established owner reads the credential once and enters with that
+            // admitted snapshot; provider demand adds no read.
+            expect(credentialReads).toBe(1);
             expect(purposeCatalogReads).toBe(0);
             expect(machineReads).toBe(0);
             expect(machineRpcs).toBe(0);
@@ -1058,7 +1083,7 @@ it.each([
             displayName: 'selected', state: 'connected', connectedAccountOrigins: [], connectedAccountBases: [] }] },
             headers: { Authorization: 'Bearer [REDACTED]' } } });
         expect.soft(await dispatch(false, true, other)).toMatchObject({ ok: false,
-            code: 'unavailable', reason: 'plugin_connected_account_binding_out_of_scope' });
+            code: 'plugin_connected_account_binding_out_of_scope', reason: 'plugin_connected_account_binding_out_of_scope' });
         const returned = await dispatch(false);
         expect.soft(returned).toEqual({ ok: true, result: { headers: { Authorization: 'Bearer [REDACTED]' },
             saved: '[REDACTED]', echo: JSON.stringify({ echoed: '[REDACTED]' }) } });
@@ -1528,7 +1553,7 @@ it.each([
     const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { createUiConnectedAccountCredentialPersistence } = await import('./connectedAccountCredentialPersistence');
-    const { decideApprovalAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
+    const { approveAgentRequestAsInbox } = await import('@/dev/testkit/harness/approvalInbox');
     const accountId = `generic-device-${mode}`;
     const recoverySecret = new Uint8Array(32).fill(41);
     const credentials = { token: createAccountTokenForTests(accountId),
@@ -1644,14 +1669,18 @@ it.each([
     machineRpcs = 0;
     const context = { surface, authority: surface === 'ui' ? 'present_user' as const : 'account_automation' as const,
         serverId, expectedAccountId: accountId,
-        ...(surface === 'agent' ? { actionCaller: { kind: 'host' as const }, actionRequestId: 'generic-device-agent-authentication' } : {}) };
+        ...(surface === 'agent' ? { actionCaller: { kind: 'host' as const } } : {}) };
     let approvals = 0;
-    let pollsAtApproval = 0;
-    const executor = () => createDefaultActionExecutor({ presentUserActionConfirmation: async () => true, onBlockingApprovalPending: async ({ artifactId }) => {
+    const executor = () => createDefaultActionExecutor(acceptedUserConfirmation);
+    const execute = async (...[actionId, input]: Parameters<ReturnType<typeof createDefaultActionExecutor>['execute']>) => {
+        if (surface !== 'agent') return await executor().execute(actionId, input, context);
+        // Every step of an agent's sign-in is a request of its own, which the person approves.
+        const pollsBefore = vendorPolls;
+        const requested = await executor().execute(actionId, input, { ...context, actionRequestId: `generic-device-agent-${approvals}` });
         approvals += 1;
-        expect(vendorPolls).toBe(pollsAtApproval);
-        expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true });
-    } });
+        expect(vendorPolls).toBe(pollsBefore);
+        return await approveAgentRequestAsInbox(serverId, requested);
+    };
     if (surface === 'agent') {
         // Discovery is allowed by this Account; authentication keeps its declared Ask policy.
         await homes.setActionPolicy(serverId, 'action.spec.get', 'agent', 'allowed');
@@ -1663,9 +1692,7 @@ it.each([
             expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(discovery.result).actionSpec).not.toBeNull();
         }
     }
-    const begin = await executor().execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' }, {
-        ...context, actionRequestId: `generic-device-begin-${mode}`,
-    });
+    const begin = await execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' });
     expect(begin.ok, JSON.stringify(begin)).toBe(true);
     expect(begin).toMatchObject({ ok: true, result: { status: 'awaitingDeviceAuthorization' } });
     if (!begin.ok || !begin.result || typeof begin.result !== 'object' || !('attemptId' in begin.result)
@@ -1693,8 +1720,7 @@ it.each([
         const readsBefore = addressedReads.length;
         const transitionsBefore = transactionTransitions.length;
         const pollsBefore = vendorPolls;
-        pollsAtApproval = vendorPolls;
-        const outcome = await executor().execute('connectedServices.authentication.pollDevice', { attemptId }, context);
+        const outcome = await execute('connectedServices.authentication.pollDevice', { attemptId });
         outcomes.push(outcome);
         expect(outcome, JSON.stringify({ outcome, persisted: transactions.has(attemptId),
             addressedReads: addressedReads.length - readsBefore, vendorPolls })).toMatchObject({ ok: true,
