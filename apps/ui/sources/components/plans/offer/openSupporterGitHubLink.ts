@@ -12,12 +12,13 @@ export async function openSupporterGitHubLink(actions: ReturnType<typeof createD
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
     try {
-        const options = { cancelText: t('common.cancel'), confirmText: t('common.continue'), signal: controller.signal };
+        // The person chooses whether their GitHub name is public. Without that choice there is nothing to ask.
         const consent = canPublishGitHubLogin()
             ? await Modal.confirm(t('planSurface.claimGitHubShort'), undefined, {
-                ...options, toggle: { label: t('planSurface.publishGitHubLogin') },
+                cancelText: t('common.cancel'), confirmText: t('common.continue'), signal: controller.signal,
+                toggle: { label: t('planSurface.publishGitHubLogin') },
             })
-            : { confirmed: await Modal.confirm(t('planSurface.claimGitHubShort'), undefined, options), checked: false };
+            : { confirmed: true, checked: false };
         if (!consent.confirmed || controller.signal.aborted) return 'cancelled';
         const result = await actions.execute(SUPPORTER_GITHUB_LINK_ACTION_ID_V1, consent.checked ? { publishGitHubLogin: true } : {}, {
             surface: 'ui',

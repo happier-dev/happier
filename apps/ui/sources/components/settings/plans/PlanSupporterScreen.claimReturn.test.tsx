@@ -246,8 +246,7 @@ describe('PlanSupporterScreen after GitHub', () => {
     await screen.unmount();
   });
 
-  it('offers no GitHub name choice when the claim returns to another web address', async () => {
-    confirm.mockResolvedValue(true);
+  it('opens GitHub at once when the claim returns to another web address, where there is no name to choose', async () => {
     vi.stubGlobal('window', { ...globalThis.window, location: new URL('https://my-home.example.test:8443/settings/plan') });
     try {
       const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
@@ -255,6 +254,7 @@ describe('PlanSupporterScreen after GitHub', () => {
       await screen.pressByTestIdAsync('plan-already-github');
       await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(1));
       expect(confirmGitHub).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
       expect(homes.requestsFor('/v1/supporter/github/start').map((request) => request.input))
         .toEqual([{ returnUrl: 'https://my-home.example.test:8443/settings/plan' }]);
       await screen.unmount();
