@@ -52,11 +52,13 @@ export type PrivateProjectNativeSync = Pick<WorkspaceSyncTargetAuthority,
   releaseSourceSeedExport(request: Readonly<{ operationId: string }>): Promise<void>;
   dispose(): Promise<void>;
   agentExecutablePath: string;
+  /** Settles when that process is gone, also when its connection broke. Nothing it held is held any more. */
+  ended: Promise<void>;
 }>;
 
 /** Same-binary transport uses the existing bridge's disposable result scope. */
 type DisposableRootHandle = WorkspaceRootOwnershipHandle & Readonly<{ dispose(): Promise<void> }>;
-export type PrivateProjectNativeSyncProcessPort = Omit<PrivateProjectNativeSync, 'acquireWorkspaceSyncMachineIngress' | 'openLocalWorkspaceAgentIngress' | 'acquireLocalRoot' | 'prepareBootstrapAtTarget' | 'getPreparedBootstrapOwnership' | 'borrowSourceRootForCopy'> & Readonly<{
+export type PrivateProjectNativeSyncProcessPort = Omit<PrivateProjectNativeSync, 'ended' | 'acquireWorkspaceSyncMachineIngress' | 'openLocalWorkspaceAgentIngress' | 'acquireLocalRoot' | 'prepareBootstrapAtTarget' | 'getPreparedBootstrapOwnership' | 'borrowSourceRootForCopy'> & Readonly<{
   getPreparedBootstrapOwnership(request: Parameters<WorkspaceSyncTargetAuthority['getPreparedBootstrapOwnership']>[0]): Promise<DisposableRootHandle>;
   borrowSourceRootForCopy(request: Parameters<WorkspaceSyncTargetAuthority['borrowSourceRootForCopy']>[0]): Promise<(WorkspaceSyncSourceRootLoan & { dispose(): Promise<void> }) | null>;
   acquireWorkspaceSyncMachineIngress(request: Parameters<WorkspaceSyncTargetAuthority['acquireWorkspaceSyncMachineIngress']>[0]):

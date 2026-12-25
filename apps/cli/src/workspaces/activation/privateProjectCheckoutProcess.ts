@@ -106,9 +106,12 @@ export async function startPrivateProjectSyncProcess(input: PrivateProjectNative
 }
 
 
-function retainNativeSyncPort(native: PrivateProjectNativeSyncProcessPort, disposeProcess: () => Promise<void>): PrivateProjectNativeSync {
+function retainNativeSyncPort(native: PrivateProjectNativeSyncProcessPort, disposeProcess: () => Promise<void>,
+  running: Promise<unknown>): PrivateProjectNativeSync {
   let closing: Promise<void> | undefined;
-  return { ...native, borrowSourceRootForCopy: async request => {
+  let gone = false;
+  const settle = () => { gone = true; };
+  return { ...native, ended: running.then(settle, settle), borrowSourceRootForCopy: async request => {
         const loan = await native.borrowSourceRootForCopy(request);
         return loan && { ...loan, release: () => loan.dispose() };
       }, acquireWorkspaceSyncMachineIngress: async request => {
@@ -126,8 +129,9 @@ function retainNativeSyncPort(native: PrivateProjectNativeSyncProcessPort, dispo
       }, prepareBootstrapAtTarget: async (request, context) => {
         const result = await native.prepareBootstrapAtTarget(request, context);
         return { ...result, ...(result.ownershipHandles ? { ownershipHandles: result.ownershipHandles.map(handle => ({ ...handle, release: () => handle.dispose() })) } : {}) };
-      }, dispose: () => closing ??= (async () => {
-        try { await native.dispose(); } finally { await disposeProcess(); }
+      }, releaseAllRetainedBootstraps: async () => { if (!gone) await native.releaseAllRetainedBootstraps(); },
+      dispose: () => closing ??= (async () => {
+        try { if (!gone) await native.dispose(); } finally { await disposeProcess(); }
       })() };
 }
 
@@ -180,6 +184,6 @@ async function startPrivateProjectSyncInvocation(input: Readonly<{
   });
   void ended.catch(() => {});
   const disposeProcess = async () => { completeNativeSync(); await running; };
-  try { return retainNativeSyncPort(await Promise.race([ready, ended]), disposeProcess); }
+  try { return retainNativeSyncPort(await Promise.race([ready, ended]), disposeProcess, running); }
   catch (error) { completeNativeSync(); await running.catch(() => {}); throw error; }
 }

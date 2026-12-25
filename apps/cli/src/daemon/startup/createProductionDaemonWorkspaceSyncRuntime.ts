@@ -1417,6 +1417,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         native = await startManagedSyncWorker({ target, workspace: request.target, counterpartWorkspaceRefId: request.source.id,
           operationId: request.operationId, accountId: request.custody.accountId, snapshot,
           signal: lifetime.signal, network, createParent: true });
+        const started = native;
+        // A connection that broke by itself (its server restarted) is forgotten; the next use opens a new one.
+        void started.ended.then(() => native === started ? close() : undefined)
+          .catch(() => logger.warnLocalFile('[Workspace Sync] Failed to clear an ended managed connection'));
         return { target, native, signal: lifetime.signal };
       })().catch(async error => {
         lifetime.abort();

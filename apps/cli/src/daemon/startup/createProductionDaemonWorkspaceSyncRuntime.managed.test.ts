@@ -221,6 +221,8 @@ it('persists a requester relationship, flushes native channels, and reopens with
   const boundary = createWorkspaceSyncNativeProcessTestBoundary();
   const channels: Duplex[] = [];
   const agentChannels: Duplex[] = [];
+  let workerChannel: Duplex | undefined;
+  let droppedChannel: Duplex | undefined;
   const workers: Promise<void>[] = [];
   let releasedRootWithLiveAgent = false;
   let openingCount = 0;
@@ -264,12 +266,13 @@ it('persists a requester relationship, flushes native channels, and reopens with
               const input = new PassThrough(); const output = new PassThrough();
               const channel = Duplex.from({ readable: output, writable: input });
               channels.push(channel);
+              workerChannel = channel;
               const worker = runWorkspaceEffectWorker([], { input, output, signal,
                 currentDirectory: () => dirname(targetRootPath) }).finally(() => {
                   releasedRootWithLiveAgent ||= agentChannels.some(agent => !agent.destroyed);
                   output.end();
                 });
-              workers.push(worker);
+              workers.push(worker.catch(error => { if (channel !== droppedChannel) throw error; }));
               void worker.catch(error => channel.destroy(error));
               return channel;
             }
@@ -376,6 +379,14 @@ it('persists a requester relationship, flushes native channels, and reopens with
     workspaceRefId: target!.id, path: 'reviewed.bin', maxBytes: 1024 });
   expect(recovered).toMatchObject({ status: 'binary' });
   expect(openingCount).toBe(2);
+  // The server restarts: its connection drops, and the link opens a new one when it is used again.
+  droppedChannel = workerChannel!;
+  const dropped = new Promise(resolve => droppedChannel!.once('close', resolve));
+  droppedChannel.destroy();
+  await dropped;
+  await vi.waitFor(async () => expect(await runtime.workspaceSync.readFileAtTarget({ relationshipId: created.relationshipId,
+    workspaceRefId: target!.id, path: 'reviewed.bin', maxBytes: 1024 })).toMatchObject({ status: 'binary' }));
+  expect(openingCount).toBe(3);
   expect(await readFile(join(targetRootPath, 'guest-only.txt'), 'utf8')).toBe('keep guest changes');
   const view = await runtime.workspaceSync.forRequester!({ signal: new AbortController().signal, callerAuthority: 'present_user',
     machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'custodian', machineId: 'host',
@@ -394,7 +405,7 @@ it('persists a requester relationship, flushes native channels, and reopens with
   expect(releasedRootWithLiveAgent).toBe(false);
   expect(capturedLifetime?.aborted).toBe(true);
   await view.relationshipOwner.setEnabled(created.relationshipId, true);
-  expect(openingCount).toBe(3);
+  expect(openingCount).toBe(4);
   expect(capturedLifetime?.aborted).toBe(false);
   expect(await readFile(join(targetRootPath, 'guest-only.txt'), 'utf8')).toBe('keep guest changes');
   expect(reads.filter(value => value === `Bearer ${credentials.token}`).length).toBeGreaterThan(0);
