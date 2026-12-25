@@ -121,7 +121,7 @@ function heldScript(
 }
 
 describe('Project setup review inside a Session', () => {
-  it.each(['thisTime', 'skip', 'changed', 'retired', 'checkoutMismatch', 'sourceMismatch', 'effectFailed'] as const)('consumes the mounted Session %s choice through the real Action front door without Trust', async choice => {
+  it.each(['thisTime', 'pushedFirst', 'skip', 'changed', 'retired', 'checkoutMismatch', 'sourceMismatch', 'effectFailed'] as const)('consumes the mounted Session %s choice through the real Action front door without Trust', async choice => {
     const home = createHomeGovernanceHarness();
     await home.addHome({ name: 'Setup Home', serverUrl: 'https://session-once.test', serverIdentityId: 'srv_session_once', accountId: 'account' });
     let held: ActionOperationSnapshotV1;
@@ -156,6 +156,9 @@ describe('Project setup review inside a Session', () => {
           ...held.setupReview!, code: 'project_setup_effect_changed' as const, reviewedEffectDigest: 'current-effect',
         } : undefined });
         receipts.push(operation);
+        // The computer says that the work goes on before it answers the choice.
+        if (choice === 'pushedFirst') await act(async () => { actionOperationStore.mergeSnapshots({ serverId: operation.domainRef?.kind === 'projectCommand'
+          ? operation.domainRef.serverId : '', snapshots: [operation] }); });
         return { operation };
       },
     });

@@ -140,8 +140,6 @@ export const ProjectSetupConsentReviewCard = React.memo(
     const [deciding, setDeciding] = React.useState(false);
     const [decision, setDecision] = React.useState<Decision>(DEFAULT_PROJECT_SETUP_SCOPE);
     const testID = `project-setup-session-review:${operation.snapshot.operationId}`;
-    const lifetime = React.useMemo(() => new AbortController(), [scope.serverId, scope.accountId]);
-    React.useEffect(() => () => lifetime.abort(), [lifetime]);
     const approval = useActionApprovalContinuation({ scopeKey: JSON.stringify([scope, testID]),
       serverId: scope.serverId, onExecuted: () => {} });
 
@@ -150,12 +148,14 @@ export const ProjectSetupConsentReviewCard = React.memo(
       if (!review || !workspace || deciding) return;
       setDeciding(true);
       try {
+        // No cancel on leaving: the computer's own "it goes on" removes this card before the answer
+        // arrives, and a submitted choice stays made.
         const result = await decideProjectSetupConsent({
           scope,
           workspace,
           operation,
           reviewedEffectDigest: review.reviewedEffectDigest,
-          decision, signal: lifetime.signal, onApprovalPending: approval.requestApproval,
+          decision, onApprovalPending: approval.requestApproval,
         });
         if (result.kind === 'remembered' || result.kind === 'continued') onDecided(operation, decision);
         else if (result.kind === 'changed') Modal.alert(t('common.error'), t('projects.authoring.effectChanged'));
@@ -173,7 +173,6 @@ export const ProjectSetupConsentReviewCard = React.memo(
       review,
       scope,
       decision,
-      lifetime,
       approval.requestApproval,
     ]);
     const title = t('projects.authoring.sessionAsk', { machine: machineName });
