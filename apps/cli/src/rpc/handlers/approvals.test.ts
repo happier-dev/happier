@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { JsonValue } from '@happier-dev/protocol';
 
+import { createSessionMembershipReadFixture } from '../../../../../packages/protocol/src/sessions/read/sessionReadBatchV1.testkit';
 import { registerApprovalRpcHandlers } from './approvals';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
@@ -86,6 +87,12 @@ describe('approval RPC handlers', () => {
         approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(request))); return { ok: true }; },
         targetActionApprovalReplay: targetOwner,
         isApprovalExecutionOriginCurrent: async () => true,
+        // Another person's work reaches the shared Session and the ones it leads.
+        sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, ['destination']),
+        sessionStatusGet: async () => ({ ok: true, session: { id: 'destination', machineId: 'destination-machine' } }),
+        resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'bot-session', starterDepth: 0, turnDepth: 0 }, initiator: 'user',
+          baseline: { machineId: 'bot-machine', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: ['destination'], workDepthLimit: 4,
+          callerPermissionCeiling: 'yolo' }),
         sessionSendMessage: async () => ({ status: 'accepted', localId: 'same-bot-effect' }),
       }));
       registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: executor });

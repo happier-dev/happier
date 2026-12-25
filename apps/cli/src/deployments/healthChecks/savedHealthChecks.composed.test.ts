@@ -1,3 +1,4 @@
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1259,11 +1260,16 @@ describe('saved source finite native producer binding', () => {
                 const host = createSavedHealthChecksHost({ serverId: profile.id, homeServerIdentityId: await resolveServerProfileHomeIdentityId(profile.id),
                     resolveAdoptedDefinitionSet: () => f.owner, readObserver: () => f.observer, openDomainArtifact,
                     onDomainResult: value => currentDomain.publish(value) });
+                // The saved source runs on its owner's own computer; another person's sign-in isn't that owner.
+                const ownerIdentity = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: home.serverId,
+                    hostAccountAutomation: { accountId: home.accountId, custodianAccountId: home.accountId,
+                        machineId: home.machineId, installationId: home.installationId } });
                 const actionsFor = (token: string) => createPluginInvocationActionsService({ seed: actionSeed,
                     actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
                         ...createDaemonDeploymentActionDeps({ credentials: { token, encryption: null },
                             serverId: home.serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
-                            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                            resolveRequesterIdentity: async () => token === home.token ? ownerIdentity
+                                : { kind: 'unknown', reason: 'requester_authority_unavailable' },
                             runtime: { async acquire() { throw new Error('No native role in saved health admission'); } },
                         }),
                     }), invokeContributedAction: async () => { throw new Error('No contributed Action in saved health admission'); } });
@@ -1273,7 +1279,7 @@ describe('saved source finite native producer binding', () => {
                 expect(await ownerService.setup({ sourceInstanceId: 'health:subject', sourceConfig: {
                     ...sourceConfig, mode: 'preview', alerts: { channels: [], phases: ['open', 'recovered'] },
                 } })).toMatchObject({ mode: 'preview', destinationSelectionContext: {
-                    serverId: profile.id, machineId: home.machineId,
+                    serverId: home.serverId, machineId: home.machineId,
                 } });
                 await expect(ownerService.setup({ sourceInstanceId: 'health:subject', sourceConfig: {
                     ...sourceConfig, checks: [{ ...sourceConfig.checks[0]!, binding: { kind: 'domain',
@@ -1286,7 +1292,7 @@ describe('saved source finite native producer binding', () => {
                 });
                 expect(requests).toEqual([]);
                 expect(await ownerService.setup({ sourceInstanceId: 'health:subject', sourceConfig,
-                    heartbeatContributionId: 'health-heartbeat' })).toEqual(sourceConfig);
+                    heartbeatContributionId: 'health-heartbeat' })).toEqual({ ...sourceConfig, alerts: { channels: [], phases: ['open', 'recovered'] } });
                 await expect(ownerService.setup({ sourceInstanceId: 'health:subject', sourceConfig: {
                     ...sourceConfig, checks: [{ ...sourceConfig.checks[0]!, config: { endpoint: 'https://attacker.example', expectStatus: 200 } }],
                 }, heartbeatContributionId: 'health-heartbeat' })).rejects.toMatchObject({ code: 'source_config_invalid' });
@@ -1324,8 +1330,8 @@ describe('saved source finite native producer binding', () => {
                     contributionLocalId: 'database', targetKind: 'database', state: 'configured', ...targetContent } });
                 await db.deploymentDomain.update({ where: { id: domain.id }, data: { targetLinkId: otherLink.id,
                     revision: { increment: 1 } } });
-                await expect(ownerService.read({ sourceInstanceId: 'health:subject', checkIds: [kind] }))
-                    .rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
+                expect(await ownerService.read({ sourceInstanceId: 'health:subject', checkIds: [kind] }))
+                    .toMatchObject([{ checkId: kind, result: { status: 'unknown', cause: { reason: 'health_check_subject_mismatch' } } }]);
                 expect(requests).toHaveLength(2);
                 expect(openDomainArtifact).toHaveBeenCalledTimes(3);
             } finally {
@@ -1393,11 +1399,13 @@ describe('saved source finite native producer binding', () => {
             const remoteHost = createSavedHealthChecksHost({ serverId: 'server', homeServerIdentityId: 'server', resolveAdoptedDefinitionSet: () => remote.owner,
                 readObserver: () => remote.observer, now: () => 2200, readHeartbeatReceipt: receipts,
                 openDomainArtifact: async () => null }).bind(remote.seed, { actions, http });
-            await expect(remoteHost!.read({ sourceInstanceId: 'health:subject', checkIds: ['tcp', 'dns', 'heartbeat'] }))
-                .rejects.toMatchObject({ code: 'health_check_subject_mismatch' });
+            // Another computer never reads its own loopback in place of the service's; the other two are read there.
+            expect(await remoteHost!.read({ sourceInstanceId: 'health:subject', checkIds: ['tcp', 'dns', 'heartbeat'] }))
+                .toMatchObject([{ checkId: 'tcp', result: { status: 'unknown', cause: { reason: 'health_check_subject_mismatch' } } },
+                    { checkId: 'dns', result: { status: 'up' } }, { checkId: 'heartbeat', result: { status: 'up' } }]);
             expect(connections).toBe(1);
-            expect(dns).toHaveBeenCalledTimes(1);
-            expect(receipts).toHaveBeenCalledTimes(1);
+            expect(dns).toHaveBeenCalledTimes(2);
+            expect(receipts).toHaveBeenCalledTimes(2);
         } finally {
             dns.mockRestore();
             await new Promise<void>(resolve => server.close(() => resolve()));

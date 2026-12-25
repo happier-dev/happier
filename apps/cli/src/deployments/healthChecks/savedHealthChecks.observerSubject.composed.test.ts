@@ -916,7 +916,7 @@ describe('saved health-check observer -> subject machines.services.detail reques
         expect(probeRequests).toEqual([]);
     });
 
-    it('refuses an Agent Session observer read on another Machine before sealing the requester sign-in', async () => {
+    it('reads another Machine for an Agent Session as its requester, never as the Host and without handing over the sign-in', async () => {
         const home = await createSubjectHomeServer({
             homeId,
             subjectMachineId,
@@ -985,11 +985,14 @@ describe('saved health-check observer -> subject machines.services.detail reques
                 },
             }, { actions, http })!;
 
-            // Account automation never carries the person's sign-in to another Machine,
-            // and the observer must not stand in as the Host for the Agent's request.
             await expect(service.read({ sourceInstanceId: 'health:subject', checkIds: ['http'] }))
-                .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
-            expect(home.readDeliveredBody()).toBeUndefined();
+                .resolves.toMatchObject([{ checkId: 'http', result: { status: 'up' } }]);
+            expect(home.authHeaders.every(entry => entry.accountId === 'requester-bob')).toBe(true);
+            const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(home.readDeliveredBody());
+            expect(delivered.executionAuthorization?.binding).toMatchObject({ accountId: 'requester-bob', machineId: subjectMachineId });
+            expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization, machineId: subjectMachineId,
+                installationId: home.subjectInstallationId, serverIdentityId: homeId, purpose: { kind: 'external_action' },
+                installationPrivateKey: home.privateKey })).toBeNull();
         } finally {
             await admitted?.dispose();
         }

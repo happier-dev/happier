@@ -12,6 +12,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprova
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createLiveCliApprovalOrigin } from '@/session/actions/approvals/liveOrigin';
 import type { Socket } from 'socket.io-client';
+import { createSessionMembershipReadFixture } from '../../../../../packages/protocol/src/sessions/read/sessionReadBatchV1.testkit';
 import { registerApprovalRpcHandlers } from './approvals';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary,
@@ -207,6 +208,12 @@ describe('authenticated requester approval transport from the app to its origina
         return { ok: true };
       },
       isApprovalExecutionOriginCurrent: async () => true,
+      // Another person's work reaches the shared Session and the ones it leads.
+      sessionRead: async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, ['destination']),
+      sessionStatusGet: async () => ({ ok: true, session: { id: 'destination', machineId: 'destination-machine' } }),
+      resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 }, initiator: 'user',
+        baseline: { machineId: 'original-machine', directory: '/repo' }, roles: {}, ledSubtreeSessionIds: ['destination'], workDepthLimit: 4,
+        callerPermissionCeiling: 'yolo' }),
       sessionSendMessage: async ({ context, signal, localId, message }) => {
         // The approved send and, for a deferred Ask, the result for the asking Session both cross here.
         if (approverLeaves) {
