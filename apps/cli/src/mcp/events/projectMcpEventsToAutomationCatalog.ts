@@ -1,4 +1,3 @@
-import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
   AutomationEligibleEventsCatalogV1Schema,
   projectAutomationEligibleEventsCatalogV1,
@@ -7,6 +6,7 @@ import {
 import type { AutomationObservationTransportKindV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import { PluginEventAutomationHistoryGapResetActionInputV1JsonSchema } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
 import {
+  buildMcpEventContributionLocalId,
   McpEventDefinitionV1Schema,
   McpUntrustedExternalEventEnvelopeV1Schema,
   SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
@@ -36,20 +36,7 @@ const DEFAULT_MCP_EVENTS_SOURCE_CUSTODY: PluginSourceCustodyV1 = {
   },
 };
 
-function sanitizeLocalIdSegment(raw: string, fallback: string): string {
-  const normalized = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, '-')
-    .replace(/^-+|-+$/gu, '');
-  return normalized.length > 0 ? normalized : fallback;
-}
-
-export function buildMcpEventContributionLocalId(serverId: string, eventName: string): string {
-  const server = sanitizeLocalIdSegment(serverId, 'mcp-server').slice(0, 40);
-  const event = sanitizeLocalIdSegment(eventName, 'event').slice(0, 40);
-  const digest = computeCanonicalDomainSeparatedHexDigest('happier.mcp.event.contribution.v1', [serverId, eventName]);
-  return `mcp/${server}/${event}-${digest.slice(0, 20)}`;
-}
+export { buildMcpEventContributionLocalId };
 
 function mapDeliveryModesToObservationTransports(
   delivery: readonly McpEventDeliveryModeV1[] | undefined,

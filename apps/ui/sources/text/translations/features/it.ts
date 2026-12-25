@@ -7068,6 +7068,7 @@ const it = {
             sourceContractIncompatible: 'La sorgente deve essere aggiornata',
             admissionUnavailable: 'Ammissione non disponibile',
             machine_deleted: 'Il computer che usa non esiste più. Scegline un altro.',
+            mcp_event_source_unavailable: 'Questo computer non può ricevere l’evento dal suo server MCP. Controlla il server e provalo di nuovo.',
             plugin_action_form_connected_account_options_unavailable: 'L’account che usa non è più collegato. Ricollegalo o scegline un altro.',
         },
         onlyWhileOn: 'Gli eventi arrivano solo mentre questo computer è acceso.',

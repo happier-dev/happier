@@ -7092,6 +7092,7 @@ const ru = {
             sourceContractIncompatible: 'Источник требует обновления',
             admissionUnavailable: 'Приём недоступен',
             machine_deleted: 'Используемого компьютера больше нет. Выберите другой.',
+            mcp_event_source_unavailable: 'Этот компьютер не может получить событие от своего MCP-сервера. Проверьте сервер и протестируйте его снова.',
             plugin_action_form_connected_account_options_unavailable: 'Используемая учётная запись больше не подключена. Подключите её снова или выберите другую.',
         },
         onlyWhileOn: 'События приходят, только пока этот компьютер включён.',

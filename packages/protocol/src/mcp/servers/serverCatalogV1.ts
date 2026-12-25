@@ -90,15 +90,13 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
     if (!server && !admittedPluginItem(change.serverId)) throw new Error(`Server not found: ${change.serverId}`);
     if (server) {
       const updatedAt = Math.max(server.updatedAt, ctx?.nowMs ?? 0, server.updatedAt + 1);
-      const { events, ...toolsSnapshot } = change.snapshot;
-      const held = server.toolsSnapshot?.events;
-      // Without a new list, the one found for this same configuration stays.
-      const current = events && canWatchMcpServerEventsOnMachineV1(server, change.snapshot.machineId) ? events
-        : held?.configUpdatedAt === server.updatedAt ? held : undefined;
-      const witnessedEvents = current && { ...current, configUpdatedAt: updatedAt };
+      const { events: found, ...toolsSnapshot } = change.snapshot;
+      // Without a new list, the one an earlier test found stays.
+      const events = found && canWatchMcpServerEventsOnMachineV1(server, change.snapshot.machineId)
+        ? { ...found, configUpdatedAt: updatedAt } : server.toolsSnapshot?.events;
       return McpServerCatalogV1Schema.parse({ ...catalog,
         servers: catalog.servers.map(entry => entry.id === server.id ? { ...entry, updatedAt,
-          toolsSnapshot: { ...toolsSnapshot, ...(witnessedEvents ? { events: witnessedEvents } : {}) } } : entry),
+          toolsSnapshot: { ...toolsSnapshot, ...(events ? { events } : {}) } } : entry),
       });
     }
     return McpServerCatalogV1Schema.parse({ ...catalog, pluginServers: { ...catalog.pluginServers,

@@ -367,6 +367,44 @@ it('links a paused Folder Watch warning to the observing Machine on its Home', a
   expect(routerPush).toHaveBeenLastCalledWith(machinePageHref({ door: 'rail', target: { machineId: watcher.machineId, serverId } }));
 });
 
+it('says when the computer that watched an MCP event may not use its server any more, and opens that server', async () => {
+  const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
+    await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+  const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
+  const { buildMcpEventContributionLocalId, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } = await import('@happier-dev/protocol/mcp/protocol2026V1');
+  const { mcpServerRoute } = await import('@/components/settings/mcpServers/collection/mcpServerCollectionModel');
+  const eventRef = { pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1, localId: buildMcpEventContributionLocalId('shop', 'orders.created') };
+  const watcher = { machineId: 'shop-machine', pluginId: eventRef.pluginId, materializationId: 'mcp-watcher' };
+  const trigger = createWorkflowAutomationTriggerDetailFixture('hourly', { triggerId, trigger: {
+    kind: 'pluginEvent', enabled: true, eventRef, sourceInstanceId: 'orders', sourceContractVersion: 1, displayLabel: 'Orders',
+    sourceConfig: { serverId: 'shop', eventName: 'orders.created' }, filter: null, maximumObservationAgeMs: null,
+    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
+  } }, 1);
+  if (trigger.kind !== 'pluginEvent') throw new Error('Expected the MCP event');
+  const fixture = { ...createWorkflowAutomationDetailFixture({ id: 'hourly', revision: 1 }), triggers: [{ ...trigger,
+    // The last word of a computer that has since stopped watching.
+    sourceStatus: { automationId: 'hourly', triggerId, triggerRevision: trigger.revision, eventRef,
+      sourceSelectorId: trigger.sourceSelectorId, reporterMaterializationRef: watcher,
+      reporterSourceCustody: { kind: 'managed' as const, immutableGenerationId: 'mcp-events', installSource: 'archive' as const },
+      state: 'observing' as const, code: null, lastObservedAt: null, lastDispositionAt: null,
+      nextRetryAt: null, observedCount: 0, admittedCount: 0, skippedCount: 0, revision: 1 } }] };
+  const page = selectWorkflowAutomationListFixture([fixture], {});
+  home.answer(serverId, '/v3/automations', { body: page });
+  const rule = (id: string, target: object, enabled: boolean) => ({ id, serverId: 'shop', target, enabled, createdAt: 1, updatedAt: 1 });
+  home.answer(serverId, '/v1/account/entity-rows/mcp', { body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1,
+    servers: [{ id: 'shop', name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} }, env: {},
+      createdAt: 1, updatedAt: 1, toolsSnapshot: { checkedAt: 1, machineId: watcher.machineId, tools: [],
+        events: { v: 1, configUpdatedAt: 1, descriptors: [{ name: 'orders.created', delivery: ['poll'] }] } } }],
+    bindings: [rule('everywhere', { t: 'allMachines' }, true), rule('off', { t: 'machine', machineId: watcher.machineId }, false)] } } } });
+  storage.getState().applyAutomations(page.automations.map(createAutomationDefinitionSummary), null);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  const warningId = 'session-work-trigger-history:hourly-observation';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(warningId)).not.toBeNull());
+  expect(screen.getTextContent()).toContain(t('settingsPlugins.eventAutomationComposer.sourceStatusCode.mcp_event_source_unavailable'));
+  await screen.pressByTestIdAsync(`${warningId}-action`);
+  expect(routerPush).toHaveBeenLastCalledWith(mcpServerRoute('shop'));
+});
+
 it('tests a saved Folder filter from empty History without starting a Run', async () => {
   const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture, selectWorkflowAutomationListFixture } =
     await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');

@@ -2019,7 +2019,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       automationId: 'automation-release', triggerId: 'trigger-release', triggerRevision: 1,
       sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
     } as const;
-    const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{
+    const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [{ id: 'everywhere', serverId: sourceConfig.serverId, target: { t: 'allMachines' },
+        enabled: true, createdAt: 1, updatedAt: 1 }], servers: [{
       id: sourceConfig.serverId, name: 'releases', transport: 'http',
       origin: { kind: 'machine', machineId, agentId: 'codex' },
       remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,

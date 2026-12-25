@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveReachV1 } from './resolveReachV1.js';
+import { isReachOnMachineV1, resolveReachV1 } from './resolveReachV1.js';
 import type { ReachRuleV1 } from './reachRuleV1.js';
 
 const context = { machineId: 'a', machinePlatform: 'posix' as const, directory: '/repo/sub', projectKey: 'p', agentId: 'gemini' };
@@ -23,6 +23,23 @@ describe('resolveReachV1', () => {
     expect(resolveReachV1(rules, { ...context, machineId: 'b', directory: null, projectKey: null }).decidedBy?.ruleId).toBe('all');
     expect(resolveReachV1([rule('z', { t: 'allMachines' }, true), rule('a', { t: 'allMachines' }, false)], context).decidedBy?.ruleId).toBe('a');
     expect(resolveReachV1([rule('general', { t: 'machine', machineId: 'a' }, true), rule('qualified', { t: 'machine', machineId: 'a' }, false, 'gemini')], context).enabled).toBe(false);
+  });
+
+  it('says whether a computer was left out, for work that has no Agent and no folder', () => {
+    const everywhere = rule('all', { t: 'allMachines' }, true);
+    const offHere = rule('off', { t: 'machine', machineId: 'a' }, false);
+    expect(isReachOnMachineV1([], 'a')).toBe(false);
+    expect(isReachOnMachineV1([everywhere], 'a')).toBe(true);
+    expect(isReachOnMachineV1([everywhere, offHere], 'a')).toBe(false);
+    expect(isReachOnMachineV1([everywhere, offHere], 'b')).toBe(true);
+    expect(isReachOnMachineV1([everywhere, offHere, rule('claude', { t: 'machine', machineId: 'a' }, true, 'claude')], 'a')).toBe(true);
+    for (const workspaceRoot of ['/repo', 'C:\\Repo']) {
+      const folder = rule('folder', { t: 'workspace', machineId: 'a', workspaceRoot }, true);
+      expect(isReachOnMachineV1([folder], 'a')).toBe(true);
+      expect(isReachOnMachineV1([folder], 'b')).toBe(false);
+    }
+    // A Project names no computer, so it includes none.
+    expect(isReachOnMachineV1([rule('project', { t: 'project', projectKey: 'p' }, true)], 'a')).toBe(false);
   });
 
   it('keeps Windows and POSIX comparisons at the canonical path owner', () => {

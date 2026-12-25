@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createServer } from 'node:http';
 import { NodeStreamableHTTPServerTransport } from "@modelcontextprotocol/node";
@@ -11,11 +12,13 @@ import { createDaemonMcpEventActivationOwner } from '@/daemon/automation/mcpEven
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { connectMachineMcpEventServer } from './connectMachineMcpEventServer';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { connectMachineMcpEventServer, createMachineMcpEventConnector } from './connectMachineMcpEventServer';
 import { buildMcpEventContributionLocalId } from './projectMcpEventsToAutomationCatalog';
 
 describe('Machine MCP event source custody', () => {
-    afterEach(() => vi.unstubAllGlobals());
+    afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); clearActiveAccountSettingsSnapshot(); });
 
     it.each([
         ['found on this computer', { kind: 'machine' as const, machineId: 'declaring-machine', agentId: 'codex' }],
@@ -55,11 +58,16 @@ describe('Machine MCP event source custody', () => {
         }
     });
 
-    it('serves distinct installed event declarations and setup Actions only on the current declaring Machine without dialing', async () => {
+    it.each([
+        ['found on this computer', false], ['typed in by its owner', true],
+    ])('declares the events of a server %s only on a computer it may be used on, without dialing', async (_label, typedIn) => {
         const machineId = 'declaring-machine';
-        const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{
+        const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [
+            { id: 'everywhere', serverId: 'release-server', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
+            { id: 'left-out', serverId: 'release-server', target: { t: 'machine', machineId: 'left-out-machine' }, enabled: false, createdAt: 1, updatedAt: 1 },
+        ], servers: [{
             id: 'release-server', name: 'release', transport: 'http',
-            origin: { kind: 'machine', machineId, agentId: 'codex' },
+            ...(typedIn ? {} : { origin: { kind: 'machine' as const, machineId, agentId: 'codex' } }),
             remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,
             toolsSnapshot: { checkedAt: 2, machineId, tools: [], events: { v: 1, configUpdatedAt: 2,
                 descriptors: [{ name: 'release.ready', delivery: ['poll'] }, { name: 'release.finished', delivery: ['push'] },
@@ -86,7 +94,9 @@ describe('Machine MCP event source custody', () => {
         };
         try {
             for (const [servingMachineId, revision, shouldServe, withWebhook] of [
-                [machineId, 2, true, false], [machineId, 2, true, true], ['other-machine', 2, false, true], [machineId, 3, false, true],
+                [machineId, 2, true, false], [machineId, 2, true, true], ['other-machine', 2, typedIn, true],
+                // An edit after the test keeps the events; the owner's own limit takes them away.
+                [machineId, 3, true, true], ['left-out-machine', 2, false, true],
             ] as const) {
                 const registry = await createRegistry(servingMachineId, revision, withWebhook);
                 try {
@@ -129,6 +139,60 @@ describe('Machine MCP event source custody', () => {
             }
         } finally {
             clearActiveAccountSettingsSnapshot();
+        }
+    });
+
+    it('never connects from a computer the server is turned off for, and keeps following the list after an edit elsewhere', async () => {
+        const authorizations: Array<string | null> = [];
+        vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+            const request = new Request(input, init);
+            authorizations.push(request.headers.get('authorization'));
+            const body = await request.json() as { id: string | number };
+            return Response.json({ jsonrpc: '2.0', id: body.id, result: { resultType: 'complete',
+                supportedVersions: ['2026-07-28'], capabilities: { extensions: { [MCP_EVENTS_EXTENSION_ID]: {} } },
+                _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'events-peer', version: '1' } } } });
+        });
+        let catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [
+            { id: 'everywhere', serverId: 'release-server', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 },
+            { id: 'left-out', serverId: 'release-server', target: { t: 'machine', machineId: 'left-out-machine' }, enabled: false, createdAt: 1, updatedAt: 1 },
+        ], servers: [{ id: 'release-server', name: 'release', transport: 'http', env: {}, createdAt: 1, updatedAt: 1,
+            remote: { url: 'https://mcp.example.test/mcp', headers: { Authorization: { t: 'literal', v: 'Bearer fixture-private-credential' } } },
+            toolsSnapshot: { checkedAt: 1, machineId: 'laptop', tools: [],
+                events: { v: 1, configUpdatedAt: 1, descriptors: [{ name: 'release.ready', delivery: ['poll'] }] } } }] });
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'mcp-event-owner' })).toString('base64url')}.signature`, encryption: null };
+        // Home's HTTP answers alone are substituted.
+        vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: String(url).includes('/entity-rows/mcp')
+            ? { status: 'present', revision: 1, content: { t: 'plain', v: catalog } }
+            : createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) }));
+        const written: unknown[] = [];
+        for (const method of ['put', 'post'] as const) vi.spyOn(axios, method).mockImplementation(async (_url, body) => {
+            written.push(body);
+            return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
+        });
+        setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [],
+            settings: accountSettingsParse({}), scopeKey: resolveAccountSettingsScopeKey(credentials),
+            mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [], catalog } });
+        const connectFrom = (machineId: string) => createMachineMcpEventConnector({ credentials, readMachineId: () => machineId,
+            readServerHttpBaseUrl: () => 'https://home.example.test' })('release-server');
+
+        expect(await connectFrom('left-out-machine')).toBeNull();
+        expect(authorizations).toEqual([]);
+
+        const connected = await connectFrom('laptop');
+        try {
+            expect(new Set(authorizations)).toEqual(new Set(['Bearer fixture-private-credential']));
+            const next = [{ name: 'release.finished', delivery: ['poll' as const] }];
+            catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server, description: 'Releases', updatedAt: 5 })) };
+            await connected!.transport.publishCatalogObservation!(next);
+            expect(JSON.stringify(written)).toContain('release.finished');
+            // A list read from an earlier address says nothing about the new one.
+            written.length = 0;
+            catalog = { ...catalog, servers: catalog.servers.map(server => ({ ...server, updatedAt: 6,
+                remote: { ...server.remote!, url: 'https://moved.example.test/mcp' } })) };
+            await connected!.transport.publishCatalogObservation!(next);
+            expect(written).toEqual([]);
+        } finally {
+            await connected?.close();
         }
     });
 

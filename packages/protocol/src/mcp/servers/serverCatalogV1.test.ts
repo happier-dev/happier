@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '../../crypto/accountScopedCipher.js';
 import { describe, expect, it } from 'vitest';
+import type { McpServerCatalogMutationV1 } from './catalogSchemasV1.js';
 import { loadMcpServerCatalogV1, applyMcpServerCatalogMutationV1, listMcpServerCatalogSavedSecretRefsV1,
   remapMcpServerCatalogSavedSecretReferencesV1, readMcpServersFromCatalogSnapshotV1 } from './serverCatalogV1.js';
 import { sealMcpServerCatalogContentV1, openMcpServerCatalogContentV1, sealMcpServerCatalogMigrationContentV1,
@@ -217,12 +218,13 @@ describe('MCP catalog row authority', () => {
     const descriptors = [{ name: 'orders.created', delivery: ['poll' as const] }];
     const remote = { id: 'shop', name: 'shop', transport: 'http', remote: { url: 'https://shop.example.test/mcp', headers: {} },
       env: {}, createdAt: 1, updatedAt: 1, ...(origin ? { origin } : {}) };
-    let held = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [remote] });
+    const everywhere = { id: 'everywhere', serverId: 'shop', target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 };
+    let held = McpServerCatalogV1Schema.parse({ v: 1, bindings: [everywhere], servers: [remote] });
     const test = (machineId: string, events?: typeof descriptors) => {
       held = applyMcpServerCatalogMutationV1(held, { kind: 'tools-snapshot', serverId: 'shop', snapshot: { checkedAt: 20, machineId, tools: [],
         ...(events ? { events: { v: 1, configUpdatedAt: 0, descriptors: events } } : {}) } }, { nowMs: 20, newId: () => 'unused' });
     };
-    const read = (machineId: string) => readMachineMcpServerEventsObservationV1(held.servers[0]!, machineId)?.descriptors;
+    const read = (machineId: string) => readMachineMcpServerEventsObservationV1(held.servers[0]!, held.bindings, machineId)?.descriptors;
     test(testedOn, descriptors);
     expect(read('home')).toEqual(descriptors);
     expect(read('laptop')).toEqual(elsewhere ? descriptors : undefined);
@@ -230,13 +232,25 @@ describe('MCP catalog row authority', () => {
     test('laptop');
     expect(held.servers[0]!.toolsSnapshot?.machineId).toBe('laptop');
     expect(read('home')).toEqual(descriptors);
-    // An edited address is another server until it is tested; no later test brings the old list back.
-    held = { ...held, servers: held.servers.map(server => ({ ...server, updatedAt: server.updatedAt + 1,
-      remote: { url: 'https://moved.example.test/mcp', headers: {} } })) };
+    // Neither does an edit, whatever it changes: the next test says what the server offers now.
+    let ruleCount = 0;
+    const change = (mutation: McpServerCatalogMutationV1) => {
+      held = applyMcpServerCatalogMutationV1(held, mutation, { nowMs: 30, newId: () => `rule-${ruleCount += 1}` });
+    };
+    change({ kind: 'tools-change', serverId: 'shop', settings: { default: 'allow_read_only' } });
+    change({ kind: 'server-update', entry: { ...held.servers[0]!, name: 'orders', description: 'Orders' } });
+    change({ kind: 'server-update', entry: { ...held.servers[0]!, remote: { url: 'https://moved.example.test/mcp', headers: {} } } });
+    expect(read('home')).toEqual(descriptors);
+    // Turning it off for one computer takes the events away there only.
+    const turn = (machineId: string, state: 'off' | 'inherit') => change({ kind: 'rules-change', serverIds: ['shop'],
+      change: { kind: 'write', write: { place: { t: 'machine', machineId }, state } } });
+    turn('laptop', 'off');
+    expect(read('home')).toEqual(descriptors);
+    expect(read('laptop')).toBeUndefined();
+    turn('home', 'off');
     expect(read('home')).toBeUndefined();
-    test('laptop');
-    expect(read('home')).toBeUndefined();
-    test(testedOn, descriptors);
+    turn('home', 'inherit');
+    expect(read('home')).toEqual(descriptors);
     test(testedOn, []);
     expect(read('home')).toEqual([]);
   });

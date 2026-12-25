@@ -3,7 +3,7 @@ import { createDaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwner
 import type { McpEventHistoryGapSource } from '@/mcp/events/declaredMachineMcpEvents';
 import { buildMcpEventSourceIdentity } from '@/mcp/events/sep3415EventSourceIdentity';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
-import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_EVENT_SOURCE_UNAVAILABLE, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '../../projection/registry/types';
@@ -176,28 +176,15 @@ export function assembleAutomationRuntime(input: Readonly<{
             onStatus(status, signal) {
                 mcpConfig.onStatus?.(status);
                 const adopted = mcpDefinitions.get(status.subscriptionId);
-                if (!adopted || adopted.sourceIdentity !== status.sourceIdentity || !nativeEventAdmission) return;
-                const scope = resolveMcpEventExecution(adopted);
-                if (!scope) return;
-                const { definition } = adopted;
-                return nativeEventAdmission({
-                    ...scope,
-                    signal: signal ? AbortSignal.any([scope.signal, signal]) : scope.signal,
-                    actionId: 'automation.event.source.status.report',
-                    input: status.admissionStatus ? {
-                        ...status.admissionStatus, state: status.state, code: status.code ?? status.admissionStatus.code,
-                    } : {
-                        kind: 'source', automationId: definition.automationId, triggerId: definition.triggerId,
-                        triggerRevision: definition.triggerRevision, eventRef: definition.eventRef,
-                        sourceSelectorId: definition.sourceSelectorId, state: status.state,
-                        code: status.code === 'historyGap' ? 'historyGap'
-                            : status.state === 'observing' ? 'none' : 'admissionUnavailable',
-                        ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
-                        nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
-                    },
-                }).then(() => undefined, () => {
-                    if (status.admissionStatus) scope.signal.throwIfAborted();
-                });
+                if (!adopted || adopted.sourceIdentity !== status.sourceIdentity) return;
+                return reportMcpEventStatus(adopted, status.admissionStatus ? {
+                    ...status.admissionStatus, state: status.state, code: status.code ?? status.admissionStatus.code,
+                } : {
+                    ...mcpEventStatus(adopted), state: status.state,
+                    code: status.code === 'historyGap' ? 'historyGap'
+                        : status.state === 'observing' ? 'none' : 'admissionUnavailable',
+                    ...(status.observedAt === undefined ? {} : { lastObservedAt: status.observedAt }),
+                }, { signal, admission: status.admissionStatus !== undefined });
             },
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {
@@ -251,6 +238,19 @@ export function assembleAutomationRuntime(input: Readonly<{
             caller: { kind: 'plugin' as const, pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
             signal: lifecycle.retirementSignal,
         };
+    };
+    const mcpEventStatus = ({ definition }: AdoptedMcpEvent) => ({
+        kind: 'source' as const, automationId: definition.automationId, triggerId: definition.triggerId,
+        triggerRevision: definition.triggerRevision, eventRef: definition.eventRef, sourceSelectorId: definition.sourceSelectorId,
+        nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
+    });
+    const reportMcpEventStatus = async (adopted: AdoptedMcpEvent, status: Readonly<Record<string, unknown>>,
+        options: Readonly<{ signal?: AbortSignal; admission?: boolean }> = {}): Promise<void> => {
+        const scope = nativeEventAdmission && resolveMcpEventExecution(adopted);
+        if (!nativeEventAdmission || !scope) return;
+        await nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report', input: status,
+            signal: options.signal ? AbortSignal.any([scope.signal, options.signal]) : scope.signal,
+        }).catch(() => { if (options.admission) scope.signal.throwIfAborted(); });
     };
     const mcpEventDemandOptions = input.mcpEventDemand;
     const mcpEventDemand: DaemonMcpEventActivationOwner | undefined = mcpEventDemandOptions && createDaemonMcpEventActivationOwner({
@@ -316,7 +316,16 @@ export function assembleAutomationRuntime(input: Readonly<{
             }
         }
         mcpDefinitions = next;
-        await mcpEventDemand.reconcileDemand(specs, lifecycle.retirementSignal);
+        try {
+            await mcpEventDemand.reconcileDemand(specs, lifecycle.retirementSignal);
+        } finally {
+            // Without a connection nothing watches, so the trigger says so instead of keeping its last status.
+            await Promise.all(specs.filter(({ serverId }) => lifecycle.isCurrent() && !input.mcpEvents?.resolveTransport(serverId))
+                .map(async ({ subscriptionId }) => {
+                    const adopted = mcpDefinitions.get(subscriptionId);
+                    if (adopted) await reportMcpEventStatus(adopted, { ...mcpEventStatus(adopted), state: 'attention', code: MCP_EVENT_SOURCE_UNAVAILABLE });
+                }));
+        }
     }
     async function refreshActivatedPlugin(pluginId?: string): Promise<void> {
         const credentials = input.credentials;

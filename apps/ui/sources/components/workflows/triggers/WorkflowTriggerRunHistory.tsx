@@ -25,8 +25,12 @@ import { useAutomation, useMachineDisplayNamesById } from '@/sync/domains/state/
 import { sync } from '@/sync/sync';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceStatusCode, formatAutomationTriggerObservationWarning } from '@/components/automations/list/automationListFormatting';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { readMcpEventTriggerSourceV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { mcpServerRoute } from '@/components/settings/mcpServers/collection/mcpServerCollectionModel';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { createWorkflowFailedStepEditRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
@@ -489,11 +493,21 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
     const machineNames = useMachineDisplayNamesById(machineIds, { serverId: sourceHomeId });
     const automation = useAutomation(props.automationId, { serverId: sourceHomeId });
     const savedTrigger = automation?.triggers.find(trigger => trigger.id === props.triggerId);
-    const observationWarning = formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled);
-    const observation = savedTrigger?.kind === 'pluginEvent' ? savedTrigger.observation : undefined;
+    const eventTrigger = savedTrigger?.kind === 'pluginEvent' ? savedTrigger : undefined;
+    const observation = eventTrigger?.observation;
     const observingMachineId = observation?.kind === 'checkpointedPull' || observation?.kind === 'socket'
         ? observation.watcher?.machineId
         : undefined;
+    const isMcpEvent = eventTrigger?.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+    const mcpCatalog = useMcpServerCatalogForServer(sourceHomeId, isMcpEvent);
+    const mcpMachineId = observation?.kind === 'durablePush' ? observation.endpointMaterializationRef?.machineId : observingMachineId;
+    const mcpSource = isMcpEvent && mcpMachineId && mcpCatalog.status === 'ready' && mcpCatalog.value
+        ? readMcpEventTriggerSourceV1(mcpCatalog.value, eventTrigger.eventRef.localId, mcpMachineId) : null;
+    // A computer that may no longer watch the event has nothing left to report it with, so the server's own row says it.
+    const observationWarning = mcpSource?.offered === false && eventTrigger?.enabled && automation?.enabled
+        ? [t('settingsPlugins.eventAutomationComposer.sourceStatusState.attention'),
+            formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE)].join(' · ')
+        : formatAutomationTriggerObservationWarning(savedTrigger, automation?.enabled);
     const isCurrentRoute = useEventCallback(() => read.accountLifetime?.isCurrent() === true);
     const serverId = read.serverId;
     const nextRunAt = props.nextRunAt ?? null;
@@ -535,7 +549,10 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
         {automation ? <AutomationHistoryGapRecoveryAction automation={automation} triggerId={props.triggerId}
             isCurrentRoute={isCurrentRoute} rereadAutomationStatus={sync.refreshAutomations} /> : null}
         {observationWarning ? <SurfaceFreshnessLine testID={`session-work-trigger-history:${props.automationId}-observation`}
-            tone="warning" reason={observationWarning} action={observingMachineId && sourceHomeId ? {
+            tone="warning" reason={observationWarning} action={mcpSource ? {
+                label: t('capabilities.notice.openMcp'),
+                onPress: () => { if (isCurrentRoute()) router.push(mcpServerRoute(mcpSource.serverId) as never); },
+            } : observingMachineId && sourceHomeId ? {
                 label: t('workflows.triggers.activity.history.openSourceMachine'),
                 onPress: () => {
                     if (isCurrentRoute()) router.push(machinePageHref({ door: 'rail',

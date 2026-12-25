@@ -1,6 +1,6 @@
 import { encodeBase64 } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { computeCanonicalDomainSeparatedDigest, computeCanonicalDomainSeparatedHexDigest, computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { z } from '../zodRuntimePolicy.js';
 
 function mcpMethodLiteral<T extends string>(method: T) {
@@ -387,6 +387,23 @@ export const McpEventsSubscribeResultSchema = z.object({
 export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSchema>;
 
 export const SEP3415_MCP_EVENTS_PLUGIN_ID_V1 = 'happier.mcp.events' as const;
+/** A computer could not connect to the server, or the server no longer offers the event there. */
+export const MCP_EVENT_SOURCE_UNAVAILABLE = 'mcp_event_source_unavailable';
+
+function sanitizeLocalIdSegment(raw: string, fallback: string): string {
+  const normalized = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+  return normalized.length > 0 ? normalized : fallback;
+}
+
+export function buildMcpEventContributionLocalId(serverId: string, eventName: string): string {
+  const server = sanitizeLocalIdSegment(serverId, 'mcp-server').slice(0, 40);
+  const event = sanitizeLocalIdSegment(eventName, 'event').slice(0, 40);
+  const digest = computeCanonicalDomainSeparatedHexDigest('happier.mcp.event.contribution.v1', [serverId, eventName]);
+  return `mcp/${server}/${event}-${digest.slice(0, 20)}`;
+}
 export const MCP_WEBHOOK_REMOVAL_UNCONFIRMED = 'mcp_webhook_removal_unconfirmed';
 export const SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 = 'sep3415-standard-webhook' as const;
 export const SEP3415_WEBHOOK_HANDLER_ACTION_LOCAL_ID_V1 = 'receive-sep3415-webhook' as const;

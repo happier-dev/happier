@@ -7060,6 +7060,7 @@ const ca = {
             sourceContractIncompatible: 'Cal actualitzar la font',
             admissionUnavailable: 'Admissió no disponible',
             machine_deleted: 'L’ordinador que fa servir ja no existeix. Tria’n un altre.',
+            mcp_event_source_unavailable: 'Aquest ordinador no pot rebre l’esdeveniment del seu servidor MCP. Revisa el servidor i torna’l a provar.',
             plugin_action_form_connected_account_options_unavailable: 'El compte que fa servir ja no està connectat. Torna’l a connectar o tria’n un altre.',
         },
         onlyWhileOn: 'Els esdeveniments només arriben mentre aquest ordinador està encès.',

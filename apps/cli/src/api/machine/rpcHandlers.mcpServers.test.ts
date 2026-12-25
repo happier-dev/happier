@@ -151,8 +151,9 @@ describe('Machine MCP Test pipeline', () => {
       const owner = register(false, process.env, { ...catalog, servers: [{ id: 'server', name: 'fixture',
         transport: 'http', remote: { url: `http://127.0.0.1:${address.port}/mcp`, headers: {} },
         env: {}, createdAt: 1, updatedAt: 1 }] });
+      const everywhere = { id: 'everywhere', serverId: 'server', target: { t: 'allMachines' as const }, enabled: true, createdAt: 1, updatedAt: 1 };
       const request = { t: 'byId', machineId: 'm1', directory: tmpdir(), serverId: 'server' };
-      const events = () => readMachineMcpServerEventsObservationV1(owner.readStoredCatalog().servers[0]!, 'm1')?.descriptors;
+      const events = () => readMachineMcpServerEventsObservationV1(owner.readStoredCatalog().servers[0]!, [everywhere], 'm1')?.descriptors;
       expect(await owner.test(request)).toMatchObject({ ok: true });
       expect(events()).toMatchObject([{ name: 'orders.created' }]);
       offersEvents = false;

@@ -41,6 +41,15 @@ export function resolveReachV1(rules: readonly ReachRuleV1[], context: ReachCont
   return { enabled: winner?.enabled ?? false, decidedBy: winner ? { ruleId: winner.id, target: winner.target.t, agentQualified: winner.agentId !== undefined } : null };
 }
 
+/** Work without an Agent or a folder may use the item where any Agent or folder there may: only a computer left out is excluded. */
+export function isReachOnMachineV1(rules: readonly ReachRuleV1[], machineId: string): boolean {
+  const agentIds = new Set([null, ...rules.flatMap(rule => rule.agentId ?? [])]);
+  const directories = new Set([null, ...rules.flatMap(({ target }) =>
+    target.t === 'workspace' && target.machineId === machineId ? target.workspaceRoot : [])]);
+  return [...directories].some(directory => [...agentIds].some(agentId =>
+    resolveReachV1(rules, { machineId, machinePlatform: null, directory, projectKey: null, agentId }).enabled));
+}
+
 export function isReachPortableV1(rules: readonly ReachRuleV1[]): boolean {
   return rules.some(rule => rule.target.t === 'allMachines' || rule.target.t === 'project');
 }

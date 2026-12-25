@@ -7071,6 +7071,7 @@ const eventAutomationComposerTranslations = { de: {
             sourceContractIncompatible: 'Die Quelle muss aktualisiert werden',
             admissionUnavailable: 'Zulassung nicht verfügbar',
             machine_deleted: 'Der verwendete Computer existiert nicht mehr. Wähle einen anderen.',
+            mcp_event_source_unavailable: 'Dieser Computer bekommt das Ereignis nicht von seinem MCP-Server. Prüfe den Server und teste ihn erneut.',
             plugin_action_form_connected_account_options_unavailable: 'Das verwendete Konto ist nicht mehr verbunden. Verbinde es wieder oder wähle ein anderes.',
         },
         onlyWhileOn: 'Ereignisse kommen nur an, solange dieser Computer an ist.',

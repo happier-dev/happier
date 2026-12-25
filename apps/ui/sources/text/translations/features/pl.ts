@@ -7084,6 +7084,7 @@ const pl = {
             sourceContractIncompatible: 'Źródło wymaga aktualizacji',
             admissionUnavailable: 'Przyjęcie niedostępne',
             machine_deleted: 'Używany komputer już nie istnieje. Wybierz inny.',
+            mcp_event_source_unavailable: 'Ten komputer nie może odebrać zdarzenia z jego serwera MCP. Sprawdź serwer i przetestuj go ponownie.',
             plugin_action_form_connected_account_options_unavailable: 'Używane konto nie jest już połączone. Połącz je ponownie lub wybierz inne.',
         },
         onlyWhileOn: 'Zdarzenia docierają tylko wtedy, gdy ten komputer jest włączony.',

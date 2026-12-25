@@ -2,11 +2,12 @@ import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { McpEventDefinitionV1Schema } from '../protocol2026V1.js';
+import { buildMcpEventContributionLocalId, McpEventDefinitionV1Schema } from '../protocol2026V1.js';
 import { McpRemoteOAuthAuthV1Schema, McpRemoteUrlV1Schema } from '../remoteUrlV1.js';
 import { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 import { ReachRuleV1Schema } from '../../reach/reachRuleV1.js';
 import { reachRuleKeyV1 } from '../../reach/reachRulesChangeV1.js';
+import { isReachOnMachineV1 } from '../../reach/resolveReachV1.js';
 import { ValueRefV1Schema } from '../../valueRefs/valueRefV1.js';
 import { RegistryProvenanceV1Schema } from '../../registries/registryProvenanceV1.js';
 import { RegistryUpstreamV1Schema } from '../../registries/registryUpstreamStateV1.js';
@@ -104,13 +105,28 @@ export function canWatchMcpServerEventsOnMachineV1(server: McpServerCatalogEntry
 }
 
 /**
- * The Events the last test that looked for them found, for the configuration that was tested.
- * They belong to the server: a later test on another Machine doesn't take them from a saved trigger.
+ * The Events the last test that looked for them found, on a Machine its owner did not turn the server off for.
+ * They belong to the server: only such a test replaces them, so an edit doesn't take them from a saved trigger.
  */
-export function readMachineMcpServerEventsObservationV1(server: McpServerCatalogEntryV1, machineId: string): McpServerToolsSnapshotV1['events'] {
+export function readMachineMcpServerEventsObservationV1(server: McpServerCatalogEntryV1, bindings: readonly McpServerRuleV1[],
+  machineId: string): McpServerToolsSnapshotV1['events'] {
   const observation = server.toolsSnapshot?.events;
-  return observation?.configUpdatedAt === server.updatedAt && canWatchMcpServerEventsOnMachineV1(server, machineId)
-    ? observation : undefined;
+  return observation && canWatchMcpServerEventsOnMachineV1(server, machineId)
+    && isReachOnMachineV1(bindings.filter(rule => rule.serverId === server.id), machineId) ? observation : undefined;
+}
+
+/** How a server is reached: an edit that leaves this as it is needs no new connection. */
+export function readMcpServerConnectionV1({ transport, remote, env, configOverrides }: McpServerCatalogEntryV1) {
+  return { transport, remote, env, configOverrides };
+}
+
+/** The server a saved trigger's Event belongs to, and whether the trigger's Machine can still watch that Event. */
+export function readMcpEventTriggerSourceV1(catalog: Readonly<{ servers: readonly McpServerCatalogEntryV1[]; bindings: readonly McpServerRuleV1[] }>,
+  eventLocalId: string, machineId: string): Readonly<{ serverId: string; offered: boolean }> | null {
+  const serverSegment = (localId: string) => localId.split('/')[1];
+  const server = catalog.servers.find(({ id }) => serverSegment(buildMcpEventContributionLocalId(id, '')) === serverSegment(eventLocalId));
+  return server ? { serverId: server.id, offered: readMachineMcpServerEventsObservationV1(server, catalog.bindings, machineId)
+    ?.descriptors.some(({ name }) => buildMcpEventContributionLocalId(server.id, name) === eventLocalId) === true } : null;
 }
 export const McpServerPluginSettingsV1Schema = lazyZodSchema(() => z.strictObject({
   tools: z.optional(McpServerToolPolicyV1Schema), toolsSnapshot: z.optional(McpServerToolsSnapshotV1Schema),

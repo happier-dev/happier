@@ -55,7 +55,8 @@ describe('execution origin identity from daemon publication to Administration an
         const serverIdentityId = 'srv_mcp_watcher_identity';
         const mcpServerId = 'history-event-server';
         const eventName = 'workflow.history-gap';
-        const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{
+        const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [{ id: 'everywhere', serverId: mcpServerId, target: { t: 'allMachines' },
+        enabled: true, createdAt: 1, updatedAt: 1 }], servers: [{
             id: mcpServerId, name: 'history-events', transport: 'http',
             origin: { kind: 'machine', machineId, agentId: 'codex' },
             remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,
