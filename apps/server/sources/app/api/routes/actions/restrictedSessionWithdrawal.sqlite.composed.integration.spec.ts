@@ -7,7 +7,10 @@ import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_EXECUTION
     encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions';
 import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import {
+    ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+    AccountSignInsListOutputSchema, OTHER_COMPUTER_SIGN_IN_METHOD_V1,
+} from '@happier-dev/protocol/auth/accountSignIns';
 import { auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -29,7 +32,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness?.close(); });
 
-it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'signOutCurrent'] as const)('M3 refuses saved signed start after %s without disclosure or recreation', async loss => {
+it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'endOtherComputerSignIn'] as const)('M3 refuses saved signed start after %s without disclosure or recreation', async loss => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
     const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
     const signIn = await db.accountSignIn.create({ data: { accountId: owner.id, kind: 'terminal' } });
@@ -50,7 +53,7 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'signOutCurrent'] as
         { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
     const requesterBearer = await auth.createToken(requester.id, undefined,
         { kind: 'account', authority: 'present_user',
-            signIn: loss === 'signOutCurrent' ? 'new' : { none: 'readiness' } });
+            signIn: loss === 'endOtherComputerSignIn' ? 'new' : { none: 'readiness' } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     registerExternalActionRoutes(app);
     registerSessionCreateOrLoadRoute(app);
@@ -114,21 +117,15 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'signOutCurrent'] as
             await db.session.update({ where: { id: sessionId }, data: { archivedAt: new Date() } });
         } else if (loss === 'signOutEverywhere') {
             await db.account.update({ where: { id: requester.id }, data: { tokenEpoch: { increment: 1 } } });
-        } else if (loss === 'signOutCurrent') {
+        } else if (loss === 'endOtherComputerSignIn') {
             const logOutDevice = async (deviceBearer: string) => {
                 const logOut = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1,
                     headers: { authorization: `Bearer ${deviceBearer}` }, payload: {} });
                 expect(logOut.statusCode, logOut.body).toBe(200);
                 expect(logOut.json()).toMatchObject({ status: 'signed_out' });
             };
-            // The requester's other device starts its own scoped Session on the same Machine.
             const otherDeviceBearer = await auth.createToken(requester.id, undefined,
                 { kind: 'account', authority: 'present_user', signIn: 'new' });
-            const otherProof = await mint(otherDeviceBearer);
-            const otherInstalled = installedFor(otherProof);
-            const otherBorn = await otherInstalled('POST', '/v1/sessions', birthFor(otherProof));
-            expect(otherBorn.statusCode, otherBorn.body).toBe(200);
-            const otherPath = `/v2/sessions/${otherBorn.json().session.id}`;
             // Cross-person: the custodian signing out their own App device leaves the requester's work running.
             const custodianAppBearer = await auth.createToken(owner.id, undefined,
                 { kind: 'account', authority: 'present_user', signIn: 'new' });
@@ -140,9 +137,27 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'signOutCurrent'] as
             await expect(auth.verifyToken(requesterBearer)).resolves.toBeNull();
             await expect(auth.verifyToken(otherDeviceBearer)).resolves.toMatchObject({ userId: requester.id });
             await expect(auth.verifyToken(bearer)).resolves.toMatchObject({ userId: owner.id });
-            // Only the signed-out device's work stops; the other device's worker keeps its Session.
-            const otherDetail = await otherInstalled('GET', otherPath);
-            expect.soft(otherDetail.statusCode, otherDetail.body).toBe(200);
+            // Work on this computer has its own sign-in and survives signing out the starting device.
+            const afterDeviceSignOut = await installed('GET', path);
+            expect(afterDeviceSignOut.statusCode, afterDeviceSignOut.body).toBe(200);
+            expect(afterDeviceSignOut.json()).toMatchObject({
+                session: { id: sessionId },
+                accessKey: { machineEnvelope: encodeBase64(machineEnvelope) },
+            });
+            const rejoinAfterDeviceSignOut = await installed('POST', '/v1/sessions', birth);
+            expect(rejoinAfterDeviceSignOut.statusCode, rejoinAfterDeviceSignOut.body).toBe(200);
+            expect(rejoinAfterDeviceSignOut.json()).toMatchObject({ created: false, session: { id: sessionId } });
+
+            const headers = { authorization: `Bearer ${otherDeviceBearer}` };
+            const list = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, headers, payload: {} });
+            expect(list.statusCode, list.body).toBe(200);
+            const workSignIns = AccountSignInsListOutputSchema.parse(list.json()).signIns.filter(row =>
+                row.method === OTHER_COMPUTER_SIGN_IN_METHOD_V1 && row.machineId === machineId);
+            expect(workSignIns).toHaveLength(1);
+            const end = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+                headers, payload: { signInId: workSignIns[0]!.id } });
+            expect(end.statusCode, end.body).toBe(200);
+            expect(end.json()).toMatchObject({ status: 'signed_out' });
         } else {
             expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: loss === 'leave' ? requester.id : owner.id,
                 machineId, principal: { kind: 'account', accountId: requester.id }, ...(loss === 'leave' ? { leave: true } : {}) })))
@@ -154,10 +169,7 @@ it.each(['leave', 'revoke', 'archive', 'signOutEverywhere', 'signOutCurrent'] as
         expect.soft(deniedDetail.json()).toMatchObject({ error: loss === 'archive' ? 'session_archived' : 'credential_scope_denied' });
         expect.soft(deniedDetail.body).not.toContain(encodeBase64(machineEnvelope));
         const deniedRejoin = await installed('POST', '/v1/sessions', birth);
-        if (loss === 'leave' || loss === 'revoke') {
-            expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBe(403);
-            expect.soft(deniedRejoin.json()).toMatchObject({ error: 'credential_scope_denied' });
-        } else if (loss === 'signOutEverywhere' || loss === 'signOutCurrent') {
+        if (loss !== 'archive') {
             expect.soft(deniedRejoin.statusCode, deniedRejoin.body).toBe(403);
             expect.soft(deniedRejoin.json()).toMatchObject({ error: 'credential_scope_denied' });
         } else {
