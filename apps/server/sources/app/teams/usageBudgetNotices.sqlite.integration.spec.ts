@@ -73,7 +73,8 @@ describe('Team usage budget notices', () => {
         expect(own).toMatchObject({ source: { kind: 'host', topic: 'team_usage_budget' }, type: 'update', title: 'You are over your budget in Orchard',
             teamUsageBudget: { teamId: team.teamId, teamName: 'Orchard', about: 'self', month: '2026-09', monthlyUsd: 30 } });
         // A plain member learns their own amount and never the Team's.
-        expect(JSON.stringify(own)).not.toContain('40');
+        // The Team's id is random and may contain any digits.
+        expect(JSON.stringify(own).replaceAll(team.teamId, '')).not.toContain('40');
         expect((await noticesOf(team.owner.id)).find(notice => notice.teamUsageBudget?.about === 'member')).toMatchObject({
             title: 'Ada is over their budget in Orchard', teamUsageBudget: { memberName: 'Ada', monthlyUsd: 30 } });
     });

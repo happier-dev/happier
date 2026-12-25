@@ -262,6 +262,7 @@ describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contrac
                     schemaVersion: 1,
                     choices: { region: "iad" },
                 },
+                hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 },
                 funding: { kind: "customerProviderAccount" as const },
             },
         };

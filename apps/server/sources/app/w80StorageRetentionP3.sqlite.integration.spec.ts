@@ -222,6 +222,7 @@ describe("W80 P03 Storage Retention & invalidateManagedMachinesInTx SQL cost con
                     schemaVersion: 1,
                     choices: { region: "iad" },
                 },
+                hostedProviderSecretRef: { resourceId: randomUUID(), resourceRevision: 1 },
                 funding: { kind: "customerProviderAccount" as const },
             },
         };
