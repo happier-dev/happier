@@ -117,7 +117,8 @@ const fOriginName = 'NLDW3-5-36-33';
 const fRouteKey = 'f-tasks';
 
 function FOriginChip() {
-    return <SelectionListFilterChip compactSuffix={React.useContext(PluginMachineExecutionChipFitContext)}
+    const fit = React.useContext(PluginMachineExecutionChipFitContext);
+    return <SelectionListFilterChip {...(fit && 'compact' in fit ? { compactSuffix: fit } : {})}
         filter={{ id: 'run-on', label: 'Run on', valueLabel: fOriginName, valueQualifier: '2463', note: 'Auto',
             icon: <View style={{ width: 18, height: 18 }} />, options: [{ id: 'f-machine', label: fOriginName }], onChange: () => {} }} />;
 }
@@ -294,7 +295,7 @@ it.each([
         const width = presentation === 'table' ? 1440 : 680;
         await act(async () => root.render(<View style={{ width, height: 800 }}><ToolbarCollection presentation={presentation} withAge={withAge} /></View>));
         expect(host.querySelector('[data-testid="a:peek"]')).toBeNull();
-        const options = { viewport: { width, height: 900 }, texts: ['6d', 'First item'], settle: (replay: () => void) => act(replay) };
+        const options = { viewport: { width, height: 900 }, texts: ['6d', 'First item'], settle: (replay: () => Promise<void>) => act(replay) };
         const layout = await measureWebLayout(host, options);
         const age = layout.textRects('6d')[0]!;
         if (presentation === 'list') {
@@ -566,7 +567,7 @@ it('keeps the Sessions Add filter menu open after typing t with colliding Projec
     const { buildSessionListConditionLabels, buildSessionListFilterEditorLabels } = await import('@/components/sessions/shell/search/SessionListFilterControl');
     const { createSessionListViewFilterDefaults } = await import('@/components/sessions/shell/search/sessionListViewFilters');
     const editorLabels = buildSessionListFilterEditorLabels();
-    const labels = buildCollectionConditionEditorLabels((_key, fallback) => fallback);
+    const labels = buildCollectionConditionEditorLabels((key, fallback) => fallback ?? key);
     const project = { serverId: 'home-a', projectKey: 'tools', label: 'Tools' };
     const { bindings } = buildSessionListConditionBindings({ editorLabels, copy: buildSessionListConditionLabels(),
         homes: [{ serverId: 'home-a', label: 'Home A' }, { serverId: 'home-b', label: 'Home B' }],
@@ -611,7 +612,7 @@ it.each(['Tasks', 'PRs & Issues'] as const)('keeps the %s search and controls on
         return <Collection model={model} anatomy={{ ...anatomy, age: () => '6d' }} accessibilityLabel={title} title={title}
             presentation="table" detail="none" minListWidth={300} minDetailWidth={300}
             preferredListRatio={0.5} testID="triage-geometry"
-            search={{ label: `Search ${title}`, testID: 'triage-geometry-search' }}
+            search={{ label: `Search ${title}`, value: '', onValueChange: noop, testID: 'triage-geometry-search' }}
             header={slots => <CollectionToolbar slots={slots} statusPlacement="footer" testID="triage-geometry-toolbar"
                 sectionSwitch={<Select label="Page" presentation="segmented" onChange={noop} value={title}
                     options={[{ value: 'Tasks', label: 'Tasks', testID: 'triage-geometry-tab' }, { value: 'PRs & Issues', label: 'PRs & Issues' }]} />}
