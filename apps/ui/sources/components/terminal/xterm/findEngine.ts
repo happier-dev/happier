@@ -1,4 +1,4 @@
-import type { Terminal } from '@xterm/xterm';
+import type { IBufferRange, Terminal } from '@xterm/xterm';
 import type { SearchAddon } from '@xterm/addon-search';
 import type { FindEngine, TerminalFindSnapshot } from '../embedded/embeddedTerminalRendererHandle';
 import { reconcileTerminalFindSnapshot } from '../embedded/terminalFindSnapshot';
@@ -28,7 +28,13 @@ export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors
     let truncated = false;
     // The addon marks a match by selecting it; that selection is Find's until the user selects something else.
     let stepping = false;
-    let stepSelection: string | null = null;
+    let stepSelection: IBufferRange | null = null;
+    let rows = term.rows;
+    const currentSelection = () => term.getSelectionPosition() ?? null;
+    const isStepSelection = (selected: IBufferRange | null) => selected !== null && stepSelection !== null
+        && selected.start.x === stepSelection.start.x && selected.start.y === stepSelection.start.y
+        && selected.end.x === stepSelection.end.x && selected.end.y === stepSelection.end.y;
+    const select = ({ start, end }: IBufferRange) => term.select(start.x, start.y, (end.y - start.y) * term.cols + end.x - start.x);
     // The addon also searches from its write/resize callback. Scope ownership at those public methods
     // so selection listeners see the correct owner before onDidChangeResults fires.
     const findNext = addon.findNext;
@@ -39,28 +45,21 @@ export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors
         try { return search.apply(addon, args); }
         finally {
             // xterm can omit the select event when a cleared match is selected at the same cells.
-            stepSelection = selectionKey();
+            stepSelection = currentSelection();
             stepping = wasStepping;
         }
     };
     addon.findNext = withSelectionOwnership(findNext);
     addon.findPrevious = withSelectionOwnership(findPrevious);
-    const selectionKey = () => {
-        const position = term.getSelectionPosition();
-        return position ? `${position.start.x},${position.start.y},${position.end.x},${position.end.y}` : null;
-    };
     const selections = term.onSelectionChange(() => {
-        const selected = selectionKey();
+        const selected = currentSelection();
         if (stepping) stepSelection = selected;
-        else if (selected !== stepSelection) stepSelection = null;
+        else if (!isStepSelection(selected)) stepSelection = null;
     });
     const retainSelection = (operation: () => void) => {
-        const selection = term.getSelectionPosition();
+        const selection = currentSelection();
         operation();
-        if (selection) {
-            const length = (selection.end.y - selection.start.y) * term.cols + selection.end.x - selection.start.x;
-            term.select(selection.start.x, selection.start.y, length);
-        }
+        if (selection) select(selection);
     };
     const decorations = () => ({
         matchBackground: colors.matchAll, matchOverviewRuler: colors.matchAll,
@@ -111,7 +110,19 @@ export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors
     };
     // SearchAddon owns write/resize matching (including its refresh cadence); the host adds only coverage facts.
     const writes = term.onWriteParsed(updateBufferFacts);
-    const resizes = term.onResize(updateBufferFacts);
+    const resizes = term.onResize(() => {
+        const match = term.rows !== rows && isStepSelection(currentSelection()) ? stepSelection : null;
+        rows = term.rows;
+        // xterm drops every selection right after its height changes, and the addon would then restart from the last
+        // match. Select Find's own match again, unless something else is selected by then.
+        if (match) queueMicrotask(() => {
+            if (disposed || !snapshot.open || currentSelection()) return;
+            stepping = true;
+            try { select(match); stepSelection = currentSelection(); }
+            finally { stepping = false; }
+        });
+        updateBufferFacts();
+    });
     const buffers = term.buffer.onBufferChange(refresh);
     const clear = () => {
         retainSelection(() => addon.clearDecorations());
@@ -128,7 +139,7 @@ export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors
         setQuery: (query) => { if (query === snapshot.query) return; publish({ ...snapshot, query }); search(1, true); },
         setOptions: (options) => { if (publish({ ...snapshot, options })) search(1, true); },
         step: (direction) => search(direction), stop: () => {},
-        ownsSelection: () => stepping || (stepSelection !== null && selectionKey() === stepSelection),
+        ownsSelection: () => stepping || isStepSelection(currentSelection()),
         dispose: () => {
             disposed = true;
             addon.findNext = findNext; addon.findPrevious = findPrevious;
