@@ -1091,6 +1091,7 @@ export function resolveRequesterAccountMaterialCauseCopy(
     if (!cause || 'kind' in cause) return null;
     if (cause.nativeErrorReason === CLOUD_ACCOUNT_NOT_CONNECTED) return t('errors.presetCloudAccountMissing');
     if (cause.nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON) return t('errors.presetNeedsManagingComputer');
+    if (cause.nativeErrorReason === 'preset_not_found' || cause.nativeErrorReason === 'preset_archived') return t('session.startFailure.cause.preset_unavailable');
     if (code === 'requester_account_material_unavailable'
         && cause.nativeErrorReason === REQUESTER_READMISSION_REQUIRED_REASON_V1) return t('errors.requesterReadmissionRequired');
     if (cause.phase !== 'execution_authorization') return null;

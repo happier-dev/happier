@@ -143,6 +143,13 @@ export type ManagedActionMachineAdmissionFacts = Readonly<{
     sessionPresetAcquisition?: ExternalActionExecutionAuthorizationBindingV1['sessionPresetAcquisition'];
 }>;
 
+/** The person can choose another preset when this one is gone for them; every other refusal says no more than before. */
+function denyUnavailablePreset(refused: Exclude<Awaited<ReturnType<typeof resolveMachinePresetForAcquireInTx>>, { kind: 'ready' }>):
+    Extract<MachineAdmission, { kind: 'denied' }> {
+    return { kind: 'denied', code: 'access_denied', ...(refused.kind === 'refused'
+        && (refused.code === 'preset_not_found' || refused.code === 'preset_archived') ? { presetRefusal: refused.code } : {}) };
+}
+
 /** The existing preset owner admits its Session carrier once, including hidden delegated controllers. */
 export async function resolveSessionPresetActionMachineAdmissionInTx(reader: Tx,
     input: ExternalActionManagedAdmissionContext & Readonly<{
@@ -160,7 +167,8 @@ export async function resolveSessionPresetActionMachineAdmissionInTx(reader: Tx,
             accountId: input.actorAccountId, authentication: input.authentication, ...selection,
             checkCapacity: false, boundController: controller,
         });
-        if (selected.kind !== 'ready' || !selected.delegated && !input.ordinaryAdmission
+        if (selected.kind !== 'ready') return denyUnavailablePreset(selected);
+        if (!selected.delegated && !input.ordinaryAdmission
             || selected.preset.controller !== undefined && !sameManagedInput(selected.preset.controller, controller)) return denied;
         // Custody owns Machine readiness and installation identity; no controller grant is added.
         const admitted = await resolveMachineAdmissionInTx(reader, { actorAccountId: selected.custodianAccountId,
@@ -191,7 +199,7 @@ async function resolveHomeMadeSessionPresetAdmissionInTx(reader: Tx,
     if (!ordinary) return { kind: 'denied', code: 'access_denied' };
     const selected = await resolveMachinePresetForAcquireInTx(reader, {
         accountId: actorAccountId, authentication: input.authentication, ...acquisition.selection, checkCapacity: false });
-    if (selected.kind !== 'ready') return { kind: 'denied', code: 'access_denied' };
+    if (selected.kind !== 'ready') return denyUnavailablePreset(selected);
     const { content, recipients, ...preset } = selected.preset;
     if (!isHomeManagedPreset(selected.preset)) return needsComputer;
     const stored = ManagedMachinePresetStoredContentV1Schema.parse(content);
@@ -390,7 +398,8 @@ export async function resolveManagedActionMachineAdmissionInTx(reader: Tx,
                 authentication: input.authentication, ...projected.input.selection, checkCapacity: false,
                 boundController: resolveManagedAcquireReviewV1(projected.input).controller });
             const review = resolveManagedAcquireReviewV1(projected.input);
-            if (selected.kind !== 'ready' || !selected.delegated && !input.ordinaryAdmission
+            if (selected.kind !== 'ready') return denyUnavailablePreset(selected);
+            if (!selected.delegated && !input.ordinaryAdmission
                 || !review.controller || !sameManagedInput(selected.preset.controller, review.controller)
                 || review.controller.machineId !== input.machineId) return denied;
             custodianAccountId = selected.custodianAccountId;

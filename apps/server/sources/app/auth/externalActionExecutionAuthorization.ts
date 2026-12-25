@@ -610,6 +610,8 @@ export function projectExternalActionMachineAdmissionRefusalCause(
     if (denial.code === 'invalid_envelope') return denial.failureCause;
     if ('presetNeedsManagingComputer' in denial && denial.presetNeedsManagingComputer) return { phase: 'execution_authorization',
         errorClass: 'Error', httpStatus: null, errorCode: denial.code, nativeErrorReason: PRESET_NEEDS_MANAGING_COMPUTER_REASON };
+    if ('presetRefusal' in denial && denial.presetRefusal) return { phase: 'execution_authorization',
+        errorClass: 'Error', httpStatus: null, errorCode: denial.code, nativeErrorReason: denial.presetRefusal };
     if (!isMachineAdmissionDenialAfterAccess(denial)) return undefined;
     return { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
         errorCode: denial.requiredRole === 'manage' ? MACHINE_MANAGE_REQUIRED : denial.code,

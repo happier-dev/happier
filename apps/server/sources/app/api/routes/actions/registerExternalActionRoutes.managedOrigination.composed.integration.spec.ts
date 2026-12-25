@@ -2780,7 +2780,20 @@ describe('composed CLI managed Action origination', () => {
             // Nothing new is signed once the member left. A start signed before gets no computer: machinePresetService.integration.spec.ts.
             await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: requester.account.id } });
             const left = await start(presetId);
-            expect(left.response.statusCode, left.response.body).toBeGreaterThanOrEqual(400);
+            expect(left.response.statusCode, left.response.body).toBe(409);
+            expect(left.response.json()).toMatchObject({ code: 'target_unavailable',
+                failureCause: { phase: 'execution_authorization', nativeErrorReason: 'preset_not_found' } });
+            // The answer says no more than for a preset that never existed.
+            const { requestId: _left, ...leftAnswer } = left.response.json();
+            const { requestId: _never, ...neverAnswer } = (await start(crypto.randomUUID())).response.json();
+            expect(leftAnswer).toEqual(neverAnswer);
+            const acquired = await issue('machines.managed.acquire', { selection: { kind: 'preset', homeId, id: presetId, revision: 0 }, controller: selected.controller });
+            expect(acquired.response.json()).toMatchObject({ failureCause: { nativeErrorReason: 'preset_not_found' } });
+            // Who may still see the preset learns that it was archived.
+            await db.managedMachinePreset.update({ where: { id: presetId }, data: { archivedAt: new Date() } });
+            expect((await start(presetId)).response.json()).toEqual(expect.objectContaining(neverAnswer));
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.account.id, role: 'member' } });
+            expect((await start(presetId)).response.json()).toMatchObject({ failureCause: { nativeErrorReason: 'preset_archived' } });
             expect(delivered).toHaveLength(1);
         } finally { await instance.close(); }
     });

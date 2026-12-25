@@ -8,6 +8,7 @@ import { refuseTeamPresetWithoutOwnComputerV1 } from '@happier-dev/protocol/auth
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { createTeamPresetEncryptedAccountFailure, PRESET_NEEDS_MANAGING_COMPUTER_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveSessionSpawnNewActionFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
@@ -44,8 +45,13 @@ describe('a preset a person cannot start', () => {
     ['when no computer manages it', { ok: false as const, errorCode: 'access_denied', error: 'access_denied',
       failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'access_denied',
         nativeErrorReason: PRESET_NEEDS_MANAGING_COMPUTER_REASON, httpStatus: null } }, 'errors.presetNeedsManagingComputer'],
+    ...(['preset_not_found', 'preset_archived'] as const).map(nativeErrorReason => [`when the Home answers ${nativeErrorReason}`,
+      { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable',
+        failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'access_denied', nativeErrorReason, httpStatus: null } },
+      'session.startFailure.cause.preset_unavailable'] as const),
   ] as const)('says what to choose instead %s', (_case, failure, key) => {
     expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(t(key));
+    expect(resolveActionExecutionFailureMessage(failure)).toBe(t(key));
     expect(t(key)).not.toBe(key);
   });
 });
