@@ -2802,7 +2802,7 @@ describe('composed CLI managed Action origination', () => {
                 failureCause: { nativeErrorReason: 'team_authentication_required' } });
             await db.team.update({ where: { id: team.id }, data: { paidSeats: 1 } });
             await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: requester.account.id }, data: { role: 'guest' } });
-            expect((await start(presetId)).response.json()).toMatchObject({ failureCause: { nativeErrorReason: 'team_seat_required' } });
+            expect((await start(presetId)).response.json()).toMatchObject({ failureCause: { nativeErrorReason: 'preset_seat_required' } });
             await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: requester.account.id } });
             expect((await start(presetId)).response.json()).toEqual(expect.objectContaining(neverAnswer));
             expect(delivered).toHaveLength(1);

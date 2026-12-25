@@ -84,6 +84,7 @@ export function describeManagedObservationDiagnostic(observation: Pick<ProviderO
 
 /** A preset's availability card presents the typed use-time refusal, never the controller label or inventory read. */
 export function describeManagedPresetAvailabilityFailure(code: string): string {
+    if (code === 'team_seat_required') return t('session.startFailure.teamCredentialBinding.presetSeatRequired');
     return describeManagedAcquisitionRefusal(code) ?? t('managedMachines.options.unavailable');
 }
 

@@ -48,7 +48,7 @@ describe('a preset a person cannot start', () => {
     ...([['preset_not_found', 'session.startFailure.cause.preset_unavailable'], ['preset_archived', 'session.startFailure.cause.preset_unavailable'],
       ['team_authentication_required', 'session.access.authenticationRequired'],
       ['team_authentication_unavailable', 'session.access.authenticationUnavailable'],
-      ['team_seat_required', 'session.startFailure.teamCredentialBinding.presetSeatRequired']] as const).map(([nativeErrorReason, key]) => [`when the Home answers ${nativeErrorReason}`,
+      ['preset_seat_required', 'session.startFailure.teamCredentialBinding.presetSeatRequired']] as const).map(([nativeErrorReason, key]) => [`when the Home answers ${nativeErrorReason}`,
       { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable',
         failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'access_denied', nativeErrorReason, httpStatus: null } },
       key] as const),

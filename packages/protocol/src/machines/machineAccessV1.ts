@@ -216,7 +216,7 @@ export type MachineAdmission =
       /** Internal evidence too: no computer manages the preset, and the Home can't make its computer for this start. */
       presetNeedsManagingComputer?: true;
       /** Internal evidence too: the preset is archived, or not there for this person, which reads the same as one that never existed. */
-      presetRefusal?: 'preset_not_found' | 'preset_archived' | 'team_authentication_required' | 'team_authentication_unavailable' | 'team_seat_required' }>;
+      presetRefusal?: 'preset_not_found' | 'preset_archived' | 'team_authentication_required' | 'team_authentication_unavailable' | 'preset_seat_required' }>;
 
 export const MachineRecipientKeyEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: z.string().check(z.minLength(1)), encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,
