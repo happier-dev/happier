@@ -376,11 +376,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
         beginLeaving();
         entrance.leave(collapse);
     }, [beginLeaving, collapse, entrance.leave]);
-    // Opening the started Session folds the creation card and keeps its draft.
-    const openCreated = React.useCallback((href: string) => {
-        router.push(href as Href);
-        fold();
-    }, [fold, router]);
+    const openCreated = React.useCallback((href: string) => { router.push(href as Href); }, [router]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         ...shell.host,
         documentActive: shell.retained,

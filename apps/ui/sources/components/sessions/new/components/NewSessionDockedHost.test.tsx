@@ -506,7 +506,9 @@ describe('web shell Docked composer', () => {
       await act(async () => {});
       expect(open().length).toBeGreaterThan(0);
     });
-    await act(async () => open()[0]!.props.onPress());
+    boundary.push.mockImplementationOnce((href: string) => { boundary.pathname = href; });
+    await act(async () => { open()[0]!.props.onPress(); });
+    await act(async () => { screen.update(<Journey />); });
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(1);
@@ -531,13 +533,52 @@ describe('web shell Docked composer', () => {
       await act(async () => {});
       expect(open().length).toBeGreaterThan(0);
     });
-    await act(async () => open()[0]!.props.onPress());
+    boundary.push.mockImplementationOnce((href: string) => { boundary.pathname = href; });
+    await act(async () => { open()[0]!.props.onPress(); });
+    await act(async () => { screen.update(<Journey />); });
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(state().visible).toBe(false);
     });
     expect(boundary.push.mock.calls.map((call) => call[0])).toContain('/session/s-created');
     expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(0);
+    await act(async () => screen.unmount());
+  });
+
+  it.each([1440, 390])('makes way at %i however the person opens the Session it started, never for another, and keeps the next text', async (width) => {
+    boundary.width = width;
+    const { screen, state, input } = await openDockedDraft('Start this in the dock');
+    // The sidebar, a tab, the Inbox, search and a link all end in the shown route.
+    const show = async (pathname: string) => {
+      boundary.pathname = pathname;
+      await act(async () => { screen.update(<Journey />); });
+    };
+    const pills = () => screen.findAllHostsByTestId('new-session-docked-pill').length;
+    await screen.pressByTestIdAsync('hand-off-created');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(input()?.props.value).toBe('');
+    });
+    await act(async () => input()!.props.onChangeText('What I ask next'));
+    await show('/session/s-other');
+    await show('/');
+    expect(state().visible).toBe(true);
+    expect(pills()).toBe(0);
+    await show('/session/s-created');
+    // A phone has no pill to fold to: the composer has closed, also on the screen that opened it.
+    if (width === 390) await show('/');
+    expect(state().visible).toBe(width !== 390);
+    expect(pills()).toBe(width === 390 ? 0 : 1);
+    await screen.pressByTestIdAsync(width === 390 ? 'open-dock' : 'new-session-docked-pill');
+    await vi.waitFor(async () => {
+      await act(async () => {});
+      expect(input()?.props.value).toBe('What I ask next');
+    });
+    // The person opened it again, so it stays.
+    expect(state().visible).toBe(true);
+    expect(pills()).toBe(0);
+    const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+    expect(newSessionBackgroundLaunches.read().latest).toBeNull();
     await act(async () => screen.unmount());
   });
 

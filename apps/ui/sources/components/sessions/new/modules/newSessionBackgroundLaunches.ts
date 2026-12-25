@@ -10,6 +10,11 @@ export type NewSessionBackgroundLaunchSnapshot = Readonly<{
         | null;
 }>;
 
+/** The Session a route shows, or the one a started launch offers to open. */
+export function readRouteSessionId(href: string): string | null {
+    return /\/session\/([^/?#]+)/.exec(href)?.[1] ?? null;
+}
+
 const EMPTY: NewSessionBackgroundLaunchSnapshot = Object.freeze({ starting: 0, latest: null });
 let snapshot = EMPTY;
 const listeners = new Set<() => void>();

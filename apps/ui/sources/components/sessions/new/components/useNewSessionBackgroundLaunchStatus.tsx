@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { SessionInstrumentStripConnectionStatus } from '@/components/sessions/agentInput/instrumentStrip/SessionInstrumentStrip';
-import { newSessionBackgroundLaunches, useNewSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
+import { newSessionBackgroundLaunches, readRouteSessionId, useNewSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useStorage } from '@/sync/domains/state/storage';
@@ -25,8 +25,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
     const { theme } = useUnistyles();
     const { starting, latest } = useNewSessionBackgroundLaunches();
     const serverId = useActiveServerAccountScope()?.serverId;
-    const href = latest?.kind === 'started' ? latest.href : '';
-    const sessionId = /\/session\/([^/?]+)/.exec(href)?.[1] ?? '';
+    const sessionId = (latest?.kind === 'started' && readRouteSessionId(latest.href)) || '';
     const session = useSession(sessionId, serverId);
     const title = session ? readSessionDisplayTitleField(session).value : null;
     // The launch settles its first message failed with the typed reason: then the Session did not start,
@@ -92,7 +91,7 @@ export function useNewSessionBackgroundLaunchStatus(actions: Readonly<{
                 transitionKey: latest.href,
                 action: {
                     label: t('common.open'),
-                    onPress: () => { newSessionBackgroundLaunches.dismiss(); openSession(latest.href); },
+                    onPress: () => openSession(latest.href),
                     testID: 'new-session-docked-open',
                 },
             };

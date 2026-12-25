@@ -8,7 +8,7 @@ import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { useIsMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { useResolveNewSessionOrdinaryEntryRoute } from './newSessionOrdinaryEntryRoute';
-import { newSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
+import { newSessionBackgroundLaunches, readRouteSessionId, useNewSessionBackgroundLaunches } from '@/components/sessions/new/modules/newSessionBackgroundLaunches';
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
 import { holdNewSessionPickerReturn } from './newSessionPickerReturns';
 import { requestHomeNewSessionComposerFocus } from './newSessionComposerFocus';
@@ -112,6 +112,16 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         setCollapsed(true);
         setLeaving(false);
     }, [close, isMobileLayout]);
+    // However the person opens the Session that just started (Open, the sidebar, a tab, the Inbox, a link), the
+    // announcement is done and the dock makes way for it, its next draft kept.
+    const { latest } = useNewSessionBackgroundLaunches();
+    const startedSessionShown = latest?.kind === 'started' && readRouteSessionId(latest.href) !== null
+        && readRouteSessionId(latest.href) === readRouteSessionId(pathname);
+    React.useLayoutEffect(() => {
+        if (!startedSessionShown) return;
+        newSessionBackgroundLaunches.dismiss();
+        collapse();
+    }, [collapse, startedSessionShown]);
     const open = React.useCallback((params?: Readonly<Record<string, unknown>>, forceFresh = false, opener?: unknown) => {
         const parsed = readNewSessionRouteParams(params ?? {});
         const seededParams = Object.keys(parsed).length > 0 ? parsed : undefined;

@@ -31,7 +31,8 @@ vi.mock('@/components/sessions/pending/useManagedPendingWakeObservation', () => 
     useManagedPendingWakeObservation: () => ({ kind: 'idle' as const, machine: null }),
 }));
 
-vi.mock('@/components/sessions/new/modules/newSessionBackgroundLaunches', () => ({
+vi.mock('@/components/sessions/new/modules/newSessionBackgroundLaunches', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/new/modules/newSessionBackgroundLaunches')>(),
     newSessionBackgroundLaunches: { dismiss: vi.fn() },
     useNewSessionBackgroundLaunches: () => ({
         starting: 0,
