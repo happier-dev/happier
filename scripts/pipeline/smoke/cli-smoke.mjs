@@ -12,80 +12,18 @@ import { assertCliManagedRuntimeTarballCoherence } from '../npm/cli-managed-runt
 import { resolveCliPublicationBuildSteps } from '../../../apps/cli/scripts/buildPublication.mjs';
 import { resolveInstalledBinPath } from './resolveInstalledBinPath.mjs';
 import { resolveWindowsCommandInvocation } from '../lib/windows/resolveWindowsCommandInvocation.mjs';
-
-const EXPECTED_PROVIDER_PROJECTIONS = Object.freeze([
-  Object.freeze({
-    packageName: '@happier-dev/plugins-cliproxyapi',
-    pluginId: 'happier.provider.cliproxyapi',
-    localId: 'cliproxyapi',
-    providerId: 'cliproxyapi',
-  }),
-  Object.freeze({
-    packageName: '@happier-dev/plugins-deepseek',
-    pluginId: 'happier.provider.deepseek',
-    localId: 'deepseek',
-    providerId: 'deepseek',
-  }),
-  Object.freeze({
-    packageName: '@happier-dev/plugins-lmstudio',
-    pluginId: 'happier.provider.lmstudio',
-    localId: 'lmstudio',
-    providerId: 'lmstudio',
-  }),
-  Object.freeze({
-    packageName: '@happier-dev/plugins-ollama',
-    pluginId: 'happier.provider.ollama',
-    localId: 'ollama',
-    providerId: 'ollama',
-  }),
-  Object.freeze({
-    packageName: '@happier-dev/plugins-openai-models',
-    pluginId: 'happier.provider.openai',
-    localId: 'openai',
-    providerId: 'openai',
-  }),
-  Object.freeze({
-    packageName: '@happier-dev/plugins-openrouter',
-    pluginId: 'happier.provider.openrouter',
-    localId: 'openrouter',
-    providerId: 'openrouter',
-  }),
-  Object.freeze({
-    packageName: '@happier-dev/plugins-zai',
-    pluginId: 'happier.provider.zai',
-    localId: 'zai',
-    providerId: 'zai',
-  }),
-]);
-
-const EXPECTED_PROVIDER_MATERIALIZERS = Object.freeze([
-  Object.freeze({
-    agentId: 'claude',
-    packageName: '@happier-dev/plugins-claude',
-    protocol: 'anthropic',
-    materialization: 'spawnEnv',
-  }),
-  Object.freeze({
-    agentId: 'codex',
-    packageName: '@happier-dev/plugins-codex',
-    protocol: 'openai-responses',
-    materialization: 'engineConfig',
-  }),
-  Object.freeze({
-    agentId: 'opencode',
-    packageName: '@happier-dev/plugins-opencode',
-    protocol: 'openai-chat',
-    materialization: 'configFile',
-  }),
-]);
+import {
+  assertProviderManifest,
+  assertProviderMaterializer,
+  assertRegistryProviders,
+  assertSmoke,
+  EXPECTED_PROVIDER_MATERIALIZERS,
+  EXPECTED_PROVIDER_PACKAGES,
+} from './cli-smoke-expectations.mjs';
 
 function fail(message) {
   console.error(message);
   process.exit(1);
-}
-
-function assertSmoke(condition, message) {
-  if (!condition) throw new Error(message);
 }
 
 /**
@@ -276,11 +214,11 @@ function resolveInstalledCliPackageRoot(prefixDir, binPath) {
 }
 
 function findSingleGeneratedRegistryChunk(distDir) {
-  const matches = fs.readdirSync(distDir)
-    .filter((name) => /^createResolvedContributionRegistry-.*\.mjs$/.test(name));
+  const matches = fs.readdirSync(distDir).filter((name) => name.endsWith('.mjs')
+    && fs.readFileSync(path.join(distDir, name), 'utf8').includes('function getResolvedContributionRegistry('));
   assertSmoke(
     matches.length === 1,
-    `Expected exactly one installed generated contribution-registry chunk, found ${matches.length}`,
+    `Expected exactly one installed chunk with the contribution registry, found ${matches.length}`,
   );
   return path.join(distDir, matches[0]);
 }
@@ -296,12 +234,6 @@ function hasExactProperty(value, propertyName, seen = new Set()) {
   return false;
 }
 
-function compareProviderProjection(left, right) {
-  const leftKey = `${left.pluginId}/${left.localId}`;
-  const rightKey = `${right.pluginId}/${right.localId}`;
-  return leftKey < rightKey ? -1 : leftKey > rightKey ? 1 : 0;
-}
-
 async function verifyInstalledProviderArtifact({ prefixDir, binPath, dryRun }) {
   if (dryRun) {
     console.log(`[dry-run] verify installed Provider artifact under ${prefixDir}`);
@@ -315,7 +247,7 @@ async function verifyInstalledProviderArtifact({ prefixDir, binPath, dryRun }) {
   const dependencies = cliPackageJson.dependencies ?? {};
   const bundledDependencies = new Set(cliPackageJson.bundledDependencies ?? []);
 
-  for (const provider of EXPECTED_PROVIDER_PROJECTIONS) {
+  for (const provider of EXPECTED_PROVIDER_PACKAGES) {
     assertSmoke(
       Object.prototype.hasOwnProperty.call(dependencies, provider.packageName),
       `Installed CLI dependency metadata is missing ${provider.packageName}`,
@@ -336,16 +268,7 @@ async function verifyInstalledProviderArtifact({ prefixDir, binPath, dryRun }) {
     const providerManifestModule = await import(
       pathToFileURL(path.join(providerPackageRoot, 'dist', 'manifest.js')).href
     );
-    const providerManifest = providerManifestModule.PLUGIN_MANIFEST;
-    assertSmoke(
-      providerManifest?.id === provider.pluginId,
-      `Installed Provider package ${provider.packageName} has unexpected plugin id ${providerManifest?.id}`,
-    );
-    const contributedProviders = providerManifest.contributes?.providers ?? [];
-    assertSmoke(
-      contributedProviders.length === 1 && contributedProviders[0]?.id === provider.providerId,
-      `Installed Provider package ${provider.packageName} has unexpected Provider contributions`,
-    );
+    assertProviderManifest(providerManifestModule.PLUGIN_MANIFEST, provider);
   }
 
   const registryChunk = findSingleGeneratedRegistryChunk(path.join(cliPackageRoot, 'dist'));
@@ -358,19 +281,7 @@ async function verifyInstalledProviderArtifact({ prefixDir, binPath, dryRun }) {
     'Installed generated registry chunk does not expose the CLI contribution projection owner',
   );
   const registry = getResolvedContributionRegistry();
-  const actualProviders = registry.providers.map((entry) => ({
-    packageName: EXPECTED_PROVIDER_PROJECTIONS.find((candidate) => (
-      candidate.pluginId === entry.pluginId && candidate.localId === entry.identity?.localId
-    ))?.packageName ?? null,
-    pluginId: entry.pluginId,
-    localId: entry.identity?.localId,
-    providerId: entry.definition?.id,
-  })).sort(compareProviderProjection);
-  const expectedProviders = [...EXPECTED_PROVIDER_PROJECTIONS].sort(compareProviderProjection);
-  assertSmoke(
-    JSON.stringify(actualProviders) === JSON.stringify(expectedProviders),
-    `Installed CLI Provider projection mismatch: ${JSON.stringify(actualProviders)}`,
-  );
+  assertRegistryProviders(registry);
   assertSmoke(
     registry.providers.every((entry) => (
       entry.provenance === 'first_party' && entry.source?.kind === 'bundled'
@@ -428,58 +339,11 @@ async function verifyInstalledProviderArtifact({ prefixDir, binPath, dryRun }) {
       `Installed ${materializer.agentId} plugin activation exports are unavailable`,
     );
 
-    let activation = null;
-    try {
-      activation = await createPluginTestkit({
-        manifest: agentPluginModule.PLUGIN_MANIFEST,
-        module: { activate: agentPluginModule.activate },
-      });
-      const adapter = activation.registration('agents', materializer.agentId)?.providerBinding;
-      assertSmoke(
-        adapter?.v === 1,
-        `Installed ${materializer.agentId} activation did not register its Provider adapter`,
-      );
-
-      const agentTargetKey = `backend:${materializer.agentId}`;
-      const connectionId = 'pc_provider_artifact_smoke';
-      const prepared = adapter.prepare({ v: 1, agentTargetKey, connectionId });
-      const materialized = await adapter.materialize({
-        binding: {
-          v: 1,
-          agentTargetKey,
-          selection: {
-            connectionId,
-            model: { id: 'provider-artifact-smoke-model' },
-          },
-          contributionKey: null,
-          endpoint: {
-            endpointTemplateId: 'provider-artifact-smoke',
-            normalizedUrl: 'https://example.invalid/v1',
-            protocol: materializer.protocol,
-            publicHeaders: {},
-          },
-          runtimeCredentialTransport: null,
-          compatibilityFingerprint: 'provider-artifact-smoke',
-        },
-        prepared,
-        credential: { kind: 'none' },
-      });
-      assertSmoke(
-        prepared.materialization === materializer.materialization
-          && materialized?.kind === materializer.materialization,
-        `Installed ${materializer.agentId} Provider materializer returned an unexpected shape`,
-      );
-      assertSmoke(
-        JSON.stringify(materialized).includes('https://example.invalid/v1'),
-        `Installed ${materializer.agentId} Provider materializer did not consume the resolved endpoint`,
-      );
-    } finally {
-      await activation?.dispose();
-    }
+    await assertProviderMaterializer({ createPluginTestkit, plugin: agentPluginModule, expected: materializer });
   }
 
   console.log(
-    `[smoke] Installed Provider artifact verified: ${EXPECTED_PROVIDER_PROJECTIONS.length} projections/packages and ${EXPECTED_PROVIDER_MATERIALIZERS.length} materializers.`,
+    `[smoke] Installed Provider artifact verified: ${EXPECTED_PROVIDER_PACKAGES.length} packages and ${EXPECTED_PROVIDER_MATERIALIZERS.length} materializers.`,
   );
 }
 
@@ -490,6 +354,7 @@ async function main() {
       'package-dir': { type: 'string', default: 'apps/cli' },
       'workspace-name': { type: 'string', default: '@happier-dev/cli' },
       'skip-build': { type: 'string', default: 'false' },
+      tarball: { type: 'string', default: '' },
       'dry-run': { type: 'boolean', default: false },
     },
     allowPositionals: false,
@@ -520,7 +385,10 @@ async function main() {
     npm_config_fund: 'false',
   };
 
-  if (!skipBuild) {
+  // An existing pack is only installed and tried: a late fault then doesn't cost another build.
+  const existingTarball = String(values.tarball ?? '').trim();
+  if (existingTarball && !dryRun && !fs.existsSync(existingTarball)) fail(`packed CLI not found: ${existingTarball}`);
+  if (!skipBuild && !existingTarball) {
     buildSmokePackage(opts, { absPkgDir, workspaceName, repoRoot });
   }
 
@@ -528,7 +396,7 @@ async function main() {
     fs.mkdirSync(npmCacheDir, { recursive: true });
     fs.writeFileSync(npmUserConfigPath, '', 'utf8');
   }
-  const tgzPath = npmPack(absPkgDir, packDir, opts);
+  const tgzPath = existingTarball ? path.resolve(existingTarball) : npmPack(absPkgDir, packDir, opts);
   console.log(`[smoke] Packed CLI artifact: ${tgzPath}`);
 
   run(opts, 'npm', [

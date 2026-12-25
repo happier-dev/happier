@@ -1154,6 +1154,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           'package-dir': { type: 'string', default: 'apps/cli' },
           'workspace-name': { type: 'string', default: '@happier-dev/cli' },
           'skip-build': { type: 'string', default: 'false' },
+          tarball: { type: 'string', default: '' },
           'dry-run': { type: 'boolean', default: false },
         },
         allowPositionals: false,
@@ -1175,6 +1176,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           workspaceName,
           '--skip-build',
           skipBuild,
+          ...(values.tarball ? ['--tarball', String(values.tarball)] : []),
           ...(dryRun ? ['--dry-run'] : []),
         ],
       });

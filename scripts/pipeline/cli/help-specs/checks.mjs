@@ -72,11 +72,12 @@ export const COMMAND_HELP_CHECKS = {
   'smoke-cli': {
     summary: 'Run the CLI smoke test (sanity-check a built CLI package).',
     usage:
-      'node scripts/pipeline/run.mjs smoke-cli [--package-dir <dir>] [--workspace-name <name>] [--skip-build true|false] [--dry-run]',
+      'node scripts/pipeline/run.mjs smoke-cli [--package-dir <dir>] [--workspace-name <name>] [--skip-build true|false] [--tarball <file>] [--dry-run]',
     options: [
       '--package-dir <dir>               (default: apps/cli).',
       '--workspace-name <name>           (default: @happier-dev/cli).',
       '--skip-build <bool>               true|false (default: false).',
+      '--tarball <file>                  Try this packed CLI; nothing is built or packed.',
       '--dry-run',
     ],
     bullets: ['Useful before publishing npm packages or CLI binaries.'],
