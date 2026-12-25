@@ -1932,7 +1932,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
                 owner: { kind: 'account', accountId: fixture.scope.accountId }, contentEncryptionMode: 'plain', launch,
                 hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } }), name: 'Box' } });
         writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Reply once', targetServerId: fixture.scope.serverId,
-            selectedMachineId: null, selectedPath: '', agentType: 'claude', agentTarget: bundledTarget, acpSessionModeId: null,
+            selectedMachineId: null, selectedPath: '', agentType: 'claude', backendTarget: bundledTarget, acpSessionModeId: null,
             selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1, managedMachineSelection } });
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
         const composer = () => {

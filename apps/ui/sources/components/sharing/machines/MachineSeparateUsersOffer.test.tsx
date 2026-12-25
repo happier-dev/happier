@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionOperationSnapshotV1, type MachineAgentIsolationPreviewResultV1 } from '@happier-dev/protocol';
-import { createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
 import { useMachineGuestExecution } from '@/hooks/machine/useMachineGuestExecution';
 import { t } from '@/text';
 import { MachineSeparateUsersOffer, SeparateUsersChangeStep, useSeparateUsersChange } from './MachineSeparateUsersOffer';
@@ -266,7 +266,7 @@ describe('separate users reviewed setup', () => {
         const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
         const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-        const stopped = Promise.withResolvers<void>();
+        const stopped = createDeferred<void>();
         const operation = { version: 1, operationId: 'asking-isolation', revision: 1, actionId: 'machines.agentIsolation.set', state: 'running',
             scope: { accountId: 'owner', machineId: 'machine' }, title: 'Change Agent isolation', createdAt: 100, startedAt: 100,
             cancellation: 'supported' } as const;

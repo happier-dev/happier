@@ -674,7 +674,7 @@ describe('memberCliRuntime mutagen agent publishing and resolution', () => {
     };
     const makeEffects = (prepareSyncEngine: () => Promise<unknown>) => createDaemonAgentIsolationEffects({
       getMachineClient: () => null,
-      adminAccess: { target: () => null, observer: { read: () => observation, inspect: async () => ({ observation, checkedAt: 1 }) } },
+      adminAccess: { target: () => null, observer: { read: () => observation, readDaemonIdentity: async () => observation, inspect: async () => ({ observation, checkedAt: 1 }) } },
       readRoots: () => [], trackedSessions: new Map(), protectedRoots: [], privateRoots: [installHome],
       releaseChannel: 'stable', prepareSyncEngine,
     });

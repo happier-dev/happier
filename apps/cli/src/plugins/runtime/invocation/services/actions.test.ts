@@ -74,7 +74,8 @@ import {
 
 type TestActionExecutorOverrides = Partial<Pick<
     ActionExecutorDeps,
-    'pluginPermissionGrantAction'
+    'machineRolesAction'
+    | 'pluginPermissionGrantAction'
     | 'sessionPermissionRespond'
     | 'sessionUserActionAnswer'
     | 'pluginWebhookAction'

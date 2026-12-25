@@ -1399,12 +1399,13 @@ describe('mounted managed configurator', () => {
     const { installPortableAccountPluginForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
     const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
     const accountLifetime = captureActiveServerAccountScopeLifetime();
+    if (!accountLifetime) throw new Error('Expected the signed-in Account of this fixture');
     const selected = await readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(manifest.id);
     if (selected.kind !== 'available') throw new Error(`Expected the provider's App code: ${selected.code}`);
     const installed = await installPortableAccountPluginForTest({ manifest: PLUGIN.manifest, accountLifetime, publishProjection: true,
       origin: { ...accountLifetime.scope, custodyId: selected.custodyId, sourceCustody: selected.sourceCustody },
       activate: api => PLUGIN.activateAccount({ ...api, actions: { ...api.actions, register: (id, run) =>
-        api.actions.register(id, id === 'check' ? async () => ({ available: true }) : run) } },
+        id === 'check' ? api.actions.register(id, async () => ({ available: true })) : api.actions.register(id, run) } },
       { artifactId: 'account-runtime', exportName: 'activateAccount' }) });
     onTestFinished(() => installed.dispose());
     const { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema } =

@@ -7,7 +7,7 @@ it('keeps why a step could not start when the sandbox its Workflow names was rem
  const removed = { kind: 'sandbox' as const, configuredSandboxId: 'removed', lifecycle: 'fresh' as const, provisioner: { pluginId: 'acme.compute', localId: 'vm' }, presetId: 'preset' };
  let refusal: unknown;
  try {
-  resolveSessionSpawnIsolation({}, { isolationPolicyV1: machineIsolationMetadataFieldV1.defaultValue() }, undefined, { kind: 'machine', configuredSandbox: removed });
+  resolveSessionSpawnIsolation({}, { isolationPolicyV1: machineIsolationMetadataFieldV1.defaultValue() }, undefined, { kind: 'machine', target: { serverId: 'home', machineId: 'm' }, configuredSandbox: removed });
  } catch (error) { refusal = error; }
  const { errorCode, error, failureCause } = normalizeActionExecutorThrownError(refusal, 'session.spawn_new');
  const result = readWorkflowSessionStartupError({ version: 1, operationId: 'op', revision: 1, actionId: 'session.spawn_new', state: 'failed', scope: { accountId: 'a', machineId: 'm' }, title: 'Spawn', createdAt: 1, settledAt: 2, cancellation: 'supported', error: { errorCode, error, ...(failureCause ? { failureCause } : {}) } });

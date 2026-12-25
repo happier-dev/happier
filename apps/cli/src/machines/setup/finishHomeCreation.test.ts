@@ -65,7 +65,7 @@ it('starts the Session exactly as the App handed it over, so nothing goes back t
   });
 
   await finishHomeCreation({ credentials: { token, encryption: null }, serverHttpBaseUrl: 'https://home.example', homeId, machineId,
-    isCurrent: () => true, signal: new AbortController().signal, finishSetup: async () => null });
+    isCurrent: async () => true, signal: new AbortController().signal, finishSetup: async () => null });
 
   expect(settled).toEqual([]);
   expect(starts).toEqual([expect.objectContaining({

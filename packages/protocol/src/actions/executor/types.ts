@@ -287,6 +287,7 @@ import type {
   PluginWebhookEndpointCheckCorrespondenceInputV1,
   PluginWebhookEndpointCredentialConfigureInputV1,
   PluginWebhookEndpointCredentialFinishRotationInputV1,
+  PluginWebhookEndpointRoutingPolicyUpdateInputV1,
   PluginWebhookEndpointCredentialRotateInputV1,
   PluginWebhookEndpointDiscordRequestInputV1,
   PluginWebhookEndpointEnsureInputV1,
@@ -598,7 +599,8 @@ export type PluginWebhookActionArgs = Readonly<{
     | PluginWebhookDeliveryDiscardInputV1
     | PluginWebhookEndpointCredentialConfigureInputV1
     | PluginWebhookEndpointCredentialRotateInputV1
-    | PluginWebhookEndpointCredentialFinishRotationInputV1;
+    | PluginWebhookEndpointCredentialFinishRotationInputV1
+    | PluginWebhookEndpointRoutingPolicyUpdateInputV1;
   caller: NonNullable<ActionExecutorContext['actionCaller']>;
   /** Sent with a person-only operation that no present person started, so the Home can refuse it. */
   authorityCeiling?: 'account_automation';

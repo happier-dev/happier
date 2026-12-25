@@ -547,6 +547,7 @@ describe('workflow Session step executor', () => {
       provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' }, protocol: 'https',
     } });
+    if (projectFiles.kind !== 'git_clone') throw new Error('Expected the preset to clone its repository');
     const runtimeChoice = { projectFiles };
     const create = createProductionFreshWorkflowSessionConversation({ credentials,
       serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: 'private-clone-run',

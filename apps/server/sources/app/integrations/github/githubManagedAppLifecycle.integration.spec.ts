@@ -188,7 +188,7 @@ it.each(['home', 'team'] as const)('opens a private repository of a %s App only 
         const listed = await listGitHubAppCloneSources({ requesterAccountId, authentication: PRESENT_USER,
             input: { kind: 'repositories', installationId: installation.id, ...(search ? { search } : {}) },
             signal: new AbortController().signal });
-        return 'repositories' in listed ? listed.repositories.map(row => row.nameWithOwner) : listed;
+        return 'repositories' in listed && listed.repositories ? listed.repositories.map(row => row.nameWithOwner) : listed;
     };
     const calls = serveGitHubRepositories({ repositories: [PRIVATE_REPOSITORY, PUBLIC_REPOSITORY],
         readers: { 'Acme/secret': [await linkedGitHubUserId(reader)] } });

@@ -410,7 +410,7 @@ describe('resolveWorkflowWorkspace', () => {
     const blocks = { agent: [{ kind: 'step', id: 'work' }], command: [{ kind: 'action', id: 'work', actionId: 'machines.command.run', input: {} }],
       message: [{ kind: 'action', id: 'work', actionId: 'session.message.send', input: {} }] }[row.block] as unknown as WorkflowBlock[];
     await expect(prepareWorkflowAcceptedWorkspaceTarget({
-      projectTarget: { machineId: 'machine-1', directory: 'directory' in row ? row.directory : '~' },
+      projectTarget: { machineId: 'machine-1', directory: ('directory' in row ? row.directory : undefined) ?? '~' },
       withoutFolder: 'withoutFolder' in row,
       definition: { version: 1, inputs: [], defaults: {}, blocks },
       env: { HOME: '/home/daemon' }, platform: 'linux', pathIsDirectory: async () => true, inspectLocation: async () => null,

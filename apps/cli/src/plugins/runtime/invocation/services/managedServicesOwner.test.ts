@@ -1163,7 +1163,7 @@ describe('managed-services SVC09 owner', () => {
             expect(owner.machineServiceRows.read(handle!)).toMatchObject({ serviceId: declaration.identity.serviceId, identity: declaration.identity,
                 authority: 'infrastructure', lifecyclePurpose: 'infrastructure', native: { phase: 'running' }, capabilities: { start: false, stop: false, restart: false } });
             // An observed system service (a VPN, a proxy) isn't Happier's work: it must not keep a cloud computer awake.
-            expect((await owner.activity.read()).items).toEqual([]);
+            expect(await owner.activity.read()).toMatchObject({ items: [] });
             await owner.reconcileInfrastructureServices(target, [{ ...declaration }]);
             expect(owner.listInfrastructureServices()).toEqual([handle]);
             expect(changes).toEqual(['running']);

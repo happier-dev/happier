@@ -227,7 +227,7 @@ describe('inactive Session in the admitted frame realm', () => {
             await sync.create(credentials, encryption.encryption, undefined, {
                 scope: { kind: 'embedSession', sessionId: 's1' }, endpointUrl: 'https://session-pane.test',
                 accountId: 'account-a', accountMode: 'plain', approvalGranted: false,
-                composerOptionsInput: {}, composerOptionsGrant: grant, isCurrent: () => true,
+                composerOptionsGrant: grant, isCurrent: () => true,
             });
             expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)).toBeNull();
             const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn() };
@@ -341,7 +341,7 @@ describe('inactive Session in the admitted frame realm', () => {
         try {
             await sync.create(credentials, encryption.encryption, undefined, {
                 scope: { kind: 'embedSession', sessionId: 's1' }, endpointUrl, accountId: 'account-a', accountMode: encrypted ? 'e2ee' : 'plain', sessionKey, approvalGranted: false,
-                composerOptionsInput: {}, composerOptionsGrant: grant, isCurrent: () => true,
+                composerOptionsGrant: grant, isCurrent: () => true,
             });
             const binding = resolveAdmittedEmbedServerCredentialAccountScope(endpointUrl);
             if (binding.kind !== 'bound' || !binding.lifetime) throw new Error('Frame admission has no current lifetime');
