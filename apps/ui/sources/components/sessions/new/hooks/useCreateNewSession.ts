@@ -1805,7 +1805,8 @@ export function useCreateNewSession(params: Readonly<{
                     serverId: latestResolvedTargetServerId,
                     selectedPath: latestEffectiveSelectedPath,
                     directoryKind: latest.directoryKind,
-                    selectedMachineMetadata: latest.selectedMachine?.metadata,
+                    // "~" stays the same choice when the computer reports its home folder anew.
+                    selectedMachineMetadata: current.selectedMachine?.metadata,
                     selectedProfileId: latest.selectedProfileId,
                 });
             };

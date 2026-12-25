@@ -2220,6 +2220,33 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(hook.getCurrent().managedMachineCreationProgress.kind).not.toBe('failed');
         } finally { await hook.unmount(); }
     });
+    it.each([
+        { change: 'the computer reports another home folder', opens: true },
+        { change: 'the person chooses another folder', opens: false },
+    ])('opens the Session started in ~ unless its place was changed: $change', async ({ opens }) => {
+        const machine = createMachineFixture({ id: 'm1', storageMode: 'plain' });
+        const metadata = { host: 'new-computer', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/first/.happier', homeDir: '/home/first' };
+        const hook = await mount(await readCurrentProjection(), { selectedPath: '~', selectedMachine: { ...machine, metadata } });
+        const created: string[] = [];
+        try {
+            let send: Promise<void> | undefined;
+            await act(async () => { send = startCreation(hook, { initialMessage: 'skip',
+                afterCreated: async session => { created.push(session.sessionId); } }); });
+            await vi.waitFor(() => expect(spawnRequests).toHaveLength(1));
+            await hook.rerender({ ...hook.params, ...(opens
+                ? { selectedMachine: { ...machine, metadata: { ...metadata, homeDir: '/home/second' } } }
+                : { selectedPath: '~/elsewhere' }) });
+            const { storage } = await import('@/sync/domains/state/storageStore');
+            storage.getState().applySessions([createSessionFixture({ id: 'created-session', serverId: runtime.serverId,
+                metadata: { machineId: 'm1', path: '/home/first', host: 'new-computer' } })]);
+            spawnResult.resolve({ type: 'success', disposition: 'created', sessionId: 'created-session',
+                executionTarget: { serverId: runtime.serverId, machineId: 'm1' },
+                organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } });
+            await act(async () => { await send; });
+            expect(created).toEqual(opens ? ['created-session'] : []);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps post-create follow-up alive across route unmount and retires it with the captured Account', async () => {
         const hook = await mount(await readCurrentProjection());
         const entered = createDeferred<void>();
