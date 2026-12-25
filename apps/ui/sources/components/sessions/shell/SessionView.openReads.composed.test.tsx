@@ -13,6 +13,7 @@ import { DestinationInstanceHost } from '@/components/appShell/workspace/Destina
 import { SessionDestinationBody } from './SessionDestinationBody';
 import { PaneColumnsHost } from '@/components/appShell/panes/PaneColumnsHost';
 import { storage } from '@/sync/domains/state/storageStore';
+import { createSessionRouteServerScope, listSessionRouteHomeServerIds } from '@/hooks/session/sessionRouteServerScope';
 import { sync } from '@/sync/sync';
 import { hasCurrentSessionTurnsProjection } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
 import { getSessionSurfaceVisibilitySnapshot } from '@/sync/domains/session/sessionSurfaceVisibility';
@@ -1038,6 +1039,45 @@ it('a Session switch inside one workspace tab mounts the new Session view once, 
             expect(mounts.get(name) ?? 0, `${name} ${summary}`).toBe(1);
         }
         for (const name of ['SessionViewerDestinationScope', 'DestinationInstanceHost', 'DestinationNavigationChrome', 'HeaderActionsScope']) {
+            expect(mounts.get(name) ?? 0, `${name} ${summary}`).toBe(0);
+        }
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('keeps the drawn Session page when the Home of its bare address becomes known', async () => {
+    installShippedNativeFrameScheduler();
+    const id = 'late-home';
+    coldOpenId = id;
+    coldOpenRead = createDeferred<void>();
+    coldOpenRead.resolve();
+    serveColdTranscriptInBatch = true;
+    // Several Homes are saved, so only a Session list says which one holds a bare address.
+    expect(createSessionRouteServerScope({ id }, storage.getState(), { homeServerIds: listSessionRouteHomeServerIds() }).serverId).toBeNull();
+    const counts = createCommittedFiberRenderCounter();
+    let readRoot: (() => ReturnType<ReturnType<typeof readTestRendererRoot>>) | null = null;
+    const navigation = { push: () => {}, replace: () => {}, back: () => {} };
+    const body = <SessionDestinationBody />;
+    const tab = (serverId?: string) => <React.Profiler id="session-tab" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
+        <DestinationInstanceHost tabId="late-home-tab" ref={{ kind: 'session', params: { id, ...(serverId ? { serverId } : {}) } }}
+            pathname={`/session/${id}`} focused visible navigation={navigation}>
+            {body}
+        </DestinationInstanceHost>
+    </React.Profiler>;
+    const screen = await renderScreen(tab(), { wrapper: runtime.Wrapper });
+    try {
+        await act(async () => { await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Turn 1')); });
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        readRoot = readTestRendererRoot(screen.tree.root);
+        counts.start();
+        await screen.update(tab(runtime.serverId));
+        await flushHookEffects({ cycles: 5, turns: 5 });
+        counts.stop();
+        expect(screen.getTextContent()).toContain('Turn 1');
+        const { mounts } = counts.read();
+        const summary = JSON.stringify(Object.fromEntries([...mounts].sort((a, b) => b[1] - a[1]).slice(0, 40)));
+        for (const name of ['SessionViewerDestinationScope', 'SessionDestinationBody', 'SessionViewLoaded', 'ChatListContent']) {
             expect(mounts.get(name) ?? 0, `${name} ${summary}`).toBe(0);
         }
     } finally {

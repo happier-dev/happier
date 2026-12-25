@@ -57,14 +57,26 @@ export function SessionViewerDestinationScope(props: React.PropsWithChildren<Rea
     const owner = React.useMemo<DestinationSessionOwner>(() => ({ sessionId: props.sessionId, serverId: props.serverId, scope }),
         [props.serverId, props.sessionId, scope]);
     // Keep the Home binding on a retarget. The Board and its children own state for one exact Session.
-    const boardKey = props.serverId ? sessionAddressKey({ sessionId: props.sessionId, serverId: props.serverId }) : props.sessionId;
     return <DestinationViewerContext.Provider value={owner}>
         <ServerCredentialAccountScopeBindingProvider serverId={props.serverId} state={credentialScope}>
-            <SessionBoardControllerProvider key={boardKey} sessionId={props.sessionId} serverId={props.serverId}>
+            <DestinationBoardOwner key={props.sessionId} sessionId={props.sessionId} serverId={props.serverId}>
                 {props.children}
-            </SessionBoardControllerProvider>
+            </DestinationBoardOwner>
         </ServerCredentialAccountScopeBindingProvider>
     </DestinationViewerContext.Provider>;
+}
+
+/**
+ * A page opened before its Home was known already runs the Board its own shell mounted. That shell keeps it:
+ * taking the Board over once the Home is known would build the drawn page a second time.
+ */
+function DestinationBoardOwner(props: React.PropsWithChildren<Readonly<{ sessionId: string; serverId: string | null }>>) {
+    const [shellOwnsBoard] = React.useState(props.serverId === null);
+    const serverId = shellOwnsBoard ? null : props.serverId;
+    return <SessionBoardControllerProvider key={serverId ? sessionAddressKey({ sessionId: props.sessionId, serverId }) : props.sessionId}
+        sessionId={props.sessionId} serverId={serverId}>
+        {props.children}
+    </SessionBoardControllerProvider>;
 }
 
 function useMatchingSessionDestinationOwner(sessionId: string, serverId: string | null): DestinationSessionOwner | null {

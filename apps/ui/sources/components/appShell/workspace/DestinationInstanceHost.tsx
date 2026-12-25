@@ -25,7 +25,7 @@ import { HostedSessionRouteQualification } from '@/components/sessions/shell/Hos
 const LazySessionViewerDestinationScope = retryableLazy<React.ComponentProps<typeof import('@/components/sessions/viewer/SessionViewerDestinationScope')['SessionViewerDestinationScope']>>(
     () => import('@/components/sessions/viewer/SessionViewerDestinationScope').then((module) => ({ default: module.SessionViewerDestinationScope })),
 );
-import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { DestinationInstanceContext, DestinationHeaderOptionsContext, useDestinationFocus, useDestinationInstance, useDestinationInstanceIdentity, useDestinationInstanceKey, useHasDestinationRoute, type DestinationInstanceContextValue, type DestinationNavigation } from './destinationInstanceContext';
 export { useDestinationInstanceKey, useDestinationNavigation, type DestinationNavigation } from './destinationInstanceContext';
 
@@ -120,7 +120,9 @@ export function DestinationInstanceHost(props: Readonly<{
     const match = matchWorkspaceDestinationRoute(props.pathname);
     const sessionRoute = props.ref.kind === 'session' || props.ref.kind === 'sessionDetails'
         || match?.routeKey.startsWith('session/[id]/') === true;
-    const sessionAddress = sessionRoute ? normalizeSessionAddress(props.ref.params.serverId, props.ref.params.id) : null;
+    const sessionId = sessionRoute ? normalizeSessionId(props.ref.params.id) || null : null;
+    // A bare address gets its Home later. The page is drawn in the same place either way, so it stays when that happens.
+    const sessionServerId = props.ref.params.serverId?.trim() || null;
     const baseOptions = resolveRootStackRouteOptions(rootOptions, match ? workspaceRouteFiles[match.routeKey] : undefined) ?? EMPTY_SCREEN_OPTIONS;
     const focused = props.focused && props.visible;
     const query = React.useCallback(() => focused, [focused]);
@@ -135,13 +137,11 @@ export function DestinationInstanceHost(props: Readonly<{
         ...(props.navigation ? { navigation: props.navigation } : {}),
         ...(props.stackOwned ? { stackOwned: true as const } : {}),
     }), [focused, isFocused, props.navigation, props.pathname, props.ref, props.stackOwned, props.tabId, props.visible]);
-    const sessionId = sessionAddress?.sessionId ?? null;
-    const sessionServerId = sessionAddress?.serverId ?? null;
     const qualify = sessionRoute && !props.ref.params.serverId && props.navigation ? props.navigation.replace : null;
     // A tab switch moves only focus and visibility: they reach readers through the contexts above, so the
     // chrome, the Session scope and the body below keep their elements and do not render.
     const body = React.useMemo(() => {
-        const scoped = sessionId !== null && sessionServerId !== null ? (
+        const scoped = sessionId !== null ? (
             <React.Suspense fallback={null}>
                 <LazySessionViewerDestinationScope sessionId={sessionId} serverId={sessionServerId}>
                     {props.children}
