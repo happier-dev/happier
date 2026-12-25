@@ -385,6 +385,31 @@ describe('the story rail\'s live agent', () => {
     ]);
   });
 
+  it('offers the choices an Agent brought itself, and answers with the one pressed', async () => {
+    const choice = (id: string, label: string, decision: 'approved' | 'approved_for_session' | 'denied', scope: 'once' | 'session' | 'localPersistent') => ({
+      id, label, decision, scope, response: { approved: decision !== 'denied' },
+    });
+    const rail = await mountRail([], {
+      ...SESSION,
+      pendingPermissions: SESSION.pendingPermissions.map((request) => ({ ...request, answers: [], nativeChoices: {
+        requirementId: 'requirement-1', source: 'opencode', choices: [
+          choice('allow', 'Allow once', 'approved', 'once'),
+          choice('always', 'Always allow this command', 'approved_for_session', 'localPersistent'),
+          choice('mode', 'Allow all edits', 'approved_for_session', 'session'),
+          choice('deny', 'Deny', 'denied', 'once'),
+        ],
+      }, nativeChoiceAvailability: [{ choiceId: 'mode', allowed: false }] })),
+    });
+    await act(async () => { await rail.press(await rail.findByRole('button', { name: 'Allow once' })); });
+    expect(answers).toEqual([expect.objectContaining({ sessionId: 'session-a', requestId: 'request-1',
+      nativeChoice: { requirementId: 'requirement-1', choiceId: 'allow' } })]);
+    await expect(rail.queryByText('Someone who can approve this Session has to answer.')).resolves.toBeUndefined();
+    await expect(rail.queryByRole('button', { name: 'Deny' })).resolves.toBeDefined();
+    // A lasting rule is decided in the Session, which shows what it covers; a choice this viewer may not take is not offered.
+    await expect(rail.queryByRole('button', { name: 'Always allow this command' })).resolves.toBeUndefined();
+    await expect(rail.queryByRole('button', { name: 'Allow all edits' })).resolves.toBeUndefined();
+  });
+
   it('explains missing approval authority without inventing answer controls', async () => {
     const rail = await mountRail([], {
       ...SESSION,

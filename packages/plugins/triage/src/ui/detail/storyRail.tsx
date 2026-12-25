@@ -21,7 +21,7 @@ import {
   type SessionStateReadV1,
 } from '@happier-dev/plugin-ui';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
-import type { PluginUiActionControlController, SessionPendingPermissionV1, SessionPermissionAnswerV1, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionControlController, SessionPendingPermissionV1, SessionPermissionAnswerV1, SessionPermissionResponseRequestV1, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TriageStoryLoadingLines, useTriageDetailReviewShown } from '@happier-dev/triage-sources/ui';
@@ -246,6 +246,14 @@ const ANSWER_COPY: Readonly<Record<SessionPermissionAnswerV1, Readonly<{ key: st
   deny: { key: 'plugins.triage.surface.detail.permission.deny', fallback: 'Deny' },
 });
 
+/** One answer the card offers, and what a press sends. */
+type PermissionChoice = Readonly<{
+  id: string;
+  title: string;
+  refuses: boolean;
+  response: Pick<SessionPermissionResponseRequestV1, 'answer' | 'nativeChoice'>;
+}>;
+
 /**
  * A waiting agent's permission request, above the story rail (r0.42).
  *
@@ -262,17 +270,31 @@ export function TriagePermissionCard(props: Readonly<{
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
-  const [pending, setPending] = React.useState<SessionPermissionAnswerV1 | null>(null);
+  const [pending, setPending] = React.useState<string | null>(null);
   const [refused, setRefused] = React.useState(false);
-  const answer = React.useCallback((choice: SessionPermissionAnswerV1) => {
-    setPending(choice);
+  const { nativeChoices, nativeChoiceAvailability } = props.request;
+  // An Agent that brings its own choices replaces the shared answers. A lasting rule is left to the Session's own
+  // prompt, which shows what it covers.
+  const choices: readonly PermissionChoice[] = nativeChoices === undefined
+    ? props.request.answers.map((choice) => ({
+      id: choice, title: text(ANSWER_COPY[choice].key, ANSWER_COPY[choice].fallback), refuses: choice === 'deny', response: { answer: choice },
+    }))
+    : nativeChoices.choices
+      .filter((choice) => choice.scope !== 'localPersistent' && choice.followUp === undefined
+        && nativeChoiceAvailability?.find((availability) => availability.choiceId === choice.id)?.allowed !== false)
+      .map((choice) => ({
+        id: choice.id, title: choice.label, refuses: choice.decision === 'denied' || choice.decision === 'abort',
+        response: { nativeChoice: { requirementId: nativeChoices.requirementId, choiceId: choice.id } },
+      }));
+  const answer = React.useCallback((choice: PermissionChoice) => {
+    setPending(choice.id);
     setRefused(false);
     void (async () => {
       try {
         const result = await host.respondToSessionPermission({
           sessionId: props.sessionId,
           requestId: props.request.requestId,
-          answer: choice,
+          ...choice.response,
         });
         if (result.status !== 'answered') setRefused(true);
       } catch {
@@ -307,7 +329,7 @@ export function TriagePermissionCard(props: Readonly<{
       })}
       footer={(
         <Stack gap="small">
-          {props.request.answers.length === 0 ? (
+          {choices.length === 0 ? (
             <Text
               variant="micro"
               tone="secondary"
@@ -315,13 +337,13 @@ export function TriagePermissionCard(props: Readonly<{
             />
           ) : (
             <Row gap="small" wrap>
-              {props.request.answers.map((choice, index) => (
+              {choices.map((choice, index) => (
                 <Button
-                  key={choice}
-                  title={text(ANSWER_COPY[choice].key, ANSWER_COPY[choice].fallback)}
-                  variant={index === 0 ? 'primary' : choice === 'deny' ? 'plain' : 'secondary'}
-                  busy={pending === choice}
-                  disabled={pending !== null && pending !== choice}
+                  key={choice.id}
+                  title={choice.title}
+                  variant={index === 0 ? 'primary' : choice.refuses ? 'plain' : 'secondary'}
+                  busy={pending === choice.id}
+                  disabled={pending !== null && pending !== choice.id}
                   onPress={() => answer(choice)}
                 />
               ))}

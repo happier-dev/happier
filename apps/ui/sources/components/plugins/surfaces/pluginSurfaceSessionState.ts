@@ -44,6 +44,7 @@ import {
     type SessionPermissionAnswerPolicy,
 } from '@/sync/ops/sessionPermissionAnswers';
 import { listSessionPendingPermissions } from '@/sync/ops/sessionPendingPermissions';
+import { presentNativePermissionChoiceLabels } from '@/sync/ops/sessionPermissionChoices';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { NativePermissionChoiceV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -137,6 +138,9 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const requests = new Map<string, ProjectedPendingPermission>();
     const pendingPermissions: PluginUiSessionStateV1['pendingPermissions'][number][] = [];
     for (const pending of listSessionPendingPermissions(session, accountScope)) {
+        // Like the shared answers, an Agent's own choices are offered only to a viewer who may give them, in the App's words.
+        const offered = pending.canApprove ? pending.nativeChoices : undefined;
+        const labels = offered ? presentNativePermissionChoiceLabels(offered.choices) : [];
         requests.set(pending.requestId, {
             toolName: pending.toolName,
             ...(pending.turnId ? { turnId: pending.turnId } : {}),
@@ -153,7 +157,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
             ...(pending.command ? { command: pending.command } : {}),
             ...(pending.createdAtMs !== undefined ? { createdAtMs: pending.createdAtMs } : {}),
             answers: [...pending.answers],
-            ...(pending.nativeChoices !== undefined ? { nativeChoices: { ...pending.nativeChoices, choices: [...pending.nativeChoices.choices] } } : {}),
+            ...(offered !== undefined ? { nativeChoices: { ...offered, choices: offered.choices.map((choice, index) => ({ ...choice, label: labels[index]! })) } } : {}),
             ...(pending.nativeChoiceAvailability ? { nativeChoiceAvailability: [...pending.nativeChoiceAvailability] } : {}),
             ...(pending.permissionOwnerLabel ? { permissionOwnerLabel: pending.permissionOwnerLabel } : {}),
         });

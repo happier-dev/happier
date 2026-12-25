@@ -58,6 +58,7 @@ const { buildSessionListRenderableFromSession, deriveSessionListRenderableHasUnr
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 
 const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
+const { t } = await import('@/text');
 
 const initialStorageState = storage.getState();
 
@@ -828,6 +829,24 @@ describe('mounted plugin UI linked-Session state (r0.42)', () => {
                 method: 'session.permission.respond', payload: { id: 'req-1', turnId: 'native-turn',
                     nativeChoice: { requirementId: 'native-requirement', choiceId: 'grant:opaque' } },
             });
+        } finally { mounted.dispose(); }
+    });
+
+    it('hands a plugin the choices an Agent brought in the App\'s words, and none to a viewer who may not approve', async () => {
+        const nativeChoices = { requirementId: 'native-requirement', source: 'native-test', choices: [{
+            id: 'yes', label: 'approve once', decision: 'approved' as const, scope: 'once' as const,
+            response: { approved: true as const, decision: 'approved' as const },
+        }] };
+        const agentState = { requests: { 'req-1': { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: NOW, nativeChoices } } };
+        storage.getState().applySessions([waitingSession({ agentState }),
+            waitingSession({ agentState, id: 'view-only', canApprovePermissions: false, accessLevel: 'view' })]);
+        const mounted = mountSurface();
+        try {
+            const own = await mounted.api.readSession('linked-1');
+            expect(own?.pendingPermissions[0]?.nativeChoices?.choices.map(choice => choice.label)).toEqual([t('settingsDesktop.overlay.notchAllowOnce')]);
+            const viewOnly = await mounted.api.readSession('view-only');
+            expect(viewOnly?.pendingPermissions[0]).toMatchObject({ requestId: 'req-1', answers: [] });
+            expect(viewOnly?.pendingPermissions[0]?.nativeChoices).toBeUndefined();
         } finally { mounted.dispose(); }
     });
 
