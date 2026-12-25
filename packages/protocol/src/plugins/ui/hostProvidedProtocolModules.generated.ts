@@ -2450,6 +2450,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/prompts/roles/roleLeftOutV1': () => import('../../prompts/roles/roleLeftOutV1.js'),
     '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1': () => import('../../prompts/roles/roleOverrideRecordV1.js'),
     '@happier-dev/protocol/prompts/roles/rolesV1': () => import('../../prompts/roles/rolesV1.js'),
+    '@happier-dev/protocol/prompts/roles/sessionRoleEditV1': () => import('../../prompts/roles/sessionRoleEditV1.js'),
     '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot': () => import('../../prompts/roles/sessionRolesSnapshot.js'),
     '@happier-dev/protocol/prompts/sessionTitleInstructionsV1': () => import('../../prompts/sessionTitleInstructionsV1.js'),
     '@happier-dev/protocol/prompts/systemPromptBaseV1': () => import('../../prompts/systemPromptBaseV1.js'),

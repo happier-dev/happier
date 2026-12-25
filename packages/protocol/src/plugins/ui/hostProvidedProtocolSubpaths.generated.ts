@@ -2448,6 +2448,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/prompts/roles/roleLeftOutV1',
     '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1',
     '@happier-dev/protocol/prompts/roles/rolesV1',
+    '@happier-dev/protocol/prompts/roles/sessionRoleEditV1',
     '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot',
     '@happier-dev/protocol/prompts/sessionTitleInstructionsV1',
     '@happier-dev/protocol/prompts/systemPromptBaseV1',
