@@ -15,7 +15,7 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readHeldRunStart, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readHeldRunStart, readManagedAdmissionState, readManagedCurrentRequestId, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { destroyHostedPresetMachine, HostedMachineGoneError, readHostedNativeTarget, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
 import { hasMachineWorkSinceInTx, readHomeStartWakeTargetsInTx, readHomeUsageLimitResetsInTx } from '@/app/machines/managed/managedWake';
@@ -2301,7 +2301,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 const reason = errorCode;
                 await settleFailedStart(unheard?.row, reason, async tx => {
                     await assertHomeCreationPendingInTx(tx, homeId, managedId);
-                    await settleManagedHomeCreationInTx(tx, managedId, reason);
+                    await settleManagedHomeCreationInTx(tx, managedId, reason, readManagedCurrentRequestId(row));
                     return true;
                 });
                 if (await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs, providerRefusals,
@@ -2346,7 +2346,14 @@ export function startHostedPresetWorker(options: Readonly<{
         for (const row of creations ?? []) {
             const requestId = row.admittedActionRequestId;
             if (controller.signal.aborted) return;
-            if (jobs.has(requestId)) continue;
+            const currentJob = jobs.get(requestId);
+            if (currentJob) {
+                // A Start can arrive before the interrupted setup releases this slot.
+                if (runIds.includes(requestId)) {
+                    void currentJob.completion.catch(onError).then(() => wake({ kind: 'run', runId: requestId }));
+                }
+                continue;
+            }
             const jobController = new AbortController();
             const completion = processHomeCreation(homeId, row, AbortSignal.any([controller.signal, jobController.signal])).finally(() => { jobs.delete(requestId); });
             jobs.set(requestId, { controller: jobController, completion });

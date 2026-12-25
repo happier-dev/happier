@@ -288,12 +288,26 @@ it('keeps a computer on past its first hour, stops it, and starts it again at th
 }, 90_000);
 
 it('goes on with the setup when a person starts a computer they stopped before it was ready', async () => {
-    const { web, press, lease, power, row, errors } = await openHome([entry('first')]);
+    const { web, net, press, lease, power, row, errors } = await openHome([entry('first')]);
+    const bootstrapRead = Promise.withResolvers<void>();
+    const finishRead = Promise.withResolvers<void>();
+    net.before = async (path, init) => {
+        if (path !== '/sandboxes/sandbox-1' || init?.method !== 'GET'
+            || !await db.managedMachine.findFirst({ where: { enrolledMachineId: { not: null } } })) return;
+        // Hold the first setup's guest lookup while both power requests are committed.
+        delete net.before;
+        bootstrapRead.resolve();
+        await finishRead.promise;
+    };
     const { body: { machine: { id } } } = await press();
-    await vi.waitFor(async () => { expect((await row(id)).enrolledMachineId).toBeTruthy(); }, { timeout: 20_000 });
-    await power(id, 'stop');
-    await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
-    await power(id, 'start');
+    try {
+        await bootstrapRead.promise;
+        expect((await power(id, 'stop')).status).toBe(200);
+        await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+        expect((await power(id, 'start')).status).toBe(200);
+    } finally {
+        finishRead.resolve();
+    }
     await vi.waitFor(async () => {
         expect(await lease(id), errors()).toMatchObject({ status: 'running' });
         const machine = await db.machine.findUniqueOrThrow({ where: { id: (await row(id)).enrolledMachineId! } });

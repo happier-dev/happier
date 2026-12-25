@@ -8,7 +8,7 @@ import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead'
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
 import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
-    type StoredManagedMachine, isCurrentMachineManagedEnrollment, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
+    type StoredManagedMachine, isCurrentMachineManagedEnrollment, ManagedMachineError, readManagedCurrentRequestId, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
 export class ManagedCreationBusyError extends Error {
@@ -116,9 +116,12 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
 }
 
 /** A Home-made computer owes its press nothing more: it is set up and its Session or Run exists, or `errorCode` says why not. */
-export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, errorCode?: string): Promise<void> {
+export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, errorCode?: string, expectedRequestId?: string): Promise<void> {
     await lockManagedCreationResourceInTx(tx, managedId);
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    if (expectedRequestId !== undefined && readManagedCurrentRequestId(row) !== expectedRequestId) {
+        throw new ManagedMachineError('intent_changed');
+    }
     const { homeCreation, ...admitted } = readManagedAdmissionState(row.admittedInput);
     const settled = await tx.managedMachine.update({ where: { id: row.id }, data: {
         // One made for a Run is the Preset's from now on, like those the Home makes for its own Runs.
