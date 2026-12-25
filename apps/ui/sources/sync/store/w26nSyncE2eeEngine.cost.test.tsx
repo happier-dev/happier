@@ -50,33 +50,17 @@ function measureTrackedPropertyReads(
     );
     try {
         let reads = 0;
-        const wrap = (target: Record<string, unknown>) => new Proxy(target, {
-            get(obj, prop, receiver) {
-                reads += 1;
-                return Reflect.get(obj, prop, receiver);
-            },
-        });
-        // Preserve WeakMap changed-key identity by proxying only when probing?
-        // No: `changedKeysByObject` keys by the real `nextMap` identity!
-        // Measure reads by defining getter-tracked keys on a fresh view? Better:
-        // spy on `Reflect.get` ONLY for calls targeting `previousMap` or `nextMap`.
-        const origReflectGet = Reflect.get;
-        const reflectSpy = vi.spyOn(Reflect, 'get').mockImplementation((target, prop, receiver) => {
-            if (target === previousMap || target === nextMap) {
-                reads += 1;
-            }
-            return origReflectGet(target, prop, receiver);
-        });
-        try {
-            publishStoragePaths(
-                ['state'],
-                { [rootKey]: nextMap },
-                { [rootKey]: previousMap },
-                { kind: 'state', state: {} as any, previous: {} as any },
-            );
-        } finally {
-            reflectSpy.mockRestore();
+        // Count on the maps themselves: the changed-key record belongs to the published map's own identity.
+        for (const map of [previousMap, nextMap]) for (const key of subscribedKeys) {
+            const value = map[key];
+            Object.defineProperty(map, key, { configurable: true, enumerable: true, get() { reads += 1; return value; } });
         }
+        publishStoragePaths(
+            ['state'],
+            { [rootKey]: nextMap },
+            { [rootKey]: previousMap },
+            { kind: 'state', state: {} as any, previous: {} as any },
+        );
         return { reads, notifiedKeys };
     } finally {
         for (const unsub of unsubscribers) unsub();
@@ -211,7 +195,7 @@ describe('W26-N Sync Engine, Store Reducers & E2EE Cost Contracts', () => {
     });
 
     it('reconcileSettingsReferences marks exact changed keys so changing 1 setting does not scan all subscribed setting keys', () => {
-        const previous = settingsDefaults;
+        const previous = { ...settingsDefaults };
         const next = {
             ...settingsDefaults,
             viewInline: !settingsDefaults.viewInline,

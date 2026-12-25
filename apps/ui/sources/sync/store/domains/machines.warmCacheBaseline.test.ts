@@ -140,7 +140,14 @@ describe('machines domain: warm cache baseline', () => {
             vi.runOnlyPendingTimers();
             expect(mmkvWrites.filter(key => key === cacheKey).length - writesBefore).toBe(1);
             expect(readPersistedMachineEntry('m-1')?.displayName).toBe('Renamed display');
+            // Going offline shows at once but writes nothing; the next saved fact carries the current presence.
             domain.replaceMachineDisplays([{ ...get().machineDisplayById['m-1']!, active: false, activeAt: 30 }]);
+            expect(readMachineActivity(get().machineDisplayById['m-1']!).active).toBe(false);
+            vi.runOnlyPendingTimers();
+            expect(mmkvWrites.filter(key => key === cacheKey).length - writesBefore).toBe(1);
+            const offline = get().machineDisplayById['m-1']!;
+            domain.replaceMachineDisplays([{ ...offline, active: false, activeAt: 30, metadataVersion: 3,
+                metadata: { ...offline.metadata, displayName: 'Renamed offline' } }]);
             vi.runOnlyPendingTimers();
             expect(mmkvWrites.filter(key => key === cacheKey).length - writesBefore).toBe(2);
             expect(readPersistedMachineEntry('m-1')?.active).toBe(false);

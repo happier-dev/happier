@@ -4,10 +4,12 @@ import type { MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/p
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
+import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { switchConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
+import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { refreshMachinePools } from './machinePools';
@@ -65,11 +67,9 @@ const alicePoolWire = {
     availability: alicePool.availability,
 } satisfies MachinePoolPrivateViewV1;
 
+const machinePoolsFeatures = { features: { machines: { enabled: true, pools: { enabled: true } } }, capabilities: {} };
+
 async function enableMachinePoolsFeatures(serverIds: readonly string[]): Promise<void> {
-    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
-        features: { machines: { enabled: true, pools: { enabled: true } } },
-        capabilities: {},
-    })));
     for (const serverId of serverIds) await getServerFeaturesSnapshot({ serverId, force: true });
 }
 
@@ -93,6 +93,22 @@ describe('machine pool Account lifetime', () => {
         await loadSyncSingletonForTests();
         // Module loading is outside the Account switch timing under test.
         await import('./actions/defaultActionExecutor');
+        // The previous case's Home may still be marked unreachable, and a read during the switch below must be answered.
+        await resetServerReachabilitySupervisors();
+        setRuntimeFetch(async (url) => {
+            const value = String(url);
+            const pathname = new URL(value).pathname;
+            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
+            if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(machinePoolsFeatures);
+            if (pathname === '/v1/machines/pools/list') {
+                return await new Promise<Response>((resolve) => boundary.pendingResponses.push({ url: value, resolve }));
+            }
+            // The Home answers a read it does not serve; a thrown one would mark the whole Home unreachable.
+            unexpectedPaths.push(pathname);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
         retireActiveServerAccountScopeLifetime();
         resetServerFeaturesClientForTests();
         getStorage().setState(initialStorageState, true);
@@ -103,6 +119,8 @@ describe('machine pool Account lifetime', () => {
         // applied runtime. The credential store is still untouched here, so the
         // genuine switch lifecycle runs without starting authenticated Sync.
         await switchConnectionToActiveServer();
+        // The previous case signed Bob in, which withdrew this Home until its new sign-in is applied.
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         boundary.pendingResponses.length = 0;
         transportBoundary.delayRelease = false;
         transportBoundary.pendingReleases.length = 0;
@@ -111,23 +129,11 @@ describe('machine pool Account lifetime', () => {
         getStorage().setState({ machinePoolListByServerId: {}, machinePoolListStatusByServerId: {} });
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: `e30.${btoa(JSON.stringify({ sub: 'alice' }))}.signature` });
         await enableMachinePoolsFeatures([boundary.activeServerId, boundary.backgroundServerId]);
-        setRuntimeFetch(async (url) => {
-            const value = String(url);
-            const pathname = new URL(value).pathname;
-            if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
-            if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-            if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
-            if (pathname === '/v1/machines/pools/list') {
-                return await new Promise<Response>((resolve) => boundary.pendingResponses.push({ url: value, resolve }));
-            }
-            unexpectedPaths.push(pathname);
-            throw new Error(`Unexpected Machine Pool request: ${pathname}`);
-        });
     });
 
     afterEach(() => {
         retireActiveServerAccountScopeLifetime(); resetRuntimeFetch(); resetServerFeaturesClientForTests();
-        vi.restoreAllMocks(); vi.unstubAllGlobals();
+        vi.restoreAllMocks();
     });
 
     it('does not publish an Alice response after the same Home switches to Bob', async () => {
@@ -159,6 +165,7 @@ describe('machine pool Account lifetime', () => {
             if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }));
             if (pathname === '/v2/account/settings') return Response.json({ content: null, version: 0 });
             if (pathname === '/v1/auth/ping') return Response.json({ ok: true });
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json(machinePoolsFeatures);
             boundary.pendingResponses.push({ url: String(url), resolve: () => {} });
             return Response.json({ pools: [alicePoolWire] });
         });
